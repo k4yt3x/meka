@@ -292,7 +292,6 @@ impl meka_tools::Tool for Build {
                 input: serde_json::json!({}),
                 cancellation: context.cancellation.clone(),
                 tool_call: None,
-                subagent_id: None,
             };
             context.asks.approve(asked).await;
         } else if self.obeys {

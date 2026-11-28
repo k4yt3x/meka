@@ -979,7 +979,6 @@ impl meka_tools::Tool for AskFirst {
                 input: serde_json::json!({}),
                 cancellation: context.cancellation.clone(),
                 tool_call: None,
-                subagent_id: None,
             })
             .await;
         Ok(meka_tools::ToolOutput::text(format!("{outcome:?}"), false))

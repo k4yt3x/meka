@@ -1,14 +1,14 @@
 //! Prompts: what a session's work asks the people attached to it, and the editor's files it reads
 //! and writes through the one of them that serves them.
 //!
-//! Two sides, as the sink has. The turn's side is [`Asking`], the [`Asks`] and [`Files`] a
-//! session's sink is built with: it puts each question on the sink's channel, behind what the
-//! engine said before asking, and waits for the answer on the task that asked. The session's side
-//! is [`Prompts`], which the session's task owns: it answers a question at once or opens a prompt
-//! as it takes one, and closes every prompt it opened in one of the ways `target.md` 4.5 names,
-//! each decided on the session's own task: answered; expired; canceled once nobody who could answer
-//! it has been attached for the grace; canceled because the work that asked was stopped. The fifth,
-//! refused because nobody can answer, is a prompt never opened.
+//! Two sides, as the sink has. The turn's side is [`Asking`], a session's [`Asks`] and [`Files`]:
+//! it puts each question on the sink's channel, behind what the engine said before asking, and
+//! waits for the answer on the task that asked. The session's side is [`Prompts`], which the
+//! session's task owns: it answers a question at once or opens a prompt as it takes one, and closes
+//! every prompt it opened in one of four ways, each decided on the session's own task: answered;
+//! expired; canceled once nobody who could answer it has been attached for the grace; canceled
+//! because the work that asked was stopped. The fifth, refused because nobody can answer, is a
+//! prompt never opened.
 //!
 //! A file read or write is no prompt: the asker calls the service the one observer that serves the
 //! session's files attached with, which the session posts on the [`Desk`] its askers read.
@@ -366,9 +366,8 @@ struct Serving {
 
 // The turn's side.
 
-/// The turn's side: the [`Asks`] and [`Files`] a session's sink is built with, which sends on the
-/// sink's own channel so a question reaches the session behind what the engine said before it
-/// asked.
+/// The turn's side: a session's [`Asks`] and [`Files`], which sends on the sink's own channel so a
+/// question reaches the session behind what the engine said before it asked.
 pub(crate) struct Asking {
     reports: mpsc::Sender<Report>,
     answers: ClientAnswers,
@@ -410,15 +409,10 @@ impl Asking {
     }
 
     /// Put `question` to the session and wait for its answer: none when the session is gone.
-    async fn ask(
-        &self,
-        asked_by: Option<Uuid>,
-        stop: Option<CancellationToken>,
-        question: Question,
-    ) -> Option<Reply> {
+    async fn ask(&self, stop: Option<CancellationToken>, question: Question) -> Option<Reply> {
         let (reply, answered) = oneshot::channel();
         let ask = Ask {
-            asked_by: asked_by.or(self.child),
+            asked_by: self.child,
             work: Work::of_this_task(),
             stop,
             question,
@@ -490,7 +484,6 @@ impl Asks for Asking {
             input,
             cancellation,
             tool_call,
-            subagent_id,
         } = request;
         let question = Question::Approval {
             tool_name,
@@ -498,7 +491,7 @@ impl Asks for Asking {
             primary_param,
             call: tool_call,
         };
-        match self.ask(subagent_id, Some(cancellation), question).await {
+        match self.ask(Some(cancellation), question).await {
             Some(Reply::Approval(outcome)) => outcome,
             // The session is gone, and its work was stopped with it.
             Some(Reply::Elicitation(_)) | None => PermissionOutcome::Canceled,
@@ -511,7 +504,8 @@ impl Asks for Asking {
             kind,
             message,
             deadline,
-            subagent_id,
+            // A surface's to draw: this asker names its own sub-agent.
+            subagent_id: _,
         } = prompt;
         let question = Question::Elicitation {
             server: server_name,
@@ -519,7 +513,7 @@ impl Asks for Asking {
             kind,
             deadline,
         };
-        match self.ask(subagent_id, None, question).await {
+        match self.ask(None, question).await {
             Some(Reply::Elicitation(response)) => response,
             Some(Reply::Approval(_)) | None => ElicitationResponse::Cancel,
         }

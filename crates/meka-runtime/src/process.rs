@@ -2093,13 +2093,7 @@ impl Opening {
             store.clone(),
             self.runtime.clone(),
         ));
-        let sink = Sink::on(
-            store.clone(),
-            sender,
-            Arc::clone(&asking) as Arc<dyn meka_base::frontend::Asks>,
-            Arc::clone(&asking) as Arc<dyn meka_base::frontend::Files>,
-            Arc::clone(&shows_reasoning),
-        );
+        let sink = Sink::on(store.clone(), sender, Arc::clone(&shows_reasoning));
         let write_order = sink.write_order();
         let ports = meka_tools::Ports {
             children,

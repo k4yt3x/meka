@@ -93,6 +93,8 @@ pub(crate) struct Setup {
     /// The background ceiling, when background work is on.
     background: Option<usize>,
     answers: Option<ClientAnswers>,
+    /// Where the session's asker is handed out, for a test that asks as one of its sub-agents.
+    asker: Option<Arc<std::sync::OnceLock<Arc<Asking>>>>,
     approving: Option<Permission>,
     file_tools: bool,
     blocking: bool,
@@ -196,6 +198,7 @@ impl Setup {
             mcp_down: false,
             background: None,
             answers: None,
+            asker: None,
             approving: None,
             file_tools: false,
             blocking: false,
@@ -270,6 +273,12 @@ impl Setup {
     /// session created with `answers`.
     pub(crate) fn asking(mut self, answers: ClientAnswers) -> Self {
         self.answers = Some(answers);
+        self
+    }
+
+    /// Hand the session's asker out through `slot` as the session opens; with [`Self::asking`].
+    pub(crate) fn asker_into(mut self, slot: Arc<std::sync::OnceLock<Arc<Asking>>>) -> Self {
+        self.asker = Some(slot);
         self
     }
 
@@ -592,6 +601,12 @@ impl Setup {
         let (asks, files): (Arc<dyn Asks>, Arc<dyn Files>) = match self.answers {
             Some(answers) => {
                 let asking = Arc::new(Asking::new(sender.clone(), answers, Arc::clone(&desk)));
+                if let Some(slot) = &self.asker {
+                    assert!(
+                        slot.set(Arc::clone(&asking)).is_ok(),
+                        "one session per slot"
+                    );
+                }
                 (Arc::clone(&asking) as Arc<dyn Asks>, asking)
             }
             None => (Arc::new(AllowingAsks), Arc::new(AllowingAsks)),
@@ -602,13 +617,7 @@ impl Setup {
             WeakRuntime::gone_for_test(),
         ));
         let reports_sender = sender.clone();
-        let sink = Sink::on(
-            store.clone(),
-            sender,
-            Arc::clone(&asks),
-            Arc::clone(&files),
-            Arc::clone(&shows_reasoning),
-        );
+        let sink = Sink::on(store.clone(), sender, Arc::clone(&shows_reasoning));
         let write_order = sink.write_order();
         if self.dies_at_session_started {
             agent.set_ports_for_test(Arc::new(DiesAtSessionStarted(sink.clone())), asks, files);

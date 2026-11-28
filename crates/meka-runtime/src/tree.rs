@@ -1,4 +1,4 @@
-//! Background runs as their session's (`target.md` 4.7), and the door a host reaches them by.
+//! Background runs as their session's, and the door a host reaches them by.
 //!
 //! A session's engine hands each detached call to [`SessionRuns`], which puts every request on the
 //! session's own channel, behind what the engine said before it: the session's task holds the
@@ -945,14 +945,7 @@ impl SessionChildren {
         let arrivals = Arc::new(SessionArrivals::new(waiting, sender.clone(), store.clone()));
         let (news, heard) = mpsc::unbounded_channel();
         let children = Arc::new(Self::new(self.runtime.clone(), Arc::clone(&asking), news));
-        let (asks, files) = (Arc::clone(&asking), Arc::clone(&asking));
-        let sink = Sink::on(
-            store.clone(),
-            sender,
-            asks,
-            files,
-            Arc::clone(&shows_reasoning),
-        );
+        let sink = Sink::on(store.clone(), sender, Arc::clone(&shows_reasoning));
         Wiring {
             write_order: sink.write_order(),
             sink,

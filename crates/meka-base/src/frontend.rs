@@ -1,26 +1,15 @@
-//! `Frontend`: the swappable driver for agent output and approval round-trips.
+//! What a session's engine, its tools and its MCP client say and ask of whoever is watching: the
+//! three ports a session's runtime implements ([`Events`], [`Asks`], [`Files`]), the events and
+//! questions that cross them, and [`Unattended`], the stand-in where nobody is.
 //!
-//! `Agent::run_turn` emits its user-facing output (streamed assistant text, thinking blocks,
-//! tool-call indicators, checklists, token usage) and its tool-approval requests through `Arc<dyn
-//! Frontend>` instead of calling `meka_host::render::*` and `std::sync::mpsc` directly. The
-//! runtime's sink is the impl every host's sessions run on, and every host draws from the events it
-//! publishes, so a new surface observes those events without touching the agent core.
+//! The runtime's sink is the [`Events`] every host's sessions run on, and its asker their [`Asks`]
+//! and [`Files`]; every host draws from the events the runtime publishes, so a new surface observes
+//! those events without touching the engine.
 //!
-//! This module owns the trait, the event/permission types, and the two UI-agnostic impls
-//! ([`SilentFrontend`], [`PermissionForwardingFrontend`]). The others live with what drives them
-//! (the runtime's `Sink` in `meka_runtime::sink`, a sub-agent's `ChildFrontend` in
-//! `meka_runtime::tree`) so the abstraction layer never depends on a specific frontend by name.
-//!
-//! The event-based shape mirrors ACP's `session/update` notification: one channel for every kind
-//! of agent-emitted output, discriminated by the [`EngineEvent`] variant.
+//! The event-based shape mirrors ACP's `session/update` notification: one channel for every kind of
+//! agent-emitted output, discriminated by the [`EngineEvent`] variant.
 
-#[cfg(test)]
-use std::path::PathBuf;
-use std::{
-    collections::{HashSet, VecDeque},
-    path::Path,
-    sync::{Arc, Mutex},
-};
+use std::{collections::HashSet, path::Path, sync::Mutex};
 
 use async_trait::async_trait;
 use uuid::Uuid;
@@ -38,10 +27,10 @@ use crate::{checklist::ChecklistItem, stats::TokenUsage};
 /// they leave a prompt.
 pub const APPROVAL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30 * 60);
 
-/// How long a frontend has to answer an MCP server's elicitation before it is declined for the
-/// person, unless the frontend says otherwise ([`Frontend::elicitation_timeout`]). Shorter than
-/// an approval's bound: an approval pauses a turn that is already waiting, while an elicitation
-/// holds an MCP request open against a server with a patience of its own.
+/// How long an MCP server's elicitation stays answerable before it is declined for the person,
+/// unless its asker says otherwise ([`Asks::elicitation_timeout`]). Shorter than an approval's
+/// bound: an approval pauses a turn that is already waiting, while an elicitation holds an MCP
+/// request open against a server with a patience of its own.
 pub const ELICITATION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// What a session's engine, its tools and its MCP calls tell as they go: each event of its turns,
@@ -172,155 +161,6 @@ impl Files for Unattended {
     }
 }
 
-/// Trait the agent loop talks through to surface output and ask the user to approve tool calls.
-/// Implementations are responsible for rendering mode, newline spacing, and any inter-event
-/// formatting.
-#[async_trait]
-pub trait Frontend: Send + Sync {
-    /// Emit a one-way UI event. Implementations must tolerate any order of events but may assume
-    /// `TurnStarted` precedes any per-turn activity and `TurnFinished` closes it.
-    async fn emit(&self, event: EngineEvent);
-
-    /// Round-trip request for user approval of a tool call, sent when the session's approvals
-    /// switch submits a call above its level. [`PermissionOutcome::Canceled`] is
-    /// distinct from [`PermissionOutcome::Deny`]; it indicates the user canceled the enclosing
-    /// turn (Ctrl+C, `session/cancel`), which ACP will surface later. Today's screen collapses it
-    /// to deny semantics.
-    async fn request_permission(&self, request: PermissionRequest) -> PermissionOutcome;
-
-    /// How long an elicitation put to this frontend stays answerable before it is declined for
-    /// the person: [`ELICITATION_TIMEOUT`], unless the host knows its client comes back to
-    /// answer, as the HTTP host does for a session that answers prompts on return. The MCP server
-    /// holds its own request open for as long as it chooses, so a longer wait is an offer, not a
-    /// promise.
-    fn elicitation_timeout(&self) -> std::time::Duration {
-        ELICITATION_TIMEOUT
-    }
-
-    /// The frontend a sub-agent of this one runs under: its prompts and elicitations forwarded
-    /// here, its tool calls rolled into the activity of `tool_call_id`, the call that runs it,
-    /// while `live` says a live view is open on that call, everything else dropped. A host that
-    /// can show a sub-agent's own events overrides this with a frontend that also publishes them.
-    /// `this` is the caller's own handle, since a trait object cannot hand out an `Arc` to itself.
-    fn for_subagent(
-        &self,
-        this: Arc<dyn Frontend>,
-        child: Uuid,
-        tool_call_id: Option<String>,
-        live: bool,
-    ) -> Arc<dyn Frontend> {
-        Arc::new(PermissionForwardingFrontend::new(
-            this,
-            tool_call_id.filter(|_| live),
-            Some(child),
-        ))
-    }
-
-    /// Delegate a file read to whatever filesystem the frontend owns (typically the ACP client's
-    /// in-buffer view of the file).
-    ///
-    /// The file tools route on the [`DelegateFailure`] carried by [`Delegation::Failed`], under
-    /// one rule:
-    /// **[`DelegateFailure::UnservablePath`] means the local filesystem is the only route and is
-    /// used; anything else means the frontend may own the file, and the operation fails rather
-    /// than routing around it.** Which paths a frontend will serve is its own business and differs
-    /// between editors, so Meka models none of them -- it asks per path and believes the answer.
-    ///
-    /// `line` and `limit` follow ACP's 1-based line / line-count convention.
-    async fn delegate_fs_read(
-        &self,
-        _path: &Path,
-        _line: Option<u32>,
-        _limit: Option<u32>,
-    ) -> Delegation<String> {
-        Delegation::Local
-    }
-
-    /// Delegate a file write. Same [`Delegation`] semantics as [`Self::delegate_fs_read`].
-    async fn delegate_fs_write(&self, _path: &Path, _content: &str) -> Delegation<()> {
-        Delegation::Local
-    }
-
-    /// Whether [`Self::delegate_fs_write`] hands a write to the client rather than answering
-    /// [`Delegation::Local`].
-    ///
-    /// Asked before an edit reads, because an edit has to be computed from the file its write
-    /// lands on: a client that serves reads but takes no writes leaves the write on disk, and a
-    /// second edit computed from its buffer would undo the first.
-    fn accepts_fs_writes(&self) -> bool {
-        false
-    }
-
-    /// Returns `true` if the frontend has observed that its client is no longer reachable (e.g. an
-    /// ACP client has closed its stdio connection, so every `session/update` notification returns
-    /// an error). The agent loop checks this at every loop iteration and short-circuits with
-    /// [`crate::error::MekaError::Interrupted`] so it doesn't keep burning provider / MCP cycles
-    /// for an audience that's gone away.
-    ///
-    /// The screen and silent frontends never disconnect in this sense, so the default `false` is
-    /// correct for them.
-    fn client_disconnected(&self) -> bool {
-        false
-    }
-
-    /// The session whose observers answer this frontend's prompts, when a session's runtime
-    /// answers them: an MCP server's question that names no call goes to the one route the calls
-    /// in flight on that server share, and the calls of one session's tree name the same root.
-    /// `None` for a frontend that answers its own, whose route is the frontend itself.
-    fn prompts_reach(&self) -> Option<Uuid> {
-        None
-    }
-
-    /// Whether reasoning forwarded to this frontend is kept somewhere the user or client still has
-    /// it after the turn moves on.
-    ///
-    /// Answers the one thing `content_started` needs to know about a
-    /// [`EngineEvent::ThinkingDelta`] and the agent cannot: would retrying the attempt
-    /// deliver the same reasoning twice. Only the frontend knows -- the screen keeps deltas in
-    /// its thinking block, and the SSE stream forwards them only for a session that asked for
-    /// reasoning.
-    ///
-    /// It matters more here than it would for the answer, because reasoning is the *first* thing a
-    /// turn produces. Marking every turn that reasoned would refuse the retry for almost any
-    /// mid-turn provider failure, which is the resilience an overloaded provider most needs; and
-    /// not marking one whose reasoning a client is concatenating corrupts what it rebuilds.
-    ///
-    /// `false` by default, which is right for the frontends that drop reasoning entirely and for
-    /// those that read whole blocks. The latter not because a failed attempt is silent -- a block
-    /// can complete and the attempt fail after it -- but because neither emitter of
-    /// [`EngineEvent::ThinkingBlock`] can be followed by a retry: the streaming one marks the
-    /// turn started in the same branch, and the non-streaming one re-emits a whole message only
-    /// once the provider call has returned `Ok`, past its own retry loop.
-    fn retains_reasoning(&self) -> bool {
-        false
-    }
-
-    /// Handle an MCP `elicitation/create` request: the server asked the user for input (either a
-    /// structured form or a URL-consent flow). The frontend is responsible for prompting the user
-    /// and returning their response. The default impl declines and says so through a
-    /// [`Notice`]: the safe behavior when no human is reachable (non-interactive subcommands,
-    /// `SilentFrontend`, the test-only `RecordingFrontend`), and the same shape every concrete
-    /// impl gives a decline it makes on the user's behalf, so a tool call that then fails is
-    /// explained on whatever surface the frontend has.
-    ///
-    /// Called through the frontend on the tool call's `meka_tools::ToolContext`. Concrete impls
-    /// today: `meka_runtime::sink::Sink` (opens a prompt on the session, which an observer that
-    /// shows elicitations answers: the screen, an editor through ACP's `elicitation/create`, an
-    /// HTTP client), a sub-agent's `ChildFrontend` in `meka_runtime::tree` (hands it to its own
-    /// sink), and [`PermissionForwardingFrontend`] (hands a sub-agent's elicitation to the parent).
-    async fn handle_elicitation(
-        &self,
-        prompt: crate::frontend::ElicitationPrompt,
-    ) -> crate::frontend::ElicitationResponse {
-        self.emit(EngineEvent::Notice(Notice::elicitation_declined(
-            &prompt.server_name,
-            "nothing here can show a prompt",
-        )))
-        .await;
-        crate::frontend::ElicitationResponse::Decline
-    }
-}
-
 /// The allow and deny answers a user gave for the rest of the session, keyed on the tool name
 /// alone.
 ///
@@ -436,20 +276,10 @@ pub enum Delegation<T> {
     Local,
 }
 
-impl<T> Delegation<T> {
-    #[cfg(test)]
-    pub(crate) fn served(self) -> Option<T> {
-        match self {
-            Self::Served(value) => Some(value),
-            Self::Failed(_) | Self::Local => None,
-        }
-    }
-}
-
-/// Error from a frontend-delegated operation ([`Frontend::delegate_fs_read`],
-/// [`Frontend::delegate_fs_write`]). Carries the underlying transport's message in a stringly form
-/// so tools can splice it into their `ToolOutput` text without depending on the transport crate,
-/// plus the [`DelegateFailure`] the routing rule needs.
+/// Error from a file operation a client was asked to serve ([`Files::read`], [`Files::write`]).
+/// Carries the underlying transport's message in a stringly form so tools can splice it into their
+/// `ToolOutput` text without depending on the transport crate, plus the [`DelegateFailure`] the
+/// routing rule needs.
 #[derive(Debug, Clone)]
 pub struct FrontendError {
     message: String,
@@ -767,16 +597,16 @@ pub enum EngineEvent {
     ContextMeasured { used: u64, window: u64 },
     /// User-visible advisory raised by Meka itself or by the provider layer (e.g. image redaction
     /// when the request body would exceed the API limit). The terminal frontends render it in the
-    /// color its [`NoticeLevel`] asks for; `AcpFrontend` sends it as a `notice` to a client that
+    /// color its [`NoticeLevel`] asks for; ACP sends it as a `notice` to a client that
     /// advertised `session.notices`, and otherwise as an `AgentMessageChunk` with a `[Meka] ` or
     /// `[Meka warn] ` prefix so the editor's transcript records the side-effect; the HTTP and
-    /// one-shot JSON surfaces carry it as a [`NoticeView`]. `SilentFrontend` drops it.
+    /// one-shot JSON surfaces carry it as a [`NoticeView`]. [`Unattended`] drops it.
     Notice(crate::frontend::Notice),
     /// Incremental progress from an in-flight MCP tool (`notifications/progress`). Routed
-    /// per-session via the frontend the MCP call registered with its progress token. See
-    /// `meka_mcp::progress::ProgressRegistry`. The screen shows it under the running call's
-    /// row; `HttpFrontend` streams it as a `tool_call.progress` SSE event; `AcpFrontend` logs it at
-    /// `info!`, having no protocol primitive for it; the one-shot and `SilentFrontend` drop it.
+    /// per-session via the caller the MCP call registered with its progress token. See
+    /// `meka_mcp::progress::ProgressRegistry`. The screen shows it under the running call's row;
+    /// HTTP streams it as a `tool_call.progress` SSE event; ACP logs it at `info!`, having no
+    /// protocol primitive for it; the one-shot and [`Unattended`] drop it.
     McpProgress(crate::frontend::ProgressUpdate),
     /// A compaction began: the checkpoint turn or the summarizer is about to run, which can take
     /// a while, and the event that next names `id` says how it ended. Emitted for every
@@ -913,14 +743,10 @@ pub struct PermissionRequest {
     /// round-trip against this so a `session/cancel` during an approval prompt resolves promptly
     /// instead of hanging until the client replies.
     pub cancellation: tokio_util::sync::CancellationToken,
-    /// The tool call the prompt is about. `None` where no call the client is shown is in scope,
-    /// as for a sub-agent's: its calls are rolled into the parent's `agent_spawn` call, so the
-    /// forwarding adapter takes the call off the request.
+    /// The tool call the prompt is about, as [`PromptedCall`] names it; `None` where no call is in
+    /// scope. A sub-agent's names one of its own calls, which only its own stream shows; who asks
+    /// is its asker's to say.
     pub tool_call: Option<PromptedCall>,
-    /// The sub-agent whose call this is, when the request reaches a frontend through its
-    /// parent's. `None` for the session's own call. Set by the innermost forwarding adapter, so a
-    /// grandchild's prompt names the grandchild.
-    pub subagent_id: Option<uuid::Uuid>,
 }
 
 /// The tool call a prompt is about, by the id a frontend shows it under.
@@ -966,7 +792,7 @@ pub fn approval_answered(tool_name: &str, allowed: bool, for_the_session: bool) 
     format!("{tool_name} {word}")
 }
 
-/// Outcome of a [`Frontend::request_permission`] call.
+/// What an approval was answered ([`Asks::approve`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PermissionOutcome {
     Allow,
@@ -974,210 +800,6 @@ pub enum PermissionOutcome {
     /// The enclosing turn was canceled while the request was in flight. The ACP frontend surfaces
     /// this as `{outcome: canceled}`; the screen collapses it to a deny-shaped tool error.
     Canceled,
-}
-
-/// Frontend wrapper used by sub-agents when the parent is interactive enough to host permission
-/// prompts. Streaming output (text, thinking, checklists, token usage) is dropped; sub-agents'
-/// final reports flow back through the parent's `agent_spawn` tool result, not through this
-/// frontend. The exceptions are:
-///
-/// - `Notice`: provider-side advisories the user should still see, e.g. a redaction during a
-///   sub-agent's turn. A stage direction is not one: it annotates the turn it was emitted in, which
-///   is the sub-agent's, not the one the user is watching.
-/// - `request_permission` and `handle_elicitation`: round-trips forwarded so the user is asked in
-///   their original UI (screen approval line, ACP `session/request_permission` /
-///   `elicitation/create`).
-/// - `ToolCallStarted`: not forwarded as-is, but rolled up into [`EngineEvent::SubAgentActivity`]
-///   against the parent's `agent_spawn` call so a long delegated task shows its progress instead of
-///   an opaque spinner.
-///
-/// Constructed by [`Frontend::for_subagent`]'s default, with the parent agent's frontend as the
-/// delegate.
-pub(crate) struct PermissionForwardingFrontend {
-    delegate: Arc<dyn Frontend>,
-    /// The `agent_spawn` call this sub-agent is running under, by the id the parent's frontend
-    /// shows it under (the provider's id, or the one an ACP frontend sent the call as), while a
-    /// live view is open on it. `None` otherwise (a call in the background, a test), which
-    /// disables activity forwarding rather than guessing at a correlation id.
-    tool_call_id: Option<String>,
-    /// Rolling record of what the sub-agent has done, oldest first, capped at
-    /// [`Self::MAX_ACTIVITY_LINES`].
-    activity: std::sync::Mutex<VecDeque<String>>,
-    /// The sub-agent's own session, stamped on each prompt it forwards so the parent's feed can
-    /// say which sub-agent is asking.
-    subagent_id: Option<uuid::Uuid>,
-}
-
-impl PermissionForwardingFrontend {
-    /// How many activity lines the parent tool call shows. The whole block is resent on every
-    /// update (ACP replaces content), so this bounds per-update payload as well as height.
-    const MAX_ACTIVITY_LINES: usize = 20;
-
-    pub(crate) fn new(
-        delegate: Arc<dyn Frontend>,
-        tool_call_id: Option<String>,
-        subagent_id: Option<uuid::Uuid>,
-    ) -> Self {
-        Self {
-            delegate,
-            tool_call_id,
-            activity: std::sync::Mutex::new(VecDeque::new()),
-            subagent_id,
-        }
-    }
-
-    /// Append `line` and return the whole block to send.
-    fn record_activity(&self, line: String) -> String {
-        let mut activity = crate::sync::lock(&self.activity);
-        if activity.len() == Self::MAX_ACTIVITY_LINES {
-            activity.pop_front();
-        }
-        activity.push_back(line);
-        activity
-            .iter()
-            .map(String::as_str)
-            .collect::<Vec<_>>()
-            .join("\n")
-    }
-}
-
-#[async_trait]
-impl Frontend for PermissionForwardingFrontend {
-    async fn emit(&self, event: EngineEvent) {
-        match event {
-            // Provider advisories about the sub-agent's request belong in the user's primary UI.
-            // A stage direction does not: it says what Meka did with the sub-agent's reply, in
-            // the register of the turn it belongs to, and shown in the parent's transcript it
-            // would read as a note on the parent's own turn and its own list.
-            EngineEvent::Notice(ref notice) => {
-                if notice.kind == NoticeKind::Advisory {
-                    self.delegate.emit(event).await;
-                }
-            }
-            // Roll the sub-agent's tool calls up into the parent's `agent_spawn` tool call, so a
-            // long-running sub-agent shows what it is doing instead of an opaque spinner. Only the
-            // call being *started* is recorded: it answers "where is it now", which is the
-            // question an unattended run leaves open, and results still arrive in the report.
-            EngineEvent::ToolCallStarted {
-                name,
-                display_summary,
-                ..
-            } => {
-                // Without a parent call there is nothing to attach the activity to, so it is
-                // dropped rather than sent against a guessed correlation id.
-                let Some(tool_call_id) = self.tool_call_id.clone() else {
-                    return;
-                };
-                let line = match display_summary {
-                    Some(summary) => format!("{name}: {summary}"),
-                    None => name,
-                };
-                let summary = self.record_activity(line);
-                self.delegate
-                    .emit(EngineEvent::SubAgentActivity {
-                        tool_call_id,
-                        summary,
-                    })
-                    .await;
-            }
-            // A nested sub-agent's activity is already summarized as a `agent_spawn` line in this
-            // sub-agent's own record; forwarding it too would have two writers fighting over one
-            // tool call's content.
-            EngineEvent::SubAgentActivity { .. } => {}
-            // Everything else (text deltas, thinking, tool results, checklists, token usage,
-            // session lifecycle) is sub-agent chrome the user shouldn't see.
-            //
-            // [`EngineEvent::ToolCallOutputDelta`] and [`EngineEvent::ToolCallComposing`] must
-            // stay in here rather than being forwarded. Both are keyed by the sub-agent's own
-            // `tool_use_id`, which names no tool call the client has been told about, so a frontend
-            // that holds state per call would accumulate an entry that nothing ever completes and
-            // frees. Composing is the worse of the two: the event that closes it is this level's
-            // `ToolCallStarted`, which the arm above turns into a `SubAgentActivity` -- so the id
-            // would never be heard from again, and an indicator opened on it would never come down.
-            _ => {}
-        }
-    }
-
-    fn client_disconnected(&self) -> bool {
-        // Sub-agents must observe the parent's disconnect so their own run_turn loop
-        // short-circuits; without this forward, a sub-agent under a dropped ACP connection
-        // keeps burning provider tokens.
-        self.delegate.client_disconnected()
-    }
-
-    /// The parent's, since the parent's frontend is where the prompt is answered.
-    fn prompts_reach(&self) -> Option<Uuid> {
-        self.delegate.prompts_reach()
-    }
-
-    async fn request_permission(&self, mut request: PermissionRequest) -> PermissionOutcome {
-        // Left alone when already set: an outer adapter forwards a grandchild's prompt, and the
-        // grandchild is the one asking.
-        if request.subagent_id.is_none() {
-            request.subagent_id = self.subagent_id;
-        }
-        // The sub-agent's call is not one the parent's client is shown, and a prompt put on the
-        // `agent_spawn` call would recast that call as the one asked about.
-        request.tool_call = None;
-        self.delegate.request_permission(request).await
-    }
-
-    async fn delegate_fs_read(
-        &self,
-        path: &Path,
-        line: Option<u32>,
-        limit: Option<u32>,
-    ) -> Delegation<String> {
-        self.delegate.delegate_fs_read(path, line, limit).await
-    }
-
-    async fn delegate_fs_write(&self, path: &Path, content: &str) -> Delegation<()> {
-        self.delegate.delegate_fs_write(path, content).await
-    }
-
-    fn accepts_fs_writes(&self) -> bool {
-        self.delegate.accepts_fs_writes()
-    }
-
-    /// Forwarded for the same reason as [`Self::request_permission`]: an MCP server called from a
-    /// sub-agent needs to reach the same human, and the trait default would decline on their
-    /// behalf without ever asking.
-    async fn handle_elicitation(
-        &self,
-        mut prompt: crate::frontend::ElicitationPrompt,
-    ) -> crate::frontend::ElicitationResponse {
-        // Left alone when already set, as an approval's is: the grandchild is the one asking.
-        if prompt.subagent_id.is_none() {
-            prompt.subagent_id = self.subagent_id;
-        }
-        self.delegate.handle_elicitation(prompt).await
-    }
-
-    /// The parent's patience, since the parent's frontend is where the prompt is answered.
-    fn elicitation_timeout(&self) -> std::time::Duration {
-        self.delegate.elicitation_timeout()
-    }
-}
-
-/// Fully-silent frontend: drops every emit and denies every permission request. Used by tests and
-/// `meka tool list`'s reference registry. Both want a frontend that never reaches out to a user.
-/// Sub-agents use [`PermissionForwardingFrontend`] instead so their approval prompts surface in
-/// the parent's UI.
-pub struct SilentFrontend;
-
-#[async_trait]
-impl Frontend for SilentFrontend {
-    async fn emit(&self, _event: EngineEvent) {}
-
-    async fn request_permission(&self, request: PermissionRequest) -> PermissionOutcome {
-        // Said through `emit` even though this frontend drops it: the decision reads the same at
-        // every door, and the silence is this sink's doing rather than the refusal's.
-        self.emit(EngineEvent::Notice(
-            Notice::approval_refused_without_asking(&request.tool_name),
-        ))
-        .await;
-        PermissionOutcome::Deny
-    }
 }
 
 /// Severity hint for a provider-emitted [`Notice`]. Frontends can map these to per-level styling
@@ -1271,8 +893,8 @@ impl Notice {
         self
     }
 
-    /// What every frontend says when a call needs approval and nothing can put the question to a
-    /// human: the one-shot run, the silent frontend, a screen whose prompt thread is gone.
+    /// What a session says when a call needs approval and nobody attached to it can be asked: a
+    /// one-shot run, a session no client attends.
     ///
     /// A `warn`, and a notice rather than a log line, because the run is otherwise
     /// indistinguishable from a model that chose not to use its tools, and that has sent people
@@ -1345,8 +967,9 @@ pub struct ElicitationPrompt {
     /// When the prompt is declined for the person unanswered: the MCP client's own bound, so a
     /// frontend that waits or counts down does so to the instant the client holds it to.
     pub deadline: tokio::time::Instant,
-    /// The sub-agent whose MCP call is asking, stamped by the forwarding frontend on the prompt's
-    /// way to the parent's, so a client can say whose tool it is; `None` for the root's own call.
+    /// The sub-agent whose MCP call is asking, which a surface heads the prompt with: a host sets
+    /// it from the prompt's asker for what it draws. `None` for the root's own call, and in every
+    /// prompt the MCP client makes, since a sub-agent's asker names the sub-agent itself.
     pub subagent_id: Option<Uuid>,
 }
 
@@ -1403,7 +1026,7 @@ pub enum ElicitationKind {
     /// service).
     Url { url: String },
 }
-/// Frontend's response back to the MCP handler.
+/// A person's answer to an elicitation, back to the MCP client.
 #[derive(Debug, Clone)]
 pub enum ElicitationResponse {
     Accept { content: Option<serde_json::Value> },
@@ -1439,91 +1062,6 @@ pub struct ProgressUpdate {
 #[cfg(any(test, feature = "testing"))]
 pub mod testing {
     use super::*;
-
-    pub struct RecordingFrontend {
-        events: Mutex<Vec<EngineEvent>>,
-        permission_response: Mutex<PermissionOutcome>,
-        /// Tool names this frontend was asked to approve, in order. Lets a test assert that a gate
-        /// actually ran, rather than only that its outcome was survivable.
-        permission_requests: Mutex<Vec<String>>,
-        /// Whether the client this frontend stands for has gone, as the agent loop asks it.
-        disconnected: std::sync::atomic::AtomicBool,
-    }
-
-    impl RecordingFrontend {
-        pub fn new() -> Self {
-            Self {
-                events: Mutex::new(Vec::new()),
-                permission_response: Mutex::new(PermissionOutcome::Allow),
-                permission_requests: Mutex::new(Vec::new()),
-                disconnected: std::sync::atomic::AtomicBool::new(false),
-            }
-        }
-
-        pub fn with_permission(response: PermissionOutcome) -> Self {
-            Self {
-                events: Mutex::new(Vec::new()),
-                permission_response: Mutex::new(response),
-                permission_requests: Mutex::new(Vec::new()),
-                disconnected: std::sync::atomic::AtomicBool::new(false),
-            }
-        }
-
-        /// Report the client gone from now on, as a dead transport would.
-        pub fn report_disconnected(&self) {
-            self.disconnected
-                .store(true, std::sync::atomic::Ordering::SeqCst);
-        }
-
-        #[allow(
-            clippy::unwrap_used,
-            reason = "a test fixture panics on failure by design"
-        )]
-        pub fn events(&self) -> Vec<EngineEvent> {
-            self.events.lock().unwrap().clone()
-        }
-
-        #[allow(
-            clippy::unwrap_used,
-            reason = "a test fixture panics on failure by design"
-        )]
-        pub fn permission_requests(&self) -> Vec<String> {
-            self.permission_requests.lock().unwrap().clone()
-        }
-    }
-
-    impl Default for RecordingFrontend {
-        fn default() -> Self {
-            Self::new()
-        }
-    }
-
-    #[async_trait]
-    impl Frontend for RecordingFrontend {
-        #[allow(
-            clippy::unwrap_used,
-            reason = "a test fixture panics on failure by design"
-        )]
-        async fn emit(&self, event: EngineEvent) {
-            self.events.lock().unwrap().push(event);
-        }
-
-        #[allow(
-            clippy::unwrap_used,
-            reason = "a test fixture panics on failure by design"
-        )]
-        async fn request_permission(&self, request: PermissionRequest) -> PermissionOutcome {
-            self.permission_requests
-                .lock()
-                .unwrap()
-                .push(request.tool_name);
-            self.permission_response.lock().unwrap().clone()
-        }
-
-        fn client_disconnected(&self) -> bool {
-            self.disconnected.load(std::sync::atomic::Ordering::SeqCst)
-        }
-    }
 
     /// A test's stand-in for a session's runtime: records every event it is told, in order, and
     /// answers every approval with the outcome it was made with, recording the tool asked about. An

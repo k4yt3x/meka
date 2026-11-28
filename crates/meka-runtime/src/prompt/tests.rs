@@ -155,7 +155,6 @@ fn approval_request(cancellation: CancellationToken) -> PermissionRequest {
         input: serde_json::json!({}),
         cancellation,
         tool_call: None,
-        subagent_id: None,
     }
 }
 
@@ -307,8 +306,13 @@ impl meka_tools::Tool for Patience {
     }
 }
 
-/// A tool that asks approval naming a sub-agent of the session, of a call of the sub-agent's own.
-struct AsksAsChild(Uuid);
+/// A tool that asks approval as a sub-agent of the session does, through the session's asker for
+/// that sub-agent, of a call of the sub-agent's own.
+struct AsksAsChild {
+    child: Uuid,
+    /// The session's asker, handed over as the session opens.
+    asker: Arc<OnceLock<Arc<Asking>>>,
+}
 
 #[async_trait]
 impl meka_tools::Tool for AsksAsChild {
@@ -330,10 +334,14 @@ impl meka_tools::Tool for AsksAsChild {
         _input: serde_json::Value,
         context: meka_tools::ToolContext,
     ) -> Result<meka_tools::ToolOutput> {
+        let asker = self
+            .asker
+            .get()
+            .expect("the session's asker")
+            .for_child(self.child);
         let mut request = approval_request(context.cancellation.clone());
         request.tool_call = Some(PromptedCall::Announced("child-call".to_string()));
-        request.subagent_id = Some(self.0);
-        let outcome = context.asks.approve(request).await;
+        let outcome = asker.approve(request).await;
         Ok(meka_tools::ToolOutput::text(format!("{outcome:?}"), false))
     }
 }
@@ -1082,14 +1090,19 @@ async fn an_elicitations_patience_follows_whose_work_asks() {
 #[tokio::test(start_paused = true)]
 async fn a_sub_agents_prompt_is_asked_of_the_roots_observers_naming_the_sub_agent() {
     let child = Uuid::new_v4();
-    let session = gated_with(
-        vec![
-            tool_round(vec![call("call-1", "spawn_child", serde_json::json!({}))]),
-            text_round("done"),
-        ],
-        ANSWERS,
-        vec![Arc::new(AsksAsChild(child))],
-    )
+    let asker = Arc::new(OnceLock::new());
+    let session = Setup::new(vec![
+        tool_round(vec![call("call-1", "spawn_child", serde_json::json!({}))]),
+        text_round("done"),
+    ])
+    .tools(vec![Arc::new(AsksAsChild {
+        child,
+        asker: Arc::clone(&asker),
+    })])
+    .approving_at(Permission::Read)
+    .asking(ANSWERS)
+    .asker_into(asker)
+    .open()
     .await;
     let (mut events, _) = attach(&session.handle, attending(None)).await;
     let turn = start(&session, says("spawn")).await;

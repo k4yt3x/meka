@@ -520,7 +520,6 @@ impl Agent {
                 input: approval_input(input, detach),
                 cancellation: cancellation.clone(),
                 tool_call,
-                subagent_id: None,
             })
             .await;
         match outcome {

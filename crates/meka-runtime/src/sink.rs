@@ -14,7 +14,6 @@
 
 use std::{
     collections::{BTreeMap, HashMap},
-    path::Path,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -28,10 +27,7 @@ use meka_agent::{Journal, NewSessionRow, StoreJournal};
 use meka_base::{
     conversation::{ContentBlock, Event as LogEvent, Message, Role},
     error::{MekaError, Result},
-    frontend::{
-        Asks, Delegation, ElicitationPrompt, ElicitationResponse, EngineEvent, Files, Frontend,
-        PermissionOutcome, PermissionRequest,
-    },
+    frontend::EngineEvent,
     fs::FileLock,
     permission::Permission,
     task::BackgroundTask,
@@ -176,8 +172,6 @@ pub(crate) struct Sink {
     /// change of an item, which takes it too, is told before or after the write's and never
     /// between the two.
     order: Arc<tokio::sync::Mutex<()>>,
-    asks: Arc<dyn Asks>,
-    files: Arc<dyn Files>,
     /// Whether an observer attached is shown reasoning as it streams, which only the session's
     /// task writes.
     shows_reasoning: Arc<AtomicBool>,
@@ -195,20 +189,14 @@ struct TurnSide {
 }
 
 impl Sink {
-    /// A sink writing onto `store`, which puts its questions and its files to `asking`, and the end
-    /// of its channel the session's side reads.
+    /// A sink writing onto `store`, and the end of its channel the session's side reads.
     #[cfg(test)]
-    pub(crate) fn for_test<A: Asks + Files + 'static>(
+    pub(crate) fn for_test(
         store: Store,
-        asking: Arc<A>,
         shows_reasoning: Arc<AtomicBool>,
     ) -> (Arc<Self>, mpsc::Receiver<Report>) {
         let (reports, received) = Self::channel();
-        let asks = Arc::clone(&asking);
-        (
-            Self::on(store, reports, asks, asking, shows_reasoning),
-            received,
-        )
+        (Self::on(store, reports, shows_reasoning), received)
     }
 
     /// The channel of one session's reports: what its sink and its asker send, and the end the
@@ -219,20 +207,16 @@ impl Sink {
     }
 
     /// A sink writing onto `store` and sending on `reports`, which the session's asker sends on
-    /// too, and putting its questions to `asks` and its files to `files`.
+    /// too.
     pub(crate) fn on(
         store: Store,
         reports: mpsc::Sender<Report>,
-        asks: Arc<dyn Asks>,
-        files: Arc<dyn Files>,
         shows_reasoning: Arc<AtomicBool>,
     ) -> Arc<Self> {
         Arc::new(Self {
             journal: StoreJournal::new(store.clone()),
             store,
             order: Arc::default(),
-            asks,
-            files,
             shows_reasoning,
             side: tokio::sync::Mutex::new(TurnSide {
                 reports,
@@ -317,50 +301,6 @@ impl meka_base::frontend::Events for Sink {
     /// shown.
     fn may_retry_silently(&self) -> bool {
         !self.shows_reasoning.load(Ordering::SeqCst)
-    }
-}
-
-#[async_trait]
-impl Frontend for Sink {
-    async fn emit(&self, event: EngineEvent) {
-        meka_base::frontend::Events::emit(self, event).await;
-    }
-
-    async fn request_permission(&self, request: PermissionRequest) -> PermissionOutcome {
-        self.asks.approve(request).await
-    }
-
-    fn elicitation_timeout(&self) -> std::time::Duration {
-        self.asks.elicitation_timeout()
-    }
-
-    async fn delegate_fs_read(
-        &self,
-        path: &Path,
-        line: Option<u32>,
-        limit: Option<u32>,
-    ) -> Delegation<String> {
-        self.files.read(path, line, limit).await
-    }
-
-    async fn delegate_fs_write(&self, path: &Path, content: &str) -> Delegation<()> {
-        self.files.write(path, content).await
-    }
-
-    fn accepts_fs_writes(&self) -> bool {
-        self.files.accepts_writes()
-    }
-
-    fn retains_reasoning(&self) -> bool {
-        !meka_base::frontend::Events::may_retry_silently(self)
-    }
-
-    async fn handle_elicitation(&self, prompt: ElicitationPrompt) -> ElicitationResponse {
-        self.asks.elicit(prompt).await
-    }
-
-    fn prompts_reach(&self) -> Option<Uuid> {
-        self.asks.prompts_reach()
     }
 }
 

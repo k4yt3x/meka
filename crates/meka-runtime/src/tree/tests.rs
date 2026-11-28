@@ -150,7 +150,6 @@ impl meka_tools::Tool for Deploy {
                 input: serde_json::json!({}),
                 cancellation: context.cancellation.clone(),
                 tool_call: None,
-                subagent_id: None,
             })
             .await;
         match outcome {

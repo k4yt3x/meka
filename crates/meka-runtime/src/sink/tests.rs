@@ -22,7 +22,7 @@ use meka_base::{
         CompactionTrigger, Conversation, InboxClass, NudgeKind, OpaqueReasoning, PromptRetention,
         ReplyCut, ReplyRecord,
     },
-    frontend::{NoticeLevel, ProgressUpdate, ToolOutputMetadata},
+    frontend::{Events, NoticeLevel, ProgressUpdate, ToolOutputMetadata},
     image::ImageSource,
     inbox::{InboxOrigin, InboxState},
     task::{BackgroundTask, TaskStatus},
@@ -587,11 +587,7 @@ impl Harness {
             agent.cells().session_id.set(session);
         }
         let shows_reasoning = Arc::new(AtomicBool::new(false));
-        let (sink, reports) = Sink::for_test(
-            store.clone(),
-            Arc::new(AllowingAsks),
-            Arc::clone(&shows_reasoning),
-        );
+        let (sink, reports) = Sink::for_test(store.clone(), Arc::clone(&shows_reasoning));
         agent.set_ports_for_test(sink.clone(), Arc::new(AllowingAsks), Arc::new(AllowingAsks));
         let agent = agent.with_journal(sink);
         let stand = Stand::open(store.clone(), session, reports).await;
@@ -1388,11 +1384,7 @@ async fn a_reply_after_one_cut_and_left_out_stands_under_its_own_ref() {
     let mut intake = Intake::open(store.clone(), Some(session))
         .await
         .expect("the intake opens");
-    let (sink, mut reports) = Sink::for_test(
-        store.clone(),
-        Arc::new(AllowingAsks),
-        Arc::new(AtomicBool::new(false)),
-    );
+    let (sink, mut reports) = Sink::for_test(store.clone(), Arc::new(AtomicBool::new(false)));
     sink.emit(EngineEvent::TurnStarted { turn_id: turn }).await;
     sink.emit(EngineEvent::AssistantTextDelta(
         "the first words".to_string(),
@@ -1469,11 +1461,7 @@ async fn results_an_interrupt_writes_again_joined_stand_under_the_ref_they_were_
         .await
         .expect("the intake opens");
     let mut published = Vec::new();
-    let (sink, mut reports) = Sink::for_test(
-        store.clone(),
-        Arc::new(AllowingAsks),
-        Arc::new(AtomicBool::new(false)),
-    );
+    let (sink, mut reports) = Sink::for_test(store.clone(), Arc::new(AtomicBool::new(false)));
     sink.emit(EngineEvent::TurnStarted { turn_id: turn }).await;
     sink.emit(EngineEvent::ToolCallStarted {
         id: "call-1".to_string(),
@@ -2087,11 +2075,7 @@ async fn a_turn_sweep_that_deleted_rows_says_history_changed_at_the_logs_end() {
     assert_eq!(said(&intake.take(Report::Swept { session }).await), vec![
         format!("history changed {end} Swept")
     ]);
-    let (sink, mut reports) = Sink::for_test(
-        store.clone(),
-        Arc::new(AllowingAsks),
-        Arc::new(AtomicBool::new(false)),
-    );
+    let (sink, mut reports) = Sink::for_test(store.clone(), Arc::new(AtomicBool::new(false)));
     sink.sweep_expired_turns(session, start() - chrono::Duration::days(1))
         .await
         .expect("the sweep runs");
@@ -2229,11 +2213,7 @@ async fn a_write_of_more_rows_than_one_read_holds_is_read_back_whole() {
 
 /// What a sink on a store of its own reports for `events`, emitted in order.
 async fn emitted(events: Vec<EngineEvent>) -> Vec<Report> {
-    let (sink, mut reports) = Sink::for_test(
-        store().await,
-        Arc::new(AllowingAsks),
-        Arc::new(AtomicBool::new(false)),
-    );
+    let (sink, mut reports) = Sink::for_test(store().await, Arc::new(AtomicBool::new(false)));
     for event in events {
         sink.emit(event).await;
     }
@@ -2579,11 +2559,7 @@ fn outputs(reports: &[Report]) -> Vec<(String, Option<String>)> {
 /// goes just ahead of the call's result. Each call is held apart.
 #[tokio::test(start_paused = true)]
 async fn a_command_s_output_is_coalesced_per_call_and_flushed_ahead_of_its_result() {
-    let (sink, mut reports) = Sink::for_test(
-        store().await,
-        Arc::new(AllowingAsks),
-        Arc::new(AtomicBool::new(false)),
-    );
+    let (sink, mut reports) = Sink::for_test(store().await, Arc::new(AtomicBool::new(false)));
     sink.emit(command_started("one")).await;
     sink.emit(command_started("two")).await;
     sink.emit(output_of("one", "a")).await;
@@ -2706,11 +2682,7 @@ async fn output_of_a_call_never_started_publishes_nothing() {
 async fn a_user_role_message_announces_nothing_and_its_row_stands_under_no_preview() {
     let store = store().await;
     let (session, turn) = session_with_a_turn(&store).await;
-    let (sink, mut reports) = Sink::for_test(
-        store.clone(),
-        Arc::new(AllowingAsks),
-        Arc::new(AtomicBool::new(false)),
-    );
+    let (sink, mut reports) = Sink::for_test(store.clone(), Arc::new(AtomicBool::new(false)));
     let nudge = Message {
         role: Role::User,
         content: vec![ContentBlock::Nudge {
@@ -2770,14 +2742,10 @@ async fn a_user_role_message_announces_nothing_and_its_row_stands_under_no_previ
 #[tokio::test(start_paused = true)]
 async fn the_sink_tells_the_engine_whether_reasoning_is_shown() {
     let shows_reasoning = Arc::new(AtomicBool::new(false));
-    let (sink, _reports) = Sink::for_test(
-        store().await,
-        Arc::new(AllowingAsks),
-        Arc::clone(&shows_reasoning),
-    );
-    assert!(!sink.retains_reasoning());
+    let (sink, _reports) = Sink::for_test(store().await, Arc::clone(&shows_reasoning));
+    assert!(sink.may_retry_silently());
     shows_reasoning.store(true, Ordering::SeqCst);
-    assert!(sink.retains_reasoning());
+    assert!(!sink.may_retry_silently());
 }
 
 #[tokio::test(start_paused = true)]

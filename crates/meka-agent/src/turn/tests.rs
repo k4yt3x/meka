@@ -11318,8 +11318,8 @@ async fn claim_task(store: &Store, task_id: &str) -> meka_base::task::Background
         .expect("the row")
 }
 
-/// An agent with the checklist tools, a recording frontend and a session of its own, so a
-/// task can be recorded for it.
+/// An agent with the checklist tools, a recorder and a session of its own, so a task can be
+/// recorded for it.
 async fn checklist_agent_with_session(
     rounds: Vec<Vec<MockEvent>>,
 ) -> (
