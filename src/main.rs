@@ -1,10 +1,10 @@
 //! `meka`: a general-purpose AI agent harness where you describe what you want in natural language
 //! and an LLM-backed agent decides which tools to run.
 //!
-//! The binary wires together: a [`meka_provider`] (Claude or OpenAI), a [`meka_tools::session`]
-//! store backed by SQLite, a [`meka_tools`] registry, an MCP client manager, and a [`host::tui`]
-//! screen. The [`meka_agent`] module owns the per-turn loop that streams provider output and
-//! dispatches tool calls.
+//! The binary parses the command line and hands it to a host or a `cli` command: the screen
+//! ([`meka_tui`]), the one-shot (`host::oneshot`), `meka acp` ([`meka_acp`]) or `meka serve`
+//! (`meka_http`, behind the `serve` feature). A host opens a [`meka_runtime`], the layer that owns
+//! sessions.
 
 // A test panics on failure by design, so the `[workspace.lints.clippy]` panic lints in `Cargo.toml`
 // are relaxed for test builds alone. A build without the HTTP API leaves the items only it reads
@@ -662,7 +662,7 @@ async fn async_main(
     // The screen's log queue is attached by its setup, ahead of the runtime, so what opening the
     // runtime warns of is a row on the screen; a failure to open hands what was queued back to
     // stderr ahead of its own line.
-    let (setup, launching) = host::tui::setup(config, option_env!("MEKA_GIT_REVISION"))?;
+    let (setup, launching) = meka_tui::setup(config, option_env!("MEKA_GIT_REVISION"))?;
     let opened = match meka_runtime::process::Runtime::open(setup).await {
         Ok(opened) => opened,
         Err(error) => {
@@ -671,7 +671,7 @@ async fn async_main(
         }
     };
     let interruptions = meka_host::terminal::Interruptions::of_the_process();
-    host::tui::run(opened, launching, opening, interruptions).await
+    meka_tui::run(opened, launching, opening, interruptions).await
 }
 
 #[cfg(test)]

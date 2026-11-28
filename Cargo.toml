@@ -117,23 +117,11 @@ mock-provider = [
 serve = ["dep:meka-http", "meka-base/serve", "meka-runtime/serve"]
 
 [dependencies]
-agent-client-protocol = { workspace = true }
-ansi-to-tui = { workspace = true }
 anyhow = { workspace = true }
-arboard = { workspace = true }
-async-stream = { workspace = true }
 async-trait = { workspace = true }
-base64 = { workspace = true }
 chrono = { workspace = true }
 clap = { workspace = true }
-crossterm = { workspace = true }
-dirs = { workspace = true }
-futures = { workspace = true }
-hmac = { workspace = true }
-humantime-serde = { workspace = true }
-image = { workspace = true }
 meka-acp = { path = "crates/meka-acp" }
-meka-agent = { path = "crates/meka-agent" }
 meka-base = { path = "crates/meka-base" }
 meka-host = { path = "crates/meka-host" }
 meka-http = { path = "crates/meka-http", optional = true }
@@ -141,30 +129,14 @@ meka-mcp = { path = "crates/meka-mcp" }
 meka-provider = { path = "crates/meka-provider" }
 meka-runtime = { path = "crates/meka-runtime" }
 meka-store = { path = "crates/meka-store" }
-meka-tools = { path = "crates/meka-tools" }
-open = { workspace = true }
-percent-encoding = { workspace = true }
-pulldown-cmark = { workspace = true }
-ratatui = { workspace = true }
-ratatui-textarea = { workspace = true }
-regex = { workspace = true }
-reqwest = { workspace = true }
+meka-tui = { path = "crates/meka-tui" }
 rmcp = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
-sha2 = { workspace = true }
-subtle = { workspace = true }
-syntect = { workspace = true }
 tokio = { workspace = true }
-tokio-util = { workspace = true }
-toml = { workspace = true }
 toml_edit = { workspace = true }
 tracing = { workspace = true }
-tracing-log = { workspace = true }
 tracing-subscriber = { workspace = true }
-unicode-linebreak = { workspace = true }
-unicode-segmentation = { workspace = true }
-unicode-width = { workspace = true }
 url = { workspace = true }
 uuid = { workspace = true }
 yaml_serde = { workspace = true }
@@ -176,6 +148,9 @@ libc = { workspace = true }
 winres = { workspace = true }
 
 [dev-dependencies]
+base64 = { workspace = true }
+hmac = { workspace = true }
+image = { workspace = true }
 meka-agent = { path = "crates/meka-agent", features = ["testing"] }
 meka-base = { path = "crates/meka-base", features = ["testing"] }
 meka-host = { path = "crates/meka-host", features = ["testing"] }
@@ -184,10 +159,15 @@ meka-provider = { path = "crates/meka-provider", features = ["testing"] }
 meka-runtime = { path = "crates/meka-runtime", features = ["testing"] }
 meka-store = { path = "crates/meka-store", features = ["testing"] }
 meka-tools = { path = "crates/meka-tools", features = ["testing"] }
+open = { workspace = true }
+regex = { workspace = true }
 reqwest = { workspace = true, features = ["blocking", "json"] }
 rusqlite = { workspace = true }
+sha2 = { workspace = true }
 tempfile = { workspace = true }
 tokio = { workspace = true, features = ["test-util"] }
+tokio-util = { workspace = true }
+toml = { workspace = true }
 vt100 = { workspace = true }
 
 [target.'cfg(unix)'.dev-dependencies]

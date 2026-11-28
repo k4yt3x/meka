@@ -2,8 +2,8 @@
 //! ends a server, the slash commands, and whether an upstream's own words may reach a caller; where
 //! the screen and the one-shot hear Ctrl+C (`terminal`); and beside them the rendering the hosts
 //! share (`render`) and where `tracing` output goes (`relay`). The hosts themselves sit above it:
-//! the interactive screen and the one-shot run in the binary, `meka acp` in `meka_acp`, `meka
-//! serve` in `meka_http`.
+//! the screen in `meka_tui`, `meka acp` in `meka_acp`, `meka serve` in `meka_http`, and the
+//! one-shot run in the binary.
 
 // A test panics on failure by design, so the workspace's `[workspace.lints.clippy]` panic lints
 // are relaxed for test builds alone.

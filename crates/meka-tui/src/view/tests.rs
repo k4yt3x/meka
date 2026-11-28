@@ -4,7 +4,7 @@ use meka_runtime::event::{
 };
 
 use super::*;
-use crate::host::tui::model::Settings;
+use crate::model::Settings;
 
 /// A turn a person opened, as the session tells it.
 fn turn_opened() -> Event {

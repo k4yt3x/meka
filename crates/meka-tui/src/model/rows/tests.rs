@@ -890,12 +890,7 @@ async fn a_resumed_call_reads_as_the_live_one_through_the_runtime() {
     let shown: Vec<String> = read
         .drawn()
         .flat_map(|entry| {
-            crate::host::tui::view::entry_lines(
-                entry,
-                80,
-                std::path::Path::new("/w"),
-                PromptPadding::Full,
-            )
+            crate::view::entry_lines(entry, 80, std::path::Path::new("/w"), PromptPadding::Full)
         })
         .map(|line| {
             line.spans

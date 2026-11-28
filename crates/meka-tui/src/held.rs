@@ -46,7 +46,7 @@ const TERMINAL_SOURCE: &str = "terminal";
 
 /// Where the lines the screen's way out says went before it held a session of the runtime, which
 /// they keep, so a filter on a target still finds them.
-const SCREEN_TARGET: &str = "meka::host::tui";
+const SCREEN_TARGET: &str = "meka_tui";
 
 /// What the screen says of an image sent while a turn runs: the inbox a turn reads carries words.
 const AN_IMAGE_WAITS: &str = "An image goes with the next prompt; wait for the turn to end";

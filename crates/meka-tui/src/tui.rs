@@ -5,6 +5,23 @@
 //! holder for what the person typed, and takes what the holder posts ([`frontend`]) between
 //! frames.
 
+// A test panics on failure by design, so the workspace's `[workspace.lints.clippy]` panic lints
+// are relaxed for test builds alone.
+#![cfg_attr(
+    test,
+    allow(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::unreachable,
+        clippy::indexing_slicing,
+        clippy::match_wildcard_for_single_variants,
+        clippy::significant_drop_tightening,
+        clippy::redundant_clone,
+        clippy::unused_async
+    )
+)]
+
 pub(crate) mod commands;
 pub(crate) mod frontend;
 pub(crate) mod held;
@@ -45,7 +62,7 @@ const INBOX_RETRY_CEILING: Duration = Duration::from_secs(60 * 60);
 /// What the screen is launched with, read off the configuration before the runtime takes it, the
 /// revision the binary was built from, and the queue that holds what is logged until the screen
 /// draws it.
-pub(crate) struct Launching {
+pub struct Launching {
     logs: meka_host::relay::ScreenLogs,
     /// The revision the binary was built from, which the banner shows beside the version:
     /// `build.rs`'s `MEKA_GIT_REVISION`, none when the build embedded none.
@@ -75,7 +92,7 @@ pub(crate) struct Launching {
 
 impl Launching {
     /// Hand what was logged so far back to stderr, for a run that ends before the screen opens.
-    pub(crate) fn release_logs(&self) {
+    pub fn release_logs(&self) {
         self.logs.release();
     }
 }
@@ -86,7 +103,7 @@ impl Launching {
 /// it stops at the way out the screen's grace. The log queue is attached first, so that what
 /// opening the runtime and the session warns of is a row on the screen. `revision` is the one the
 /// binary was built from, which the banner shows.
-pub(crate) fn setup(
+pub fn setup(
     config: ResolvedConfig,
     revision: Option<&'static str>,
 ) -> anyhow::Result<(RuntimeSetup, Launching)> {
@@ -158,7 +175,7 @@ pub(crate) fn setup(
 /// Run the screen on `opened`'s runtime: hold the session the run asks for, open the screen on it,
 /// opening the first turn on `opening`, and take the way out the screen leaves by, the runtime's
 /// shutdown included, hearing Ctrl+C and a signal throughout.
-pub(crate) async fn run(
+pub async fn run(
     opened: Opened,
     launching: Launching,
     opening: Option<ContentBlock>,

@@ -826,7 +826,7 @@ lower layer, each depending only on the ones below it: `meka-base` (the model, t
 the sandbox, the workspace and the OS utilities), `meka-store` over it, `meka-provider` and
 `meka-mcp` side by side over that, `meka-tools` over both, `meka-agent` over the tools,
 `meka-runtime`, the layer that owns sessions, over the agent, `meka-host`, what the hosts share,
-over the runtime, and the hosts `meka-http` and `meka-acp`, side by side, over that. The crates are
-Meka's own parts, not libraries for anyone else: none is published and none keeps a stable
-interface, since that would need a contract a party outside this repository holds and pins, and none
-does. A program that wants Meka drives it over the HTTP API.
+over the runtime, and the hosts `meka-http`, `meka-acp` and `meka-tui`, side by side, over that. The
+crates are Meka's own parts, not libraries for anyone else: none is published and none keeps a
+stable interface, since that would need a contract a party outside this repository holds and pins,
+and none does. A program that wants Meka drives it over the HTTP API.

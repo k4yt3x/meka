@@ -4,7 +4,7 @@
 //! newline-delimited file.
 //!
 //! This is the SQL alone. What the composer needs of it is a walk and a search in
-//! `host::tui::input`, because the store must not carry an editor. It runs on its own synchronous
+//! `meka_tui::input`, because the store must not carry an editor. It runs on its own synchronous
 //! connection: a key press walks the entries synchronously, and the store's connection is async.
 //! WAL and `busy_timeout` on both sides keep the two safe together. The table is the ledger's
 //! (`recall_entries_take_their_name`), so the store must have been opened once before this.

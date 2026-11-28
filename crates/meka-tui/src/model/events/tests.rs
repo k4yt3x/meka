@@ -35,7 +35,7 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use super::super::{Entry, HISTORY_PAGE_ROWS, Item, RanUnder, Settings, ToolState, Transcript};
-use crate::host::tui::view::Activity;
+use crate::view::Activity;
 
 /// The installation's `config.toml`: one profile, which the script answers for, at the read level,
 /// with work in the background.
@@ -4469,12 +4469,7 @@ fn a_resumed_call_reads_as_the_live_one() {
         transcript
             .drawn()
             .flat_map(|entry| {
-                crate::host::tui::view::entry_lines(
-                    entry,
-                    80,
-                    std::path::Path::new("/w"),
-                    PromptPadding::Full,
-                )
+                crate::view::entry_lines(entry, 80, std::path::Path::new("/w"), PromptPadding::Full)
             })
             .map(|line| {
                 line.spans

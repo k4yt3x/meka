@@ -44,6 +44,8 @@ const RANKS: &[(&str, u32)] = &[
     ("http", 1),
     // `meka-acp`. `meka acp`, a host beside the others.
     ("acp", 1),
+    // `meka-tui`. The screen, a host beside the others.
+    ("tui", 1),
     // `meka-host`, beside its root. Presentation, reached only from the layers that own a
     // terminal; `render` draws what the runtime answers them, so it sits above the runtime.
     ("relay", 2),
@@ -125,6 +127,7 @@ const BESIDE_THE_ROOT: &[(&str, &[&str])] = &[
     ("host", &["relay", "render"]),
     ("http", &[]),
     ("acp", &[]),
+    ("tui", &[]),
 ];
 
 /// The attributes that mark test code: `#[cfg(test)]`, and the gate of a fixture another crate's
@@ -514,8 +517,8 @@ fn leading_module(text: &str) -> Option<String> {
 /// the stem of the crate's root file, whether the crate is a library, and the modules
 /// [`BESIDE_THE_ROOT`] lists for it (`None` for a crate whose root is not a ranked module). In the
 /// binary and in a library whose root only declares modules, the first component names it:
-/// `src/host/tui.rs` belongs to `host`, `crates/meka-base/src/config/profile.rs` to `config`, and a
-/// crate's root file is its `main`. A library whose root is a ranked module is that module
+/// `src/host/oneshot.rs` belongs to `host`, `crates/meka-base/src/config/profile.rs` to `config`,
+/// and a crate's root file is its `main`. A library whose root is a ranked module is that module
 /// throughout, but for a module the table lists beside it.
 fn top_module<'a>(
     inside: &'a str,
@@ -835,11 +838,11 @@ const WALL_CLOCK_READERS: &[(&str, &str)] = &[
         "record: when a webhook was sent",
     ),
     (
-        "src/host/tui/model.rs",
+        "crates/meka-tui/src/model.rs",
         "display: the screen's turn timer and the stamps it draws",
     ),
     (
-        "src/host/tui/screen.rs",
+        "crates/meka-tui/src/screen.rs",
         "display: the screen's elapsed times",
     ),
     (
@@ -1170,7 +1173,7 @@ const PROCESS_STARTERS: &[(&str, &str)] = &[
          `process::spawn_tree` on Windows",
     ),
     (
-        "src/host/tui/screen.rs",
+        "crates/meka-tui/src/screen.rs",
         "the screen's `!command`, through `process::spawn_tree`; the browser it opens for a URL a \
          server asks for (`open::that_detached`) is the user's own and stays outside, since a job \
          would close it with the call",
@@ -1412,6 +1415,7 @@ const MOVED_HOSTS: &[&str] = &[
     "crates/meka-host/src",
     "crates/meka-http/src",
     "crates/meka-acp/src",
+    "crates/meka-tui/src",
 ];
 
 /// The crates below the runtime, which a moved host reaches only through it. `meka_base` is not
