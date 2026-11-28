@@ -45,7 +45,6 @@ fn record(level: Permission, title: &str) -> SessionRecord {
             project: String::new(),
             capabilities_json: None,
             additional_roots: Vec::new(),
-            token_id: None,
             parent_id: None,
             pinned_at: None,
             last_turn: None,

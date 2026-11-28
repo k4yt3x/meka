@@ -609,7 +609,7 @@ async fn a_compaction_that_fails_leaves_its_rounds_on_record() {
         "the window is as it was"
     );
     let failure = store
-        .load_events_with_timestamps(session_id)
+        .load_events_with_timestamps_for_test(session_id)
         .await
         .expect("load")
         .into_iter()
@@ -670,7 +670,7 @@ async fn a_compaction_whose_boundary_cannot_be_saved_keeps_its_rounds() {
         .await;
     assert!(outcome.is_err(), "{outcome:?}");
     let failure = store
-        .load_events_with_timestamps(session_id)
+        .load_events_with_timestamps_for_test(session_id)
         .await
         .expect("load")
         .into_iter()
@@ -1884,7 +1884,7 @@ async fn a_compaction_after_a_failed_save_compacts_what_the_store_holds() {
     let mut messages = conversation();
     for message in messages.as_slice() {
         store
-            .save_event(session, &Event::Append(message.clone()), None)
+            .save_event_marking_inbox(session, &Event::Append(message.clone()), &[], None)
             .await
             .expect("save");
     }

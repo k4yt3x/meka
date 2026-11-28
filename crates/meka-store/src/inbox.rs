@@ -44,7 +44,7 @@ pub struct QueuedFire {
     /// The id the waiting fire it joined had, when it joined one.
     pub replaces: Option<Uuid>,
     /// How many occurrences the item stands for now.
-    pub occurrences: u32,
+    pub(crate) occurrences: u32,
 }
 
 /// An item about to be enqueued, validated once for every door.
@@ -486,13 +486,11 @@ impl InboxStore {
             .map_err(|error| MekaError::Database(format!("failed to reset inbox items: {error}")))
     }
 
-    /// Hold pending items back until `not_before` after a turn on them failed, counting the
-    /// attempt and keeping `last_error`, the host's record of why, for whoever reads the item
-    /// while it waits.
-    /// Answers the ids it held back. Rows already in the conversation are left alone and are not
-    /// among them: they are not waiting to be appended, and their turn did not fail on their
-    /// account.
-    pub async fn defer_pending(
+    /// Hold pending items back until `not_before`, counting an attempt and keeping `last_error`,
+    /// for a test that needs an item put off whatever its attempts read. Answers the ids it held
+    /// back; a row already in the conversation is left alone and is not among them.
+    #[cfg(any(test, feature = "testing"))]
+    pub async fn defer_pending_for_test(
         &self,
         ids: &[Uuid],
         not_before: DateTime<Utc>,
@@ -532,8 +530,9 @@ impl InboxStore {
             .map_err(|error| MekaError::Database(format!("failed to defer inbox items: {error}")))
     }
 
-    /// [`Self::defer_pending`] for `items` as their caller read them: each is held back only while
-    /// it is still due and still counts the attempts it was read with, so callers that read it
+    /// Hold `items` back until `not_before` after a turn on them failed, as their caller read them,
+    /// counting the attempt and keeping `last_error`: each is held back only while it is still due
+    /// and still counts the attempts it was read with, so callers that read it
     /// alike (two processes that found it at once) count one attempt between them. Answers each
     /// item it held back.
     pub async fn defer_as_read(
@@ -570,31 +569,6 @@ impl InboxStore {
                 })?;
                 transaction.commit()?;
                 Ok(deferred)
-            })
-            .await
-            .map_err(|error| MekaError::Database(format!("failed to defer inbox items: {error}")))
-    }
-
-    /// [`Self::defer_pending`] for everything pending on a session, when the session itself could
-    /// not be brought up to run a turn on them.
-    pub async fn defer_session_pending(
-        &self,
-        session_id: Uuid,
-        not_before: DateTime<Utc>,
-    ) -> Result<()> {
-        let session_id = session_id.to_string();
-        let now = self.clock.now().to_rfc3339();
-        let not_before = not_before.to_rfc3339();
-        self.connection
-            .call(move |connection| -> rusqlite::Result<()> {
-                connection.execute(
-                    &format!(
-                        "UPDATE inbox_items SET not_before = ?3, attempts = attempts + 1 \
-                         WHERE session_id = ?1 AND {PENDING}"
-                    ),
-                    rusqlite::params![session_id, now, not_before],
-                )?;
-                Ok(())
             })
             .await
             .map_err(|error| MekaError::Database(format!("failed to defer inbox items: {error}")))

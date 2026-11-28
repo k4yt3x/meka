@@ -572,16 +572,13 @@ impl SchedulerHarness {
         let id = id.to_string();
         let due = (Utc::now() - chrono::Duration::minutes(1)).to_rfc3339();
         self.manager
-            .schedule_store()
-            .connection
-            .call(move |connection| {
+            .call_for_test(move |connection| {
                 connection.execute(
                     "UPDATE schedules SET next_fire_at = ?2 WHERE id = ?1",
                     rusqlite::params![id, due],
                 )
             })
-            .await
-            .expect("the row is there");
+            .await;
     }
 
     /// Swap a shell gate's command, for the tests that watch a probe break and then recover.
@@ -593,16 +590,13 @@ impl SchedulerHarness {
         })
         .to_string();
         self.manager
-            .schedule_store()
-            .connection
-            .call(move |connection| {
+            .call_for_test(move |connection| {
                 connection.execute(
                     "UPDATE schedules SET gate_spec_json = ?2 WHERE id = ?1",
                     rusqlite::params![id, spec],
                 )
             })
-            .await
-            .expect("the row is there");
+            .await;
     }
 
     async fn tick(&self) {
@@ -1889,11 +1883,10 @@ async fn a_refused_one_shot_keeps_its_row_rather_than_being_deleted_and_restored
         .await;
 
     let rowid = |id: String| {
-        let store = harness.manager.schedule_store();
+        let store = harness.manager.clone();
         async move {
             store
-                .connection
-                .call(move |connection| {
+                .call_for_test(move |connection| {
                     connection.query_row(
                         "SELECT rowid FROM schedules WHERE id = ?1",
                         rusqlite::params![id],
@@ -1901,7 +1894,6 @@ async fn a_refused_one_shot_keeps_its_row_rather_than_being_deleted_and_restored
                     )
                 })
                 .await
-                .expect("the row is there")
         }
     };
 

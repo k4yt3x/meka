@@ -3396,7 +3396,11 @@ async fn a_turn_a_shutdown_stops_in_time_is_not_abandoned_and_what_it_had_waits(
     };
     assert!(!released.abandoned, "{report:?}");
     let again = install.store_again().await;
-    let turns = again.turn_store().load_turns(id).await.expect("read");
+    let turns = again
+        .turn_store()
+        .load_turns_for_test(id)
+        .await
+        .expect("read");
     assert!(
         matches!(&turns[..], [turn] if turn.status == Some(TurnStatus::Canceled) && turn.reason == Some(meka_base::turn::CancelReason::ServerShutdown)),
         "the shutdown stopped the turn: {turns:?}"

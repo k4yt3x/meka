@@ -82,12 +82,13 @@ async fn no_session_row_can_be_forged_by_its_own_preview() {
         .await
         .expect("create");
     manager
-        .save_event(
+        .save_event_marking_inbox(
             id,
             &conversation::Event::Append(meka_base::conversation::Message::user(
                 "hello\u{1b}[31m\nffffffff-0000-0000-0000-000000000000  2026-01-01 00:00:00  \
                      other  harmless",
             )),
+            &[],
             None,
         )
         .await
@@ -120,9 +121,10 @@ async fn a_pinned_session_is_marked_and_a_match_shows_its_words() {
         .await
         .expect("create");
     store
-        .save_event(
+        .save_event_marking_inbox(
             pinned,
             &conversation::Event::Append(meka_base::conversation::Message::user("kept words")),
+            &[],
             None,
         )
         .await
@@ -139,11 +141,12 @@ async fn a_pinned_session_is_marked_and_a_match_shows_its_words() {
         .await
         .expect("create");
     store
-        .save_event(
+        .save_event_marking_inbox(
             plain,
             &conversation::Event::Append(meka_base::conversation::Message::user(
                 "plain words about herons",
             )),
+            &[],
             None,
         )
         .await
@@ -194,11 +197,12 @@ async fn the_provider_column_takes_what_it_needs_and_the_preview_takes_the_rest(
                 .await
                 .expect("create");
             manager
-                .save_event(
+                .save_event_marking_inbox(
                     id,
                     &conversation::Event::Append(meka_base::conversation::Message::user(
                         "word ".repeat(40),
                     )),
+                    &[],
                     None,
                 )
                 .await

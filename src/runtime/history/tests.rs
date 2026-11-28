@@ -69,7 +69,7 @@ impl Log {
 
     async fn save(&self, event: Event, turn: Option<Uuid>) -> (RowPosition, DateTime<Utc>) {
         self.store
-            .save_event(self.session, &event, turn)
+            .save_event_marking_inbox(self.session, &event, &[], turn)
             .await
             .expect("saved");
         self.written().await
@@ -173,12 +173,13 @@ async fn each_kind_of_row_reads_back_as_the_row_it_records() {
         provider_fields: None,
     };
     log.store
-        .save_events_atomic(
+        .save_events_atomic_marking_inbox(
             log.session,
             vec![RecordedEvent::reply(
                 Message::assistant_text("One."),
                 record.clone(),
             )],
+            &[],
             Some(first),
         )
         .await

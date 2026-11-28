@@ -419,12 +419,13 @@ impl Setup {
             && !self.seed.is_empty()
         {
             store
-                .save_events_atomic(
+                .save_events_atomic_marking_inbox(
                     row,
                     self.seed
                         .into_iter()
                         .map(LogEvent::Append)
                         .collect::<Vec<_>>(),
+                    &[],
                     None,
                 )
                 .await
@@ -1413,7 +1414,7 @@ async fn rows(session: &Opened) -> usize {
         Some(row) => session
             .store
             .turn_store()
-            .load_turns(row)
+            .load_turns_for_test(row)
             .await
             .expect("the turns read")
             .len(),
@@ -4050,9 +4051,10 @@ async fn a_row_read_ahead_of_the_first_prompts_row_does_not_swallow_its_title() 
     let mut reader = session.publisher.attach(ReadFrom::Now);
     // The store takes the turn's opening message.
     store
-        .save_events_atomic(
+        .save_events_atomic_marking_inbox(
             row,
             vec![LogEvent::Append(Message::user("hello there"))],
+            &[],
             None,
         )
         .await

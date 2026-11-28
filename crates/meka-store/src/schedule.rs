@@ -20,7 +20,7 @@ pub struct CanceledSchedule {
     pub id: String,
     /// The session the schedule was on, or `None` when the row named it by something that is no
     /// id, which only a hand edit or damage leaves.
-    pub session_id: Option<uuid::Uuid>,
+    pub(crate) session_id: Option<uuid::Uuid>,
     /// The inbox items withdrawn with it, each as it was and as the cancel left it; one whose row
     /// does not read is withdrawn and not named.
     pub withdrawn: Vec<super::inbox::ChangedItem>,
@@ -30,7 +30,7 @@ pub struct CanceledSchedule {
 /// [`crate::Store::schedule_store`].
 #[derive(Clone)]
 pub struct ScheduleStore {
-    pub connection: std::sync::Arc<super::connection::Connection>,
+    pub(crate) connection: std::sync::Arc<super::connection::Connection>,
     memory: std::sync::Arc<SchedulerMemory>,
     clock: meka_base::clock::Clock,
 }
@@ -240,7 +240,7 @@ impl ScheduleStore {
     /// Read from the column rather than the decoded listing: a row this build cannot decode is
     /// skipped by every listing, and a schedule nobody can list must still be a schedule somebody
     /// can cancel, or it warns on every poll and keeps its session out of retention for good.
-    pub async fn schedule_ids_matching(
+    pub(crate) async fn schedule_ids_matching(
         &self,
         id_prefix: &str,
         session: Option<uuid::Uuid>,

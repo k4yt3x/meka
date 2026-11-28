@@ -11,32 +11,29 @@ async fn the_cli_cancels_a_schedule_this_build_cannot_decode() {
         .expect("session");
     let id = uuid::Uuid::new_v4().to_string();
     let (row_id, row_session) = (id.clone(), session.to_string());
-    let connection = manager.schedule_store().connection.clone();
-    connection
-        .call(move |connection| {
+    manager
+        .call_for_test(move |connection| {
             connection.execute(
                 "INSERT INTO schedules (id, session_id, kind, spec, prompt, created_at, \
                      next_fire_at) VALUES (?1, ?2, 'bogus', 'nothing this build reads', 'p', ?3, ?3)",
                 rusqlite::params![row_id, row_session, chrono::Utc::now().to_rfc3339()],
             )
         })
-        .await
-        .expect("a row no build decodes");
+        .await;
 
     let (runtime, _directory) = commands_runtime(&manager);
     cancel(&runtime, &id[..8])
         .await
         .expect("cancel resolves the stored id");
-    let left: i64 = connection
-        .call(move |connection| {
+    let left: i64 = manager
+        .call_for_test(move |connection| {
             connection.query_row(
                 "SELECT count(*) FROM schedules WHERE id = ?1",
                 [id],
                 |row| row.get(0),
             )
         })
-        .await
-        .expect("count");
+        .await;
     assert_eq!(left, 0, "the row is gone");
 }
 

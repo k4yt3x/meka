@@ -60,7 +60,7 @@ async fn with_a_waiting_fire(store: &Store, session: Uuid) -> (Schedule, Uuid) {
     let later = store.clock().now() + chrono::Duration::hours(1);
     store
         .inbox_store()
-        .defer_pending(&[fire], later, None)
+        .defer_pending_for_test(&[fire], later, None)
         .await
         .expect("put off");
     (schedule, fire)

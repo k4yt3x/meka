@@ -257,7 +257,7 @@ async fn put_off_for_a_minute(store: &Store, id: Uuid) {
     let not_before = store.clock().now() + chrono::Duration::seconds(60);
     store
         .inbox_store()
-        .defer_pending(&[id], not_before, None)
+        .defer_pending_for_test(&[id], not_before, None)
         .await
         .expect("put off");
 }

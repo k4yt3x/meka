@@ -31,10 +31,10 @@ pub struct ProjectRecord {
 /// included, and memories followed it there.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RenamedProject {
-    pub project: ProjectRecord,
+    pub(crate) project: ProjectRecord,
     /// The sessions that followed the name, for a host to announce each as its row now reads.
     pub sessions: Vec<uuid::Uuid>,
-    pub memories_moved: u64,
+    pub(crate) memories_moved: u64,
 }
 
 /// What a door decided inside its transaction.

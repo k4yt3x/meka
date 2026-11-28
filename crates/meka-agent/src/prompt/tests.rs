@@ -4437,9 +4437,10 @@ async fn list_sessions_title_is_user_prompt_not_context_wrapper() {
     let user_prompt = "find all Rust files under src/";
     let stored = mock_run_turn_user_message(meka_base::permission::Permission::Read, user_prompt);
     store
-        .save_event(
+        .save_event_marking_inbox(
             session_id,
             &meka_base::conversation::Event::Append(stored),
+            &[],
             None,
         )
         .await
@@ -4495,9 +4496,10 @@ async fn list_sessions_title_covers_all_permission_levels() {
         let prompt = format!("ask at {label} level");
         let stored = mock_run_turn_user_message(*permission, &prompt);
         store
-            .save_event(
+            .save_event_marking_inbox(
                 session_id,
                 &meka_base::conversation::Event::Append(stored),
+                &[],
                 None,
             )
             .await
@@ -4530,9 +4532,10 @@ async fn list_sessions_title_truncates_long_prompt_with_ellipsis() {
     let long_prompt = "a".repeat(meka_base::conversation::TITLE_CHARS + 70);
     let stored = mock_run_turn_user_message(meka_base::permission::Permission::Read, &long_prompt);
     store
-        .save_event(
+        .save_event_marking_inbox(
             session_id,
             &meka_base::conversation::Event::Append(stored),
+            &[],
             None,
         )
         .await
@@ -4576,9 +4579,10 @@ async fn list_sessions_title_is_first_user_turn_not_later() {
     {
         let stored = mock_run_turn_user_message(meka_base::permission::Permission::Read, prompt);
         store
-            .save_event(
+            .save_event_marking_inbox(
                 session_id,
                 &meka_base::conversation::Event::Append(stored),
+                &[],
                 None,
             )
             .await
@@ -4613,9 +4617,10 @@ async fn list_sessions_title_collapses_a_multiline_prompt_to_one_line() {
         "line one of the title\nline two joins it\n\n  line three too",
     );
     store
-        .save_event(
+        .save_event_marking_inbox(
             session_id,
             &meka_base::conversation::Event::Append(stored),
+            &[],
             None,
         )
         .await
@@ -4649,9 +4654,10 @@ async fn list_sessions_title_skips_a_first_turn_that_carried_no_words() {
         },
     ]);
     store
-        .save_event(
+        .save_event_marking_inbox(
             session_id,
             &meka_base::conversation::Event::Append(image_only),
+            &[],
             None,
         )
         .await
@@ -4661,9 +4667,10 @@ async fn list_sessions_title_skips_a_first_turn_that_carried_no_words() {
         "what is in this picture?",
     );
     store
-        .save_event(
+        .save_event_marking_inbox(
             session_id,
             &meka_base::conversation::Event::Append(words),
+            &[],
             None,
         )
         .await
@@ -4738,7 +4745,7 @@ async fn list_sessions_title_skips_a_note_and_a_compaction_summary() {
     ];
     for event in &events {
         store
-            .save_event(session_id, event, None)
+            .save_event_marking_inbox(session_id, event, &[], None)
             .await
             .expect("save");
     }
@@ -4775,12 +4782,13 @@ async fn list_sessions_titles_a_prompt_that_looks_like_a_note() {
             .await
             .expect("create_session");
         store
-            .save_event(
+            .save_event_marking_inbox(
                 session_id,
                 &Event::Append(mock_run_turn_user_message(
                     meka_base::permission::Permission::Read,
                     &words,
                 )),
+                &[],
                 None,
             )
             .await
@@ -4815,7 +4823,12 @@ async fn list_sessions_title_independent_per_session() {
     for (sid, prompt) in [(a, "alpha"), (b, "beta"), (c, "gamma")] {
         let stored = mock_run_turn_user_message(meka_base::permission::Permission::Read, prompt);
         store
-            .save_event(sid, &meka_base::conversation::Event::Append(stored), None)
+            .save_event_marking_inbox(
+                sid,
+                &meka_base::conversation::Event::Append(stored),
+                &[],
+                None,
+            )
             .await
             .expect("save_message");
     }

@@ -7,7 +7,7 @@ fn the_spec_records_its_profile_under_the_key_the_store_renames() {
             .expect("a pinned spec");
     let document = serde_json::to_value(&spec).expect("serialize");
     assert_eq!(
-        document[meka_store::Store::SUBAGENT_SPEC_PROFILE_KEY],
+        document[meka_store::Store::SUBAGENT_SPEC_PROFILE_KEY_FOR_TEST],
         "work"
     );
 }
@@ -822,25 +822,6 @@ fn the_agent_family_needs_a_depth_budget_and_an_admitted_agent_spawn() {
     ));
 }
 
-fn child_row_for_test(id: Uuid, parent: Uuid) -> meka_store::SessionMetaRow {
-    meka_store::SessionMetaRow {
-        id,
-        parent_id: Some(parent),
-        created_at: String::new(),
-        updated_at: String::new(),
-        cwd: None,
-        permission: None,
-        approvals: false,
-        capabilities_json: None,
-        additional_roots: Vec::new(),
-        subagent_spec_json: None,
-        profile: "test-profile".to_string(),
-        project: String::new(),
-        title: None,
-        pinned_at: None,
-    }
-}
-
 /// The three id-taking tools resolve one way: the full id, or a prefix no other sub-agent of
 /// this session shares, folded for case like every other id Meka resolves.
 #[test]
@@ -850,8 +831,8 @@ fn a_sub_agent_id_resolves_in_full_or_by_a_prefix_unique_among_the_children() {
     let second = Uuid::from_u128(0xaaaabbbb_0000_4000_8000_000000000002);
     let children = || {
         vec![
-            child_row_for_test(first, parent),
-            child_row_for_test(second, parent),
+            meka_store::SessionMetaRow::child_for_test(first, parent),
+            meka_store::SessionMetaRow::child_for_test(second, parent),
         ]
     };
 

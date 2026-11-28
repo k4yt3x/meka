@@ -353,7 +353,7 @@ async fn an_opening_left_with_nothing_closes_its_row_from_the_ledger_and_says_no
     );
     let rows = store
         .turn_store()
-        .load_turns(session_id)
+        .load_turns_for_test(session_id)
         .await
         .expect("turns");
     let [row] = rows.as_slice() else {
@@ -783,7 +783,7 @@ async fn settling_a_dead_turn_the_engine_saw_to_its_end_answers_nothing_and_writ
         "{:?}",
         store
             .turn_store()
-            .load_turns(session_id)
+            .load_turns_for_test(session_id)
             .await
             .expect("turns")
     );
@@ -802,7 +802,7 @@ async fn settling_a_dead_turn_the_engine_saw_to_its_end_answers_nothing_and_writ
             "{:?}",
             store
                 .turn_store()
-                .load_turns(session_id)
+                .load_turns_for_test(session_id)
                 .await
                 .expect("turns")
         ),

@@ -18,7 +18,7 @@ enum Message {
 /// connection with it, ends once the last handle is dropped and every job handed over has run, or
 /// once it is closed.
 #[derive(Clone, Debug)]
-pub struct Connection {
+pub(crate) struct Connection {
     jobs: mpsc::Sender<Message>,
     /// Whether a caller waits for the connection's thread on a blocking task, which a paused tokio
     /// clock counts as work. A wait on the thread itself is invisible to tokio, so a paused clock
@@ -41,7 +41,7 @@ pub(crate) struct InterruptReads {
 
 /// Why a call came back without the closure's answer.
 #[derive(Debug)]
-pub enum Error<E = rusqlite::Error> {
+pub(crate) enum Error<E = rusqlite::Error> {
     /// The connection's thread is gone, which a closure that panicked on it leaves behind.
     ConnectionClosed,
     /// The closure ran and answered with this error.
@@ -190,7 +190,7 @@ impl Connection {
 
     /// Run `function` against the connection, after every closure handed over before it, and
     /// answer with what it answered.
-    pub async fn call<F, R, E>(&self, function: F) -> Result<R, Error<E>>
+    pub(crate) async fn call<F, R, E>(&self, function: F) -> Result<R, Error<E>>
     where
         F: FnOnce(&mut rusqlite::Connection) -> Result<R, E> + Send + 'static,
         R: Send + 'static,
@@ -223,7 +223,7 @@ impl Connection {
     /// Close the connection once every closure handed over before this has run, and answer once
     /// its thread has closed it. A call made after answers [`Error::ConnectionClosed`], on every
     /// clone; a connection closed already answers at once.
-    pub async fn close(&self) {
+    pub(crate) async fn close(&self) {
         let (closed, closing) = tokio::sync::oneshot::channel();
         if self.jobs.send(Message::Close(closed)).is_err() {
             return;

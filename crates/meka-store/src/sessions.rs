@@ -6,8 +6,8 @@ use super::{turns::turn_from_row, *};
 
 /// Raw row from the `messages` table, the on-disk shape of a single
 /// [`meka_base::conversation::Event`]. Internal to the session module: only the encoder and decoder
-/// helpers handle these directly. External consumers go through [`Store::save_event`] /
-/// [`Store::load_events`].
+/// helpers handle these directly. External consumers go through
+/// [`Store::save_event_marking_inbox`] / [`Store::load_events`].
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(super) struct StoredMessage {
     pub(super) kind: String,
@@ -121,12 +121,12 @@ pub struct LogRow {
     pub id: i64,
     /// The turn the row was written in, for a surface that marks where turns end; `None` for a row
     /// written before turns were recorded.
-    pub turn_id: Option<Uuid>,
+    pub(crate) turn_id: Option<Uuid>,
     /// When the row was written, RFC 3339.
-    pub created_at: String,
+    pub(crate) created_at: String,
     /// Where it was said, for a copy a compaction kept: the turn and time history names it by once
     /// it stands alone.
-    pub said: Option<SaidStamp>,
+    pub(crate) said: Option<SaidStamp>,
     pub event: meka_base::conversation::Event,
     /// What the provider said about the reply the row appends, when it recorded that.
     pub reply: Option<meka_base::conversation::ReplyRecord>,
@@ -164,7 +164,7 @@ impl LogRow {
     /// What this row is in the session's history, `rewound` being the session's stretches
     /// ([`Store::rewound`]); see [`Said`]. Without them a rewind and a join say nothing, and the
     /// rows they took say what they hold.
-    pub fn said<'a>(&'a self, rewound: &'a [Rewound]) -> Said<'a> {
+    pub(crate) fn said<'a>(&'a self, rewound: &'a [Rewound]) -> Said<'a> {
         use meka_base::conversation::Event;
         if is_rewound(rewound, self.id) {
             return Said::Nothing;
@@ -355,12 +355,12 @@ pub struct Rewound {
     /// The rows taken, as runs of the session's history, oldest first. A copy a compaction kept
     /// stands for the row its chain of copies starts from, so a kept turn taken leaves the history
     /// where it was said, before the compaction, as well as the context after it.
-    pub rows: Vec<std::ops::RangeInclusive<i64>>,
+    pub(crate) rows: Vec<std::ops::RangeInclusive<i64>>,
     /// The row that took them, which the history says it at.
-    pub at: i64,
+    pub(crate) at: i64,
     /// Whether the prompt taken came straight back with a message joined to it; a rewind
     /// otherwise.
-    pub joined: bool,
+    pub(crate) joined: bool,
     /// The turns a rewind took: the turns its rows were written in, or where none names one, the
     /// turns as the rewind counted them; `0` for a joined prompt.
     pub turns: usize,
@@ -411,23 +411,15 @@ fn runs_of(
     runs
 }
 
-/// A page of the log, oldest row first, and whether the log goes on past it in the direction
-/// it was read.
+/// A page of the log, oldest row first.
 #[derive(Debug, Clone, Default)]
 pub struct LogPage {
     pub rows: Vec<LogRow>,
-    pub more: bool,
 }
-/// Result of `Store::create_session_with_metadata`. Carries the canonical RFC 3339
-/// `created_at` so the caller's in-memory state shares one timestamp with the DB row; without
-/// this, the handler's `SessionEntry.created_at` and the DB `sessions.created_at` would each
-/// capture `Utc::now()` independently and drift by a few ms. Re-attach reads the DB value,
-/// so the in-memory value has to match for round-trip tests to be deterministic.
+/// The session a creation or a fork wrote.
 #[derive(Debug, Clone)]
 pub struct CreatedSession {
     pub id: Uuid,
-    /// RFC 3339 timestamp written to both `sessions.created_at` and `sessions.updated_at`.
-    pub created_at: String,
 }
 /// Metadata for one session row, used by JSON session export to reconstruct a session and its
 /// sub-agent tree. Omits the derived `title` and the `token_id` fingerprint (which is tied to the
@@ -436,7 +428,7 @@ pub struct CreatedSession {
 pub struct SessionMetaRow {
     pub id: Uuid,
     pub parent_id: Option<Uuid>,
-    pub created_at: String,
+    pub(crate) created_at: String,
     pub updated_at: String,
     pub cwd: Option<PathBuf>,
     /// The level the row records, parsed once here; `None` for a row that records none or one
@@ -444,21 +436,21 @@ pub struct SessionMetaRow {
     pub permission: Option<Permission>,
     /// Whether calls above the level are submitted for approval.
     pub approvals: bool,
-    pub capabilities_json: Option<String>,
+    pub(crate) capabilities_json: Option<String>,
     /// Workspace roots beyond `cwd`. Empty for every non-ACP session, all of which are
     /// single-root.
-    pub additional_roots: Vec<PathBuf>,
+    pub(crate) additional_roots: Vec<PathBuf>,
     /// The terms a sub-agent was spawned under, as stored JSON. `None` on every root session.
-    pub subagent_spec_json: Option<String>,
+    pub(crate) subagent_spec_json: Option<String>,
     /// What the session runs on, so an export carries it and an import can restore it rather than
     /// landing every imported session on the empty profile no configuration can name.
-    pub profile: String,
+    pub(crate) profile: String,
     /// The project the session is on; empty for none. Carried for the same reason the profile is.
-    pub project: String,
+    pub(crate) project: String,
     /// The title a user set, or `None` for a session labeled by its first words.
     pub title: Option<String>,
     /// When the session was pinned, or `None` for one that is not.
-    pub pinned_at: Option<String>,
+    pub(crate) pinned_at: Option<String>,
 }
 /// Per-surface overrides applied to the copy produced by [`Store::fork_session_locked`]. Each
 /// `None` field inherits the source session's value.
@@ -478,39 +470,39 @@ pub struct ForkOverrides {
 /// the `parent_session_id` foreign key is satisfied on insert.
 pub struct ImportSessionRecord {
     pub new_id: Uuid,
-    pub new_parent_id: Option<Uuid>,
-    pub created_at: String,
-    pub cwd: Option<PathBuf>,
+    pub(crate) new_parent_id: Option<Uuid>,
+    pub(crate) created_at: String,
+    pub(crate) cwd: Option<PathBuf>,
     /// The level the row starts at, which `plan_import` settles from the importing installation.
     pub permission: Permission,
     /// Whether calls above the level are submitted for approval.
     pub approvals: bool,
-    pub capabilities_json: Option<String>,
+    pub(crate) capabilities_json: Option<String>,
     /// Workspace roots beyond `cwd`, carried across an export/import round trip. Defaults to empty
     /// for exports written before the field existed.
-    pub additional_roots: Vec<PathBuf>,
+    pub(crate) additional_roots: Vec<PathBuf>,
     /// A sub-agent's spawn terms, carried so an imported sub-agent is still followable. `None` for
     /// root sessions and for archives written before the field existed; an imported sub-agent
     /// without it can be read and deleted but not resumed.
-    pub subagent_spec_json: Option<String>,
+    pub(crate) subagent_spec_json: Option<String>,
     /// What the imported session runs on. The caller settles this: an archive that carries a
     /// profile keeps it, and one written before the field existed adopts the importing
     /// installation's default, which is the only thing that can be known about it here.
-    pub profile: String,
+    pub(crate) profile: String,
     /// The project the archive recorded, checked by the planner against the projects the store has
     /// as the profile is, so no row names one this installation lacks.
-    pub project: String,
+    pub(crate) project: String,
     /// The title the archive carried, already through [`normalize_title`].
     pub title: Option<String>,
     /// When the archived session was pinned, restored as it was written.
-    pub pinned_at: Option<String>,
+    pub(crate) pinned_at: Option<String>,
     pub stats: meka_base::stats::SessionStatsSnapshot,
     /// The session's turns, under the ids the archive's events were remapped to.
     pub turns: Vec<super::export::ExportedTurn>,
     /// The events in chronological order.
     pub events: Vec<ImportedEvent>,
     /// `(name, content)` scratchpad entries referenced by name from tool-call inputs.
-    pub scratchpad_entries: Vec<(String, String)>,
+    pub(crate) scratchpad_entries: Vec<(String, String)>,
 }
 /// One event of an imported session, as its archive carried it.
 pub struct ImportedEvent {
@@ -741,10 +733,6 @@ pub struct SessionSummary {
     /// Workspace roots beyond `cwd`, from an ACP client's `additionalDirectories`. Empty whenever
     /// a session carries no extra roots, which is every non-ACP session.
     pub additional_roots: Vec<PathBuf>,
-    /// SHA-256 fingerprint of the bearer token that created this session. `None` for every session
-    /// not created via the HTTP API, including sub-agents, whose row omits the column entirely. A
-    /// fork through the HTTP API does carry one: the token doing the forking, never the source's.
-    pub token_id: Option<String>,
     /// The session this one was spawned from, for a sub-agent. `None` for a root session.
     /// Surfaced so a client listing with `include_children` can rebuild the spawn tree rather than
     /// receiving a flat list in which a sub-agent is indistinguishable from the agent that
@@ -908,7 +896,7 @@ impl SessionPatch {
     ///
     /// Only those move `updated_at`: the listing's order and `meka -c` key on it, so renaming or
     /// pinning a session from months ago must not make it the one `-c` continues.
-    pub fn moves_updated_at(&self) -> bool {
+    pub(crate) fn moves_updated_at(&self) -> bool {
         self.permission.is_some()
             || self.approvals.is_some()
             || self.cwd.is_some()
@@ -1782,7 +1770,7 @@ impl Store {
     /// The key under which a sub-agent's spawn terms record the profile the spawn call chose. The
     /// spec is the sub-agent tool's document and the store never reads it, except to move this
     /// one name when the profile is renamed; a test beside the spec pins the key to this.
-    pub const SUBAGENT_SPEC_PROFILE_KEY: &'static str = "profile";
+    pub(crate) const SUBAGENT_SPEC_PROFILE_KEY: &'static str = "profile";
 
     /// Create a new session, optionally recording its working directory. `cwd` is persisted as an
     /// absolute path string; pass `None` only for code paths that genuinely have no cwd context.
@@ -2219,10 +2207,7 @@ impl Store {
             .await
             .map_err(|error| MekaError::Database(format!("failed to create session: {error}")))?;
 
-        Ok(CreatedSession {
-            id: session_id,
-            created_at,
-        })
+        Ok(CreatedSession { id: session_id })
     }
 
     /// [`Self::create_child_session`] for a sub-agent of a session on no project.
@@ -2512,7 +2497,7 @@ impl Store {
     /// lock, refused as [`MekaError::SessionLocked`] while another process holds it. For a door
     /// that reads the source before the copy, so what it read is what the copy takes; the copy
     /// releases it once it has committed.
-    pub async fn probe_fork_source(&self, source: Uuid) -> Result<ProbedSource> {
+    pub(crate) async fn probe_fork_source(&self, source: Uuid) -> Result<ProbedSource> {
         let queued = Arc::clone(&self.probed_forks).lock_owned().await;
         let lock = self.lock_session(source)?;
         Ok(ProbedSource { queued, lock })
@@ -2674,10 +2659,7 @@ impl Store {
             self.remove_unfinished_copies(ids).await;
             return Err(error);
         }
-        Ok(Some(CreatedSession {
-            id: new_id,
-            created_at,
-        }))
+        Ok(Some(CreatedSession { id: new_id }))
     }
 
     /// Copy `source`'s messages up to row `ceiling` into `target`, [`COPY_ROWS_PER_TRANSACTION`]
@@ -2930,7 +2912,7 @@ impl Store {
     ///   JSON-serialized envelope in `content`.
     ///
     /// Answers the row's id, its position in the log.
-    pub async fn save_event(
+    pub(crate) async fn save_event(
         &self,
         session_id: Uuid,
         event: &meka_base::conversation::Event,
@@ -2993,29 +2975,16 @@ impl Store {
             .map_err(|error| MekaError::Database(format!("failed to save message: {error}")))
     }
 
-    /// Persist a batch of events in one SQLite transaction. The agent loop uses this to save the
-    /// assistant message and the matching tool-results message together: without the transaction,
-    /// a failure on the tool-results row would leave the assistant message persisted with
-    /// `tool_use` blocks but no matching results, corrupting the conversation for every later
-    /// turn.
+    /// Persist a batch of events in one SQLite transaction, stamping `inbox_items` as appended in
+    /// the same transaction; see [`Self::save_event_marking_inbox`] for why the two writes are one.
+    /// The agent loop saves the assistant message and the matching tool-results message together
+    /// this way: without the transaction, a failure on the tool-results row would leave the
+    /// assistant message persisted with `tool_use` blocks but no matching results, corrupting the
+    /// conversation for every later turn.
     ///
     /// An empty batch is a no-op. `updated_at` is bumped once at the end of the batch rather than
     /// once per row, so the row reflects the batch's commit time. Answers the rows' ids, in the
-    /// batch's order.
-    pub async fn save_events_atomic(
-        &self,
-        session_id: Uuid,
-        events: Vec<impl Into<RecordedEvent>>,
-        turn: Option<Uuid>,
-    ) -> Result<Vec<i64>> {
-        self.save_events_atomic_marking_inbox(session_id, events, &[], turn)
-            .await
-            .map(|(positions, _)| positions)
-    }
-
-    /// [`Self::save_events_atomic`], stamping `inbox_items` as appended in the same transaction;
-    /// see [`Self::save_event_marking_inbox`] for why the two writes are one. Answers the rows'
-    /// ids and each item it stamped.
+    /// batch's order, and each item it stamped.
     pub async fn save_events_atomic_marking_inbox(
         &self,
         session_id: Uuid,
@@ -3031,10 +3000,11 @@ impl Store {
             .await
     }
 
-    /// A compaction's rows in one transaction, for the reason [`Self::save_events_atomic`] gives:
-    /// its boundary, then each message it kept, written as a copy so that every reader that shows
-    /// history says the kept turn once, where it was first said, while the model reads it after
-    /// the boundary. Answers the rows' ids: the boundary's, then each copy's.
+    /// A compaction's rows in one transaction, for the reason
+    /// [`Self::save_events_atomic_marking_inbox`] gives: its boundary, then each message it kept,
+    /// written as a copy so that every reader that shows history says the kept turn once, where it
+    /// was first said, while the model reads it after the boundary. Answers the rows' ids: the
+    /// boundary's, then each copy's.
     pub async fn save_compaction(
         &self,
         session_id: Uuid,
@@ -3505,12 +3475,21 @@ impl Store {
 
     /// [`Self::load_events`] with each event's row stamp, in the same order: for an export, which
     /// keeps when each event was written.
-    pub async fn load_events_with_timestamps(
+    pub(crate) async fn load_events_with_timestamps(
         &self,
         session_id: Uuid,
     ) -> Result<Vec<(EventStamp, meka_base::conversation::Event)>> {
         let stored = self.load_rows(session_id, RowRange::All).await?;
         Ok(decode_rows(stored, &self.warned_rows))
+    }
+
+    /// [`Self::load_events_with_timestamps`], for a test above.
+    #[cfg(any(test, feature = "testing"))]
+    pub async fn load_events_with_timestamps_for_test(
+        &self,
+        session_id: Uuid,
+    ) -> Result<Vec<(EventStamp, meka_base::conversation::Event)>> {
+        self.load_events_with_timestamps(session_id).await
     }
 
     /// Load a session together with every descendant sub-agent session (recursively via
@@ -3633,9 +3612,9 @@ impl Store {
         let turn = turn.map(|turn| turn.to_string());
         self.connection
             .call(move |connection| -> rusqlite::Result<_> {
-                // One transaction, like `save_events_atomic`: a message committed without its
-                // session's `updated_at` moving is ordered wrong in every listing and judged
-                // expired by the retention sweep despite the turn that wrote it.
+                // One transaction, like `save_events_atomic_marking_inbox`: a message committed
+                // without its session's `updated_at` moving is ordered wrong in every listing and
+                // judged expired by the retention sweep despite the turn that wrote it.
                 let transaction = connection.transaction()?;
                 let position = insert_event(
                     &transaction,
@@ -3955,7 +3934,7 @@ impl Store {
     /// anything, so a session without one answers without decoding its log, and one with one
     /// decodes it once for as long as the part of the log its stretches come from holds
     /// ([`RewoundCache`]).
-    pub async fn rewound(&self, session_id: Uuid) -> Result<Vec<Rewound>> {
+    pub(crate) async fn rewound(&self, session_id: Uuid) -> Result<Vec<Rewound>> {
         let (taken, following, counted) = self
             .connection
             .call(move |connection| -> rusqlite::Result<_> {
@@ -4067,8 +4046,8 @@ impl Store {
             .collect())
     }
 
-    /// Up to `rows` rows of the log below `before` (from the end when `None`), oldest first, and
-    /// whether older rows remain. The session index serves the walk in row order, so a page costs
+    /// Up to `rows` rows of the log below `before` (from the end when `None`), oldest first. The
+    /// session index serves the walk in row order, so a page costs
     /// its rows however long the log is. A row this build cannot read is skipped with a warning,
     /// as on every other read of the log. A page is history, so a copy a compaction kept is left
     /// out: the row it copies is the turn, where it was said.
@@ -4078,30 +4057,11 @@ impl Store {
         before: Option<i64>,
         rows: usize,
     ) -> Result<LogPage> {
-        let (stored, more) = self
-            .read_log_rows(session_id, HistoryEdge::Before(before), None, rows)
+        let (stored, _) = self
+            .read_log_rows(session_id, HistoryEdge::Before(before), rows)
             .await?;
         Ok(LogPage {
             rows: decode_log_rows(stored, &self.warned_rows),
-            more,
-        })
-    }
-
-    /// The mirror of [`Self::log_page_before`]: up to `rows` rows above `after` and at or below
-    /// `through`, oldest first, and whether rows remain between the last one and `through`.
-    pub async fn log_page_after(
-        &self,
-        session_id: Uuid,
-        after: i64,
-        through: i64,
-        rows: usize,
-    ) -> Result<LogPage> {
-        let (stored, more) = self
-            .read_log_rows(session_id, HistoryEdge::After(after), Some(through), rows)
-            .await?;
-        Ok(LogPage {
-            rows: decode_log_rows(stored, &self.warned_rows),
-            more,
         })
     }
 
@@ -4129,7 +4089,6 @@ impl Store {
                     .read_log_rows(
                         session_id,
                         HistoryEdge::Before(before),
-                        None,
                         wanted - entries.len(),
                     )
                     .await?;
@@ -4156,7 +4115,6 @@ impl Store {
                     .read_log_rows(
                         session_id,
                         HistoryEdge::After(after),
-                        None,
                         wanted - entries.len(),
                     )
                     .await?;
@@ -4190,42 +4148,6 @@ impl Store {
             }
         }
         Ok(HistoryPage { entries, more })
-    }
-
-    /// The history entries turn `turn_id` wrote, oldest first.
-    pub async fn turn_entries(&self, session_id: Uuid, turn_id: Uuid) -> Result<Vec<HistoryEntry>> {
-        let stored = self
-            .connection
-            .call(move |connection| -> rusqlite::Result<_> {
-                // The rows the turn said: a copy a compaction kept standing alone is the turn's
-                // that said it, not the one that wrote it.
-                let mut statement = connection.prepare(&format!(
-                    "SELECT {STORED_COLUMNS} FROM messages WHERE session_id = ?1 \
-                     AND (CASE WHEN said_at IS NULL THEN turn_id ELSE said_turn_id END) = ?2 \
-                     AND copy_of IS NULL ORDER BY id ASC"
-                ))?;
-                let found = statement
-                    .query_map(
-                        rusqlite::params![session_id.to_string(), turn_id.to_string()],
-                        stored_row_with_id,
-                    )?
-                    .collect::<std::result::Result<Vec<_>, _>>()?;
-                Ok(found)
-            })
-            .await
-            .map_err(|error| {
-                MekaError::Database(format!("failed to read a turn's rows: {error}"))
-            })?;
-        let Some(&(first, _)) = stored.first() else {
-            return Ok(Vec::new());
-        };
-        let rewound = self.rewound(session_id).await?;
-        let below = self.compactions_before(session_id, first).await?;
-        Ok(history_entries(
-            decode_log_rows(stored, &self.warned_rows),
-            &rewound,
-            below,
-        ))
     }
 
     /// The history entry at `position`, or `None` when the history shows nothing there: a copy, a
@@ -4282,14 +4204,12 @@ impl Store {
             })
     }
 
-    /// Up to `rows` rows on the side of `edge` it names, and at or below `through` when it names
-    /// one, copies left out, oldest first and as stored, and whether more lie past them: the one
-    /// read every page of the log takes.
+    /// Up to `rows` rows on the side of `edge` it names, copies left out, oldest first and as
+    /// stored, and whether more lie past them: the one read every page of the log takes.
     async fn read_log_rows(
         &self,
         session_id: Uuid,
         edge: HistoryEdge,
-        through: Option<i64>,
         rows: usize,
     ) -> Result<(Vec<(i64, StoredMessage)>, bool)> {
         let fetch = i64::try_from(rows).unwrap_or(i64::MAX).saturating_add(1);
@@ -4297,8 +4217,7 @@ impl Store {
             HistoryEdge::Before(before) => (
                 format!(
                     "SELECT {STORED_COLUMNS} FROM messages WHERE session_id = ?1 \
-                     AND (?2 IS NULL OR id < ?2) AND (?4 IS NULL OR id <= ?4) \
-                     AND copy_of IS NULL ORDER BY id DESC LIMIT ?3"
+                     AND (?2 IS NULL OR id < ?2) AND copy_of IS NULL ORDER BY id DESC LIMIT ?3"
                 ),
                 before,
                 true,
@@ -4306,7 +4225,7 @@ impl Store {
             HistoryEdge::After(after) => (
                 format!(
                     "SELECT {STORED_COLUMNS} FROM messages WHERE session_id = ?1 AND id > ?2 \
-                     AND (?4 IS NULL OR id <= ?4) AND copy_of IS NULL ORDER BY id ASC LIMIT ?3"
+                     AND copy_of IS NULL ORDER BY id ASC LIMIT ?3"
                 ),
                 Some(after),
                 false,
@@ -4318,7 +4237,7 @@ impl Store {
                 let mut statement = connection.prepare(&sql)?;
                 let found = statement
                     .query_map(
-                        rusqlite::params![session_id.to_string(), bound, fetch, through],
+                        rusqlite::params![session_id.to_string(), bound, fetch],
                         stored_row_with_id,
                     )?
                     .collect::<std::result::Result<Vec<_>, _>>()?;
@@ -4670,7 +4589,7 @@ impl Store {
                 let (turn_columns, latest_turn_join) =
                     (super::turns::TURN_COLUMNS, super::turns::LATEST_TURN_JOIN);
                 let query = format!(
-                    "SELECT s.id, s.created_at, s.updated_at, s.working_directory, s.permission, s.capabilities_json, s.additional_workspace_directories_json, s.token_id, s.parent_session_id, s.profile, s.approvals,
+                    "SELECT s.id, s.created_at, s.updated_at, s.working_directory, s.permission, s.capabilities_json, s.additional_workspace_directories_json, s.parent_session_id, s.profile, s.approvals,
                             s.title, s.pinned_at, s.project,
                             COALESCE(
                               (SELECT content FROM messages
@@ -4715,17 +4634,16 @@ impl Store {
                     let permission: Option<String> = row.get(4)?;
                     let capabilities_json: Option<String> = row.get(5)?;
                     let additional_roots_json: Option<String> = row.get(6)?;
-                    let token_id: Option<String> = row.get(7)?;
-                    let parent_id: Option<String> = row.get(8)?;
-                    let profile: String = row.get(9)?;
-                    let approvals: bool = row.get(10)?;
-                    let set_title: Option<String> = row.get(11)?;
+                    let parent_id: Option<String> = row.get(7)?;
+                    let profile: String = row.get(8)?;
+                    let approvals: bool = row.get(9)?;
+                    let set_title: Option<String> = row.get(10)?;
                     let title_set = set_title.is_some();
-                    let pinned_at: Option<String> = row.get(12)?;
-                    let project: String = row.get(13)?;
-                    let title = effective_title(set_title, &id_str, row.get(14)?, title_chars);
-                    let spent = spent_from_row(row, 15)?;
-                    let last_turn = turn_from_row(row, 20)?;
+                    let pinned_at: Option<String> = row.get(11)?;
+                    let project: String = row.get(12)?;
+                    let title = effective_title(set_title, &id_str, row.get(13)?, title_chars);
+                    let spent = spent_from_row(row, 14)?;
+                    let last_turn = turn_from_row(row, 19)?;
                     Ok((
                         id_str,
                         created_at,
@@ -4734,7 +4652,6 @@ impl Store {
                         permission,
                         capabilities_json,
                         additional_roots_json,
-                        token_id,
                         parent_id,
                         profile,
                         project,
@@ -4756,7 +4673,6 @@ impl Store {
                         permission,
                         capabilities_json,
                         additional_roots_json,
-                        token_id,
                         parent_id,
                         profile,
                         project,
@@ -4785,7 +4701,6 @@ impl Store {
                         project,
                         capabilities_json,
                         additional_roots: decode_additional_roots(additional_roots_json.as_deref()),
-                        token_id,
                         parent_id: parent_id.as_deref().and_then(session_id_in),
                         pinned_at,
                         last_turn,
@@ -4818,7 +4733,7 @@ impl Store {
                 let (turn_columns, latest_turn_join) =
                     (super::turns::TURN_COLUMNS, super::turns::LATEST_TURN_JOIN);
                 let mut statement = connection.prepare(&format!(
-                    "SELECT s.id, s.created_at, s.updated_at, s.working_directory, s.permission, s.capabilities_json, s.additional_workspace_directories_json, s.token_id, s.parent_session_id, s.profile, s.approvals,
+                    "SELECT s.id, s.created_at, s.updated_at, s.working_directory, s.permission, s.capabilities_json, s.additional_workspace_directories_json, s.parent_session_id, s.profile, s.approvals,
                             s.title, s.pinned_at, s.project,
                             COALESCE(
                               (SELECT content FROM messages
@@ -4840,17 +4755,16 @@ impl Store {
                     let permission: Option<String> = row.get(4)?;
                     let capabilities_json: Option<String> = row.get(5)?;
                     let additional_roots_json: Option<String> = row.get(6)?;
-                    let token_id: Option<String> = row.get(7)?;
-                    let parent_id: Option<String> = row.get(8)?;
-                    let profile: String = row.get(9)?;
-                    let approvals: bool = row.get(10)?;
-                    let set_title: Option<String> = row.get(11)?;
+                    let parent_id: Option<String> = row.get(7)?;
+                    let profile: String = row.get(8)?;
+                    let approvals: bool = row.get(9)?;
+                    let set_title: Option<String> = row.get(10)?;
                     let title_set = set_title.is_some();
-                    let pinned_at: Option<String> = row.get(12)?;
-                    let project: String = row.get(13)?;
-                    let title = effective_title(set_title, &id_str, row.get(14)?, meka_base::conversation::TITLE_CHARS);
-                    let spent = spent_from_row(row, 15)?;
-                    let last_turn = turn_from_row(row, 20)?;
+                    let pinned_at: Option<String> = row.get(11)?;
+                    let project: String = row.get(12)?;
+                    let title = effective_title(set_title, &id_str, row.get(13)?, meka_base::conversation::TITLE_CHARS);
+                    let spent = spent_from_row(row, 14)?;
+                    let last_turn = turn_from_row(row, 19)?;
                     Ok((
                         id_str,
                         created_at,
@@ -4859,7 +4773,6 @@ impl Store {
                         permission,
                         capabilities_json,
                         additional_roots_json,
-                        token_id,
                         parent_id,
                         profile,
                         project,
@@ -4880,7 +4793,6 @@ impl Store {
                             permission,
                             capabilities_json,
                             additional_roots_json,
-                            token_id,
                             parent_id,
                             profile,
                             project,
@@ -4911,7 +4823,6 @@ impl Store {
                                 additional_roots_json.as_deref(),
                             ),
                             capabilities_json,
-                            token_id,
                             parent_id: parent_id
                                 .as_deref()
                                 .and_then(session_id_in),
@@ -4974,6 +4885,24 @@ impl Store {
             .call(move |connection| -> rusqlite::Result<_> { connection.execute_batch(&sql) })
             .await
             .expect("the statement runs");
+    }
+
+    /// Run `function` against the store's one connection and answer what it answered, for a test
+    /// above that writes or reads a row no door of the store does.
+    #[cfg(any(test, feature = "testing"))]
+    #[allow(
+        clippy::expect_used,
+        reason = "a test fixture panics on failure by design"
+    )]
+    pub async fn call_for_test<F, R>(&self, function: F) -> R
+    where
+        F: FnOnce(&mut rusqlite::Connection) -> rusqlite::Result<R> + Send + 'static,
+        R: Send + 'static,
+    {
+        self.connection
+            .call(function)
+            .await
+            .expect("the statement runs")
     }
 
     /// Backdate a session's `updated_at`, for tests that need one to look old to the retention
@@ -5687,3 +5616,79 @@ impl Store {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(any(test, feature = "testing"))]
+impl ImportSessionRecord {
+    /// A session of no parent, turn or event, created at `created_at` on `test-profile` with the
+    /// spawn terms `subagent_spec_json` when it has any, to be imported as `new_id`, for a test
+    /// above.
+    pub fn for_test(new_id: Uuid, created_at: String, subagent_spec_json: Option<String>) -> Self {
+        Self {
+            new_id,
+            new_parent_id: None,
+            created_at,
+            cwd: None,
+            permission: meka_base::permission::Permission::Read,
+            approvals: false,
+            capabilities_json: None,
+            additional_roots: Vec::new(),
+            subagent_spec_json,
+            profile: "test-profile".to_string(),
+            project: String::new(),
+            title: None,
+            pinned_at: None,
+            stats: meka_base::stats::SessionStatsSnapshot::default(),
+            turns: Vec::new(),
+            events: Vec::new(),
+            scratchpad_entries: Vec::new(),
+        }
+    }
+
+    /// The profile the session is imported onto, for a test above.
+    pub fn profile_for_test(&self) -> &str {
+        &self.profile
+    }
+
+    /// The roots beyond its directory the session is imported with, for a test above.
+    pub fn additional_roots_for_test(&self) -> &[PathBuf] {
+        &self.additional_roots
+    }
+}
+
+#[cfg(any(test, feature = "testing"))]
+impl LogRow {
+    /// Where the row was said, for a copy a compaction kept, for a test above.
+    pub fn said_for_test(&self) -> Option<&SaidStamp> {
+        self.said.as_ref()
+    }
+}
+
+#[cfg(any(test, feature = "testing"))]
+impl Store {
+    /// [`Self::SUBAGENT_SPEC_PROFILE_KEY`], for a test above.
+    pub const SUBAGENT_SPEC_PROFILE_KEY_FOR_TEST: &'static str = Self::SUBAGENT_SPEC_PROFILE_KEY;
+}
+
+#[cfg(any(test, feature = "testing"))]
+impl SessionMetaRow {
+    /// The row of `id`, a sub-agent of `parent` on `test-profile` with nothing else set, for a
+    /// test above.
+    pub fn child_for_test(id: Uuid, parent: Uuid) -> Self {
+        Self {
+            id,
+            parent_id: Some(parent),
+            created_at: String::new(),
+            updated_at: String::new(),
+            cwd: None,
+            permission: None,
+            approvals: false,
+            capabilities_json: None,
+            additional_roots: Vec::new(),
+            subagent_spec_json: None,
+            profile: "test-profile".to_string(),
+            project: String::new(),
+            title: None,
+            pinned_at: None,
+        }
+    }
+}

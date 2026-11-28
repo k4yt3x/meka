@@ -285,7 +285,6 @@ fn record(parent: Option<Uuid>) -> SessionRecord {
             project: String::new(),
             capabilities_json: Some(r#"{"supports_reasoning_stream":true}"#.to_string()),
             additional_roots: Vec::new(),
-            token_id: None,
             parent_id: parent,
             pinned_at: None,
             last_turn: None,

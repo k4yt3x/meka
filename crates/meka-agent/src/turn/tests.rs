@@ -394,7 +394,7 @@ async fn a_turn_opened_on_a_fire_reads_it_in_its_opening_as_the_schedule_s() {
     );
     let turns = store
         .turn_store()
-        .load_turns(session_id)
+        .load_turns_for_test(session_id)
         .await
         .expect("turns");
     assert_eq!(turns.iter().map(|turn| turn.source).collect::<Vec<_>>(), [
@@ -545,7 +545,7 @@ async fn a_driver_s_turn_opens_on_the_items_it_was_handed_and_no_later_arrival()
     );
     let turns = store
         .turn_store()
-        .load_turns(session_id)
+        .load_turns_for_test(session_id)
         .await
         .expect("turns");
     assert_eq!(turns.iter().map(|turn| turn.source).collect::<Vec<_>>(), [
@@ -741,7 +741,7 @@ async fn an_opening_emptied_behind_a_compaction_is_recorded_as_a_stopped_turn() 
     );
     let turns = store
         .turn_store()
-        .load_turns(session_id)
+        .load_turns_for_test(session_id)
         .await
         .expect("turns");
     let last = turns.last().expect("the emptied turn's row");
@@ -1033,7 +1033,11 @@ async fn a_turn_stopped_for_absence_records_abandoned() {
         "{outcome:?}"
     );
     assert_eq!(cancellation.reason(), Some(CancelReason::Abandoned));
-    let turns = store.turn_store().load_turns(session).await.expect("turns");
+    let turns = store
+        .turn_store()
+        .load_turns_for_test(session)
+        .await
+        .expect("turns");
     assert_eq!(turns.len(), 1);
     assert_eq!(turns[0].status, Some(meka_base::turn::TurnStatus::Canceled));
     assert_eq!(turns[0].reason, Some(CancelReason::Abandoned));
@@ -1069,7 +1073,11 @@ async fn a_turn_s_row_begins_on_the_store_s_clock() {
         )
         .await
         .expect("the turn answers");
-    let turns = store.turn_store().load_turns(session).await.expect("turns");
+    let turns = store
+        .turn_store()
+        .load_turns_for_test(session)
+        .await
+        .expect("turns");
     assert_eq!(turns.len(), 1, "{turns:?}");
     assert_eq!(turns[0].started_at, start.to_rfc3339());
 }
@@ -1645,7 +1653,7 @@ async fn recorded_replies(
     session_id: uuid::Uuid,
 ) -> Vec<(Message, Option<meka_base::conversation::ReplyRecord>)> {
     store
-        .load_events_with_timestamps(session_id)
+        .load_events_with_timestamps_for_test(session_id)
         .await
         .expect("load")
         .into_iter()
@@ -5216,12 +5224,15 @@ async fn an_interrupted_round_still_records_its_redaction() {
         Event::Append(Message::assistant_text("seen")),
     ] {
         store
-            .save_event(session_id, &event, None)
+            .save_event_marking_inbox(session_id, &event, &[], None)
             .await
             .expect("seed the conversation");
     }
     let mut events = store.load_events(session_id).await.expect("load");
-    store.inline_blobs(&mut events).await.expect("inline");
+    store
+        .inline_blobs_for_test(&mut events)
+        .await
+        .expect("inline");
     let mut messages = Conversation::from_events(events);
 
     let cancellation = crate::TurnCancellation::new();
@@ -5944,7 +5955,7 @@ async fn a_turn_past_the_retention_window_is_summarized_and_then_deleted() {
             Event::Append(Message::assistant_text(&long)),
         ] {
             store
-                .save_event(session_id, &event, Some(old))
+                .save_event_marking_inbox(session_id, &event, &[], Some(old))
                 .await
                 .expect("save");
         }
@@ -6002,7 +6013,7 @@ async fn a_turn_past_the_retention_window_is_summarized_and_then_deleted() {
     );
     let turns = store
         .turn_store()
-        .load_turns(session_id)
+        .load_turns_for_test(session_id)
         .await
         .expect("turns");
     assert!(
@@ -7040,12 +7051,15 @@ async fn a_redaction_is_recorded_once_and_the_next_request_sends_the_placeholder
         Event::Append(Message::assistant_text("seen")),
     ] {
         store
-            .save_event(session_id, &event, None)
+            .save_event_marking_inbox(session_id, &event, &[], None)
             .await
             .expect("seed the conversation");
     }
     let mut events = store.load_events(session_id).await.expect("load");
-    store.inline_blobs(&mut events).await.expect("inline");
+    store
+        .inline_blobs_for_test(&mut events)
+        .await
+        .expect("inline");
     let mut messages = Conversation::from_events(events);
 
     agent
@@ -12123,7 +12137,7 @@ async fn a_failed_turn_persists_the_spend_of_its_compaction() {
     let session = agent.session_id().expect("a session");
     let rows: u64 = store
         .turn_store()
-        .load_turns(session)
+        .load_turns_for_test(session)
         .await
         .expect("rows")
         .iter()
@@ -12194,7 +12208,11 @@ async fn a_turn_left_with_nothing_to_say_keeps_the_row_its_compaction_names() {
         matches!(outcome, Err(MekaError::EmptyPrompt)),
         "{outcome:?}"
     );
-    let rows = store.turn_store().load_turns(session).await.expect("rows");
+    let rows = store
+        .turn_store()
+        .load_turns_for_test(session)
+        .await
+        .expect("rows");
     let spent_on_rows: u64 = rows.iter().map(|row| row.usage.input_tokens).sum();
     assert_eq!(spent_on_rows, 510);
     let named: Vec<Option<Uuid>> = store
@@ -12275,7 +12293,11 @@ async fn every_compaction_is_spent_on_a_turn_row() {
     agent.cells().record_context_tokens(190_000);
     turn(&agent, &mut messages, "three").await;
 
-    let rows = store.turn_store().load_turns(session).await.expect("rows");
+    let rows = store
+        .turn_store()
+        .load_turns_for_test(session)
+        .await
+        .expect("rows");
     let said: Vec<(TurnSource, Option<TurnStatus>, u64)> = rows
         .iter()
         .map(|row| (row.source, row.status, row.usage.input_tokens))
@@ -12404,7 +12426,7 @@ async fn a_turn_refused_for_the_images_its_history_holds_writes_no_row_and_says_
     agent.set_provider(text_only_profile(provider.clone(), false));
     let turns_before = store
         .turn_store()
-        .load_turns(session_id)
+        .load_turns_for_test(session_id)
         .await
         .expect("turns")
         .len();
@@ -12425,7 +12447,7 @@ async fn a_turn_refused_for_the_images_its_history_holds_writes_no_row_and_says_
     assert_eq!(
         store
             .turn_store()
-            .load_turns(session_id)
+            .load_turns_for_test(session_id)
             .await
             .expect("turns")
             .len(),

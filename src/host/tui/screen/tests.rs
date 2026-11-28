@@ -362,9 +362,10 @@ async fn a_page_s_pictures_are_read_from_the_store() {
         },
     ]);
     store
-        .save_event(
+        .save_event_marking_inbox(
             session,
             &meka_base::conversation::Event::Append(message),
+            &[],
             None,
         )
         .await
@@ -511,11 +512,12 @@ async fn held_on_for_test(
             .await
             .expect("a session");
         store
-            .save_event(
+            .save_event_marking_inbox(
                 session,
                 &meka_base::conversation::Event::Append(meka_base::conversation::Message::user(
                     "SAID_BEFORE",
                 )),
+                &[],
                 None,
             )
             .await
@@ -700,11 +702,12 @@ async fn the_first_page_is_read_up_to_the_snapshot_and_not_past_it() {
     // Written once the screen asked for its first page, ahead of the read itself, which this task
     // has not yet let run.
     store
-        .save_event(
+        .save_event_marking_inbox(
             session,
             &meka_base::conversation::Event::Append(meka_base::conversation::Message::user(
                 "WRITTEN_AFTER",
             )),
+            &[],
             None,
         )
         .await
@@ -839,11 +842,12 @@ async fn a_switch_ended_during_the_opening_read_draws_nothing_of_the_session_lef
         .await
         .expect("a session");
     store
-        .save_event(
+        .save_event_marking_inbox(
             other,
             &meka_base::conversation::Event::Append(meka_base::conversation::Message::user(
                 "SAID_ELSEWHERE",
             )),
+            &[],
             None,
         )
         .await

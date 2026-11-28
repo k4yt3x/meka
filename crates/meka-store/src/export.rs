@@ -8,7 +8,11 @@ use super::*;
 /// taken away included: the reader takes this version's shape alone, and an older archive the
 /// migration module knows is brought forward before it is read. `meka session import` refuses any
 /// other version.
-pub const SESSION_EXPORT_FORMAT_VERSION: u32 = 30;
+pub(crate) const SESSION_EXPORT_FORMAT_VERSION: u32 = 30;
+
+/// [`SESSION_EXPORT_FORMAT_VERSION`], for a test above.
+#[cfg(any(test, feature = "testing"))]
+pub const SESSION_EXPORT_FORMAT_VERSION_FOR_TEST: u32 = SESSION_EXPORT_FORMAT_VERSION;
 /// Decode an archive, refusing one written for another `format_version` before its shape is read.
 ///
 /// The version is read on its own first, because a release that changed the shape also changed
@@ -68,20 +72,20 @@ pub const MAX_IMPORT_SESSIONS: usize = 1_000;
 /// omitted.
 #[derive(serde::Serialize, serde::Deserialize)]
 pub struct SessionExport {
-    pub format_version: u32,
-    pub meka_version: String,
-    pub exported_at: String,
-    pub root_session_id: String,
+    pub(crate) format_version: u32,
+    pub(crate) meka_version: String,
+    pub(crate) exported_at: String,
+    pub(crate) root_session_id: String,
     /// Reachable from outside because `POST /v1/sessions/import` enforces
     /// [`MAX_IMPORT_SESSIONS`] on the parsed body before handing it to [`plan_import`]; see that
     /// constant for why the cap is the handler's and not the planner's.
     pub sessions: Vec<ExportedSession>,
     /// The bytes behind every image block in `sessions`, once each; empty when there are none.
-    pub blobs: Vec<ExportedBlob>,
+    pub(crate) blobs: Vec<ExportedBlob>,
 }
 /// One image's bytes in an archive, under the content hash its blocks reference.
 #[derive(serde::Serialize, serde::Deserialize)]
-pub struct ExportedBlob {
+pub(crate) struct ExportedBlob {
     pub(crate) hash: String,
     pub(crate) media_type: String,
     /// The bytes, base64-encoded: the archive is JSON.
@@ -176,7 +180,7 @@ pub struct ExportedSession {
     /// The project the session was on; absent for none, which is also what an archive written
     /// before projects reads as.
     #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub project: String,
+    pub(crate) project: String,
     /// The title a user set; absent when none was.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) title: Option<String>,
@@ -227,7 +231,7 @@ pub struct ExportedTurn {
     pub(crate) refusal: Option<meka_base::error::RecordedRefusal>,
     pub(crate) cancel_reason: Option<String>,
     /// The profile that served the turn when it was not the session's own.
-    pub profile: Option<String>,
+    pub(crate) profile: Option<String>,
     /// The permission level the turn ran under.
     pub(crate) permission: String,
     pub(crate) usage: meka_base::turn::TurnUsage,
@@ -815,7 +819,7 @@ pub fn plan_import(
 /// parents present in the set) so an importer can insert each session after its parent and satisfy
 /// the `parent_session_id` foreign key. Returns indices into `nodes`. Errors on a cyclic
 /// relationship. Sessions whose parent is absent from the set are treated as roots.
-pub fn parents_first_order(
+pub(crate) fn parents_first_order(
     nodes: &[(String, Option<String>)],
 ) -> meka_base::error::Result<Vec<usize>> {
     use std::collections::{HashMap, VecDeque};
@@ -865,3 +869,47 @@ pub fn parents_first_order(
 
 #[cfg(test)]
 mod tests;
+
+/// [`parents_first_order`], for a test above.
+#[cfg(any(test, feature = "testing"))]
+pub fn parents_first_order_for_test(
+    nodes: &[(String, Option<String>)],
+) -> meka_base::error::Result<Vec<usize>> {
+    parents_first_order(nodes)
+}
+
+#[cfg(any(test, feature = "testing"))]
+impl SessionExport {
+    /// An archive of no session at `format_version`, for a test above of what a planner refuses.
+    pub fn empty_for_test(format_version: u32) -> Self {
+        Self {
+            format_version,
+            meka_version: "test".into(),
+            exported_at: "now".into(),
+            root_session_id: "r".into(),
+            sessions: Vec::new(),
+            blobs: Vec::new(),
+        }
+    }
+
+    /// The archive's format version, for a test above.
+    pub fn format_version_for_test(&self) -> u32 {
+        self.format_version
+    }
+}
+
+#[cfg(any(test, feature = "testing"))]
+impl ExportedSession {
+    /// The project the session was on, for a test above.
+    pub fn project_for_test(&self) -> &str {
+        &self.project
+    }
+}
+
+#[cfg(any(test, feature = "testing"))]
+impl ExportedTurn {
+    /// The profile the turn ran on, for a test above.
+    pub fn profile_for_test(&self) -> Option<&str> {
+        self.profile.as_deref()
+    }
+}

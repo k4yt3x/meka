@@ -6376,7 +6376,15 @@ async fn a_shaped_worker_writes_under_its_workspace_and_nowhere_else() {
     );
     let row = row_in_tree(&store, root_id, child).await;
     assert_eq!(row.cwd.as_deref(), Some(places.sub.as_path()));
-    assert_eq!(row.additional_roots, vec![places.extra.clone()]);
+    assert_eq!(
+        store
+            .session_info(child)
+            .await
+            .expect("read")
+            .expect("its row")
+            .additional_roots,
+        vec![places.extra.clone()]
+    );
     assert_eq!(row.permission, Some(Permission::Workspace));
     let terms = terms_of(&store, child).await;
     assert_eq!(
@@ -6866,7 +6874,7 @@ async fn a_worker_reads_its_additional_readable_directories_and_nothing_beyond()
     let beside = places.work.join("beside.txt");
     std::fs::write(&granted, "GRANTED-WORDS").expect("written");
     std::fs::write(&beside, "BESIDE-WORDS").expect("written");
-    let (root, root_id, _) = a_root_opened(
+    let (root, ..) = a_root_opened(
         &install,
         &scripts,
         &runtime,
@@ -6904,9 +6912,14 @@ async fn a_worker_reads_its_additional_readable_directories_and_nothing_beyond()
             && transcript.contains("outside the readable directories"),
         "a directory the root reads but did not grant is refused: {transcript}"
     );
-    let row = row_in_tree(&store, root_id, child).await;
-    let terms: SubagentSpec =
-        serde_json::from_str(row.subagent_spec_json.as_deref().expect("its terms")).expect("read");
+    let terms: SubagentSpec = serde_json::from_str(
+        &store
+            .load_subagent_spec(child)
+            .await
+            .expect("read")
+            .expect("its terms"),
+    )
+    .expect("read");
     assert_eq!(
         terms.working_directory_for_test().as_deref(),
         Some(places.sub.as_path())

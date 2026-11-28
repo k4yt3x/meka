@@ -1219,7 +1219,7 @@ async fn a_resume_reads_from_the_last_boundary_and_sees_the_same_view() {
         Event::Append(Message::assistant_text("reply three")),
     ] {
         store
-            .save_event(sid, &event, None)
+            .save_event_marking_inbox(sid, &event, &[], None)
             .await
             .expect("save event");
     }
@@ -1262,7 +1262,7 @@ async fn a_resume_reads_from_the_last_boundary_and_sees_the_same_view() {
         Event::Append(Message::assistant_text("reply")),
     ] {
         store
-            .save_event(plain, &event, None)
+            .save_event_marking_inbox(plain, &event, &[], None)
             .await
             .expect("save event");
     }

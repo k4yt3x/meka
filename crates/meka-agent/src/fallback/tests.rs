@@ -148,7 +148,7 @@ async fn last_turn_profile(family: &Family) -> Option<String> {
     family
         .store
         .turn_store()
-        .load_turns(family.session)
+        .load_turns_for_test(family.session)
         .await
         .expect("turns")
         .last()

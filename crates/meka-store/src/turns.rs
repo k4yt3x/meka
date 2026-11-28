@@ -175,7 +175,7 @@ impl TurnStore {
     }
 
     /// Every turn of a session, oldest first: what an archive carries.
-    pub async fn load_turns(&self, session_id: Uuid) -> Result<Vec<TurnRecord>> {
+    pub(crate) async fn load_turns(&self, session_id: Uuid) -> Result<Vec<TurnRecord>> {
         self.connection
             .call(move |connection| -> rusqlite::Result<_> {
                 let mut statement = connection.prepare(&format!(
@@ -192,6 +192,12 @@ impl TurnStore {
             })
             .await
             .map_err(|error| MekaError::Database(format!("failed to load turns: {error}")))
+    }
+
+    /// [`Self::load_turns`], for a test above.
+    #[cfg(any(test, feature = "testing"))]
+    pub async fn load_turns_for_test(&self, session_id: Uuid) -> Result<Vec<TurnRecord>> {
+        self.load_turns(session_id).await
     }
 
     /// Record how a turn ended.

@@ -416,7 +416,7 @@ async fn a_deferred_item_shows_when_it_runs_next_and_why_it_waits() {
     let not_before = Utc::now() + chrono::Duration::minutes(5);
     let record = r#"{"type":"https://meka.bot/errors/provider-exhausted","status":503}"#;
     let deferred = inbox
-        .defer_pending(&[id, carried], not_before, Some(record))
+        .defer_pending_for_test(&[id, carried], not_before, Some(record))
         .await
         .expect("defer");
     assert_eq!(
@@ -482,7 +482,7 @@ async fn a_give_up_keeps_the_error_that_decided_it() {
         .id;
     let deferred_for = r#"{"type":"https://meka.bot/errors/provider-exhausted"}"#;
     inbox
-        .defer_pending(&[at_the_ceiling], Utc::now(), Some(deferred_for))
+        .defer_pending_for_test(&[at_the_ceiling], Utc::now(), Some(deferred_for))
         .await
         .expect("defer");
     inbox
@@ -506,7 +506,7 @@ async fn a_give_up_keeps_the_error_that_decided_it() {
         .expect("enqueue")
         .id;
     inbox
-        .defer_pending(&[canceled], Utc::now(), Some(deferred_for))
+        .defer_pending_for_test(&[canceled], Utc::now(), Some(deferred_for))
         .await
         .expect("defer");
     inbox
@@ -591,7 +591,7 @@ async fn pending_items_come_oldest_first_and_honor_their_class_and_wait() {
 
     // A deferred item waits out `not_before`, then is offered again with the attempt counted.
     inbox
-        .defer_pending(&[steer], now + chrono::Duration::minutes(5), None)
+        .defer_pending_for_test(&[steer], now + chrono::Duration::minutes(5), None)
         .await
         .expect("defer");
     let soon = inbox
@@ -607,30 +607,6 @@ async fn pending_items_come_oldest_first_and_honor_their_class_and_wait() {
         .expect("pending later");
     assert_eq!(later.len(), 2);
     assert_eq!(later[0].attempts, 1, "the deferral counted an attempt");
-    // A session nobody can bring up defers everything it has pending now, counted the same
-    // way; the steer, already waiting on its own deferral, is not pending and is left alone.
-    inbox
-        .defer_session_pending(session_id, now + chrono::Duration::minutes(10))
-        .await
-        .expect("defer the session");
-    let soon = inbox
-        .take_pending(session_id, &[], now + chrono::Duration::minutes(6))
-        .await
-        .expect("pending");
-    assert_eq!(soon.iter().map(|item| item.id).collect::<Vec<_>>(), vec![
-        steer
-    ]);
-    let later = inbox
-        .take_pending(session_id, &[], now + chrono::Duration::minutes(11))
-        .await
-        .expect("pending");
-    assert_eq!(
-        later
-            .iter()
-            .map(|item| (item.id, item.attempts))
-            .collect::<Vec<_>>(),
-        vec![(steer, 1), (followup, 1)]
-    );
 }
 
 /// A withdrawal written with the reset, and a rewind, both take an item's text out of the log
@@ -965,7 +941,7 @@ async fn an_item_is_put_off_as_read_only_while_it_is_still_as_it_was_read() {
         .expect("taken back");
     let due_again = Utc::now() - chrono::Duration::seconds(1);
     inbox
-        .defer_pending(&[moved], due_again, None)
+        .defer_pending_for_test(&[moved], due_again, None)
         .await
         .expect("put off by another");
 
@@ -1026,7 +1002,7 @@ async fn the_interrupts_waiting_for_the_sessions_named_are_read_at_once() {
     enqueue(named, InboxClass::Steer, "a steer").await;
     let put_off = enqueue(named, InboxClass::Interrupt, "later").await;
     inbox
-        .defer_pending(&[put_off], Utc::now() + chrono::Duration::minutes(5), None)
+        .defer_pending_for_test(&[put_off], Utc::now() + chrono::Duration::minutes(5), None)
         .await
         .expect("put off");
     let taken_back = enqueue(other, InboxClass::Interrupt, "never mind").await;

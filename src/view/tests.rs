@@ -17,7 +17,6 @@ fn summary(cwd: Option<PathBuf>, parent_id: Option<Uuid>) -> SessionSummary {
         project: String::new(),
         capabilities_json: None,
         additional_roots: Vec::new(),
-        token_id: None,
         parent_id,
         pinned_at: None,
         last_turn: None,
@@ -216,9 +215,7 @@ async fn a_turn_records_the_profile_that_served_it() {
         "absent, not null, on a turn the session's profile served"
     );
     assert_eq!(
-        meka_store::export::ExportedTurn::from(record)
-            .profile
-            .as_deref(),
+        meka_store::export::ExportedTurn::from(record).profile_for_test(),
         Some("backup")
     );
 
@@ -229,7 +226,7 @@ async fn a_turn_records_the_profile_that_served_it() {
         .expect("the source exists");
     let copied = store
         .turn_store()
-        .load_turns(forked.id)
+        .load_turns_for_test(forked.id)
         .await
         .expect("turns");
     assert_eq!(copied[0].profile.as_deref(), Some("backup"));

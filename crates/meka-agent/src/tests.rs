@@ -80,7 +80,7 @@ async fn a_conversation_ahead_of_the_store_is_brought_back_to_it() {
     ];
     for message in &saved {
         store
-            .save_event(id, &Event::Append(message.clone()), None)
+            .save_event_marking_inbox(id, &Event::Append(message.clone()), &[], None)
             .await
             .expect("save");
     }
@@ -144,7 +144,7 @@ async fn a_rewind_of_a_conversation_ahead_of_its_store_cuts_both_in_one_place() 
         ];
         for message in &saved {
             store
-                .save_event(id, &Event::Append(message.clone()), None)
+                .save_event_marking_inbox(id, &Event::Append(message.clone()), &[], None)
                 .await
                 .expect("save");
         }
@@ -187,7 +187,7 @@ async fn a_rewind_the_store_cannot_take_is_undone_in_memory() {
     let saved = [Message::user("one?"), Message::assistant_text("One.")];
     for message in &saved {
         store
-            .save_event(id, &Event::Append(message.clone()), None)
+            .save_event_marking_inbox(id, &Event::Append(message.clone()), &[], None)
             .await
             .expect("save");
     }
@@ -232,7 +232,7 @@ async fn a_rewind_that_takes_every_reply_forgets_the_previous_ids() {
         ];
         for message in &saved {
             store
-                .save_event(id, &Event::Append(message.clone()), None)
+                .save_event_marking_inbox(id, &Event::Append(message.clone()), &[], None)
                 .await
                 .expect("save");
         }

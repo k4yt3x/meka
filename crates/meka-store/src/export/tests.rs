@@ -52,7 +52,7 @@ async fn a_released_copy_holds_what_its_row_held() {
         provider_fields: None,
     };
     store
-        .save_events_atomic(
+        .save_events_atomic_marking_inbox(
             id,
             vec![
                 crate::RecordedEvent::from(Event::Append(Message::user("look?"))),
@@ -60,6 +60,7 @@ async fn a_released_copy_holds_what_its_row_held() {
                 // Claude rejected a signature: the view takes the thinking out.
                 Event::Unsign.into(),
             ],
+            &[],
             Some(old),
         )
         .await

@@ -14,8 +14,8 @@ fn a_sub_agent_is_running_for_exactly_the_life_of_its_guard() {
 }
 use meka_base::conversation::{self, format_session_as_markdown};
 use meka_store::export::{
-    ImportInstallation, SESSION_EXPORT_FORMAT_VERSION, SessionExport, build_session_export,
-    parents_first_order, plan_import,
+    ImportInstallation, SESSION_EXPORT_FORMAT_VERSION_FOR_TEST, SessionExport,
+    build_session_export, parents_first_order_for_test, plan_import,
 };
 
 /// The planner with no installation behind it: nothing selected, nothing to check against,
@@ -44,7 +44,7 @@ fn parents_first_order_rejects_cycle() {
         ("a".to_string(), Some("b".to_string())),
         ("b".to_string(), Some("a".to_string())),
     ];
-    assert!(parents_first_order(&nodes).is_err());
+    assert!(parents_first_order_for_test(&nodes).is_err());
 }
 
 /// An archive carries the project each session was on, an import writes it back as written,
@@ -57,15 +57,16 @@ async fn an_archive_carries_each_session_s_project_and_an_older_one_reads_as_non
         .await
         .expect("root");
     manager
-        .save_event(
+        .save_event_marking_inbox(
             root,
             &meka_base::conversation::Event::Append(user_msg("hello")),
+            &[],
             None,
         )
         .await
         .expect("save");
     let export = build_session_export(&manager, root).await.expect("export");
-    assert_eq!(export.sessions[0].project, "webdev");
+    assert_eq!(export.sessions[0].project_for_test(), "webdev");
     let text = serde_json::to_string(&export).expect("json");
     assert!(text.contains("\"project\":\"webdev\""));
 
@@ -139,15 +140,17 @@ async fn an_archive_carries_each_session_s_project_and_an_older_one_reads_as_non
 
 #[test]
 fn plan_import_rejects_unknown_format_version() {
-    let export = SessionExport {
-        format_version: SESSION_EXPORT_FORMAT_VERSION + 1,
-        meka_version: "test".into(),
-        exported_at: "now".into(),
-        root_session_id: "r".into(),
-        sessions: Vec::new(),
-        blobs: Vec::new(),
+    let unknown = SESSION_EXPORT_FORMAT_VERSION_FOR_TEST + 1;
+    let export = SessionExport::empty_for_test(unknown);
+    let Err(refused) = plan_import(export, planner_profiles(None)) else {
+        panic!("an archive of another version is planned");
     };
-    assert!(plan_import(export, planner_profiles(None)).is_err());
+    assert!(
+        refused
+            .to_string()
+            .contains(&format!("format_version {unknown}")),
+        "the refusal is the version's, where an archive of no session is refused too: {refused}"
+    );
 }
 
 /// An import longer than a transaction arrives whole: every event, the image a row in a later
@@ -175,7 +178,7 @@ async fn an_import_longer_than_a_transaction_arrives_whole() {
         },
     ])));
     manager
-        .save_events_atomic(root, events, None)
+        .save_events_atomic_marking_inbox(root, events, &[], None)
         .await
         .expect("save");
     let export = build_session_export(&manager, root).await.expect("export");
@@ -202,7 +205,10 @@ async fn an_import_longer_than_a_transaction_arrives_whole() {
         .map(|recorded| recorded.event)
         .collect();
     assert_eq!(imported.len(), 4_101);
-    target.inline_blobs(&mut imported).await.expect("inline");
+    target
+        .inline_blobs_for_test(&mut imported)
+        .await
+        .expect("inline");
     let Some(Event::Append(last)) = imported.last() else {
         panic!("the last event is the image's message");
     };
@@ -297,7 +303,7 @@ async fn session_export_import_round_trip() {
     ];
     for event in &root_events {
         manager
-            .save_event(root, event, None)
+            .save_event_marking_inbox(root, event, &[], None)
             .await
             .expect("save root event");
     }
@@ -320,7 +326,7 @@ async fn session_export_import_round_trip() {
         Event::Append(Message::assistant_text("answered in it")),
     ] {
         manager
-            .save_event(root, &event, Some(turn))
+            .save_event_marking_inbox(root, &event, &[], Some(turn))
             .await
             .expect("save turn event");
     }
@@ -380,7 +386,7 @@ async fn session_export_import_round_trip() {
         Event::Append(Message::assistant_text("sub done")),
     ] {
         manager
-            .save_event(child, &event, None)
+            .save_event_marking_inbox(child, &event, &[], None)
             .await
             .expect("save child");
     }
@@ -452,7 +458,7 @@ async fn session_export_import_round_trip() {
     // The turn came back as a row of its own, and the rows that named it name the copy.
     let turns = manager
         .turn_store()
-        .load_turns(root_new_id)
+        .load_turns_for_test(root_new_id)
         .await
         .expect("turns");
     assert_eq!(turns.len(), 1, "{turns:?}");
@@ -464,7 +470,7 @@ async fn session_export_import_round_trip() {
     );
     assert_eq!(turns[0].usage.input_tokens, 7);
     let stamps: Vec<Option<uuid::Uuid>> = manager
-        .load_events_with_timestamps(root_new_id)
+        .load_events_with_timestamps_for_test(root_new_id)
         .await
         .expect("stamps")
         .into_iter()
@@ -615,15 +621,19 @@ fn plan_import_accepts_an_export_from_before_additional_roots_existed() {
     });
     let export = meka_store::export::parse_session_export(json.to_string().as_bytes())
         .expect("brought forward at the door");
-    assert_eq!(export.format_version, SESSION_EXPORT_FORMAT_VERSION);
+    assert_eq!(
+        export.format_version_for_test(),
+        SESSION_EXPORT_FORMAT_VERSION_FOR_TEST
+    );
     let meka_store::export::ImportPlan {
         records,
         blobs: _,
         root_new_id: _,
     } = plan_import(export, planner_profiles(Some("work"))).expect("plan");
-    assert!(records[0].additional_roots.is_empty());
+    assert!(records[0].additional_roots_for_test().is_empty());
     assert_eq!(
-        records[0].profile, "work",
+        records[0].profile_for_test(),
+        "work",
         "an archive naming no profile adopts this installation's default"
     );
 }
@@ -634,7 +644,7 @@ fn plan_import_accepts_an_export_from_before_additional_roots_existed() {
 #[test]
 fn an_archive_with_no_profile_is_refused_when_nothing_can_supply_one() {
     let json = serde_json::json!({
-        "format_version": SESSION_EXPORT_FORMAT_VERSION,
+        "format_version": SESSION_EXPORT_FORMAT_VERSION_FOR_TEST,
         "meka_version": "0.0.0",
         "exported_at": "2020-01-01T00:00:00Z",
         "root_session_id": "11111111-1111-4111-8111-111111111111",
@@ -683,7 +693,7 @@ fn an_archive_with_no_profile_is_refused_when_nothing_can_supply_one() {
 fn an_archive_cannot_pin_a_sessions_endpoint() {
     let archive = |base_url: serde_json::Value| {
         serde_json::json!({
-            "format_version": SESSION_EXPORT_FORMAT_VERSION,
+            "format_version": SESSION_EXPORT_FORMAT_VERSION_FOR_TEST,
             "meka_version": "0.0.0",
             "exported_at": "2020-01-01T00:00:00Z",
             "root_session_id": "11111111-1111-4111-8111-111111111111",
@@ -722,7 +732,8 @@ fn an_archive_cannot_pin_a_sessions_endpoint() {
         root_new_id: _,
     } = plan_import(hostile, planner_profiles(None)).expect("plan");
     assert_eq!(
-        records[0].profile, "work",
+        records[0].profile_for_test(),
+        "work",
         "the session runs on its profile, and the endpoint comes from that profile alone"
     );
 
@@ -733,7 +744,7 @@ fn an_archive_cannot_pin_a_sessions_endpoint() {
         blobs: _,
         root_new_id: _,
     } = plan_import(plain, planner_profiles(None)).expect("plan");
-    assert_eq!(records[0].profile, "work");
+    assert_eq!(records[0].profile_for_test(), "work");
 }
 
 /// Retention GC deletes by `updated_at` when `[session].retention` is set, so an import
@@ -742,25 +753,11 @@ fn an_archive_cannot_pin_a_sessions_endpoint() {
 async fn import_survives_retention_gc() {
     let manager = Store::for_test().await;
     let stale = (chrono::Utc::now() - chrono::TimeDelta::days(100)).to_rfc3339();
-    let records = vec![meka_store::ImportSessionRecord {
-        new_id: uuid::Uuid::new_v4(),
-        new_parent_id: None,
-        created_at: stale.clone(),
-        cwd: None,
-        permission: meka_base::permission::Permission::Read,
-        approvals: false,
-        capabilities_json: None,
-        additional_roots: Vec::new(),
-        subagent_spec_json: None,
-        profile: "test-profile".to_string(),
-        project: String::new(),
-        title: None,
-        pinned_at: None,
-        stats: meka_base::stats::SessionStatsSnapshot::default(),
-        turns: Vec::new(),
-        events: Vec::new(),
-        scratchpad_entries: Vec::new(),
-    }];
+    let records = vec![meka_store::ImportSessionRecord::for_test(
+        uuid::Uuid::new_v4(),
+        stale.clone(),
+        None,
+    )];
     let imported_id = records[0].new_id;
     manager
         .import_sessions(records, Vec::new())

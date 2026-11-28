@@ -92,25 +92,11 @@ async fn spawn_terms_without_a_parent_are_still_a_sub_agent() {
     let orphaned = uuid::Uuid::new_v4();
     manager
         .import_sessions(
-            vec![meka_store::ImportSessionRecord {
-                new_id: orphaned,
-                new_parent_id: None,
-                created_at: "2026-08-31T00:00:00Z".to_string(),
-                cwd: None,
-                permission: meka_base::permission::Permission::Read,
-                approvals: false,
-                capabilities_json: None,
-                additional_roots: Vec::new(),
-                subagent_spec_json: Some("{\"tools\":[]}".to_string()),
-                profile: "profile".to_string(),
-                project: String::new(),
-                title: None,
-                pinned_at: None,
-                stats: Default::default(),
-                turns: Vec::new(),
-                events: Vec::new(),
-                scratchpad_entries: Vec::new(),
-            }],
+            vec![meka_store::ImportSessionRecord::for_test(
+                orphaned,
+                "2026-08-31T00:00:00Z".to_string(),
+                Some("{\"tools\":[]}".to_string()),
+            )],
             Vec::new(),
         )
         .await
@@ -243,7 +229,12 @@ async fn the_hourly_sweeper_takes_what_aged_since_startup() {
         .await
         .expect("open");
     store
-        .save_event(session, &Event::Append(Message::user("old")), Some(turn))
+        .save_event_marking_inbox(
+            session,
+            &Event::Append(Message::user("old")),
+            &[],
+            Some(turn),
+        )
         .await
         .expect("save");
     store
@@ -263,7 +254,7 @@ async fn the_hourly_sweeper_takes_what_aged_since_startup() {
         ))
         .await;
     store
-        .save_event(
+        .save_event_marking_inbox(
             session,
             &Event::CompactBoundary {
                 summary: Message::user("summary"),
@@ -272,6 +263,7 @@ async fn the_hourly_sweeper_takes_what_aged_since_startup() {
                 loaded_tools_snapshot: Default::default(),
                 checklist_snapshot: Default::default(),
             },
+            &[],
             None,
         )
         .await

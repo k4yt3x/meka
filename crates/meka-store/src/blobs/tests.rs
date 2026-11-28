@@ -31,7 +31,7 @@ async fn an_image_is_stored_once_and_comes_back_whole() {
     });
     store.save_event(session, &first, None).await.expect("save");
     store
-        .save_events_atomic(session, vec![second.clone()], None)
+        .save_events_atomic_marking_inbox(session, vec![second.clone()], &[], None)
         .await
         .expect("save batch");
 

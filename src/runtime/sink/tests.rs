@@ -549,9 +549,10 @@ impl Harness {
             .expect("a session");
         if !seed.is_empty() {
             store
-                .save_events_atomic(
+                .save_events_atomic_marking_inbox(
                     session,
                     seed.into_iter().map(LogEvent::Append).collect::<Vec<_>>(),
+                    &[],
                     None,
                 )
                 .await
@@ -1097,7 +1098,7 @@ async fn a_turn_that_fails_is_published_as_history_reads_it_back() {
     let stored = harness
         .store
         .turn_store()
-        .load_turns(harness.session())
+        .load_turns_for_test(harness.session())
         .await
         .expect("turns")
         .pop()
@@ -1931,7 +1932,11 @@ fn event_said(event: &Event) -> String {
 }
 
 async fn save(store: &Store, session: Uuid, event: &LogEvent, turn: Option<Uuid>) -> i64 {
-    store.save_event(session, event, turn).await.expect("saved")
+    store
+        .save_event_marking_inbox(session, event, &[], turn)
+        .await
+        .expect("saved")
+        .0
 }
 
 #[tokio::test(start_paused = true)]
@@ -2197,15 +2202,17 @@ async fn a_write_of_more_rows_than_one_read_holds_is_read_back_whole() {
         .expect("the intake opens");
     let count = READ_BACK_ENTRIES + 6;
     let positions = store
-        .save_events_atomic(
+        .save_events_atomic_marking_inbox(
             session,
             (0..count)
                 .map(|row| user(&[&format!("row {row}")]))
                 .collect::<Vec<_>>(),
+            &[],
             Some(turn),
         )
         .await
-        .expect("written");
+        .expect("written")
+        .0;
     let report = Report::Wrote(Written {
         session,
         rows: positions

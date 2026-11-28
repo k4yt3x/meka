@@ -728,7 +728,7 @@ async fn agent_list_turns_counts_turn_rows_not_messages() {
         Event::Append(Message::assistant_text("done")),
     ] {
         store
-            .save_event(child, &event, Some(turn))
+            .save_event_marking_inbox(child, &event, &[], Some(turn))
             .await
             .expect("save");
     }

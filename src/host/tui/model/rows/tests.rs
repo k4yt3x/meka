@@ -79,9 +79,10 @@ impl Fixture {
         for event in events {
             positions.push(
                 self.store
-                    .save_event(self.session, &event, turn)
+                    .save_event_marking_inbox(self.session, &event, &[], turn)
                     .await
-                    .expect("the row is written"),
+                    .expect("the row is written")
+                    .0,
             );
         }
         positions
@@ -90,9 +91,10 @@ impl Fixture {
     /// Write `message` as a reply of `turn` the provider said `record` about.
     async fn reply(&self, turn: Option<Uuid>, message: Message, record: ReplyRecord) {
         self.store
-            .save_events_atomic(
+            .save_events_atomic_marking_inbox(
                 self.session,
                 vec![RecordedEvent::reply(message, record)],
+                &[],
                 turn,
             )
             .await
@@ -115,9 +117,10 @@ impl Fixture {
         let filler: Vec<Event> = (0..rows).map(|_| said("swept")).collect();
         let positions = self
             .store
-            .save_events_atomic(self.session, filler, None)
+            .save_events_atomic_marking_inbox(self.session, filler, &[], None)
             .await
-            .expect("the filler is written");
+            .expect("the filler is written")
+            .0;
         if let (Some(first), Some(last)) = (positions.first(), positions.last()) {
             self.store
                 .run_sql_for_test(&format!(
@@ -1126,9 +1129,10 @@ async fn the_window_is_bounded_and_the_tail_is_drawn_only_at_its_end_through_the
         log[5 * quarter] = answered("edge", "read");
         let mut positions = fixture
             .store
-            .save_events_atomic(fixture.session, log, None)
+            .save_events_atomic_marking_inbox(fixture.session, log, &[], None)
             .await
-            .expect("the rows");
+            .expect("the rows")
+            .0;
         if withdrawn {
             let turn = Uuid::new_v4();
             fixture.turn(turn, Some(TurnStatus::Failed)).await;
@@ -1595,7 +1599,7 @@ async fn a_kept_prompt_standing_alone_shows_the_level_it_was_said_under_through_
             .await
             .expect("the log");
         assert!(
-            log.rows.iter().any(|row| row.said.is_some()),
+            log.rows.iter().any(|row| row.said_for_test().is_some()),
             "a kept copy stands alone"
         );
         let read = fixture.drawn_whole().await;

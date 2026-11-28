@@ -24,7 +24,7 @@ pub(super) struct NewBlob {
 /// One stored image, as an export carries it and an import brings it back.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoredBlob {
-    pub hash: String,
+    pub(crate) hash: String,
     pub media_type: String,
     pub bytes: Vec<u8>,
 }
@@ -212,7 +212,7 @@ impl Store {
     /// A reference to a blob the store no longer holds is left as it is and warned about, rather
     /// than replaced with something invented; the provider then rejects the block and the turn's
     /// own degrade path takes it out.
-    pub async fn inline_blobs(&self, events: &mut [Event]) -> Result<()> {
+    pub(crate) async fn inline_blobs(&self, events: &mut [Event]) -> Result<()> {
         let mut wanted: Vec<String> = Vec::new();
         for event in events.iter() {
             for hash in blob_references(event) {
@@ -258,6 +258,12 @@ impl Store {
             }
         }
         Ok(())
+    }
+
+    /// [`Self::inline_blobs`], for a test above.
+    #[cfg(any(test, feature = "testing"))]
+    pub async fn inline_blobs_for_test(&self, events: &mut [Event]) -> Result<()> {
+        self.inline_blobs(events).await
     }
 
     /// The first of `hashes` that names no stored blob, or `None` when every one does. What an

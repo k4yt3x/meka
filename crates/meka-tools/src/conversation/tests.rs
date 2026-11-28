@@ -61,7 +61,7 @@ async fn a_dropped_call_right_after_a_summary_moves_no_message() {
         Message::assistant_text("first answer"),
     ] {
         store
-            .save_event(session, &Event::Append(message), None)
+            .save_event_marking_inbox(session, &Event::Append(message), &[], None)
             .await
             .expect("save");
     }
@@ -81,7 +81,7 @@ async fn a_dropped_call_right_after_a_summary_moves_no_message() {
         provider_fields: None,
     };
     store
-        .save_event(session, &Event::Append(cut), None)
+        .save_event_marking_inbox(session, &Event::Append(cut), &[], None)
         .await
         .expect("save");
     store.load_conversation(session).await.expect("resume");
@@ -248,7 +248,7 @@ async fn family() -> Family {
         (stranger, "a stranger also likes pelicans"),
     ] {
         store
-            .save_event(id, &Event::Append(Message::user(line)), None)
+            .save_event_marking_inbox(id, &Event::Append(Message::user(line)), &[], None)
             .await
             .expect("save");
     }

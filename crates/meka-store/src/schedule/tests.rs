@@ -718,7 +718,7 @@ async fn a_second_occurrence_joins_the_waiting_fire_under_a_new_id() {
     let not_before = chrono::Utc::now() + chrono::Duration::minutes(5);
     store
         .inbox_store()
-        .defer_pending(&[waiting.item_id], not_before, Some("{\"title\":\"down\"}"))
+        .defer_pending_for_test(&[waiting.item_id], not_before, Some("{\"title\":\"down\"}"))
         .await
         .expect("the first fire's turn failed and it waits");
     let before = store

@@ -4,7 +4,7 @@
 //! that already exist, through the runtime's catalog and nothing else of it.
 //!
 //! Export and import are the substantial part. The JSON form is versioned
-//! ([`meka_store::export::SESSION_EXPORT_FORMAT_VERSION`]) and carries sub-agent descendants
+//! (`meka_store::export::SESSION_EXPORT_FORMAT_VERSION`) and carries sub-agent descendants
 //! alongside their parent; the Markdown form is a rendering for people, and is not re-importable.
 
 use std::num::{NonZeroU32, NonZeroUsize};

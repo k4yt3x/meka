@@ -464,7 +464,12 @@ impl Fixture {
             meka_base::conversation::Message::assistant_text("hi"),
         ] {
             store
-                .save_event(id, &meka_base::conversation::Event::Append(message), None)
+                .save_event_marking_inbox(
+                    id,
+                    &meka_base::conversation::Event::Append(message),
+                    &[],
+                    None,
+                )
                 .await
                 .expect("an exchange");
         }
@@ -489,7 +494,7 @@ impl Fixture {
             .expect("a session");
         let turns = store
             .turn_store()
-            .load_turns(session)
+            .load_turns_for_test(session)
             .await
             .expect("the turns read");
         let [turn] = turns.as_slice() else {

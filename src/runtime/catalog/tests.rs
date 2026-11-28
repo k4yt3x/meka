@@ -495,7 +495,7 @@ async fn the_context_read_shows_a_kept_message_as_said_and_its_summary_under_no_
     let kept = vec![Message::user("one?"), Message::assistant_text("One.")];
     for message in &kept {
         store
-            .save_event(id, &LogEvent::Append(message.clone()), Some(said_in))
+            .save_event_marking_inbox(id, &LogEvent::Append(message.clone()), &[], Some(said_in))
             .await
             .expect("saved");
     }
@@ -574,7 +574,7 @@ async fn the_context_read_numbers_a_summary_by_the_compactions_below_it() {
     let id = stored(&install, &runtime).await;
     for words in ["one?", "two?"] {
         store
-            .save_event(id, &LogEvent::Append(Message::user(words)), None)
+            .save_event_marking_inbox(id, &LogEvent::Append(Message::user(words)), &[], None)
             .await
             .expect("saved");
         let boundary = LogEvent::CompactBoundary {
@@ -636,7 +636,7 @@ async fn the_context_read_shows_a_message_a_retry_rewrote_under_the_turn_that_sa
         (Message::user("two?"), retrying),
     ] {
         store
-            .save_event(id, &LogEvent::Append(message), Some(turn))
+            .save_event_marking_inbox(id, &LogEvent::Append(message), &[], Some(turn))
             .await
             .expect("saved");
     }
@@ -646,7 +646,7 @@ async fn the_context_read_shows_a_message_a_retry_rewrote_under_the_turn_that_sa
         .expect("its history");
     wait(5).await;
     store
-        .save_event(
+        .save_event_marking_inbox(
             id,
             &LogEvent::Repair {
                 replaced_count: 2,
@@ -655,6 +655,7 @@ async fn the_context_read_shows_a_message_a_retry_rewrote_under_the_turn_that_sa
                     Message::user("two, degraded?"),
                 ],
             },
+            &[],
             Some(retrying),
         )
         .await
@@ -715,7 +716,7 @@ async fn a_kept_turn_keeps_its_turn_and_time_in_the_context_once_retention_takes
     let kept = [Message::user("kept"), Message::assistant_text("about kept")];
     for message in &kept {
         store
-            .save_event(id, &LogEvent::Append(message.clone()), Some(said))
+            .save_event_marking_inbox(id, &LogEvent::Append(message.clone()), &[], Some(said))
             .await
             .expect("saved");
     }
@@ -764,7 +765,7 @@ async fn a_kept_turn_keeps_its_turn_and_time_in_the_context_once_retention_takes
         .expect("compacted");
     for message in [Message::user("next"), Message::assistant_text("Next.")] {
         store
-            .save_event(id, &LogEvent::Append(message), Some(compacting))
+            .save_event_marking_inbox(id, &LogEvent::Append(message), &[], Some(compacting))
             .await
             .expect("saved");
     }
@@ -918,11 +919,12 @@ async fn a_listing_cuts_derived_titles_at_the_width_asked_else_at_the_wire_s() {
     let derived = stored(&install, &runtime).await;
     let wire = meka_base::conversation::TITLE_CHARS;
     store
-        .save_event(
+        .save_event_marking_inbox(
             derived,
             &LogEvent::Append(meka_base::conversation::Message::user(
                 "a".repeat(wire + 150),
             )),
+            &[],
             None,
         )
         .await
@@ -2982,7 +2984,7 @@ async fn a_session_created_or_forked_records_the_token_that_did_it() {
     .await
     .expect("created");
     let id = handle.id().expect("its row");
-    assert_eq!(row(&store, id).await.token_id.as_deref(), Some("creator"));
+    assert_eq!(token_of(&store, id).await.as_deref(), Some("creator"));
 
     let catalog = runtime.catalog();
     let forked = within(catalog.fork(id, Fork {
@@ -2993,16 +2995,13 @@ async fn a_session_created_or_forked_records_the_token_that_did_it() {
     .expect("forked")
     .id()
     .expect("the copy's row");
-    assert_eq!(
-        row(&store, forked).await.token_id.as_deref(),
-        Some("forker")
-    );
+    assert_eq!(token_of(&store, forked).await.as_deref(), Some("forker"));
     let untokened = within(catalog.fork(id, Fork::default()))
         .await
         .expect("forked")
         .id()
         .expect("the copy's row");
-    assert_eq!(row(&store, untokened).await.token_id, None);
+    assert_eq!(token_of(&store, untokened).await, None);
 }
 
 /// A fork of a sub-agent's session is made, and its copy is a sub-agent's too, which nothing here
@@ -4025,7 +4024,7 @@ async fn a_fork_s_copy_is_told_created_once_from_a_resident_source_and_a_dormant
 /// An archive of one session on `profile`, with nothing said in it.
 fn an_archive_on(profile: &str) -> meka_store::export::SessionExport {
     let archive = serde_json::json!({
-        "format_version": meka_store::export::SESSION_EXPORT_FORMAT_VERSION,
+        "format_version": meka_store::export::SESSION_EXPORT_FORMAT_VERSION_FOR_TEST,
         "meka_version": "0.0.0",
         "exported_at": "2020-01-01T00:00:00Z",
         "root_session_id": "11111111-1111-4111-8111-111111111111",
@@ -4124,11 +4123,9 @@ async fn an_import_under_a_level_the_settings_refused_is_refused_and_writes_noth
 
 /// How many segments the session search index holds, which a merge makes one.
 async fn index_segments(store: &meka_store::Store) -> i64 {
-    // The schedules' handle lends a test the store's one connection, which no other handle does.
+    // The store's one connection, lent to a test.
     store
-        .schedule_store()
-        .connection
-        .call(|connection| -> rusqlite::Result<i64> {
+        .call_for_test(|connection| -> rusqlite::Result<i64> {
             connection.query_row(
                 "SELECT count(DISTINCT segid) FROM messages_fts_idx",
                 [],
@@ -4136,7 +4133,6 @@ async fn index_segments(store: &meka_store::Store) -> i64 {
             )
         })
         .await
-        .expect("the index's segments")
 }
 
 /// A session of `store`'s whose words are in the search index.
@@ -4146,9 +4142,10 @@ async fn with_words(store: &meka_store::Store, words: &str) -> Uuid {
         .await
         .expect("a session");
     store
-        .save_event(
+        .save_event_marking_inbox(
             id,
             &LogEvent::Append(meka_base::conversation::Message::user(words)),
+            &[],
             None,
         )
         .await
@@ -4307,4 +4304,17 @@ async fn a_transcript_of_a_session_another_process_holds_is_refused_as_locked() 
         matches!(&refused, Err(MekaError::SessionLocked(locked)) if *locked == id),
         "{refused:?}"
     );
+}
+
+/// The bearer-token fingerprint session `id`'s row records, read off the row: no reader of the
+/// store hands it back.
+async fn token_of(store: &meka_store::Store, id: Uuid) -> Option<String> {
+    let id = id.to_string();
+    store
+        .call_for_test(move |connection| {
+            connection.query_row("SELECT token_id FROM sessions WHERE id = ?1", [id], |row| {
+                row.get(0)
+            })
+        })
+        .await
 }

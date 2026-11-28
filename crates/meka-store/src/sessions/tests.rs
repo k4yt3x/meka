@@ -3,11 +3,10 @@ use meka_base::turn::{TurnEnding, TurnStatus, TurnUsage};
 use super::*;
 use crate::testing::plain_session;
 
-/// The log is read in pages from either end: a page from the end holds the last rows and
-/// says older ones remain, the page below it continues where it left off, and the way back
-/// up stops at the row it was bounded by.
+/// The log is read in pages from its end: a page from the end holds the last rows, and the page
+/// below it continues where it left off.
 #[tokio::test]
-async fn the_log_is_read_in_pages_from_either_end() {
+async fn the_log_is_read_in_pages_from_its_end() {
     let store = Store::for_test().await;
     let id = store
         .create_session(None, "test-profile".to_string())
@@ -38,40 +37,19 @@ async fn the_log_is_read_in_pages_from_either_end() {
     };
     let last = store.log_page_before(id, None, 3).await.expect("page");
     assert_eq!(words(&last), vec!["message 5", "message 6", "message 7"]);
-    assert!(last.more);
     let floor = last.rows[0].id;
     let older = store
         .log_page_before(id, Some(floor), 3)
         .await
         .expect("page");
     assert_eq!(words(&older), vec!["message 2", "message 3", "message 4"]);
-    assert!(older.more);
     let oldest = store
         .log_page_before(id, Some(older.rows[0].id), 3)
         .await
         .expect("page");
     assert_eq!(words(&oldest), vec!["message 1"]);
-    assert!(!oldest.more, "the start of the log");
     let end = store.last_log_row(id).await.expect("end").expect("rows");
     assert_eq!(end, last.rows[2].id);
-    let down = store
-        .log_page_after(id, older.rows[2].id, end, 2)
-        .await
-        .expect("page");
-    assert_eq!(words(&down), vec!["message 5", "message 6"]);
-    assert!(
-        down.more,
-        "one row is left below the page, within the bound"
-    );
-    let bounded = store
-        .log_page_after(id, older.rows[2].id, floor, 5)
-        .await
-        .expect("page");
-    assert_eq!(words(&bounded), vec!["message 5"]);
-    assert!(
-        !bounded.more,
-        "the bound is the row read through, not the log's end"
-    );
     assert!(
         store
             .last_log_row(Uuid::new_v4())
@@ -1798,7 +1776,7 @@ async fn the_last_context_reply_profile_skips_a_rewound_reply_and_a_fallback_s()
     for (turn, profile) in turns.into_iter().zip(["work", "side", "backup"]) {
         let (prompt, answer) = (Message::user("again?"), Message::assistant_text("Again."));
         store
-            .save_events_atomic(
+            .save_events_atomic_marking_inbox(
                 id,
                 vec![
                     RecordedEvent::from(Event::Append(prompt.clone())),
@@ -1811,6 +1789,7 @@ async fn the_last_context_reply_profile_skips_a_rewound_reply_and_a_fallback_s()
                         provider_fields: None,
                     }),
                 ],
+                &[],
                 Some(turn),
             )
             .await
@@ -1863,7 +1842,7 @@ async fn the_last_context_reply_profile_reads_only_what_the_latest_compaction_le
     let id = plain_session(&store, "words").await;
     let (prompt, answer) = (Message::user("again?"), Message::assistant_text("Again."));
     store
-        .save_events_atomic(
+        .save_events_atomic_marking_inbox(
             id,
             vec![
                 RecordedEvent::from(Event::Append(prompt.clone())),
@@ -1876,6 +1855,7 @@ async fn the_last_context_reply_profile_reads_only_what_the_latest_compaction_le
                     provider_fields: None,
                 }),
             ],
+            &[],
             None,
         )
         .await
@@ -2351,12 +2331,13 @@ async fn a_reply_keeps_its_own_fields_and_its_record_wherever_its_row_goes() {
         provider_fields: fields(serde_json::json!({"id": "gen-1"})),
     };
     store
-        .save_events_atomic(
+        .save_events_atomic_marking_inbox(
             source,
             vec![
                 RecordedEvent::from(Event::Append(Message::user("hello"))),
                 RecordedEvent::reply(reply.clone(), record.clone()),
             ],
+            &[],
             None,
         )
         .await
@@ -2484,7 +2465,7 @@ async fn fork_copies_the_conversation_and_leaves_the_source_alone() {
         "the copy continues numbering where the source stood"
     );
     assert!(
-        copy.token_id.is_none(),
+        token_of(&store, forked.id).await.is_none(),
         "the bearer-token fingerprint is never inherited"
     );
 
@@ -2602,7 +2583,10 @@ async fn fork_overrides_replace_the_workspace() {
     assert_eq!(copy.additional_roots, vec![PathBuf::from(
         "/elsewhere/docs"
     )]);
-    assert_eq!(copy.token_id.as_deref(), Some("token-fingerprint"));
+    assert_eq!(
+        token_of(&store, forked.id).await.as_deref(),
+        Some("token-fingerprint")
+    );
 }
 
 /// `Some(vec![])` means "activate no additional roots", which is what ACP's fork request sends
@@ -5393,11 +5377,12 @@ async fn a_fork_commits_as_it_goes() {
         .expect("create_session");
     let rows = COPY_ROWS_PER_TRANSACTION * 3 + 1;
     store
-        .save_events_atomic(
+        .save_events_atomic_marking_inbox(
             source,
             (0..rows)
                 .map(|row| Event::Append(Message::user(format!("row {row}"))))
                 .collect(),
+            &[],
             None,
         )
         .await
@@ -5471,9 +5456,10 @@ async fn a_compaction_s_copies_are_the_model_s_alone() {
         Message::assistant_text("pelicans"),
     ];
     store
-        .save_events_atomic(
+        .save_events_atomic_marking_inbox(
             session,
             said.iter().cloned().map(Event::Append).collect(),
+            &[],
             None,
         )
         .await
@@ -5931,9 +5917,10 @@ async fn a_kept_message_matching_an_older_row_leaves_the_others_on_their_rows() 
         Message::user("go on"),
     ];
     store
-        .save_events_atomic(
+        .save_events_atomic_marking_inbox(
             session,
             said.iter().cloned().map(Event::Append).collect(),
+            &[],
             None,
         )
         .await
@@ -6255,12 +6242,10 @@ async fn session_metadata_round_trips() {
         Some(r#"{"supports_reasoning_stream":true}"#)
     );
     assert_eq!(
-        meta_info.token_id.as_deref(),
+        token_of(&store, with_meta.id).await.as_deref(),
         Some("token_fp_1234"),
         "token_id round-trips through the DB"
     );
-    // The DB-returned `created_at` matches what session_info reads back.
-    assert_eq!(meta_info.created_at, with_meta.created_at);
 
     // `update_session` flips the persisted value.
     store
@@ -7665,4 +7650,17 @@ async fn a_rename_counts_what_runs_on_the_name_and_its_undo_puts_back_what_it_mo
         Some("elsewhere"),
         "a move made after the rename is the later act, and stands"
     );
+}
+
+/// The bearer-token fingerprint session `id`'s row records, read off the row: no reader of the
+/// store hands it back.
+async fn token_of(store: &Store, id: Uuid) -> Option<String> {
+    let id = id.to_string();
+    store
+        .call_for_test(move |connection| {
+            connection.query_row("SELECT token_id FROM sessions WHERE id = ?1", [id], |row| {
+                row.get(0)
+            })
+        })
+        .await
 }
