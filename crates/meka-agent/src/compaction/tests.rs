@@ -364,15 +364,12 @@ async fn a_checkpoint_tool_is_told_its_session_and_gets_admitted_arguments() {
         replace_round("summary", None),
     ]));
     let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
-    let registry = meka_tools::ToolRegistry::new();
-    registry
-        .register(Arc::new(meka_tools::DetachableForTest(Arc::new(
-            StubTool {
-                name: "memory_write".to_string(),
-                calls: calls.clone(),
-            },
-        ))))
-        .expect("register stub");
+    let registry = meka_tools::ToolRegistry::for_test(vec![Arc::new(
+        meka_tools::DetachableForTest(Arc::new(StubTool {
+            name: "memory_write".to_string(),
+            calls: calls.clone(),
+        })),
+    )]);
     let (agent, store) = agent_with_registry_and_checkpoint(provider, registry).await;
     let mut messages = conversation();
     agent.cells().session_id.set(
@@ -424,13 +421,10 @@ async fn a_checkpoint_round_names_the_tools_its_earlier_rounds_called() {
         ],
         replace_round("summary", None),
     ]));
-    let registry = meka_tools::ToolRegistry::new();
-    registry
-        .register(Arc::new(StubTool {
-            name: "memory_write".to_string(),
-            calls: Arc::new(std::sync::Mutex::new(Vec::new())),
-        }))
-        .expect("register stub");
+    let registry = meka_tools::ToolRegistry::for_test(vec![Arc::new(StubTool {
+        name: "memory_write".to_string(),
+        calls: Arc::new(std::sync::Mutex::new(Vec::new())),
+    })]);
     let (agent, store) = agent_with_registry_and_checkpoint(provider.clone(), registry).await;
     let mut messages = conversation();
     agent.cells().session_id.set(
@@ -485,13 +479,10 @@ async fn a_compaction_records_its_checkpoint_and_its_summary_as_announced() {
         ],
         replace_round("what I was doing", None),
     ]));
-    let registry = meka_tools::ToolRegistry::new();
-    registry
-        .register(Arc::new(StubTool {
-            name: "memory_write".to_string(),
-            calls: Arc::new(std::sync::Mutex::new(Vec::new())),
-        }))
-        .expect("register stub");
+    let registry = meka_tools::ToolRegistry::for_test(vec![Arc::new(StubTool {
+        name: "memory_write".to_string(),
+        calls: Arc::new(std::sync::Mutex::new(Vec::new())),
+    })]);
     let (mut agent, store) = agent_with_registry_and_checkpoint(provider, registry).await;
     let frontend = Arc::new(meka_base::frontend::testing::RecordingFrontend::new());
     agent.cells.frontend = Arc::clone(&frontend) as Arc<dyn meka_base::frontend::Frontend>;
@@ -592,13 +583,10 @@ async fn a_compaction_that_fails_leaves_its_rounds_on_record() {
             stop_reason: MockStopReason::EndTurn,
         }],
     ]));
-    let registry = meka_tools::ToolRegistry::new();
-    registry
-        .register(Arc::new(StubTool {
-            name: "memory_write".to_string(),
-            calls: Arc::new(std::sync::Mutex::new(Vec::new())),
-        }))
-        .expect("register stub");
+    let registry = meka_tools::ToolRegistry::for_test(vec![Arc::new(StubTool {
+        name: "memory_write".to_string(),
+        calls: Arc::new(std::sync::Mutex::new(Vec::new())),
+    })]);
     let (agent, store) = agent_with_registry_and_checkpoint(provider, registry).await;
     let session_id = store
         .create_session(None, "test-profile".to_string())
@@ -721,13 +709,10 @@ async fn a_checkpoint_record_keeps_every_call_and_result_as_they_happened() {
             stop_reason: MockStopReason::ToolUse,
         },
     ]]));
-    let registry = meka_tools::ToolRegistry::new();
-    registry
-        .register(Arc::new(StubTool {
-            name: "memory_write".to_string(),
-            calls: Arc::new(std::sync::Mutex::new(Vec::new())),
-        }))
-        .expect("register stub");
+    let registry = meka_tools::ToolRegistry::for_test(vec![Arc::new(StubTool {
+        name: "memory_write".to_string(),
+        calls: Arc::new(std::sync::Mutex::new(Vec::new())),
+    })]);
     let (agent, store) = agent_with_registry_and_checkpoint(provider, registry).await;
     let mut messages = conversation();
     agent.cells().session_id.set(
@@ -795,13 +780,10 @@ async fn the_checkpoint_request_carries_the_turns_catalog_and_images() {
     let provider = Arc::new(MockProvider::from_rounds(vec![replace_round(
         "summary", None,
     )]));
-    let registry = meka_tools::ToolRegistry::new();
-    registry
-        .register(Arc::new(StubTool {
-            name: "shell_execute".to_string(),
-            calls: Arc::new(std::sync::Mutex::new(Vec::new())),
-        }))
-        .expect("register stub");
+    let registry = meka_tools::ToolRegistry::for_test(vec![Arc::new(StubTool {
+        name: "shell_execute".to_string(),
+        calls: Arc::new(std::sync::Mutex::new(Vec::new())),
+    })]);
     let (agent, store) = agent_with_registry_and_checkpoint(provider.clone(), registry).await;
     let mut messages = conversation();
     messages.append(Message::user_with_images("and this", vec![
@@ -865,13 +847,10 @@ async fn a_call_outside_the_allow_list_is_refused_at_dispatch() {
         ],
         replace_round("summary", None),
     ]));
-    let registry = meka_tools::ToolRegistry::new();
-    registry
-        .register(Arc::new(StubTool {
-            name: "shell_execute".to_string(),
-            calls: calls.clone(),
-        }))
-        .expect("register stub");
+    let registry = meka_tools::ToolRegistry::for_test(vec![Arc::new(StubTool {
+        name: "shell_execute".to_string(),
+        calls: calls.clone(),
+    })]);
     let (agent, store) = agent_with_registry_and_checkpoint(provider.clone(), registry).await;
     let mut messages = conversation();
     let outcome = compact(
@@ -960,13 +939,10 @@ async fn a_checkpoint_call_that_names_an_entry_saves_its_output_there() {
         "file_search",
         serde_json::json!({"regex": "TODO", "scratchpad": "kept"}),
     ));
-    let registry = meka_tools::ToolRegistry::new();
-    registry
-        .register(Arc::new(StubTool {
-            name: "file_search".to_string(),
-            calls: Arc::new(std::sync::Mutex::new(Vec::new())),
-        }))
-        .expect("register stub");
+    let registry = meka_tools::ToolRegistry::for_test(vec![Arc::new(StubTool {
+        name: "file_search".to_string(),
+        calls: Arc::new(std::sync::Mutex::new(Vec::new())),
+    })]);
     let (agent, store) = agent_with_registry_and_checkpoint(provider, registry).await;
     let mut messages = conversation();
 
@@ -1034,7 +1010,7 @@ async fn a_checkpoint_call_that_names_a_lent_entry_keeps_its_output_and_says_why
     )
     .expect("a sub-agent's registry");
     registry
-        .register(Arc::new(StubTool {
+        .register_for_test(Arc::new(StubTool {
             name: "memory_search".to_string(),
             calls: Arc::new(std::sync::Mutex::new(Vec::new())),
         }))
@@ -1080,9 +1056,12 @@ async fn a_checkpoint_call_whose_tool_keeps_its_result_inline_is_not_redirected(
         "scratchpad_write",
         serde_json::json!({"name": "x", "content": "the real content", "scratchpad": "x"}),
     ));
-    let (mut agent, store) =
-        agent_with_registry_and_checkpoint(provider, meka_tools::ToolRegistry::new()).await;
-    agent.tool_registry = meka_tools::ToolRegistry::build_default(
+    let (mut agent, store) = agent_with_registry_and_checkpoint(
+        provider,
+        meka_tools::ToolRegistry::for_test(Vec::new()),
+    )
+    .await;
+    agent.tool_registry = meka_tools::ToolRegistry::build_default_for_test(
         &meka_tools::session::SessionMaterials {
             skills: meka_base::skills::SkillCache::disabled(),
             memories: meka_store::memory::MemoryStore::disabled(),
@@ -1141,8 +1120,11 @@ async fn a_summary_handed_in_with_a_scratchpad_argument_overwrites_no_entry() {
             stop_reason: MockStopReason::ToolUse,
         },
     ]]));
-    let (agent, store) =
-        agent_with_registry_and_checkpoint(provider, meka_tools::ToolRegistry::new()).await;
+    let (agent, store) = agent_with_registry_and_checkpoint(
+        provider,
+        meka_tools::ToolRegistry::for_test(Vec::new()),
+    )
+    .await;
     let session_id = store
         .create_session(None, "test-profile".to_string())
         .await
@@ -1769,7 +1751,7 @@ async fn a_checkpoints_reads_leave_no_reservation_behind() {
     ]));
     let (mut agent, store) =
         agent_with_checkpoint(Arc::clone(&provider) as Arc<dyn Provider>, true).await;
-    agent.tool_registry = meka_tools::ToolRegistry::build_default(
+    agent.tool_registry = meka_tools::ToolRegistry::build_default_for_test(
         &meka_tools::session::SessionMaterials {
             skills: meka_base::skills::SkillCache::disabled(),
             memories: meka_store::memory::MemoryStore::disabled(),
@@ -3418,15 +3400,17 @@ async fn a_checkpoint_reports_each_memory_it_wrote_or_edited_once() {
         call("call-3", "memory_edit", "b"),
         replace_round("summary", None),
     ]));
-    let registry = meka_tools::ToolRegistry::new();
-    for name in ["memory_write", "memory_edit"] {
-        registry
-            .register(Arc::new(StubTool {
-                name: name.to_string(),
-                calls: Default::default(),
-            }))
-            .expect("register stub");
-    }
+    let registry = meka_tools::ToolRegistry::for_test(
+        ["memory_write", "memory_edit"]
+            .into_iter()
+            .map(|name| {
+                Arc::new(StubTool {
+                    name: name.to_string(),
+                    calls: Default::default(),
+                }) as Arc<dyn meka_tools::Tool>
+            })
+            .collect(),
+    );
     let (agent, store) = agent_with_registry_and_checkpoint(provider, registry).await;
     let mut messages = conversation();
 
@@ -3470,13 +3454,10 @@ async fn approvals_are_honored_inside_the_checkpoint() {
     // A registry that actually holds `memory_write`, so the call resolves and reaches the
     // gate. Against an empty registry it would fall through to "not available during a
     // checkpoint" and the test would assert nothing.
-    let registry = meka_tools::ToolRegistry::new();
-    registry
-        .register(Arc::new(StubTool {
-            name: "memory_write".to_string(),
-            calls: Default::default(),
-        }))
-        .expect("register stub");
+    let registry = meka_tools::ToolRegistry::for_test(vec![Arc::new(StubTool {
+        name: "memory_write".to_string(),
+        calls: Default::default(),
+    })]);
     let (mut agent, store) = agent_with_registry_and_checkpoint(provider, registry).await;
     agent.cells.frontend = frontend.clone();
     agent.cells.permission = SharedPermission::new(
@@ -3531,13 +3512,10 @@ async fn the_checkpoint_reads_the_permission_at_each_call() {
         ],
         replace_round("summary after a refusal", None),
     ]));
-    let registry = meka_tools::ToolRegistry::new();
-    registry
-        .register(Arc::new(StubTool {
-            name: "memory_write".to_string(),
-            calls: Arc::clone(&calls),
-        }))
-        .expect("register stub");
+    let registry = meka_tools::ToolRegistry::for_test(vec![Arc::new(StubTool {
+        name: "memory_write".to_string(),
+        calls: Arc::clone(&calls),
+    })]);
     let (mut agent, store) = agent_with_registry_and_checkpoint(provider, registry).await;
     agent.cells.permission = SharedPermission::new(
         meka_base::permission::Permission::Read,
@@ -3627,10 +3605,7 @@ async fn a_checkpoint_call_the_level_alone_refuses_is_not_asked_about() {
     ]));
     // Would allow, so a prompt that reached it would run the tool and hit the panic above.
     let frontend = Arc::new(RecordingFrontend::with_permission(PermissionOutcome::Allow));
-    let registry = meka_tools::ToolRegistry::new();
-    registry
-        .register(Arc::new(RefusedAtLevel))
-        .expect("register fixture");
+    let registry = meka_tools::ToolRegistry::for_test(vec![Arc::new(RefusedAtLevel)]);
     let (mut agent, store) = agent_with_registry_and_checkpoint(provider, registry).await;
     agent.cells.frontend = frontend.clone();
     agent.cells.permission = SharedPermission::new(
@@ -3679,13 +3654,10 @@ async fn a_checkpoint_tells_each_call_as_it_finishes() {
             message: "the summarizer failed".to_string(),
         }],
     ]));
-    let registry = meka_tools::ToolRegistry::new();
-    registry
-        .register(Arc::new(StubTool {
-            name: "memory_write".to_string(),
-            calls: Arc::new(std::sync::Mutex::new(Vec::new())),
-        }))
-        .expect("register stub");
+    let registry = meka_tools::ToolRegistry::for_test(vec![Arc::new(StubTool {
+        name: "memory_write".to_string(),
+        calls: Arc::new(std::sync::Mutex::new(Vec::new())),
+    })]);
     let (mut agent, store) = agent_with_registry_and_checkpoint(provider, registry).await;
     let frontend = Arc::new(meka_base::frontend::testing::RecordingFrontend::new());
     agent.cells.frontend = Arc::clone(&frontend) as Arc<dyn meka_base::frontend::Frontend>;
@@ -4075,7 +4047,7 @@ async fn every_compaction_restores_live_state_only_after_its_save_succeeds() {
         let (mut agent, store) = crate::tests::agent_at_for_test(provider.clone(), &path).await;
         agent
             .tool_registry
-            .register(Arc::new(StubTool {
+            .register_for_test(Arc::new(StubTool {
                 name: "memory_read".into(),
                 calls: Arc::new(std::sync::Mutex::new(Vec::new())),
             }))

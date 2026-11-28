@@ -1,7 +1,7 @@
 //! What a session is made of: the materials every agent and tool registry of the session is built
 //! from, and the live cells they all read through the same handles.
 
-use std::{collections::HashMap, sync::Arc};
+use std::{collections::HashSet, sync::Arc};
 
 use meka_store::Store;
 use uuid::Uuid;
@@ -69,54 +69,17 @@ impl CoreMaterials {
 /// child's file lock knows it is busy, which a reader may not probe (a spawn that cannot take the
 /// lock runs the child unlocked and warns, so a probe could cost a child its lock). This is what
 /// lets a session record say a sub-agent is in a turn.
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct RunningSubagents {
-    /// Each running sub-agent with the cell its profile is published in, which a rename reaches.
-    running: Arc<std::sync::Mutex<HashMap<Uuid, meka_provider::PublishedProfile>>>,
-    /// Every start and end of a run, for a host that announces sub-agents it never sees a
-    /// request for: a sub-agent is run by a tool, not by a handler.
-    changes: tokio::sync::broadcast::Sender<SubagentChange>,
-}
-
-/// What a run of a sub-agent is, as the registry announces it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SubagentRun {
-    /// A spawn: the child's row is new.
-    Spawned,
-    /// A follow-up on a child that exists.
-    Resumed,
-    /// The run is over, however it ended.
-    Ended,
-}
-
-/// One change to a sub-agent's run, as the registry announces it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct SubagentChange {
-    pub child: Uuid,
-    pub run: SubagentRun,
-}
-
-impl Default for RunningSubagents {
-    fn default() -> Self {
-        let (changes, _receiver) = tokio::sync::broadcast::channel(64);
-        Self {
-            running: Arc::new(std::sync::Mutex::new(HashMap::new())),
-            changes,
-        }
-    }
+    /// Each running sub-agent.
+    running: Arc<std::sync::Mutex<HashSet<Uuid>>>,
 }
 
 impl RunningSubagents {
-    /// Mark `child` as running on `profile`, its cell, for as long as the guard lives: the whole
-    /// of a spawn or a follow-up, whether or not the child's lock was taken.
-    pub fn run(
-        &self,
-        child: Uuid,
-        start: SubagentRun,
-        profile: &meka_provider::PublishedProfile,
-    ) -> RunningGuard {
-        meka_base::sync::lock(&self.running).insert(child, profile.clone());
-        self.announce(SubagentChange { child, run: start });
+    /// Mark `child` as running for as long as the guard lives: the whole of a spawn or a
+    /// follow-up, whether or not the child's lock was taken.
+    pub fn run(&self, child: Uuid) -> RunningGuard {
+        meka_base::sync::lock(&self.running).insert(child);
         RunningGuard {
             registry: self.clone(),
             child,
@@ -124,37 +87,14 @@ impl RunningSubagents {
     }
 
     /// Whether this process is running `id` as a sub-agent right now.
-    pub fn is_running(&self, id: Uuid) -> bool {
-        meka_base::sync::lock(&self.running).contains_key(&id)
+    pub(crate) fn is_running(&self, id: Uuid) -> bool {
+        meka_base::sync::lock(&self.running).contains(&id)
     }
 
-    /// Every sub-agent running now, for a listener that missed some changes.
-    pub fn running_ids(&self) -> Vec<Uuid> {
-        meka_base::sync::lock(&self.running)
-            .keys()
-            .copied()
-            .collect()
-    }
-
-    /// Call profile `from` by its new name `to` in every running sub-agent's cell, for a rename:
-    /// a worker it spawns, and the row its run records when it ends, name the profile the file
-    /// now calls it.
-    pub fn rename_profile(&self, from: &str, to: &str) {
-        for profile in meka_base::sync::lock(&self.running).values() {
-            profile.rename_profile(from, to);
-        }
-    }
-
-    /// Every change from now on. A receiver that falls behind is told how many it missed.
-    pub fn subscribe(&self) -> tokio::sync::broadcast::Receiver<SubagentChange> {
-        self.changes.subscribe()
-    }
-
-    fn announce(&self, change: SubagentChange) {
-        // No receiver is the ordinary case for every host but `meka serve`.
-        if self.changes.send(change).is_err() {
-            tracing::trace!("no host is listening for sub-agent runs");
-        }
+    /// [`Self::is_running`], for a test above.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn is_running_for_test(&self, id: Uuid) -> bool {
+        self.is_running(id)
     }
 }
 
@@ -167,10 +107,6 @@ pub struct RunningGuard {
 impl Drop for RunningGuard {
     fn drop(&mut self) {
         meka_base::sync::lock(&self.registry.running).remove(&self.child);
-        self.registry.announce(SubagentChange {
-            child: self.child,
-            run: SubagentRun::Ended,
-        });
     }
 }
 
@@ -417,7 +353,7 @@ pub struct ToolSite {
     pub(crate) read_boundary: meka_base::workspace::ReadBoundary,
     /// See [`SessionCells::network`].
     pub(crate) network: meka_base::config::Network,
-    pub session_id: SharedSessionId,
+    pub(crate) session_id: SharedSessionId,
 }
 
 impl ToolSite {
@@ -495,8 +431,8 @@ impl ToolSite {
         self
     }
 
-    #[cfg(test)]
-    pub(crate) fn with_session_id(mut self, session_id: SharedSessionId) -> Self {
+    #[cfg(any(test, feature = "testing"))]
+    pub fn with_session_id(mut self, session_id: SharedSessionId) -> Self {
         self.session_id = session_id;
         self
     }

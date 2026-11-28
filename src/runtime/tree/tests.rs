@@ -209,7 +209,7 @@ impl meka_tools::Tool for SlowStart {
         input: serde_json::Value,
         context: meka_tools::ToolContext,
     ) -> Result<meka_tools::ToolOutput> {
-        meka_tools::start_and_run(self, input, context).await
+        meka_tools::start_and_run_for_test(self, input, context).await
     }
 }
 
@@ -227,7 +227,7 @@ impl meka_tools::Detachable for SlowStart {
         }
         let saw_its_stop = Arc::clone(&self.saw_its_stop);
         let ran = Arc::clone(&self.ran);
-        Ok(meka_tools::Started::running(
+        Ok(meka_tools::Started::running_for_test(
             None,
             move |context| async move {
                 saw_its_stop.store(context.cancellation.is_cancelled(), Ordering::SeqCst);
@@ -1340,8 +1340,7 @@ async fn a_run_that_reaches_a_closing_session_is_stopped_at_once() {
     // A run its engine built, on an engine of its own over the session's store, for a session of
     // its own, so nothing of its turn lands in the closing session's log.
     let run = Build::new(true);
-    let registry = meka_tools::ToolRegistry::new();
-    registry.register(run.detachable()).expect("registers");
+    let registry = meka_tools::ToolRegistry::for_test(vec![run.detachable()]);
     let provider = Arc::new(meka_provider::mock::MockProvider::from_rounds(vec![
         sent_away("c1", "build"),
         text_round("started"),
@@ -1409,8 +1408,7 @@ async fn a_run_that_reaches_a_session_gone_is_recorded_interrupted() {
         .await
         .expect("a session");
     let run = Build::new(true);
-    let registry = meka_tools::ToolRegistry::new();
-    registry.register(run.detachable()).expect("registers");
+    let registry = meka_tools::ToolRegistry::for_test(vec![run.detachable()]);
     let provider = Arc::new(meka_provider::mock::MockProvider::from_rounds(vec![
         sent_away("c1", "build"),
         text_round("started"),
@@ -4759,9 +4757,10 @@ async fn agent_delete_of_a_sub_agent_gone_meanwhile_says_it_is_deleted() {
 /// `task_cancel` of the session whose runs `session` holds, canceling through the runtime's port:
 /// what the session's engine asks of its runs, on the session's own channel.
 fn task_cancel_of(session: &Opened) -> Arc<dyn meka_tools::Tool> {
-    let site = meka_tools::session::ToolSite::for_test();
-    site.session_id.set(session.row.expect("its row"));
-    meka_tools::task_tools::build(
+    let site = meka_tools::session::ToolSite::for_test().with_session_id(
+        meka_tools::session::SharedSessionId::new(Some(session.row.expect("its row"))),
+    );
+    meka_tools::task_tools::build_for_test(
         session.store.clone(),
         site,
         Arc::new(asking_its_runs(session)),
@@ -5297,7 +5296,7 @@ async fn followup_drops_a_worker_when_the_session_is_restricted() {
     let child = started_of(&a_turn(&root, "delegate").await);
     let store = runtime.store_for_test();
     assert_eq!(
-        terms_of(&store, child).await.permission,
+        terms_of(&store, child).await.terms_for_test().permission,
         meka_base::permission::Permission::Unrestricted,
         "spawned at its parent's level"
     );
@@ -5328,7 +5327,7 @@ async fn followup_drops_a_worker_when_the_session_is_restricted() {
     );
     assert!(!target.exists(), "and nothing should have been written");
     assert_eq!(
-        terms_of(&store, child).await.permission,
+        terms_of(&store, child).await.terms_for_test().permission,
         meka_base::permission::Permission::Unrestricted,
         "the clamp is a live ceiling, not a rewrite of the spawn's terms"
     );
@@ -6381,7 +6380,7 @@ async fn a_shaped_worker_writes_under_its_workspace_and_nowhere_else() {
     assert_eq!(row.permission, Some(Permission::Workspace));
     let terms = terms_of(&store, child).await;
     assert_eq!(
-        terms.permission,
+        terms.terms_for_test().permission,
         Permission::Workspace,
         "a shaped sub-agent given no level runs at its root's"
     );
@@ -7032,11 +7031,11 @@ async fn an_allow_list_gives_the_worker_exactly_those_tools_less_any_denied() {
     ]);
     let terms = terms_of(&store, child).await;
     assert_eq!(
-        terms.allowed_tools,
+        terms.terms_for_test().allowed_tools,
         Some(vec!["file_read".to_string(), "file_write".to_string()])
     );
-    assert_eq!(terms.denied_tools, ["file_write"]);
-    assert_eq!(terms.allowed_servers, None);
+    assert_eq!(terms.terms_for_test().denied_tools, ["file_write"]);
+    assert_eq!(terms.terms_for_test().allowed_servers, None);
 }
 
 /// A nested spawn's allow list intersects with what its spawner holds: a sub-agent allowed two
@@ -7083,7 +7082,10 @@ async fn a_nested_spawn_cannot_widen_its_parents_allow_list() {
         .expect("the grandchild's row")
         .id;
     assert_eq!(
-        terms_of(&store, grandchild).await.allowed_tools,
+        terms_of(&store, grandchild)
+            .await
+            .terms_for_test()
+            .allowed_tools,
         Some(vec!["file_read".to_string()])
     );
 }
@@ -7365,7 +7367,10 @@ async fn a_worker_at_network_none_loses_web_fetch_and_the_result_says_so() {
         "{answer}"
     );
     assert_eq!(
-        terms_of(&store, agent_named(answer)).await.network,
+        terms_of(&store, agent_named(answer))
+            .await
+            .terms_for_test()
+            .network,
         meka_base::config::Network::None
     );
 
@@ -7610,9 +7615,12 @@ async fn followup_applies_denials_config_gained_since_the_spawn() {
         "the denial and the spawner's lack of memory reach the sub-agent: {asked:?}"
     );
     let recorded = terms_of(&store, child).await;
-    assert!(recorded.denied_servers.is_empty());
-    assert!(recorded.denied_tools.is_empty());
-    assert_eq!(recorded.memory, meka_base::config::MemoryAccess::Write);
+    assert!(recorded.terms_for_test().denied_servers.is_empty());
+    assert!(recorded.terms_for_test().denied_tools.is_empty());
+    assert_eq!(
+        recorded.terms_for_test().memory,
+        meka_base::config::MemoryAccess::Write
+    );
     assert_eq!(recorded, granted, "the stored terms are the spawn's");
 }
 
@@ -7869,12 +7877,12 @@ async fn a_detached_spawn_starts_a_recorded_running_worker_it_names() {
         "recorded as the root's while its run is held before its first step: {tree:?}"
     );
     assert_eq!(
-        terms_of(&store, child).await.permission,
+        terms_of(&store, child).await.terms_for_test().permission,
         Permission::Read,
         "its terms recorded with it"
     );
     assert!(
-        running.is_running(child),
+        running.is_running_for_test(child),
         "registered running while its run is held before its first step"
     );
     assert!(
@@ -7902,7 +7910,10 @@ async fn a_detached_spawn_starts_a_recorded_running_worker_it_names() {
     requests_reach(&second, 1).await;
     counts.cancel();
     let (mut seen, report) = until_reported(&mut events, child, Vec::new()).await;
-    assert!(!running.is_running(child), "its registration ended with it");
+    assert!(
+        !running.is_running_for_test(child),
+        "its registration ended with it"
+    );
     assert!(report.contains(&format!("Agent: {child}")), "{report}");
     assert!(report.ends_with("counted"), "{report}");
     assert!(
@@ -7960,11 +7971,14 @@ async fn a_detached_spawn_starts_a_recorded_running_worker_it_names() {
         "the follow-up names the sub-agent it resumes: {:?}",
         results_of(&seen)
     );
-    assert!(running.is_running(child), "registered running again");
+    assert!(
+        running.is_running_for_test(child),
+        "registered running again"
+    );
     carries_on.cancel();
     let (_, report) = until_reported(&mut events, child, Vec::new()).await;
     assert!(report.ends_with("carried on"), "{report}");
-    assert!(!running.is_running(child));
+    assert!(!running.is_running_for_test(child));
 }
 
 /// A sub-agent is held to its own list in its own turn: the nudges and the cap play out in its
@@ -8097,7 +8111,10 @@ async fn spawn_followup_and_delete_round_trip() {
         "the sub-agent's turn is its root's spend, not one of its root's turns"
     );
     assert_eq!(
-        terms_of(&runtime.store_for_test(), child).await.permission,
+        terms_of(&runtime.store_for_test(), child)
+            .await
+            .terms_for_test()
+            .permission,
         meka_base::permission::Permission::Read
     );
     assert_eq!(
@@ -8178,7 +8195,10 @@ async fn grants_default_to_nothing() {
         serde_json::json!({"prompt": "go"}),
     )
     .await;
-    assert_eq!(spec.memory, meka_base::config::MemoryAccess::None);
+    assert_eq!(
+        spec.terms_for_test().memory,
+        meka_base::config::MemoryAccess::None
+    );
     assert_eq!(
         spec.instructions,
         meka_base::config::InstructionAccess::None
@@ -8193,7 +8213,10 @@ async fn grants_are_recorded_when_asked_for() {
         serde_json::json!({"prompt": "go", "memory": "read", "instructions": "inherit"}),
     )
     .await;
-    assert_eq!(spec.memory, meka_base::config::MemoryAccess::Read);
+    assert_eq!(
+        spec.terms_for_test().memory,
+        meka_base::config::MemoryAccess::Read
+    );
     assert_eq!(
         spec.instructions,
         meka_base::config::InstructionAccess::Inherit
@@ -8212,7 +8235,7 @@ async fn a_worker_cannot_grant_more_than_it_holds() {
     )
     .await;
     assert_eq!(
-        spec.memory,
+        spec.terms_for_test().memory,
         meka_base::config::MemoryAccess::Read,
         "the root holds the memory store, so the grant asked of it is made"
     );
@@ -8229,7 +8252,7 @@ async fn a_worker_cannot_grant_more_than_it_holds() {
     }))
     .await;
     assert_eq!(
-        spec.memory,
+        spec.terms_for_test().memory,
         meka_base::config::MemoryAccess::None,
         "a sub-agent with no memory cannot grant read"
     );
@@ -8246,7 +8269,7 @@ async fn a_worker_cannot_grant_more_than_it_holds() {
 async fn a_worker_granted_nothing_cannot_grant_its_own_child_anything() {
     let spec = a_grandchild_s_terms(serde_json::json!({"prompt": "worker task"})).await;
     assert_eq!(
-        spec.memory,
+        spec.terms_for_test().memory,
         meka_base::config::MemoryAccess::None,
         "the sub-agent held no memory, so it had none to grant"
     );

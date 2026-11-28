@@ -693,7 +693,7 @@ pub struct SpillHint {
 
 impl SpillHint {
     /// Spill under `name`.
-    pub fn under(name: String) -> Self {
+    pub(crate) fn under(name: String) -> Self {
         Self {
             name: Some(name),
             sized_to_context: false,
@@ -701,10 +701,20 @@ impl SpillHint {
     }
 
     /// Never spill: the tool bounded what it returns.
-    pub fn sized_to_context() -> Self {
+    pub(crate) fn sized_to_context() -> Self {
         Self {
             name: None,
             sized_to_context: true,
+        }
+    }
+
+    /// A hint spilling under `name` when given, and saying the tool bounded its result when
+    /// `sized_to_context`, for a test above that builds a tool's output.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn for_test(name: Option<String>, sized_to_context: bool) -> Self {
+        Self {
+            name,
+            sized_to_context,
         }
     }
 }
@@ -768,7 +778,10 @@ impl ToolOutput {
     /// successful `file_edit`. Chains after any other builder so the call site reads as
     /// `ToolOutput::text(...).with_metadata(diff)`.
     #[must_use]
-    pub fn with_metadata(mut self, metadata: meka_base::frontend::ToolOutputMetadata) -> Self {
+    pub(crate) fn with_metadata(
+        mut self,
+        metadata: meka_base::frontend::ToolOutputMetadata,
+    ) -> Self {
         self.frontend_metadata = Some(metadata);
         self
     }
@@ -941,7 +954,7 @@ type Run =
 
 impl Started {
     /// A start that leaves `work` to run, driving `subagent` when it runs one.
-    pub fn running<Work, Future>(subagent: Option<Uuid>, work: Work) -> Self
+    pub(crate) fn running<Work, Future>(subagent: Option<Uuid>, work: Work) -> Self
     where
         Work: FnOnce(ToolContext) -> Future + Send + 'static,
         Future: std::future::Future<Output = Result<ToolOutput>> + Send + 'static,
@@ -950,6 +963,16 @@ impl Started {
             subagent,
             run: Box::new(move |context| Box::pin(work(context))),
         })
+    }
+
+    /// [`Self::running`], for a test above whose tool starts work of its own.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn running_for_test<Work, Future>(subagent: Option<Uuid>, work: Work) -> Self
+    where
+        Work: FnOnce(ToolContext) -> Future + Send + 'static,
+        Future: std::future::Future<Output = Result<ToolOutput>> + Send + 'static,
+    {
+        Self::running(subagent, work)
     }
 }
 
@@ -1017,7 +1040,7 @@ impl Detachable for DetachableForTest {
 }
 
 /// [`Tool::execute`] for a detachable tool: start, then run in place under the same context.
-pub async fn start_and_run(
+pub(crate) async fn start_and_run(
     tool: &dyn Detachable,
     input: serde_json::Value,
     context: ToolContext,
@@ -1026,6 +1049,16 @@ pub async fn start_and_run(
         Started::Answered(output) => Ok(output),
         Started::Running(running) => running.run(context).await,
     }
+}
+
+/// [`start_and_run`], for a test above whose detachable tool runs in place.
+#[cfg(any(test, feature = "testing"))]
+pub async fn start_and_run_for_test(
+    tool: &dyn Detachable,
+    input: serde_json::Value,
+    context: ToolContext,
+) -> Result<ToolOutput> {
+    start_and_run(tool, input, context).await
 }
 
 /// The text of a tool result, concatenated, without a note Meka added to it. Images carry nothing
@@ -1292,7 +1325,7 @@ impl ToolOutput {
     }
 }
 
-/// A no-op tool for the deferred-loading tests: registered after `build_default` and then
+/// A no-op tool for the deferred-loading tests: registered after `build_default_for_test` and then
 /// deferred, so `tool_load` is exercised against a tool that is genuinely deferred rather than by
 /// re-deferring a production tool that ships active. It stands in for an MCP tool, so it can run
 /// in the background as one can.

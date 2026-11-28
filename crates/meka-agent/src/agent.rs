@@ -990,7 +990,7 @@ impl Agent {
     /// Background detachment for a test that built its registry by hand.
     #[cfg(any(test, feature = "testing"))]
     pub fn enable_background_for_test(&mut self, max_tasks: usize) {
-        self.tool_registry.enable_background();
+        self.tool_registry.enable_background_for_test();
         self.background_max_tasks = max_tasks;
     }
 
@@ -1015,7 +1015,7 @@ pub mod testing {
 
     #[cfg(test)]
     pub(crate) async fn agent_for_test(provider: Arc<dyn Provider>) -> (Agent, Store) {
-        agent_with_registry_for_test(provider, meka_tools::ToolRegistry::new()).await
+        agent_with_registry_for_test(provider, meka_tools::ToolRegistry::for_test(Vec::new())).await
     }
 
     /// A harness that can reach the emergency-compaction arm.
@@ -1028,7 +1028,8 @@ pub mod testing {
         provider: Arc<dyn Provider>,
     ) -> (Agent, Store) {
         let (mut agent, store) =
-            agent_with_registry_for_test(provider, meka_tools::ToolRegistry::new()).await;
+            agent_with_registry_for_test(provider, meka_tools::ToolRegistry::for_test(Vec::new()))
+                .await;
         agent.options.auto_compact = true;
         agent.set_context_window_for_test(200_000);
         (agent, store)
@@ -1409,31 +1410,16 @@ pub mod testing {
         reason = "a test fixture panics on failure by design"
     )]
     pub fn register_checklist_tools(agent: &Agent, store: &Store) {
-        let checklist = agent.cells.checklist.clone();
-        agent
-            .tool_registry
-            .register(Arc::new(meka_tools::checklist::ChecklistAddTool {
-                checklist: checklist.clone(),
-                store: store.clone(),
-                site: agent.cells.site(),
-            }))
-            .expect("register");
-        agent
-            .tool_registry
-            .register(Arc::new(meka_tools::checklist::ChecklistEditTool {
-                checklist: checklist.clone(),
-                store: store.clone(),
-                site: agent.cells.site(),
-            }))
-            .expect("register");
-        agent
-            .tool_registry
-            .register(Arc::new(meka_tools::checklist::ChecklistReadTool {
-                checklist,
-                store: store.clone(),
-                site: agent.cells.site(),
-            }))
-            .expect("register");
+        for tool in meka_tools::checklist::tools_for_test(
+            agent.cells.checklist.clone(),
+            store.clone(),
+            agent.cells.site(),
+        ) {
+            agent
+                .tool_registry
+                .register_for_test(tool)
+                .expect("register");
+        }
     }
 
     pub fn checklist_call_round(id: &str, name: &str, input: serde_json::Value) -> Vec<MockEvent> {

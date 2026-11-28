@@ -117,11 +117,7 @@ async fn the_listings_say_which_task_runs_which_worker() {
         store.clone(),
         meka_tools::session::SharedSessionId::new(Some(parent_sid)),
     );
-    let _running = params.materials.core.running_subagents.run(
-        worker,
-        meka_tools::session::SubagentRun::Spawned,
-        &binding_for_test(),
-    );
+    let _running = params.materials.core.running_subagents.run(worker);
 
     let listed = agent_list_for_test(params)
         .execute(
@@ -141,11 +137,8 @@ async fn the_listings_say_which_task_runs_which_worker() {
 
     let tasks = meka_tools::subagent::testing::task_tools_for_test(
         store.clone(),
-        {
-            let site = meka_tools::session::ToolSite::for_test();
-            site.session_id.set(parent_sid);
-            site
-        },
+        meka_tools::session::ToolSite::for_test()
+            .with_session_id(meka_tools::session::SharedSessionId::new(Some(parent_sid))),
         meka_tools::background::BackgroundTasks::default(),
     );
     let task_list = tasks
@@ -296,7 +289,7 @@ async fn denying_agent_spawn_takes_the_lifecycle_tools_with_it() {
         absolute_depth: 0,
     };
 
-    let permitted = ToolRegistry::new();
+    let permitted = ToolRegistry::for_test(Vec::new());
     register_subagent_tools(&permitted, spawn(params.clone())).expect("register");
     for name in [
         "agent_spawn",
@@ -342,7 +335,7 @@ async fn every_agent_tool_describes_itself_and_the_arguments_it_requires() {
         store.clone(),
         meka_tools::session::SharedSessionId::new(Some(parent_sid)),
     );
-    let registry = ToolRegistry::new();
+    let registry = ToolRegistry::for_test(Vec::new());
     register_subagent_tools(&registry, AgentSpawnTool {
         parent_permission: SharedPermission::new(Permission::Unrestricted, EnabledPermissions::ALL),
         tool_builder_params: params.on_provider(Arc::new(

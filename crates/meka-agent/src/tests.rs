@@ -52,7 +52,11 @@ pub(super) async fn agent_at_for_test(
         .await
         .expect("open");
     (
-        build_test_agent(provider, meka_tools::ToolRegistry::new(), &store),
+        build_test_agent(
+            provider,
+            meka_tools::ToolRegistry::for_test(Vec::new()),
+            &store,
+        ),
         store,
     )
 }
@@ -362,12 +366,9 @@ impl meka_tools::Tool for SendFileFixture {
 }
 
 pub(super) fn send_file_registry() -> meka_tools::ToolRegistry {
-    let registry = meka_tools::ToolRegistry::new();
+    let registry = meka_tools::ToolRegistry::for_test(vec![Arc::new(SendFileFixture)]);
     registry.register_load_tool_for_test();
-    registry
-        .register(Arc::new(SendFileFixture))
-        .expect("register fixture");
-    registry.mark_deferred("mcp__bridge__send_file");
+    registry.mark_deferred_for_test("mcp__bridge__send_file");
     registry
 }
 

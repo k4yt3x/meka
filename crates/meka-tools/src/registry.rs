@@ -10,6 +10,51 @@ pub(super) type DeferredSet = Arc<std::sync::RwLock<HashSet<String>>>;
 
 #[cfg(any(test, feature = "testing"))]
 impl ToolRegistry {
+    /// A registry holding `tools`, for a test that hands an agent a tool set of its own.
+    #[allow(
+        clippy::expect_used,
+        reason = "a test fixture panics on failure by design"
+    )]
+    pub fn for_test(tools: Vec<Arc<dyn Tool>>) -> Self {
+        let registry = Self::new();
+        for tool in tools {
+            registry
+                .register(tool)
+                .expect("a test's tool names are unique");
+        }
+        registry
+    }
+
+    /// [`Self::register`], for a test above adding a tool to a registry something else built.
+    pub fn register_for_test(&self, tool: Arc<dyn Tool>) -> Result<()> {
+        self.register(tool)
+    }
+
+    /// [`Self::enable_background`], for a test above whose agent runs calls in the background.
+    pub fn enable_background_for_test(&self) {
+        self.enable_background();
+    }
+
+    /// [`Self::publish_profile`], for a test above whose registry reads what its wire carries.
+    pub fn publish_profile_for_test(&self, profile: &meka_provider::PublishedProfile) {
+        self.publish_profile(profile);
+    }
+
+    /// [`Self::mark_deferred`], for a test above that defers a tool of its own.
+    pub fn mark_deferred_for_test(&self, name: &str) {
+        self.mark_deferred(name);
+    }
+
+    /// [`Self::replace_server_tools`], for a test above whose server advertises again.
+    pub fn replace_server_tools_for_test(
+        &self,
+        server_name: &str,
+        new_tools: Vec<Arc<dyn Tool>>,
+        deferred: &[String],
+    ) {
+        self.replace_server_tools(server_name, new_tools, deferred);
+    }
+
     /// Register a [`crate::FixtureDeferredTool`] under `name` and defer it.
     #[allow(
         clippy::expect_used,
@@ -21,6 +66,24 @@ impl ToolRegistry {
         }))
         .expect("fixture tool name must be unique");
         self.mark_deferred(name);
+    }
+
+    /// [`Self::build_default`] over the store, the agent's `task_cancel` and `schedule_cancel`
+    /// reaching it for the session's own cells, for a test that builds the registry a session has.
+    pub fn build_default_for_test(
+        materials: &SessionMaterials,
+        cells: &SessionCells,
+        options: &crate::session::AgentOptions,
+        children: Arc<dyn super::subagent::ChildSessions>,
+    ) -> Result<Self> {
+        Self::build_default(materials, cells, options, Ports {
+            children,
+            tasks: Arc::new(task_tools::StoreTasks::new(
+                materials.store.clone(),
+                cells.background_tasks.clone(),
+            )),
+            schedules: Arc::new(schedule::StoreSchedules::new(materials.store.clone())),
+        })
     }
 
     /// An empty registry under `tool_scope`, as a sub-agent's starts.
@@ -699,10 +762,9 @@ impl Carried<'_> {
 }
 
 impl ToolRegistry {
-    /// Empty registry with the default filter: no built-ins, no MCP tools. Used by out-of-band CLI
-    /// commands that spin up a manager for a single RPC (`meka mcp reconnect`, `meka mcp tools`)
-    /// and don't need a populated registry.
-    pub fn new() -> Self {
+    /// Empty registry with the default filter: no built-ins, no MCP tools. What a schedule's gate
+    /// resolves against when its own could not be built ([`crate::gate`]), and what a test fills.
+    pub(crate) fn new() -> Self {
         Self::new_with_filter(BuiltinToolFilter::default())
     }
 
@@ -839,7 +901,7 @@ impl ToolRegistry {
     }
 
     /// Register a tool. Returns an error if another tool with the same name is already registered.
-    pub fn register(&self, tool: Arc<dyn Tool>) -> Result<()> {
+    pub(crate) fn register(&self, tool: Arc<dyn Tool>) -> Result<()> {
         let name = tool.definition().name;
         let mut tools = meka_base::sync::write(&self.tools);
         if tools.contains(&name) {
@@ -857,7 +919,7 @@ impl ToolRegistry {
     /// step under both locks, so no request is built from the new tools without their marks. The
     /// tools take their places in [`Registered`]'s order, so a listing that changes nothing changes
     /// no request.
-    pub fn replace_server_tools(
+    pub(crate) fn replace_server_tools(
         &self,
         server_name: &str,
         new_tools: Vec<Arc<dyn Tool>>,
@@ -986,7 +1048,7 @@ impl ToolRegistry {
     /// Discoverability is preserved by the `[Tool discovery]` section of the per-turn `<context>`
     /// block (built from `tool_catalog()`), and the active set is recomputed per turn from the
     /// conversation, not from registry state.
-    pub fn mark_deferred(&self, name: &str) {
+    pub(crate) fn mark_deferred(&self, name: &str) {
         meka_base::sync::write(&self.deferred).insert(name.to_string());
     }
 
@@ -996,7 +1058,7 @@ impl ToolRegistry {
     /// Set once, from `[background] enabled`. Sub-agent registries are deliberately left off: a
     /// sub-agent runs only inside its parent's call, and nothing opens a turn of its own for a
     /// report between follow-ups, so a task outliving the call would report to nobody.
-    pub fn enable_background(&self) {
+    pub(crate) fn enable_background(&self) {
         self.background_enabled
             .store(true, std::sync::atomic::Ordering::Relaxed);
     }
@@ -1008,7 +1070,7 @@ impl ToolRegistry {
 
     /// Hand the registry the session's published profile; see [`Self::profile`]. A second call is
     /// ignored, since every session's registries share one cell.
-    pub fn publish_profile(&self, profile: &meka_provider::PublishedProfile) {
+    pub(crate) fn publish_profile(&self, profile: &meka_provider::PublishedProfile) {
         // `set` fails only when the slot is already filled, which is the documented no-op.
         let _already_set = self.profile.set(profile.clone());
     }
@@ -1630,28 +1692,10 @@ impl ToolRegistry {
         self.checkpoint.arm()
     }
 
-    /// [`Self::build_default_with`], the agent's `task_cancel` and `schedule_cancel` reaching the
-    /// store for the session's own cells, for an agent built over the store alone.
-    pub fn build_default(
-        materials: &SessionMaterials,
-        cells: &SessionCells,
-        options: &crate::session::AgentOptions,
-        children: Arc<dyn super::subagent::ChildSessions>,
-    ) -> Result<Self> {
-        Self::build_default_with(materials, cells, options, Ports {
-            children,
-            tasks: Arc::new(task_tools::StoreTasks::new(
-                materials.store.clone(),
-                cells.background_tasks.clone(),
-            )),
-            schedules: Arc::new(schedule::StoreSchedules::new(materials.store.clone())),
-        })
-    }
-
     /// The root agent's registry: the core tools and the session-scoped set, with the
     /// `background` parameter offered when `[background]` is on, its tools reaching what sits
     /// above them through `ports`.
-    pub fn build_default_with(
+    pub fn build_default(
         materials: &SessionMaterials,
         cells: &SessionCells,
         options: &crate::session::AgentOptions,
@@ -1789,14 +1833,6 @@ impl ToolRegistry {
             auto_compact: scope.auto_compact,
         });
         Ok(registry)
-    }
-}
-
-/// The same empty registry as [`ToolRegistry::new`]: clippy asks a public type with an
-/// argument-free `new` for one.
-impl Default for ToolRegistry {
-    fn default() -> Self {
-        Self::new()
     }
 }
 

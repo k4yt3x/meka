@@ -39,7 +39,7 @@ use meka_base::{
 use meka_store::Store;
 use meka_tools::{
     ToolContext,
-    session::{RunningGuard, SubagentRun},
+    session::RunningGuard,
     subagent::{
         ChildEnding, ChildSessions, ChildTerms, STEERED_BY, StartedChild, SubagentSpec,
         ToolBuilderParams, steered, worker_binding,
@@ -1161,11 +1161,7 @@ impl ChildSessions for SessionChildren {
         .await;
         let agent = unless_built(store, child, built).await?;
         // What `agent_list` reads to say the child is running.
-        let running = parent.materials.core.running_subagents.run(
-            child,
-            SubagentRun::Spawned,
-            &agent.cells().profile,
-        );
+        let running = parent.materials.core.running_subagents.run(child);
         let built = Built {
             child,
             agent,
@@ -1219,11 +1215,7 @@ impl ChildSessions for SessionChildren {
             &wiring,
         )
         .await?;
-        let running = parent.materials.core.running_subagents.run(
-            child,
-            SubagentRun::Resumed,
-            &agent.cells().profile,
-        );
+        let running = parent.materials.core.running_subagents.run(child);
         let conversation = worker_conversation(parent, child).await?;
         record_follow_up(parent, child, &agent, terms.permission).await?;
         let built = Built {

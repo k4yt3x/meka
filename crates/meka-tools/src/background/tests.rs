@@ -20,38 +20,6 @@ fn task(status: TaskStatus, outcome: Option<&str>) -> BackgroundTask {
     }
 }
 
-/// A task told to stop is still registered until its work has ended, and is no longer one a
-/// move to another session waits for: what was asked of it has been asked.
-#[tokio::test]
-async fn a_task_told_to_stop_is_no_longer_counted_as_unstopped() {
-    let tasks = BackgroundTasks::default();
-    let session_id = Uuid::new_v4();
-    for id in ["one", "two"] {
-        assert!(
-            tasks
-                .try_reserve(
-                    id.to_string(),
-                    session_id,
-                    tokio_util::sync::CancellationToken::new(),
-                    4,
-                )
-                .await
-        );
-    }
-    assert_eq!(tasks.unstopped_count_all().await, 2);
-
-    assert!(tasks.cancel("one").await);
-    assert_eq!(tasks.unstopped_count_all().await, 1);
-    assert_eq!(
-        tasks.running_count(session_id).await,
-        2,
-        "both are still registered"
-    );
-
-    tasks.cancel_all(TaskStatus::Canceled).await;
-    assert_eq!(tasks.unstopped_count_all().await, 0);
-}
-
 /// The ceiling has to hold against the sibling calls in one assistant message, which
 /// `execute_tool_calls` dispatches concurrently: counting and then registering separately lets
 /// every call read "zero running" and start.
@@ -145,8 +113,8 @@ async fn canceling_every_task_and_waiting_lets_them_run_their_cleanup() {
     });
     tasks.attach("a", join).await;
 
-    assert_eq!(tasks.cancel_all(TaskStatus::Interrupted).await, 1);
-    tasks.wait_all().await;
+    assert_eq!(tasks.cancel_all_for_test(TaskStatus::Interrupted).await, 1);
+    tasks.wait_all_for_test().await;
 
     assert!(
         cleaned_up.load(std::sync::atomic::Ordering::Acquire),
@@ -157,77 +125,6 @@ async fn canceling_every_task_and_waiting_lets_them_run_their_cleanup() {
         0,
         "and the registry must be empty afterwards",
     );
-}
-
-/// A stop records its word for every task still running before it signals them, so the work,
-/// which records its own interruption as a failure, finds the row already terminal. A second
-/// connection holds the write lock for a while as the stop begins: a stop that records first
-/// waits on it and cannot have signaled inside that while, where one that signaled first would
-/// have.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_stop_records_its_word_before_the_work_records_a_failure() {
-    let temp = tempfile::tempdir().expect("tempdir");
-    let path = temp.path().join("meka.db");
-    let store = meka_store::Store::open(
-        &path,
-        &Default::default(),
-        meka_base::clock::Clock::system(),
-    )
-    .await
-    .expect("open");
-    let session_id = store
-        .create_session(None, "p".to_string())
-        .await
-        .expect("session");
-    let tasks = BackgroundTasks::default();
-    let token = tokio_util::sync::CancellationToken::new();
-    let row = BackgroundTask {
-        session_id,
-        status: TaskStatus::Running,
-        finished_at: None,
-        ..task(TaskStatus::Running, None)
-    };
-    let background = store.background_store();
-    background.start_background_task(&row).await.expect("start");
-    assert!(
-        tasks
-            .try_reserve(row.id.clone(), session_id, token.clone(), 4)
-            .await
-    );
-    let (locked, held) = std::sync::mpsc::channel();
-    let holder = std::thread::spawn({
-        let (token, path) = (token.clone(), path.clone());
-        move || {
-            let connection = rusqlite::Connection::open(&path).expect("second connection");
-            connection
-                .execute_batch("BEGIN IMMEDIATE")
-                .expect("the write lock");
-            locked.send(()).expect("say it is held");
-            let until = std::time::Instant::now() + std::time::Duration::from_millis(500);
-            while !token.is_cancelled() && std::time::Instant::now() < until {
-                std::thread::sleep(std::time::Duration::from_millis(5));
-            }
-            let signaled_while_held = token.is_cancelled();
-            connection.execute_batch("ROLLBACK").expect("let go");
-            signaled_while_held
-        }
-    });
-    held.recv().expect("the lock is held");
-
-    assert_eq!(
-        tasks.stop_all(&background, TaskStatus::Interrupted).await,
-        1
-    );
-
-    assert!(
-        !holder.join().expect("the holder"),
-        "the signal waited for the record"
-    );
-    let recorded = background
-        .list_background_tasks(session_id)
-        .await
-        .expect("tasks");
-    assert_eq!(recorded[0].status, TaskStatus::Interrupted);
 }
 
 /// A stop that lands while a task's row is still being written records nothing for it, so the
@@ -255,10 +152,7 @@ async fn a_task_stopped_before_its_row_landed_reports_the_stop() {
             .await
     );
     let background = store.background_store();
-    assert_eq!(
-        tasks.stop_all(&background, TaskStatus::Interrupted).await,
-        1
-    );
+    assert_eq!(tasks.cancel_all_for_test(TaskStatus::Interrupted).await, 1);
     assert!(token.is_cancelled());
 
     background.start_background_task(&row).await.expect("start");

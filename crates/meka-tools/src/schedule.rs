@@ -55,17 +55,21 @@ pub trait Schedules: Send + Sync {
     ) -> Result<Option<meka_store::schedule::CanceledSchedule>>;
 }
 
-/// [`Schedules`] over the store, for an agent built over the store alone.
-pub struct StoreSchedules {
+/// [`Schedules`] over the store, for the registry a test builds over the store alone
+/// ([`crate::ToolRegistry::build_default_for_test`]).
+#[cfg(any(test, feature = "testing"))]
+pub(crate) struct StoreSchedules {
     store: Store,
 }
 
+#[cfg(any(test, feature = "testing"))]
 impl StoreSchedules {
-    pub fn new(store: Store) -> Self {
+    pub(crate) fn new(store: Store) -> Self {
         Self { store }
     }
 }
 
+#[cfg(any(test, feature = "testing"))]
 #[async_trait]
 impl Schedules for StoreSchedules {
     async fn cancel(

@@ -247,8 +247,26 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
+/// `shell_execute` with `[shell].sandbox = false` and no confinement to fall back on, judged by
+/// `site`, for a test above that runs a command at a level only a sandbox could hold.
+#[cfg(any(test, feature = "testing"))]
+pub fn unsandboxed_for_test(site: crate::session::ToolSite) -> Arc<dyn Tool> {
+    Arc::new(ExecuteCommandTool {
+        #[cfg(windows)]
+        windows_grants: Arc::new(meka_base::sandbox::windows::WindowsGrants::default()),
+        scope: meka_base::workspace::WriteScope::unconfined(),
+        sandbox_capability: meka_base::sandbox::SandboxCapability::Unavailable,
+        sandbox_backend: meka_base::config::SandboxBackend::Landlock,
+        backend_probe: meka_base::sandbox::BackendProbe::Missing {
+            reason: "test fixture".to_string(),
+        },
+        sandbox_enabled: false,
+        site,
+    })
+}
+
 #[derive(Clone)]
-pub struct ExecuteCommandTool {
+pub(crate) struct ExecuteCommandTool {
     /// The process's workspace-ACE ledger on Windows.
     ///
     /// A handle on the one `process_grants()` singleton, not a per-tool ledger. It reads as a
@@ -258,21 +276,21 @@ pub struct ExecuteCommandTool {
     /// rather than by `Drop`; see [`meka_base::sandbox::windows::WindowsGrants`] for what
     /// that does and does not cover.
     #[cfg(windows)]
-    pub windows_grants: std::sync::Arc<meka_base::sandbox::windows::WindowsGrants>,
+    pub(crate) windows_grants: std::sync::Arc<meka_base::sandbox::windows::WindowsGrants>,
     /// The write boundary, shared with `file_write`. The shell derives its sandbox allow-list from
     /// the same [`meka_base::workspace::WriteScope`] the file tools fence against, so the two
     /// cannot disagree about where a write may land.
-    pub scope: meka_base::workspace::WriteScope,
-    pub sandbox_capability: meka_base::sandbox::SandboxCapability,
+    pub(crate) scope: meka_base::workspace::WriteScope,
+    pub(crate) sandbox_capability: meka_base::sandbox::SandboxCapability,
     /// Backend chosen in config (or auto-resolved), named by the hard-error message in
     /// [`Tool::execute`].
-    pub sandbox_backend: meka_base::config::SandboxBackend,
+    pub(crate) sandbox_backend: meka_base::config::SandboxBackend,
     /// Probe outcome for [`Self::sandbox_backend`]. Drives the hard-error path at `read` when
     /// the backend isn't usable (bwrap missing, user namespaces denied, etc.). When `Ok(_)`,
     /// [`Self::sandbox_capability`] mirrors the inner capability and the spawn path runs normally.
-    pub backend_probe: meka_base::sandbox::BackendProbe,
-    pub sandbox_enabled: bool,
-    pub site: crate::session::ToolSite,
+    pub(crate) backend_probe: meka_base::sandbox::BackendProbe,
+    pub(crate) sandbox_enabled: bool,
+    pub(crate) site: crate::session::ToolSite,
 }
 
 impl ExecuteCommandTool {

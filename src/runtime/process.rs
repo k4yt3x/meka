@@ -2088,7 +2088,7 @@ impl Opening {
         .await?;
         #[cfg(test)]
         for tool in &self.tools {
-            agent.tool_registry().register(Arc::clone(tool))?;
+            agent.tool_registry().register_for_test(Arc::clone(tool))?;
         }
         Ok(Engine {
             agent: Arc::new(

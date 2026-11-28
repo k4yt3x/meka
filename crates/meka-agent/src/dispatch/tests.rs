@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    testing::agent_with_registry_for_test,
+    testing::{agent_with_registry_for_test, register_checklist_tools},
     tests::{SendFileFixture, send_file_registry},
 };
 
@@ -97,13 +97,13 @@ async fn the_tools_output_is_told_apart_from_a_word_about_the_call() {
         }
     }
 
-    let registry = meka_tools::ToolRegistry::new();
     let names = ["command", "complaining", "succeeding", "refusing"];
-    for name in names {
-        registry
-            .register(Arc::new(Fixture(name)))
-            .expect("registration");
-    }
+    let registry = meka_tools::ToolRegistry::for_test(
+        names
+            .into_iter()
+            .map(|name| Arc::new(Fixture(name)) as Arc<dyn meka_tools::Tool>)
+            .collect(),
+    );
     let (agent, _store) =
         agent_with_registry_for_test(Arc::new(MockProvider::from_rounds(vec![])), registry).await;
     let message = meka_base::conversation::Message {
@@ -173,10 +173,7 @@ async fn a_tool_that_panics_is_a_failed_result() {
         }
     }
 
-    let registry = meka_tools::ToolRegistry::new();
-    registry
-        .register(Arc::new(Panicking))
-        .expect("registration");
+    let registry = meka_tools::ToolRegistry::for_test(vec![Arc::new(Panicking)]);
     let (agent, _store) =
         agent_with_registry_for_test(Arc::new(MockProvider::from_rounds(vec![])), registry).await;
     let call = meka_base::conversation::Message {
@@ -261,7 +258,7 @@ async fn an_unconfinable_tool_is_refused_at_workspace_for_every_requirement_abov
         }
     }
 
-    let registry = meka_tools::ToolRegistry::new();
+    let registry = meka_tools::ToolRegistry::for_test(Vec::new());
     for (name, required, unconfinable) in [
         (
             "mcp__x__unrestricted",
@@ -280,7 +277,7 @@ async fn an_unconfinable_tool_is_refused_at_workspace_for_every_requirement_abov
         ),
     ] {
         registry
-            .register(Arc::new(Fixture {
+            .register_for_test(Arc::new(Fixture {
                 name,
                 required,
                 unconfinable,
@@ -369,10 +366,7 @@ async fn a_call_whose_arguments_were_not_an_object_is_refused_before_the_tool_ru
     }
 
     let ran = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let registry = meka_tools::ToolRegistry::new();
-    registry
-        .register(Arc::new(Fixture(Arc::clone(&ran))))
-        .expect("registration");
+    let registry = meka_tools::ToolRegistry::for_test(vec![Arc::new(Fixture(Arc::clone(&ran)))]);
     let (agent, _store) =
         agent_with_registry_for_test(Arc::new(MockProvider::from_rounds(vec![])), registry).await;
     let unparsed = meka_base::conversation::UnparsedArguments {
@@ -436,10 +430,9 @@ async fn a_detached_call_that_cannot_start_is_refused_before_approval_is_asked()
         }
     }
 
-    let registry = meka_tools::ToolRegistry::new();
-    registry
-        .register(Arc::new(meka_tools::DetachableForTest(Arc::new(Fixture))))
-        .expect("registration");
+    let registry = meka_tools::ToolRegistry::for_test(vec![Arc::new(
+        meka_tools::DetachableForTest(Arc::new(Fixture)),
+    )]);
     // Deliberately no `enable_background`: the ceiling is zero, as on a default installation.
     let (mut agent, _store) =
         agent_with_registry_for_test(Arc::new(MockProvider::from_rounds(vec![])), registry).await;
@@ -501,15 +494,14 @@ async fn a_failed_call_carries_no_change() {
             _input: serde_json::Value,
             _context: meka_tools::ToolContext,
         ) -> meka_base::error::Result<meka_tools::ToolOutput> {
-            Ok(
-                meka_tools::ToolOutput::text("ran".to_string(), self.fails).with_metadata(
-                    meka_base::frontend::ToolOutputMetadata::Diff {
-                        path: None,
-                        old_text: Some("before".to_string()),
-                        new_text: Some("after".to_string()),
-                    },
-                ),
-            )
+            Ok(meka_tools::ToolOutput {
+                frontend_metadata: Some(meka_base::frontend::ToolOutputMetadata::Diff {
+                    path: None,
+                    old_text: Some("before".to_string()),
+                    new_text: Some("after".to_string()),
+                }),
+                ..meka_tools::ToolOutput::text("ran".to_string(), self.fails)
+            })
         }
     }
 
@@ -547,16 +539,15 @@ async fn a_failed_call_carries_no_change() {
             _input: serde_json::Value,
             _context: meka_tools::ToolContext,
         ) -> meka_base::error::Result<meka_tools::ToolOutput> {
-            Ok(
-                meka_tools::ToolOutput::text("exit 7".to_string(), true).with_metadata(
-                    meka_base::frontend::ToolOutputMetadata::CommandExit {
-                        exit_code: Some(7),
-                        signal: None,
-                        reason: None,
-                        closing: None,
-                    },
-                ),
-            )
+            Ok(meka_tools::ToolOutput {
+                frontend_metadata: Some(meka_base::frontend::ToolOutputMetadata::CommandExit {
+                    exit_code: Some(7),
+                    signal: None,
+                    reason: None,
+                    closing: None,
+                }),
+                ..meka_tools::ToolOutput::text("exit 7".to_string(), true)
+            })
         }
     }
 
@@ -583,26 +574,15 @@ async fn a_failed_call_carries_no_change() {
 async fn a_call_the_level_alone_refuses_is_not_asked_about() {
     use meka_provider::mock::MockProvider;
 
-    let registry = meka_tools::ToolRegistry::new();
-    registry
-        .register(Arc::new(meka_tools::shell::ExecuteCommandTool {
-            scope: meka_base::workspace::WriteScope::unconfined(),
-            #[cfg(windows)]
-            windows_grants: Arc::new(meka_base::sandbox::windows::WindowsGrants::default()),
-            sandbox_capability: meka_base::sandbox::SandboxCapability::Unavailable,
-            sandbox_backend: meka_base::config::SandboxBackend::Landlock,
-            backend_probe: meka_base::sandbox::BackendProbe::Missing {
-                reason: "test fixture".to_string(),
-            },
-            sandbox_enabled: false,
-            site: meka_tools::session::ToolSite::for_test()
+    let registry =
+        meka_tools::ToolRegistry::for_test(vec![meka_tools::shell::unsandboxed_for_test(
+            meka_tools::session::ToolSite::for_test()
                 .with_permission(meka_base::permission::SharedPermission::new(
                     meka_base::permission::Permission::Read,
                     meka_base::permission::EnabledPermissions::ALL,
                 ))
                 .with_cwd(meka_base::workspace::cwd_for_test()),
-        }))
-        .expect("registration");
+        )]);
     let (mut agent, _store) =
         agent_with_registry_for_test(Arc::new(MockProvider::from_rounds(vec![])), registry).await;
     let frontend = Arc::new(meka_base::frontend::testing::RecordingFrontend::new());
@@ -727,17 +707,10 @@ async fn a_round_reports_the_duration_of_each_call_in_dispatch_order() {
 
     let (agent, store) = agent_with_registry_for_test(
         Arc::new(MockProvider::from_rounds(vec![])),
-        meka_tools::ToolRegistry::new(),
+        meka_tools::ToolRegistry::for_test(Vec::new()),
     )
     .await;
-    agent
-        .tool_registry
-        .register(Arc::new(meka_tools::checklist::ChecklistAddTool {
-            checklist: agent.cells.checklist.clone(),
-            store: store.clone(),
-            site: agent.cells.site(),
-        }))
-        .expect("register");
+    register_checklist_tools(&agent, &store);
     let message = Message {
         role: meka_base::conversation::Role::Assistant,
         content: vec![
@@ -784,7 +757,7 @@ async fn two_edits_in_one_message_land_in_the_order_the_model_wrote_them() {
 
     let (agent, store) = agent_with_registry_for_test(
         Arc::new(MockProvider::from_rounds(vec![])),
-        meka_tools::ToolRegistry::new(),
+        meka_tools::ToolRegistry::for_test(Vec::new()),
     )
     .await;
     let session_id = store
@@ -810,22 +783,7 @@ async fn two_edits_in_one_message_land_in_the_order_the_model_wrote_them() {
         })
         .await
         .expect("a task");
-    agent
-        .tool_registry
-        .register(Arc::new(meka_tools::checklist::ChecklistAddTool {
-            checklist: agent.cells.checklist.clone(),
-            store: store.clone(),
-            site: agent.cells.site(),
-        }))
-        .expect("registration");
-    agent
-        .tool_registry
-        .register(Arc::new(meka_tools::checklist::ChecklistEditTool {
-            checklist: agent.cells.checklist.clone(),
-            store: store.clone(),
-            site: agent.cells.site(),
-        }))
-        .expect("registration");
+    register_checklist_tools(&agent, &store);
     agent.cells.checklist.update(|state| {
         state.add(vec![meka_base::checklist::NewItem {
             text: "build".to_string(),
@@ -915,19 +873,21 @@ async fn a_result_records_what_a_screen_draws_of_it() {
             _input: serde_json::Value,
             _context: meka_tools::ToolContext,
         ) -> meka_base::error::Result<meka_tools::ToolOutput> {
-            Ok(meka_tools::ToolOutput::text("out".to_string(), self.fails)
-                .with_metadata(self.metadata.clone()))
+            Ok(meka_tools::ToolOutput {
+                frontend_metadata: Some(self.metadata.clone()),
+                ..meka_tools::ToolOutput::text("out".to_string(), self.fails)
+            })
         }
     }
 
     let (agent, store) = agent_with_registry_for_test(
         Arc::new(MockProvider::from_rounds(vec![])),
-        meka_tools::ToolRegistry::new(),
+        meka_tools::ToolRegistry::for_test(Vec::new()),
     )
     .await;
     agent
         .tool_registry
-        .register(Arc::new(Reporting {
+        .register_for_test(Arc::new(Reporting {
             name: "exits",
             fails: true,
             metadata: meka_base::frontend::ToolOutputMetadata::CommandExit {
@@ -940,7 +900,7 @@ async fn a_result_records_what_a_screen_draws_of_it() {
         .expect("registration");
     agent
         .tool_registry
-        .register(Arc::new(Reporting {
+        .register_for_test(Arc::new(Reporting {
             name: "changes",
             fails: false,
             metadata: meka_base::frontend::ToolOutputMetadata::Diff {
@@ -950,14 +910,7 @@ async fn a_result_records_what_a_screen_draws_of_it() {
             },
         }))
         .expect("registration");
-    agent
-        .tool_registry
-        .register(Arc::new(meka_tools::checklist::ChecklistAddTool {
-            checklist: agent.cells.checklist.clone(),
-            store: store.clone(),
-            site: agent.cells.site(),
-        }))
-        .expect("registration");
+    register_checklist_tools(&agent, &store);
     let calls = Message {
         role: Role::Assistant,
         content: vec![
@@ -1050,33 +1003,10 @@ async fn an_unchanged_checklist_is_not_re_announced_and_an_emptied_one_is() {
 
     let (mut agent, store) = agent_with_registry_for_test(
         Arc::new(MockProvider::from_rounds(vec![])),
-        meka_tools::ToolRegistry::new(),
+        meka_tools::ToolRegistry::for_test(Vec::new()),
     )
     .await;
-    agent
-        .tool_registry
-        .register(Arc::new(meka_tools::checklist::ChecklistAddTool {
-            checklist: agent.cells.checklist.clone(),
-            store: store.clone(),
-            site: agent.cells.site(),
-        }))
-        .expect("registration");
-    agent
-        .tool_registry
-        .register(Arc::new(meka_tools::checklist::ChecklistReadTool {
-            checklist: agent.cells.checklist.clone(),
-            store: store.clone(),
-            site: agent.cells.site(),
-        }))
-        .expect("registration");
-    agent
-        .tool_registry
-        .register(Arc::new(meka_tools::checklist::ChecklistEditTool {
-            checklist: agent.cells.checklist.clone(),
-            store: store.clone(),
-            site: meka_tools::session::ToolSite::for_test(),
-        }))
-        .expect("registration");
+    register_checklist_tools(&agent, &store);
     let frontend = Arc::new(meka_base::frontend::testing::RecordingFrontend::new());
     agent.cells.frontend = Arc::clone(&frontend) as Arc<dyn meka_base::frontend::Frontend>;
 
@@ -1193,8 +1123,7 @@ async fn agent_making_calls(
             stop_reason: MockStopReason::EndTurn,
         },
     ];
-    let registry = meka_tools::ToolRegistry::new();
-    registry.register(Arc::new(Echo)).expect("registration");
+    let registry = meka_tools::ToolRegistry::for_test(vec![Arc::new(Echo)]);
     let (mut agent, store) = agent_with_registry_for_test(
         Arc::new(MockProvider::from_rounds(vec![round, answer])),
         registry,
@@ -1311,7 +1240,7 @@ async fn a_round_s_call_whose_tool_keeps_its_result_inline_is_not_redirected() {
         ),
     ])
     .await;
-    agent.tool_registry = meka_tools::ToolRegistry::build_default(
+    agent.tool_registry = meka_tools::ToolRegistry::build_default_for_test(
         &meka_tools::session::SessionMaterials {
             skills: meka_base::skills::SkillCache::disabled(),
             memories: meka_store::memory::MemoryStore::disabled(),
@@ -1324,7 +1253,7 @@ async fn a_round_s_call_whose_tool_keeps_its_result_inline_is_not_redirected() {
     .expect("the production registry");
     agent
         .tool_registry
-        .register(Arc::new(Echo))
+        .register_for_test(Arc::new(Echo))
         .expect("registration");
     let messages = run_a_turn(&agent).await;
 
@@ -1372,14 +1301,7 @@ async fn a_round_announces_its_ends_in_the_order_written_and_the_checklist_after
         ("call-3", "echo", serde_json::json!({"say": "third"})),
     ])
     .await;
-    agent
-        .tool_registry
-        .register(Arc::new(meka_tools::checklist::ChecklistAddTool {
-            checklist: agent.cells.checklist.clone(),
-            store,
-            site: agent.cells.site(),
-        }))
-        .expect("registration");
+    register_checklist_tools(&agent, &store);
     run_a_turn(&agent).await;
 
     let events = frontend.events();
@@ -1442,7 +1364,7 @@ impl meka_tools::Tool for StartFixture {
         input: serde_json::Value,
         context: meka_tools::ToolContext,
     ) -> meka_base::error::Result<meka_tools::ToolOutput> {
-        meka_tools::start_and_run(self, input, context).await
+        meka_tools::start_and_run_for_test(self, input, context).await
     }
 }
 
@@ -1454,7 +1376,7 @@ impl meka_tools::Detachable for StartFixture {
         context: &meka_tools::ToolContext,
     ) -> meka_base::error::Result<meka_tools::Started> {
         match self.0 {
-            StartAs::Running(subagent) => Ok(meka_tools::Started::running(
+            StartAs::Running(subagent) => Ok(meka_tools::Started::running_for_test(
                 subagent,
                 |context| async move {
                     if context.cancellation.is_cancelled() {
@@ -1485,10 +1407,7 @@ impl meka_tools::Detachable for StartFixture {
 async fn agent_with_start(start: StartAs) -> (Agent, meka_store::Store, Uuid) {
     use meka_provider::mock::MockProvider;
 
-    let registry = meka_tools::ToolRegistry::new();
-    registry
-        .register(Arc::new(StartFixture(start)))
-        .expect("registration");
+    let registry = meka_tools::ToolRegistry::for_test(vec![Arc::new(StartFixture(start))]);
     let (mut agent, store) =
         agent_with_registry_for_test(Arc::new(MockProvider::from_rounds(vec![])), registry).await;
     agent.enable_background_for_test(1);
@@ -1696,24 +1615,30 @@ async fn a_call_stopped_while_it_starts_is_interrupted_and_leaves_no_task() {
         stop.clone(),
     );
     let stopper = async {
-        loop {
+        let rows = loop {
             let rows = store
                 .background_store()
                 .list_background_tasks(session_id)
                 .await
                 .expect("tasks");
             if !rows.is_empty() {
-                break;
+                break rows;
             }
             tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-        }
+        };
+        // A second press stops every task: its rows recorded first, then each signaled.
+        store
+            .background_store()
+            .stop_background_tasks(
+                rows.into_iter().map(|row| row.id).collect(),
+                meka_base::task::TaskStatus::Interrupted,
+            )
+            .await
+            .expect("recorded");
         agent
             .cells
             .background_tasks
-            .stop_all(
-                &store.background_store(),
-                meka_base::task::TaskStatus::Interrupted,
-            )
+            .cancel_all_for_test(meka_base::task::TaskStatus::Interrupted)
             .await;
         stop.cancel();
     };
@@ -1778,7 +1703,7 @@ async fn a_background_outcome_takes_the_doors_a_result_takes() {
             vec![text("a shot: "), ToolResultContent::Image {
                 source: image.clone(),
             }],
-            meka_tools::SpillHint::under("mcp_kv_shot".to_string()),
+            meka_tools::SpillHint::for_test(Some("mcp_kv_shot".to_string()), false),
         ),
         None,
         &[],
@@ -1796,7 +1721,7 @@ async fn a_background_outcome_takes_the_doors_a_result_takes() {
         .expect("the image's entry");
     assert_eq!(saved, "iVBORw0KGgo=", "its base64 bytes");
 
-    let long = "x".repeat(meka_tools::background::OUTCOME_INLINE_BYTES + 10);
+    let long = "x".repeat(meka_tools::background::OUTCOME_INLINE_BYTES_FOR_TEST + 10);
     let (outcome, spilled, _) = background_outcome(
         &store,
         session_id,
@@ -1804,27 +1729,33 @@ async fn a_background_outcome_takes_the_doors_a_result_takes() {
         "mcp__kv__fetch",
         output(
             vec![text(&long)],
-            meka_tools::SpillHint::under("mcp_kv_fetch".to_string()),
+            meka_tools::SpillHint::for_test(Some("mcp_kv_fetch".to_string()), false),
         ),
-        None,
-        &[],
-    )
-    .await;
-    assert_eq!(outcome.len(), meka_tools::background::OUTCOME_INLINE_BYTES);
-    assert_eq!(spilled.as_deref(), Some("mcp_kv_fetch"));
-    let (outcome, spilled, _) = background_outcome(
-        &store,
-        session_id,
-        task,
-        "shell_execute",
-        output(vec![text(&long)], meka_tools::SpillHint::sized_to_context()),
         None,
         &[],
     )
     .await;
     assert_eq!(
         outcome.len(),
-        meka_tools::background::OUTCOME_INLINE_BYTES,
+        meka_tools::background::OUTCOME_INLINE_BYTES_FOR_TEST
+    );
+    assert_eq!(spilled.as_deref(), Some("mcp_kv_fetch"));
+    let (outcome, spilled, _) = background_outcome(
+        &store,
+        session_id,
+        task,
+        "shell_execute",
+        output(
+            vec![text(&long)],
+            meka_tools::SpillHint::for_test(None, true),
+        ),
+        None,
+        &[],
+    )
+    .await;
+    assert_eq!(
+        outcome.len(),
+        meka_tools::background::OUTCOME_INLINE_BYTES_FOR_TEST,
         "the report's bound, below what the tool sized to"
     );
     assert!(spilled.is_some());

@@ -27,7 +27,7 @@ async fn the_shell_the_registry_builds_grants_through_the_process_ledger() {
     );
     let store = Store::for_test().await;
     let sandbox_capability = meka_base::sandbox::detect();
-    let registry = ToolRegistry::build_default(
+    let registry = ToolRegistry::build_default_for_test(
         &crate::session::SessionMaterials {
             providers: std::sync::Arc::new(meka_provider::ProviderRegistry::for_test(
                 store.token_store(),
@@ -108,7 +108,7 @@ async fn the_write_boundary_follows_the_session_permission_cell() {
     );
     let store = Store::for_test().await;
     let sandbox_capability = meka_base::sandbox::detect();
-    let registry = ToolRegistry::build_default(
+    let registry = ToolRegistry::build_default_for_test(
         &crate::session::SessionMaterials {
             providers: std::sync::Arc::new(meka_provider::ProviderRegistry::for_test(
                 store.token_store(),
@@ -559,7 +559,7 @@ async fn disabled_stores_register_no_tools() {
     let store = Store::for_test().await;
     let sandbox_capability = meka_base::sandbox::detect();
     let backend_probe = meka_base::sandbox::BackendProbe::Ok(sandbox_capability.clone());
-    let registry = ToolRegistry::build_default(
+    let registry = ToolRegistry::build_default_for_test(
         &crate::session::SessionMaterials {
             providers: std::sync::Arc::new(meka_provider::ProviderRegistry::for_test(
                 store.token_store(),
@@ -939,7 +939,7 @@ async fn the_tools_array_is_byte_identical_at_every_permission_level() {
     );
     let store = Store::for_test().await;
     let sandbox_capability = meka_base::sandbox::detect();
-    let registry = ToolRegistry::build_default(
+    let registry = ToolRegistry::build_default_for_test(
         &crate::session::SessionMaterials {
             providers: std::sync::Arc::new(meka_provider::ProviderRegistry::for_test(
                 store.token_store(),
@@ -2244,8 +2244,9 @@ fn builtin_tool_names_covers_canonical_set() {
     }
 }
 
-/// The registry built over the store alone hands `task_cancel` the store-backed port over the
-/// session's own handles, so a cancel signals the work this process started for the session.
+/// The registry a test builds over the store alone ([`ToolRegistry::build_default_for_test`]) hands
+/// `task_cancel` the store-backed port over the session's own handles, so a cancel signals the
+/// work this process started for the session.
 #[tokio::test]
 async fn the_store_backed_ports_reach_their_tools_over_the_session_s_own_cells() {
     let store = Store::for_test().await;
@@ -2262,7 +2263,7 @@ async fn the_store_backed_ports_reach_their_tools_over_the_session_s_own_cells()
             Arc::new(meka_base::frontend::SilentFrontend),
         )
     };
-    let registry = ToolRegistry::build_default(
+    let registry = ToolRegistry::build_default_for_test(
         &crate::session::SessionMaterials {
             background: meka_base::config::ResolvedBackgroundConfig {
                 enabled: true,

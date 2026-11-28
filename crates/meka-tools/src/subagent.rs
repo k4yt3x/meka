@@ -231,28 +231,28 @@ pub struct ToolBuilderParams {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SubagentSpec {
     /// The level the worker ran at, already clamped against its parent at spawn time.
-    pub permission: Permission,
+    pub(crate) permission: Permission,
     /// The clamped enabled-permission set, so a rebuilt worker cannot climb past the ceiling its
     /// spawn call set even if a future runtime switch path appears.
     #[serde(default)]
     pub(crate) enabled_permissions: Vec<Permission>,
     #[serde(default)]
-    pub denied_servers: Vec<String>,
+    pub(crate) denied_servers: Vec<String>,
     #[serde(default)]
-    pub denied_tools: Vec<String>,
+    pub(crate) denied_tools: Vec<String>,
     /// The allow-lists in force, sorted, or `None` for a side the spawn left unrestricted, which
     /// is what a spec that lost the key reads as too: the one default here that is not the
     /// restrictive one, and safe because an allow-list only ever narrows what the deny lists
     /// leave, so a lost key widens nothing past them.
     #[serde(default)]
-    pub allowed_servers: Option<Vec<String>>,
+    pub(crate) allowed_servers: Option<Vec<String>>,
     #[serde(default)]
-    pub allowed_tools: Option<Vec<String>>,
+    pub(crate) allowed_tools: Option<Vec<String>>,
     /// A spec that somehow lacks the field costs the worker its memory tools rather than handing
     /// it the store. [`MemoryAccess`] has no `Default` for the same reason: the only sensible one
     /// would be `Write`, which is the root agent's level and the wrong answer everywhere else.
     #[serde(default = "MemoryAccess::none")]
-    pub memory: MemoryAccess,
+    pub(crate) memory: MemoryAccess,
     /// Whether the worker was handed the installation's instructions file. Defaults to `None` for
     /// a spec that lost the field, for the same fail-closed reason as `memory`.
     #[serde(default)]
@@ -289,7 +289,7 @@ pub struct SubagentSpec {
     /// spawn, and narrowed to the parent's setting now on a follow-up. A spec that lost the field
     /// holds `none`, the restrictive reading.
     #[serde(default = "meka_base::config::Network::none")]
-    pub network: meka_base::config::Network,
+    pub(crate) network: meka_base::config::Network,
     /// The profile the spawn call chose, when it chose one. Absent for a worker that runs on what
     /// its parent runs on now and follows it across a switch; named, it pins the worker to that
     /// profile on every follow-up. Absent on the wire too, so the document does not say whether
@@ -2244,7 +2244,7 @@ pub mod testing {
 
     /// The same, with the profile *name* chosen, for a test that needs the parent's live profile to
     /// differ from what its row records.
-    pub fn binding_named(
+    pub(crate) fn binding_named(
         provider: Arc<dyn Provider>,
         profile: &str,
     ) -> meka_provider::PublishedProfile {
@@ -2348,7 +2348,32 @@ pub mod testing {
         }
     }
 
+    /// What a test above asserts of a spawn's recorded terms, by the names the spec gives them.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct TermsForTest {
+        pub permission: Permission,
+        pub denied_servers: Vec<String>,
+        pub denied_tools: Vec<String>,
+        pub allowed_servers: Option<Vec<String>>,
+        pub allowed_tools: Option<Vec<String>>,
+        pub memory: MemoryAccess,
+        pub network: meka_base::config::Network,
+    }
+
     impl SubagentSpec {
+        /// The terms a test above asserts of what a spawn recorded.
+        pub fn terms_for_test(&self) -> TermsForTest {
+            TermsForTest {
+                permission: self.permission,
+                denied_servers: self.denied_servers.clone(),
+                denied_tools: self.denied_tools.clone(),
+                allowed_servers: self.allowed_servers.clone(),
+                allowed_tools: self.allowed_tools.clone(),
+                memory: self.memory,
+                network: self.network,
+            }
+        }
+
         /// [`Self::stated_scope`], for a test above.
         pub fn stated_scope_for_test(&self) -> std::result::Result<Option<WorkerScope>, String> {
             self.stated_scope()
@@ -2362,17 +2387,6 @@ pub mod testing {
         /// The readable directories the spawn stated, for a test above.
         pub fn additional_readable_directories_for_test(&self) -> &[PathBuf] {
             &self.additional_readable_directories
-        }
-    }
-
-    impl ToolScope {
-        /// [`Self::allowing`], for a test above.
-        pub fn allowing_for_test(
-            self,
-            servers: Option<impl IntoIterator<Item = String>>,
-            tools: Option<impl IntoIterator<Item = String>>,
-        ) -> Self {
-            self.allowing(servers, tools)
         }
     }
 

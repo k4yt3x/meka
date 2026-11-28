@@ -45,11 +45,17 @@ fn build_tool_use_map(assistant_message: &Message) -> HashMap<String, (String, s
 }
 
 /// What a call that named a scratchpad entry is answered with in place of its output.
-pub fn build_scratchpad_reference(name: &str, size: usize) -> String {
+pub(crate) fn build_scratchpad_reference(name: &str, size: usize) -> String {
     format!(
         "Output saved to scratchpad entry '{name}' ({size} bytes). \
          Use scratchpad_read to access it.",
     )
+}
+
+/// [`build_scratchpad_reference`], for a test above.
+#[cfg(any(test, feature = "testing"))]
+pub fn build_scratchpad_reference_for_test(name: &str, size: usize) -> String {
+    build_scratchpad_reference(name, size)
 }
 
 /// What a result too large to keep inline becomes once its text is saved under `scratchpad_entry`:

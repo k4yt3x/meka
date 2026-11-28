@@ -299,7 +299,7 @@ async fn every_tool_with_arguments_can_show_a_primary_param() {
 /// A registry holding every name in [`BUILTIN_TOOL_NAMES`], for tests that must not silently
 /// skip a family.
 ///
-/// `build_default` alone is not enough: the skill authoring tools need `agent_managed`,
+/// `build_default_for_test` alone is not enough: the skill authoring tools need `agent_managed`,
 /// the `task_*` and `context_*` families are registered by their own hosts, and the MCP
 /// meta-tools appear only once a server is configured. None of them need to *work* here, only
 /// to answer `definition()`, so the collaborators are the cheapest that construct: an in-memory
@@ -466,7 +466,7 @@ pub(super) async fn tool_registry_for_test_with(
     let shared_session_id = crate::session::SharedSessionId::default();
     let sandbox_capability = meka_base::sandbox::detect();
     let backend_probe = meka_base::sandbox::BackendProbe::Ok(sandbox_capability.clone());
-    ToolRegistry::build_default(
+    ToolRegistry::build_default_for_test(
         &crate::session::SessionMaterials {
             providers: std::sync::Arc::new(meka_provider::ProviderRegistry::for_test(
                 store.token_store(),

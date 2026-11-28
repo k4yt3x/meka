@@ -1,26 +1,5 @@
 use super::*;
 
-/// A rename reaches the cell of every sub-agent running now, so a worker it spawns and the row
-/// its run records name the profile the file now calls it; one whose run ended is not held.
-#[test]
-fn a_rename_reaches_every_running_sub_agent_s_profile() {
-    let registry = RunningSubagents::default();
-    let resolved = meka_provider::ResolvedProfile {
-        provider: std::sync::Arc::new(meka_provider::mock::MockProvider::from_rounds(Vec::new())),
-        profile: "work".to_string(),
-        context_window: 0,
-        vision: true,
-        max_output_tokens: None,
-    };
-    let running = meka_provider::PublishedProfile::detached(&resolved);
-    let ended = meka_provider::PublishedProfile::detached(&resolved);
-    let _guard = registry.run(Uuid::new_v4(), SubagentRun::Spawned, &running);
-    drop(registry.run(Uuid::new_v4(), SubagentRun::Spawned, &ended));
-    registry.rename_profile("work", "office");
-    assert_eq!(running.named().profile, "office");
-    assert_eq!(ended.named().profile, "work");
-}
-
 /// A sub-agent is running for exactly the life of the guard its run holds, however the run
 /// ends, which is what makes the registry safe to read for a session record.
 #[test]
@@ -28,11 +7,7 @@ fn a_sub_agent_is_running_for_exactly_the_life_of_its_guard() {
     let registry = RunningSubagents::default();
     let child = Uuid::new_v4();
     assert!(!registry.is_running(child));
-    let guard = registry.run(
-        child,
-        SubagentRun::Spawned,
-        &meka_provider::PublishedProfile::unbound(),
-    );
+    let guard = registry.run(child);
     assert!(registry.is_running(child));
     drop(guard);
     assert!(!registry.is_running(child));

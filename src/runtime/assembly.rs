@@ -369,8 +369,7 @@ pub(crate) async fn assemble_agent_with(
     agent_options: AgentOptions,
     ports: meka_tools::Ports,
 ) -> Result<Agent> {
-    let tool_registry =
-        ToolRegistry::build_default_with(&materials, &cells, &agent_options, ports)?;
+    let tool_registry = ToolRegistry::build_default(&materials, &cells, &agent_options, ports)?;
     attached(materials, cells, agent_options, tool_registry).await
 }
 

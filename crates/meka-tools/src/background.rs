@@ -34,13 +34,16 @@ pub struct BackgroundTasks {
 
 struct TaskHandle {
     session_id: Uuid,
+    /// What stops the task, read by the stops a test makes alone:
+    /// [`BackgroundTasks::cancel_all_for_test`], and `task_cancel` over `StoreTasks`.
+    #[cfg(any(test, feature = "testing"))]
     cancellation: tokio_util::sync::CancellationToken,
     /// `None` between reserving the slot and spawning the work. Canceling in that window still
     /// works, because the token exists from the start; only joining has to wait.
     join: Option<tokio::task::JoinHandle<()>>,
-    /// The status a [`BackgroundTasks::cancel_all`] signaled this task with, which its outcome
-    /// reports in place of the failure its interruption reads as: the stop's own record may have
-    /// come before the task's row existed.
+    /// The status `cancel_all_for_test` signaled this task with, which its outcome reports in
+    /// place of the failure its interruption reads as: the stop's own record may have come before
+    /// the task's row existed.
     stopped_as: Option<meka_base::task::TaskStatus>,
 }
 
@@ -58,6 +61,10 @@ impl BackgroundTasks {
         cancellation: tokio_util::sync::CancellationToken,
         max_tasks: usize,
     ) -> bool {
+        // Nothing in this process stops a task through its slot but a test, so only a test's
+        // build keeps the token there.
+        #[cfg(not(any(test, feature = "testing")))]
+        drop(cancellation);
         let mut guard = self.inner.lock().await;
         let running = guard
             .values()
@@ -68,6 +75,7 @@ impl BackgroundTasks {
         }
         guard.insert(id, TaskHandle {
             session_id,
+            #[cfg(any(test, feature = "testing"))]
             cancellation,
             join: None,
             stopped_as: None,
@@ -104,19 +112,6 @@ impl BackgroundTasks {
         self.inner.lock().await.remove(id);
     }
 
-    /// How many tasks this process is running that nothing has told to stop, across sessions,
-    /// since the screen that asks cannot name one for the same reason [`Self::cancel_all`] cannot.
-    /// One told to stop is on its way out, its row already saying how it ended, so the screen's
-    /// move to another session does not wait for it and its survivor line does not count it.
-    pub async fn unstopped_count_all(&self) -> usize {
-        self.inner
-            .lock()
-            .await
-            .values()
-            .filter(|handle| !handle.cancellation.is_cancelled())
-            .count()
-    }
-
     /// How many of `session_id`'s tasks are running here. Backs the `max_tasks` ceiling.
     pub async fn running_count(&self, session_id: Uuid) -> usize {
         self.inner
@@ -129,7 +124,8 @@ impl BackgroundTasks {
 
     /// Signal one task to stop. `false` when it isn't ours, which is the honest answer for a task
     /// whose process is gone: the row will be swept, not canceled.
-    pub async fn cancel(&self, id: &str) -> bool {
+    #[cfg(any(test, feature = "testing"))]
+    pub(crate) async fn cancel(&self, id: &str) -> bool {
         match self.inner.lock().await.get(id) {
             Some(handle) => {
                 handle.cancellation.cancel();
@@ -139,32 +135,10 @@ impl BackgroundTasks {
         }
     }
 
-    /// Stop every task this process runs, recording each still running as stopped with `status`
-    /// first, so what the agent hears says why rather than the `failed` its own interruption would
-    /// write; how many were signaled. Every one is signaled, a task still starting whose row has
-    /// not landed included, since nothing else would stop it, and its outcome reports `status`
-    /// ([`Self::outcome_status`]). One whose outcome landed first keeps it. A record that cannot be
-    /// made stops them all the same: stopping is what was asked, and only the word the agent hears
-    /// is lost.
-    pub async fn stop_all(
-        &self,
-        store: &meka_store::background::BackgroundStore,
-        status: meka_base::task::TaskStatus,
-    ) -> usize {
-        let ids: Vec<String> = self.inner.lock().await.keys().cloned().collect();
-        if let Err(error) = store.stop_background_tasks(ids, status).await {
-            tracing::warn!(
-                "failed to record background tasks as {status}; stopping them anyway: {error}",
-                status = status.name()
-            );
-        }
-        self.cancel_all(status).await
-    }
-
     /// Signal every task this process is running, each left `status` for its outcome to report,
-    /// returning how many were signaled: the signal [`Self::stop_all`] sends once it has recorded
-    /// why.
-    pub async fn cancel_all(&self, status: meka_base::task::TaskStatus) -> usize {
+    /// returning how many were signaled, for a test that stops what a turn left running.
+    #[cfg(any(test, feature = "testing"))]
+    pub async fn cancel_all_for_test(&self, status: meka_base::task::TaskStatus) -> usize {
         let mut guard = self.inner.lock().await;
         for handle in guard.values_mut() {
             handle.stopped_as.get_or_insert(status);
@@ -173,17 +147,11 @@ impl BackgroundTasks {
         guard.len()
     }
 
-    /// Wait for every task this process is running, for a host that is about to exit.
-    ///
-    /// [`Self::cancel_all`] only fires the tokens, and firing a token is not the same as the task
-    /// acting on it. A task parked at an await is dropped without ever being polled again when the
-    /// runtime goes, so it reaches neither the kill of its command's tree (leaving the
-    /// `setsid()`-ed child running with no Meka process tracking it) nor `finish_background_task`
-    /// (leaving the row `running` for the next session open to sweep to `interrupted`).
-    ///
-    /// Callers should bound this: canceling asks, and a task that does not answer must not hold
-    /// the terminal.
-    pub async fn wait_all(&self) {
+    /// Wait for every task this process is running, for a test that lets what a turn left run to
+    /// its end. [`Self::cancel_all_for_test`] only fires the tokens, and firing a token is not the
+    /// same as the task acting on it. Bound it: a task that does not answer its stop never ends.
+    #[cfg(any(test, feature = "testing"))]
+    pub async fn wait_all_for_test(&self) {
         let joins = self.take_joins(|_| true).await;
         for (id, join) in joins {
             if let Err(error) = join.await {
@@ -194,8 +162,9 @@ impl BackgroundTasks {
     }
 
     /// The join handles of the tasks `wanted` selects, leaving their entries registered: a wait
-    /// that is cut short must leave `cancel_all` something to reach, and the joined entries are
-    /// removed once each join has returned.
+    /// that is cut short must leave [`Self::cancel_all_for_test`] something to reach, and the
+    /// joined entries are removed once each join has returned.
+    #[cfg(any(test, feature = "testing"))]
     async fn take_joins(
         &self,
         wanted: impl Fn(&TaskHandle) -> bool,
@@ -219,14 +188,11 @@ impl BackgroundTasks {
         joins
     }
 
-    /// Wait for this session's tasks to finish, for a host with nowhere to deliver an outcome
-    /// later. `--oneshot` is the case: the process exits with the turn, so a background call there
-    /// has to degrade into a slow synchronous one rather than a promise nothing will keep.
-    ///
-    /// The handles stay registered while the wait runs, each task removing its own on the way
-    /// out: a wait that takes them out first leaves a Ctrl+C during it with nothing for
-    /// `cancel_all` to reach, and the work runs on untracked.
-    pub async fn wait_for_session(&self, session_id: Uuid) {
+    /// Wait for this session's tasks to finish, for a test that reads what they recorded. The
+    /// handles stay registered while the wait runs, each task removing its own on the way out, so
+    /// a stop during it still reaches them.
+    #[cfg(any(test, feature = "testing"))]
+    pub async fn wait_for_session_for_test(&self, session_id: Uuid) {
         let joins = self
             .take_joins(|handle| handle.session_id == session_id)
             .await;
@@ -253,7 +219,11 @@ impl BackgroundTasks {
 /// `split_outcome` keeps only the head, because an outcome arrives unbidden and should cost less
 /// window than a result the model asked for. Nothing is lost either way: the scratchpad holds all
 /// of it.
-pub const OUTCOME_INLINE_BYTES: usize = 4 * meka_base::text::KIB;
+pub(crate) const OUTCOME_INLINE_BYTES: usize = 4 * meka_base::text::KIB;
+
+/// [`OUTCOME_INLINE_BYTES`], for a test above.
+#[cfg(any(test, feature = "testing"))]
+pub const OUTCOME_INLINE_BYTES_FOR_TEST: usize = OUTCOME_INLINE_BYTES;
 
 /// Longest task label shown in the `[Background]` index and in delivered headers.
 pub const LABEL_MAX_CHARS: usize = 80;
@@ -265,7 +235,7 @@ pub const LABEL_MAX_CHARS: usize = 80;
 /// against that rather than against the snapshot it chose from: two claimers reading the same row
 /// as unclaimed is the ordinary case, and acting on the read is how the same outcome reaches the
 /// model twice.
-pub fn only_what_was_won(
+pub(crate) fn only_what_was_won(
     ready: Vec<BackgroundTask>,
     claimed: &[BackgroundTask],
 ) -> Vec<BackgroundTask> {

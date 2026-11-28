@@ -89,7 +89,7 @@ async fn family_over_with(
         },
         resolved,
         frontend.clone(),
-        meka_tools::ToolRegistry::new(),
+        meka_tools::ToolRegistry::for_test(Vec::new()),
     );
     let session = store
         .create_session(None, "main".to_string())
@@ -296,7 +296,7 @@ async fn the_named_profile_coming_back_after_a_fallback_is_no_switch() {
                 .await
                 .expect("main resolves"),
             family.frontend.clone(),
-            meka_tools::ToolRegistry::new(),
+            meka_tools::ToolRegistry::for_test(Vec::new()),
         );
         next.cells().session_id.set(family.session);
         let agent = if next_process {
@@ -431,12 +431,12 @@ async fn a_fallback_sends_the_tools_the_serving_wire_carries() {
     family
         .agent
         .tool_registry
-        .register(Arc::new(Probe))
+        .register_for_test(Arc::new(Probe))
         .expect("register");
     family
         .agent
         .tool_registry
-        .publish_profile(&family.agent.cells().profile);
+        .publish_profile_for_test(&family.agent.cells().profile);
     run(&family).await.expect("the fallback answers");
     let carried = |streams: Vec<meka_provider::mock::StreamRequest>| -> Vec<String> {
         streams

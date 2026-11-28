@@ -464,10 +464,7 @@ impl Setup {
             None => Conversation::new(),
         };
         let provider = Arc::new(MockProvider::from_rounds(self.rounds));
-        let registry = meka_tools::ToolRegistry::new();
-        for tool in self.tools {
-            registry.register(tool).expect("the tool registers");
-        }
+        let registry = meka_tools::ToolRegistry::for_test(self.tools);
         let servers: Vec<_> = if self.mcp_down {
             let mut bridge = meka_base::config::McpServerConfig::for_test("bridge");
             bridge.required = Some(true);

@@ -4862,7 +4862,7 @@ async fn permission_toggle_preserves_cache_prefix() {
     );
     let shared_session_id = meka_tools::session::SharedSessionId::default();
     let checklist = meka_base::checklist::SharedChecklist::default();
-    let registry = ToolRegistry::build_default(
+    let registry = ToolRegistry::build_default_for_test(
         &meka_tools::session::SessionMaterials {
             providers: std::sync::Arc::new(meka_provider::ProviderRegistry::for_test(
                 store.token_store(),
@@ -5031,7 +5031,7 @@ async fn load_tool_preserves_system_prompt_cache() {
     );
     let shared_session_id = meka_tools::session::SharedSessionId::default();
     let checklist = meka_base::checklist::SharedChecklist::default();
-    let registry = ToolRegistry::build_default(
+    let registry = ToolRegistry::build_default_for_test(
         &meka_tools::session::SessionMaterials {
             providers: std::sync::Arc::new(meka_provider::ProviderRegistry::for_test(
                 store.token_store(),
@@ -5073,8 +5073,8 @@ async fn load_tool_preserves_system_prompt_cache() {
         meka_tools::subagent::no_children_for_test(),
     )
     .expect("default web client config should build cleanly");
-    // Register a deferred fixture *after* `build_default` so it lands at the tail of the tools
-    // vector. Loading it later appends to the end of the API tools array, which is the
+    // Register a deferred fixture *after* `build_default_for_test` so it lands at the tail of the
+    // tools vector. Loading it later appends to the end of the API tools array, which is the
     // append-only growth shape the cache prefix invariant relies on.
     registry.register_deferred_fixture("fixture_deferred");
 
@@ -5207,7 +5207,7 @@ async fn mcp_tool_swap_leaves_the_system_prompt_untouched() {
         Permission::Unrestricted,
         meka_base::permission::EnabledPermissions::ALL,
     );
-    let registry = ToolRegistry::build_default(
+    let registry = ToolRegistry::build_default_for_test(
         &meka_tools::session::SessionMaterials {
             providers: std::sync::Arc::new(meka_provider::ProviderRegistry::for_test(
                 store.token_store(),
@@ -5257,7 +5257,7 @@ async fn mcp_tool_swap_leaves_the_system_prompt_untouched() {
     let before_catalog = registry.tool_catalog();
 
     // The server reconnects and advertises a different tool set.
-    registry.replace_server_tools(
+    registry.replace_server_tools_for_test(
         "fs",
         vec![std::sync::Arc::new(meka_tools::FixtureDeferredTool {
             name: "mcp__fs__new_tool".to_string(),
@@ -5341,7 +5341,7 @@ async fn permission_independence_all_levels() {
     );
     let shared_session_id = meka_tools::session::SharedSessionId::default();
     let checklist = meka_base::checklist::SharedChecklist::default();
-    let registry = ToolRegistry::build_default(
+    let registry = ToolRegistry::build_default_for_test(
         &meka_tools::session::SessionMaterials {
             providers: std::sync::Arc::new(meka_provider::ProviderRegistry::for_test(
                 store.token_store(),

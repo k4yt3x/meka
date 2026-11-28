@@ -108,10 +108,37 @@ async fn echo(did: &str, store: &Store, site: &ToolSite, state: &ChecklistState)
     )
 }
 
-pub struct ChecklistAddTool {
-    pub checklist: SharedChecklist,
-    pub store: Store,
-    pub site: ToolSite,
+/// The three `checklist_*` tools over `checklist`, each recording through `store` for `site`'s
+/// session, as a session's registry holds them, for a test above.
+#[cfg(any(test, feature = "testing"))]
+pub fn tools_for_test(
+    checklist: SharedChecklist,
+    store: Store,
+    site: ToolSite,
+) -> Vec<std::sync::Arc<dyn Tool>> {
+    vec![
+        std::sync::Arc::new(ChecklistAddTool {
+            checklist: checklist.clone(),
+            store: store.clone(),
+            site: site.clone(),
+        }),
+        std::sync::Arc::new(ChecklistEditTool {
+            checklist: checklist.clone(),
+            store: store.clone(),
+            site: site.clone(),
+        }),
+        std::sync::Arc::new(ChecklistReadTool {
+            checklist,
+            store,
+            site,
+        }),
+    ]
+}
+
+pub(crate) struct ChecklistAddTool {
+    pub(crate) checklist: SharedChecklist,
+    pub(crate) store: Store,
+    pub(crate) site: ToolSite,
 }
 
 #[async_trait]
@@ -202,10 +229,10 @@ impl Tool for ChecklistAddTool {
     }
 }
 
-pub struct ChecklistEditTool {
-    pub checklist: SharedChecklist,
-    pub store: Store,
-    pub site: ToolSite,
+pub(crate) struct ChecklistEditTool {
+    pub(crate) checklist: SharedChecklist,
+    pub(crate) store: Store,
+    pub(crate) site: ToolSite,
 }
 
 #[async_trait]
@@ -341,10 +368,10 @@ impl Tool for ChecklistEditTool {
     }
 }
 
-pub struct ChecklistReadTool {
-    pub checklist: SharedChecklist,
-    pub store: Store,
-    pub site: ToolSite,
+pub(crate) struct ChecklistReadTool {
+    pub(crate) checklist: SharedChecklist,
+    pub(crate) store: Store,
+    pub(crate) site: ToolSite,
 }
 
 #[async_trait]

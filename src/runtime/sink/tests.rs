@@ -580,10 +580,7 @@ impl Harness {
         session: Option<Uuid>,
     ) -> Self {
         let provider = Arc::new(MockProvider::from_rounds(rounds));
-        let registry = meka_tools::ToolRegistry::new();
-        for tool in tools {
-            registry.register(tool).expect("the tool registers");
-        }
+        let registry = meka_tools::ToolRegistry::for_test(tools);
         let mut agent = build_test_agent(provider, registry, &store);
         if let Some(session) = session {
             agent.cells().session_id.set(session);

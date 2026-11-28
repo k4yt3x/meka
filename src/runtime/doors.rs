@@ -1102,7 +1102,7 @@ impl BuiltinTools {
             &config.directories,
         );
         let unopened = Arc::new(Unopened);
-        let registry = meka_tools::ToolRegistry::build_default_with(
+        let registry = meka_tools::ToolRegistry::build_default(
             &materials,
             &cells,
             &meka_tools::session::AgentOptions::from_config(config, false, None, None),

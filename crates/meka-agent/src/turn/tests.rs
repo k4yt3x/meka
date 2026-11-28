@@ -117,14 +117,11 @@ async fn agent_that_enqueues_while_running(
 ) -> (Agent, Arc<MockProvider>, Store) {
     let provider = Arc::new(MockProvider::from_rounds(rounds));
     let store = Store::for_test().await;
-    let registry = meka_tools::ToolRegistry::new();
-    registry
-        .register(Arc::new(EnqueueWhileRunning {
-            store: store.clone(),
-            class,
-            body,
-        }))
-        .expect("register the test tool");
+    let registry = meka_tools::ToolRegistry::for_test(vec![Arc::new(EnqueueWhileRunning {
+        store: store.clone(),
+        class,
+        body,
+    })]);
     let agent = build_test_agent(Arc::clone(&provider) as Arc<dyn Provider>, registry, &store);
     (agent, provider, store)
 }
@@ -230,10 +227,8 @@ async fn a_fire_lands_after_the_rounds_tool_results_and_is_delivered_on_the_next
         store: store.clone(),
         planted: std::sync::Mutex::new(None),
     });
-    let registry = meka_tools::ToolRegistry::new();
-    registry
-        .register(Arc::clone(&tool) as Arc<dyn meka_tools::Tool>)
-        .expect("register the test tool");
+    let registry =
+        meka_tools::ToolRegistry::for_test(vec![Arc::clone(&tool) as Arc<dyn meka_tools::Tool>]);
     let mut agent = build_test_agent(Arc::clone(&provider) as Arc<dyn Provider>, registry, &store);
     let frontend = Arc::new(meka_base::frontend::testing::RecordingFrontend::new());
     agent.cells.frontend = frontend.clone();
@@ -1058,7 +1053,7 @@ async fn a_turn_s_row_begins_on_the_store_s_clock() {
         Arc::new(meka_provider::mock::MockProvider::from_rounds(vec![
             text_round("reply"),
         ])),
-        meka_tools::ToolRegistry::new(),
+        meka_tools::ToolRegistry::for_test(Vec::new()),
         &store,
     );
     let session = store
@@ -1254,13 +1249,10 @@ async fn agent_with_a_tool(
 async fn agent_with_a_tool_on(
     provider: MockProvider,
 ) -> (Agent, Arc<MockProvider>, Store, uuid::Uuid) {
-    let registry = meka_tools::ToolRegistry::new();
-    registry
-        .register(Arc::new(MemoryReadFixture))
-        .expect("register memory_read");
+    let registry = meka_tools::ToolRegistry::for_test(vec![Arc::new(MemoryReadFixture)]);
     let provider = Arc::new(provider);
     // The wire the registry asks whether a name is carried, as a session's own publishes it.
-    registry.publish_profile(&meka_provider::PublishedProfile::detached(
+    registry.publish_profile_for_test(&meka_provider::PublishedProfile::detached(
         &meka_provider::ResolvedProfile {
             provider: Arc::clone(&provider) as Arc<dyn Provider>,
             profile: "test".to_string(),
@@ -1469,11 +1461,11 @@ impl meka_tools::Tool for StagesAListing {
 /// the round it arrived in keeps the list it began with, for its request and for its calls.
 #[tokio::test]
 async fn a_listing_staged_during_a_round_reaches_the_next_request_and_not_its_own() {
-    let registry = meka_tools::ToolRegistry::new();
+    let registry = meka_tools::ToolRegistry::for_test(Vec::new());
     meka_tools::mcp_adapter::stage_listing(&registry, "srv", &listing_of(&["mcp__srv__x"]));
     registry.take_staged();
     registry
-        .register(Arc::new(StagesAListing(registry.clone())))
+        .register_for_test(Arc::new(StagesAListing(registry.clone())))
         .expect("the stager registers");
     let provider = Arc::new(MockProvider::from_rounds(vec![
         crate::testing::tool_round(vec![
@@ -1482,7 +1474,7 @@ async fn a_listing_staged_during_a_round_reaches_the_next_request_and_not_its_ow
         ]),
         text_round("done"),
     ]));
-    registry.publish_profile(&meka_provider::PublishedProfile::detached(
+    registry.publish_profile_for_test(&meka_provider::PublishedProfile::detached(
         &meka_provider::ResolvedProfile {
             provider: Arc::clone(&provider) as Arc<dyn Provider>,
             profile: "test".to_string(),
@@ -1531,10 +1523,10 @@ async fn a_listing_staged_during_a_round_reaches_the_next_request_and_not_its_ow
 /// block names the server's tool, and the first request carries it.
 #[tokio::test]
 async fn a_listing_staged_before_a_turn_starts_is_in_its_opening_and_its_first_request() {
-    let registry = meka_tools::ToolRegistry::new();
+    let registry = meka_tools::ToolRegistry::for_test(Vec::new());
     meka_tools::mcp_adapter::stage_listing(&registry, "srv", &listing_of(&["mcp__srv__x"]));
     let provider = Arc::new(MockProvider::from_rounds(vec![text_round("done")]));
-    registry.publish_profile(&meka_provider::PublishedProfile::detached(
+    registry.publish_profile_for_test(&meka_provider::PublishedProfile::detached(
         &meka_provider::ResolvedProfile {
             provider: Arc::clone(&provider) as Arc<dyn Provider>,
             profile: "test".to_string(),
@@ -1592,8 +1584,8 @@ async fn a_listing_staged_while_a_turn_waits_out_the_grace_is_in_its_opening() {
         vision: true,
         max_output_tokens: None,
     };
-    let registry = meka_tools::ToolRegistry::new();
-    registry.publish_profile(&meka_provider::PublishedProfile::detached(&resolved));
+    let registry = meka_tools::ToolRegistry::for_test(Vec::new());
+    registry.publish_profile_for_test(&meka_provider::PublishedProfile::detached(&resolved));
     // A server nothing connects: the admission waits the whole grace for it.
     let manager = meka_mcp::McpClientManager::prepare(
         &[meka_base::config::McpServerConfig::for_test("srv")],
@@ -4181,14 +4173,14 @@ async fn run_a_whole_read(
     ]));
     let (mut agent, store) = agent_with_registry_for_test(
         provider as Arc<dyn Provider>,
-        meka_tools::ToolRegistry::new(),
+        meka_tools::ToolRegistry::for_test(Vec::new()),
     )
     .await;
     agent.options.auto_compact = true;
     agent.set_context_window_for_test(200_000);
     // The production registry over the agent's own cells, which is where the read tool's
     // gauge comes from.
-    agent.tool_registry = meka_tools::ToolRegistry::build_default(
+    agent.tool_registry = meka_tools::ToolRegistry::build_default_for_test(
         &meka_tools::session::SessionMaterials {
             skills: meka_base::skills::SkillCache::disabled(),
             memories: meka_store::memory::MemoryStore::disabled(),
@@ -4427,7 +4419,7 @@ async fn a_requested_compaction_inside_a_turn_quotes_the_request() {
     ]));
     let (mut agent, store) =
         agent_that_compacts_for_test(Arc::clone(&provider) as Arc<dyn Provider>).await;
-    agent.tool_registry = meka_tools::ToolRegistry::build_default(
+    agent.tool_registry = meka_tools::ToolRegistry::build_default_for_test(
         &meka_tools::session::SessionMaterials {
             skills: meka_base::skills::SkillCache::disabled(),
             memories: meka_store::memory::MemoryStore::disabled(),
@@ -5380,10 +5372,7 @@ async fn a_withdrawn_prompt_gives_its_announcement_back_to_the_next_turn() {
     .await
     .expect("open");
     let memories = store.memory_store(true, meka_base::config::MEMORY_INLINE_MAX_BYTES_DEFAULT);
-    let registry = meka_tools::ToolRegistry::new();
-    registry
-        .register(Arc::new(MemoryReadFixture))
-        .expect("register memory_read");
+    let registry = meka_tools::ToolRegistry::for_test(vec![Arc::new(MemoryReadFixture)]);
     let provider = Arc::new(MockProvider::from_rounds(vec![
         text_round("first"),
         vec![MockEvent::Fail {
@@ -5647,7 +5636,8 @@ async fn agent_recording_for_test(
 ) -> (Agent, Arc<meka_base::frontend::testing::RecordingFrontend>) {
     let frontend = Arc::new(meka_base::frontend::testing::RecordingFrontend::new());
     let (mut agent, _store) =
-        agent_with_registry_for_test(provider, meka_tools::ToolRegistry::new()).await;
+        agent_with_registry_for_test(provider, meka_tools::ToolRegistry::for_test(Vec::new()))
+            .await;
     agent.cells.frontend = frontend.clone();
     (agent, frontend)
 }
@@ -6054,10 +6044,7 @@ async fn a_turn_whose_store_breaks_does_not_announce_every_memory_as_deleted() {
 
     // The index only renders when something can open it, so the registry has to carry a tool by
     // that name. A fixture rather than the real one, which lives in a private module.
-    let registry = meka_tools::ToolRegistry::new();
-    registry
-        .register(Arc::new(MemoryReadFixture))
-        .expect("register memory_read");
+    let registry = meka_tools::ToolRegistry::for_test(vec![Arc::new(MemoryReadFixture)]);
     let provider = Arc::new(meka_provider::mock::MockProvider::from_rounds(vec![
         text_round("first"),
         text_round("second"),
@@ -6340,7 +6327,7 @@ async fn agent_on_a_capped_profile(
         },
         resolved,
         Arc::new(meka_base::frontend::SilentFrontend),
-        meka_tools::ToolRegistry::new(),
+        meka_tools::ToolRegistry::for_test(Vec::new()),
     );
     agent.options.auto_compact = auto_compact;
     agent.options.context_ceiling_percent = 85;
@@ -7810,7 +7797,7 @@ async fn a_reply_from_a_profile_no_longer_configured_is_no_switch() {
             max_output_tokens: None,
         },
         frontend.clone(),
-        meka_tools::ToolRegistry::new(),
+        meka_tools::ToolRegistry::for_test(Vec::new()),
     );
     renamed.cells().session_id.set(session_id);
     let mut messages =
@@ -7856,7 +7843,7 @@ async fn a_rejection_right_after_a_resume_under_another_profile_is_not_degraded(
             max_output_tokens: None,
         },
         frontend.clone(),
-        meka_tools::ToolRegistry::new(),
+        meka_tools::ToolRegistry::for_test(Vec::new()),
     );
     resumed.cells().session_id.set(session_id);
     let mut messages =
@@ -8789,7 +8776,7 @@ async fn a_call_of_a_tool_the_wire_does_not_carry_is_refused() {
         .rejecting("mcp__bridge__send_file"),
     );
     let registry = send_file_registry();
-    registry.publish_profile(&meka_provider::PublishedProfile::detached(
+    registry.publish_profile_for_test(&meka_provider::PublishedProfile::detached(
         &meka_provider::ResolvedProfile {
             provider: Arc::clone(&provider) as Arc<dyn meka_provider::Provider>,
             profile: "test".to_string(),
@@ -9170,11 +9157,9 @@ async fn background_agent(
     provider: Arc<dyn Provider>,
     tool: Arc<dyn meka_tools::Tool>,
 ) -> (Agent, Store) {
-    let registry = meka_tools::ToolRegistry::new();
-    registry.enable_background();
-    registry
-        .register(Arc::new(meka_tools::DetachableForTest(tool)))
-        .expect("register fixture");
+    let registry =
+        meka_tools::ToolRegistry::for_test(vec![Arc::new(meka_tools::DetachableForTest(tool))]);
+    registry.enable_background_for_test();
     let (mut agent, store) = agent_with_registry_for_test(provider, registry).await;
     agent.enable_background_for_test(2);
     (agent, store)
@@ -9186,11 +9171,9 @@ async fn background_agent_at(
     tool: Arc<dyn meka_tools::Tool>,
     path: &std::path::Path,
 ) -> (Agent, Store) {
-    let registry = meka_tools::ToolRegistry::new();
-    registry.enable_background();
-    registry
-        .register(Arc::new(meka_tools::DetachableForTest(tool)))
-        .expect("register fixture");
+    let registry =
+        meka_tools::ToolRegistry::for_test(vec![Arc::new(meka_tools::DetachableForTest(tool))]);
+    registry.enable_background_for_test();
     let store = Store::open(path, &Default::default(), meka_base::clock::Clock::system())
         .await
         .expect("open");
@@ -9230,7 +9213,7 @@ async fn finished_background_task(agent: &Agent, store: &Store) -> meka_base::ta
         )
         .await
         .expect("the turn must not block on the task");
-    agent.background_tasks().wait_all().await;
+    agent.background_tasks().wait_all_for_test().await;
     let mut tasks = store
         .background_store()
         .list_background_tasks(agent.session_id().expect("session"))
@@ -9271,7 +9254,8 @@ async fn a_background_call_saves_its_output_where_it_asked() {
     assert_eq!(
         task.outcome.as_deref(),
         Some(
-            meka_tools::scratchpad::build_scratchpad_reference("suite", "42 passed".len()).as_str()
+            meka_tools::scratchpad::build_scratchpad_reference_for_test("suite", "42 passed".len())
+                .as_str()
         ),
         "the report says where the output went, and not the output: {task:?}"
     );
@@ -9310,7 +9294,7 @@ async fn a_background_call_whose_tool_keeps_its_result_inline_is_not_redirected(
         text_round("started it"),
     ]));
     let (agent, store) = background_agent(provider, Arc::new(QuickFixture)).await;
-    let production = meka_tools::ToolRegistry::build_default(
+    let production = meka_tools::ToolRegistry::build_default_for_test(
         &meka_tools::session::SessionMaterials {
             skills: meka_base::skills::SkillCache::disabled(),
             memories: meka_store::memory::MemoryStore::disabled(),
@@ -9323,7 +9307,7 @@ async fn a_background_call_whose_tool_keeps_its_result_inline_is_not_redirected(
     .expect("the production registry");
     agent
         .tool_registry
-        .register(Arc::new(meka_tools::DetachableForTest(
+        .register_for_test(Arc::new(meka_tools::DetachableForTest(
             production
                 .get("scratchpad_write")
                 .expect("scratchpad_write"),
@@ -9396,7 +9380,7 @@ async fn a_stopped_background_call_leaves_the_entry_it_named_alone() {
         .await
         .expect("canceled");
     gate.notify_one();
-    agent.background_tasks().wait_all().await;
+    agent.background_tasks().wait_all_for_test().await;
     let saved = store
         .load_scratchpad_entry(session, "suite")
         .await
@@ -9476,19 +9460,16 @@ async fn an_outcome_whose_round_fails_to_save_is_offered_again() {
     ]));
     let gate = Arc::new(tokio::sync::Notify::new());
     let store = Store::for_test().await;
-    let registry = meka_tools::ToolRegistry::new();
-    registry.enable_background();
-    registry
-        .register(Arc::new(meka_tools::DetachableForTest(Arc::new(
-            GatedFixture(gate.clone()),
-        ))))
-        .expect("register the gated fixture");
-    registry
-        .register(Arc::new(AwaitFinished {
+    let registry = meka_tools::ToolRegistry::for_test(vec![
+        Arc::new(meka_tools::DetachableForTest(Arc::new(GatedFixture(
+            gate.clone(),
+        )))),
+        Arc::new(AwaitFinished {
             gate,
             store: store.clone(),
-        }))
-        .expect("register the waiter");
+        }),
+    ]);
+    registry.enable_background_for_test();
     let mut agent = build_test_agent(Arc::clone(&provider) as Arc<dyn Provider>, registry, &store);
     agent.enable_background_for_test(2);
     store
@@ -9546,19 +9527,16 @@ async fn a_background_outcome_lands_at_the_next_round_boundary_of_a_running_turn
     ]));
     let gate = Arc::new(tokio::sync::Notify::new());
     let store = Store::for_test().await;
-    let registry = meka_tools::ToolRegistry::new();
-    registry.enable_background();
-    registry
-        .register(Arc::new(meka_tools::DetachableForTest(Arc::new(
-            GatedFixture(gate.clone()),
-        ))))
-        .expect("register the gated fixture");
-    registry
-        .register(Arc::new(AwaitFinished {
+    let registry = meka_tools::ToolRegistry::for_test(vec![
+        Arc::new(meka_tools::DetachableForTest(Arc::new(GatedFixture(
+            gate.clone(),
+        )))),
+        Arc::new(AwaitFinished {
             gate,
             store: store.clone(),
-        }))
-        .expect("register the waiter");
+        }),
+    ]);
+    registry.enable_background_for_test();
     let mut agent = build_test_agent(Arc::clone(&provider) as Arc<dyn Provider>, registry, &store);
     agent.enable_background_for_test(2);
     let frontend = Arc::new(meka_base::frontend::testing::RecordingFrontend::new());
@@ -9879,7 +9857,7 @@ async fn a_background_call_returns_a_handle_and_ends_the_turn() {
     // Leave nothing behind for the next test's runtime to trip over.
     agent
         .background_tasks()
-        .cancel_all(meka_base::task::TaskStatus::Interrupted)
+        .cancel_all_for_test(meka_base::task::TaskStatus::Interrupted)
         .await;
 }
 
@@ -9908,11 +9886,11 @@ async fn a_signaled_task_records_the_stop_from_its_own_outcome() {
 
     agent
         .background_tasks()
-        .cancel_all(meka_base::task::TaskStatus::Interrupted)
+        .cancel_all_for_test(meka_base::task::TaskStatus::Interrupted)
         .await;
     tokio::time::timeout(
         std::time::Duration::from_secs(10),
-        agent.background_tasks().wait_all(),
+        agent.background_tasks().wait_all_for_test(),
     )
     .await
     .expect("the task ends on its signal");
@@ -9932,12 +9910,9 @@ async fn a_signaled_task_records_the_stop_from_its_own_outcome() {
 async fn background_is_refused_when_the_installation_disabled_it() {
     use meka_provider::mock::MockProvider;
 
-    let registry = meka_tools::ToolRegistry::new();
-    registry
-        .register(Arc::new(meka_tools::DetachableForTest(Arc::new(
-            QuickFixture,
-        ))))
-        .expect("register fixture");
+    let registry = meka_tools::ToolRegistry::for_test(vec![Arc::new(
+        meka_tools::DetachableForTest(Arc::new(QuickFixture)),
+    )]);
     // Deliberately no `enable_background`: this is what a default installation looks like.
     let provider = Arc::new(MockProvider::from_rounds(vec![
         background_round("cargo test"),
@@ -10012,7 +9987,10 @@ async fn a_finished_task_is_recorded_for_delivery_once() {
         .expect("turn succeeds");
     gate.notify_one();
     let session_id = agent.session_id().expect("session");
-    agent.background_tasks().wait_for_session(session_id).await;
+    agent
+        .background_tasks()
+        .wait_for_session_for_test(session_id)
+        .await;
 
     let ready = store
         .background_store()
@@ -10096,7 +10074,10 @@ async fn a_panicking_background_tool_still_reports_and_frees_its_slot() {
         .expect("turn succeeds");
     gate.notify_one();
     let session_id = agent.session_id().expect("session");
-    agent.background_tasks().wait_for_session(session_id).await;
+    agent
+        .background_tasks()
+        .wait_for_session_for_test(session_id)
+        .await;
 
     let ready = store
         .background_store()
@@ -10152,7 +10133,7 @@ async fn the_task_ceiling_refuses_with_something_actionable() {
 
     agent
         .background_tasks()
-        .cancel_all(meka_base::task::TaskStatus::Interrupted)
+        .cancel_all_for_test(meka_base::task::TaskStatus::Interrupted)
         .await;
 }
 
@@ -10209,7 +10190,7 @@ async fn the_background_flag_never_reaches_the_tool() {
         .expect("turn succeeds");
     agent
         .background_tasks()
-        .wait_for_session(agent.session_id().expect("session"))
+        .wait_for_session_for_test(agent.session_id().expect("session"))
         .await;
 
     let seen = seen
@@ -10696,8 +10677,8 @@ async fn execution_context_tracks_the_profile_and_host_without_unavailable_task_
         text_round("first"),
         text_round("second"),
     ]));
-    let registry = meka_tools::ToolRegistry::new();
-    registry.enable_background();
+    let registry = meka_tools::ToolRegistry::for_test(Vec::new());
+    registry.enable_background_for_test();
     let (mut agent, _store) = agent_with_registry_for_test(provider.clone(), registry).await;
     agent.options.one_shot = true;
     // The fixture's override would stand in for the prompt this test is about.
@@ -12375,7 +12356,7 @@ async fn a_turn_refused_for_a_required_mcp_server_writes_no_row_and_says_nothing
             max_output_tokens: None,
         },
         frontend.clone(),
-        meka_tools::ToolRegistry::new(),
+        meka_tools::ToolRegistry::for_test(Vec::new()),
     );
     let mut messages = Conversation::new();
     let refused = agent

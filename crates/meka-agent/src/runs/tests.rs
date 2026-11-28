@@ -38,12 +38,9 @@ impl meka_tools::Tool for Fixture {
 /// An agent on `store` whose one tool needs `level`, with a ceiling of one background call and a
 /// session of its own.
 async fn agent_with(store: &Store, level: Permission) -> (Agent, Uuid) {
-    let registry = meka_tools::ToolRegistry::new();
-    registry
-        .register(Arc::new(meka_tools::DetachableForTest(Arc::new(Fixture {
-            level,
-        }))))
-        .expect("registration");
+    let registry = meka_tools::ToolRegistry::for_test(vec![Arc::new(
+        meka_tools::DetachableForTest(Arc::new(Fixture { level })),
+    )]);
     let mut agent = build_test_agent(Arc::new(MockProvider::from_rounds(vec![])), registry, store);
     agent.enable_background_for_test(1);
     let session = store
@@ -107,8 +104,8 @@ async fn a_detached_call_past_the_ceiling_is_refused_before_approval_is_asked() 
 }
 
 /// A run hands its slot back when it ends, so the ceiling admits as many calls after it as before.
-/// Waited for on the count itself rather than through `wait_all` or `wait_for_session`, which hand
-/// back the slot of a run they joined themselves.
+/// Waited for on the count itself rather than through `wait_all_for_test` or
+/// `wait_for_session_for_test`, which hand back the slot of a run they joined themselves.
 #[tokio::test]
 async fn a_run_hands_its_slot_back_when_it_ends() {
     let store = Store::for_test().await;

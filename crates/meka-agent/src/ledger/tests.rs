@@ -405,7 +405,7 @@ async fn a_turn_whose_task_dies_mid_request_is_closed_as_failed_with_what_its_fi
     .await;
     agent
         .tool_registry
-        .register(Arc::new(Quick))
+        .register_for_test(Arc::new(Quick))
         .expect("register");
     let frontend = Signaling::on(began_the_reply);
     agent.cells.frontend = frontend.clone();
@@ -520,7 +520,7 @@ async fn a_turn_whose_task_dies_mid_tool_round_keeps_the_prompt_its_accepted_req
     let reached = Arc::new(Notify::new());
     agent
         .tool_registry
-        .register(Arc::new(Unending(Arc::clone(&reached))))
+        .register_for_test(Arc::new(Unending(Arc::clone(&reached))))
         .expect("register");
     let agent = Arc::new(agent);
     let ledger = TurnLedger::default();

@@ -13,10 +13,12 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
+#[cfg(any(test, feature = "testing"))]
+use meka_base::task::TaskStatus;
 use meka_base::{
     error::Result,
     permission::Permission,
-    task::{BackgroundTask, Canceled, TaskStatus},
+    task::{BackgroundTask, Canceled},
 };
 use meka_provider::ToolDefinition;
 use meka_store::Store;
@@ -26,7 +28,9 @@ use super::{
     Tool, ToolOutput,
     util::{require_str, resolve_session_id},
 };
-use crate::background::{BackgroundTasks, TASK_INDEX_TOOL};
+#[cfg(any(test, feature = "testing"))]
+use crate::background::BackgroundTasks;
+use crate::background::TASK_INDEX_TOOL;
 
 /// How much of a finished task's output `task_list` shows. Enough to recognize what happened, not
 /// enough to make listing tasks a way to re-read every result.
@@ -55,21 +59,25 @@ pub trait Tasks: Send + Sync {
     async fn cancel_every(&self, session: Uuid) -> Result<usize>;
 }
 
-/// [`Tasks`] over the store and the handles of the tasks this process started, for an agent built
-/// over the store alone. Recorded before signaling: the record writes only over a `running` row, so
-/// a task that finishes in the same instant keeps its outcome and is not signaled, and the work
-/// reacting to its token reports an interruption, which would otherwise land as `failed`.
-pub struct StoreTasks {
+/// [`Tasks`] over the store and the handles of the tasks this process started, for the registry a
+/// test builds over the store alone ([`crate::ToolRegistry::build_default_for_test`]). Recorded
+/// before signaling: the record writes only over a `running` row, so a task that finishes in the
+/// same instant keeps its outcome and is not signaled, and the work reacting to its token reports
+/// an interruption, which would otherwise land as `failed`.
+#[cfg(any(test, feature = "testing"))]
+pub(crate) struct StoreTasks {
     store: Store,
     tasks: BackgroundTasks,
 }
 
+#[cfg(any(test, feature = "testing"))]
 impl StoreTasks {
-    pub fn new(store: Store, tasks: BackgroundTasks) -> Self {
+    pub(crate) fn new(store: Store, tasks: BackgroundTasks) -> Self {
         Self { store, tasks }
     }
 }
 
+#[cfg(any(test, feature = "testing"))]
 #[async_trait]
 impl Tasks for StoreTasks {
     async fn cancel(&self, task: &BackgroundTask) -> Result<Canceled> {
@@ -333,8 +341,18 @@ impl Tool for TaskCancelTool {
     }
 }
 
+/// [`build`], for a test above canceling through a port of its own.
+#[cfg(any(test, feature = "testing"))]
+pub fn build_for_test(
+    store: Store,
+    site: crate::session::ToolSite,
+    tasks: Arc<dyn Tasks>,
+) -> Vec<Arc<dyn Tool>> {
+    build(store, site, tasks)
+}
+
 /// The two tools, `task_cancel` canceling through `tasks`.
-pub fn build(
+pub(crate) fn build(
     store: Store,
     site: crate::session::ToolSite,
     tasks: Arc<dyn Tasks>,

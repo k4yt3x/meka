@@ -1291,7 +1291,7 @@ async fn compaction_preserves_loaded_tools_active_set() {
     );
     let shared_session_id = crate::session::SharedSessionId::default();
     let checklist = meka_base::checklist::SharedChecklist::default();
-    let registry = ToolRegistry::build_default(
+    let registry = ToolRegistry::build_default_for_test(
         &crate::session::SessionMaterials {
             providers: std::sync::Arc::new(meka_provider::ProviderRegistry::for_test(
                 store.token_store(),
