@@ -795,22 +795,23 @@ and its session's task reports it, on the next turn or on one it opens while idl
 
 ## Layering
 
-The tree reads top-down. `src/main.rs` dispatches to `host/` and `cli/`, which sit side by side and
-never name each other: what a slash command and its subcommand both draw (a schedule, a background
-task, a session's export) is `render`'s. Both edit the installation (`config.toml`'s accounts,
-profiles and MCP servers, and the credential rows) through `installation`, below them and above
-`mcp`: a prompt belongs to `cli`, a request body to `host`, the door to neither. On a host that
-serves the file, every write of the installation runs through `SharedDeps::write_installation`, the
-door deciding on the parse it hands over, and a browser login commits through it.
+The tree reads top-down. `src/main.rs` dispatches to a host or to `cli/`, which sit side by side
+and never name each other: what a slash command and its subcommand both draw (a schedule, a
+background task, a session's export) is `render`'s. Both edit the installation (`config.toml`'s
+accounts, profiles and MCP servers, and the credential rows) through `installation`, below them and
+above `mcp`: a prompt belongs to `cli`, a request body to a host, the door to neither. On a host
+that serves the file, every write of the installation runs through
+`SharedDeps::write_installation`, the door deciding on the parse it hands over, and a browser login
+commits through it.
 
-Each host under `host/` and every `cli` command calls `runtime`, the layer that owns sessions, and
-names no crate below it but `meka-base` and what `HOST_LEDGER` in `tests/layering.rs` lists;
+Each host and every `cli` command calls `runtime`, the layer that owns sessions, and names no crate
+below it but `meka-base` and what `HOST_LEDGER` in `tests/layering.rs` lists;
 `runtime` calls `agent`, which calls `tools`, which calls `provider` and `mcp`, which call `store`.
 A tool that needs the layer above it calls a port defined beside the tools and implemented there:
 `agent_spawn` and `agent_followup` start and resume a worker through
 `meka_tools::subagent::ChildSessions`, which `runtime` implements. `mcp` publishes its tools and
 never names a registry; `crates/meka-tools/src/mcp_adapter.rs` is where they become `Tool`s.
-`render` is reached only from `main`, `host` and `cli`; `streams` is the leaf that writes stderr
+`render` is reached only from `main`, the hosts and `cli`; `streams` is the leaf that writes stderr
 for everyone.
 
 Between crates the compiler holds the direction: a crate cannot name one above it, and may name
@@ -824,7 +825,8 @@ Meka is a workspace: the `meka` binary at the root over library crates under `cr
 lower layer, each depending only on the ones below it: `meka-base` (the model, the configuration,
 the sandbox, the workspace and the OS utilities), `meka-store` over it, `meka-provider` and
 `meka-mcp` side by side over that, `meka-tools` over both, `meka-agent` over the tools,
-`meka-runtime`, the layer that owns sessions, over the agent, and `meka-host`, what the hosts share,
-over the runtime. The crates are Meka's own parts, not libraries for anyone else: none is published
-and none keeps a stable interface, since that would need a contract a party outside this repository
-holds and pins, and none does. A program that wants Meka drives it over the HTTP API.
+`meka-runtime`, the layer that owns sessions, over the agent, `meka-host`, what the hosts share,
+over the runtime, and the host `meka-http` over that. The crates are Meka's own parts, not libraries
+for anyone else: none is published and none keeps a stable interface, since that would need a
+contract a party outside this repository holds and pins, and none does. A program that wants Meka
+drives it over the HTTP API.

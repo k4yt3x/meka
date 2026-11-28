@@ -726,7 +726,7 @@ pub struct SessionSummary {
     /// tiers it sees; empty for a session on none.
     pub project: String,
     /// Per-session capability flags, as a serialized
-    /// `host::http::sessions::SessionCapabilities`. Deliberately not enumerated
+    /// `meka_http::sessions::SessionCapabilities`. Deliberately not enumerated
     /// here: the flag set has grown twice, and each restatement went stale silently. NULL for
     /// every session the HTTP API did not create.
     pub capabilities_json: Option<String>,

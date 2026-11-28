@@ -1,7 +1,5 @@
-//! The hosts: the interactive screen, the one-shot run, and the ACP and HTTP servers. What two or
-//! more of them share is `meka_host`'s.
+//! The hosts the binary holds: the interactive screen, the one-shot run and the ACP server. `meka
+//! serve` is `meka_http`'s; what two or more hosts share is `meka_host`'s.
 pub(crate) mod acp;
-#[cfg(feature = "serve")]
-pub(crate) mod http;
 pub(crate) mod oneshot;
 pub(crate) mod tui;

@@ -2393,7 +2393,7 @@ pub struct ResolvedConfig {
     /// `[acp]` with defaults filled; see [`AcpConfig`].
     pub acp: ResolvedAcpConfig,
     /// Raw `[serve]` section. Resolved (defaults filled, env vars substituted, token files read)
-    /// at `meka serve` startup by `host::http::config::ResolvedServeConfig::resolve`, not
+    /// at `meka serve` startup by `meka_http::config::ResolvedServeConfig::resolve`, not
     /// here, so [`ResolvedConfig::resolve`] can stay infallible.
     pub serve: Option<ServeConfig>,
     /// What this invocation asked for, as distinct from how Meka is configured.

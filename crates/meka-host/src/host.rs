@@ -1,8 +1,9 @@
 //! What two or more hosts share: the `--skill` block a run opens on, the wait for a signal that
 //! ends a server, the slash commands, and whether an upstream's own words may reach a caller; where
 //! the screen and the one-shot hear Ctrl+C (`terminal`); and beside them the rendering the hosts
-//! share (`render`) and where `tracing` output goes (`relay`). The hosts themselves are the
-//! binary's: the interactive screen, the one-shot run, and the ACP and HTTP servers.
+//! share (`render`) and where `tracing` output goes (`relay`). The hosts themselves sit above it:
+//! the interactive screen, the one-shot run and the ACP server in the binary, `meka serve` in
+//! `meka_http`.
 
 // A test panics on failure by design, so the workspace's `[workspace.lints.clippy]` panic lints
 // are relaxed for test builds alone.
@@ -59,7 +60,7 @@ pub async fn build_skill_invocation(
 /// relay_provider_errors`, on unless the operator turned it off.
 ///
 /// One reading of the key for both hosts that answer a caller over a wire. `meka serve` resolves it
-/// once into the binary's `host::http::config::ResolvedServeConfig` and `meka acp` asks per
+/// once into `meka_http::config::ResolvedServeConfig` and `meka acp` asks per
 /// failure, so stating the default in each of them is how the two came to be able to disagree about
 /// what a deployment configured to withhold actually withholds. The screen and `--oneshot` never
 /// consult it: their reader is the operator.

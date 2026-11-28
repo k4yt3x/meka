@@ -1,0 +1,56 @@
+[package]
+name = "meka-http"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lib]
+path = "src/http.rs"
+
+[features]
+mock-provider = ["meka-runtime/mock-provider"]
+
+[dependencies]
+anyhow = { workspace = true }
+async-stream = { workspace = true }
+async-trait = { workspace = true }
+axum = { workspace = true }
+base64 = { workspace = true }
+chrono = { workspace = true }
+futures = { workspace = true }
+hmac = { workspace = true }
+humantime-serde = { workspace = true }
+meka-base = { path = "../meka-base" }
+meka-host = { path = "../meka-host" }
+meka-runtime = { path = "../meka-runtime", features = ["serve"] }
+reqwest = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+subtle = { workspace = true }
+tokio = { workspace = true }
+tokio-util = { workspace = true }
+tower-http = { workspace = true }
+tracing = { workspace = true }
+url = { workspace = true }
+utoipa = { workspace = true }
+uuid = { workspace = true }
+
+[dev-dependencies]
+image = { workspace = true }
+meka-agent = { path = "../meka-agent", features = ["testing"] }
+meka-mcp = { path = "../meka-mcp" }
+meka-provider = { path = "../meka-provider" }
+meka-runtime = { path = "../meka-runtime", features = ["testing"] }
+meka-store = { path = "../meka-store" }
+meka-tools = { path = "../meka-tools" }
+rusqlite = { workspace = true }
+tempfile = { workspace = true }
+tokio = { workspace = true, features = ["test-util"] }
+toml = { workspace = true }
+
+[lints]
+workspace = true

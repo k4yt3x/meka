@@ -1,5 +1,5 @@
 //! The `[serve]` section: the HTTP server's bind address, tokens, webhooks and limits, as
-//! `config.toml` states them. Resolved by `host::http::config`.
+//! `config.toml` states them. Resolved by `meka_http::config`.
 
 use super::*;
 

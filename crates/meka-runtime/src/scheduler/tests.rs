@@ -2909,7 +2909,7 @@ async fn a_parked_schedule_is_only_called_a_crash_when_the_row_can_prove_it() {
 /// other host's fire writes, and the counter it has to convince lives in this
 /// process either way, so a second one would add wall-clock and no signal. It would add
 /// *coverage*, though: `GET /v1/schedules` does put this verdict on a wire
-/// (`host::http::schedules` renders it as `withheld`), so a two-host test is
+/// (`meka_http::schedules` renders it as `withheld`), so a two-host test is
 /// constructible and would exercise the convergence end to end rather than at the predicate.
 #[tokio::test]
 async fn a_probe_verdict_stands_down_when_another_host_has_evaluated_the_gate() {

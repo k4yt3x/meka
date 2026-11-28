@@ -40,6 +40,8 @@ const RANKS: &[(&str, u32)] = &[
     // `host` is also `meka-host`'s root, what the hosts share.
     ("host", 1),
     ("cli", 1),
+    // `meka-http`. `meka serve`, a host beside the others.
+    ("http", 1),
     // `meka-host`, beside its root. Presentation, reached only from the layers that own a
     // terminal; `render` draws what the runtime answers them, so it sits above the runtime.
     ("relay", 2),
@@ -119,6 +121,7 @@ const BESIDE_THE_ROOT: &[(&str, &[&str])] = &[
     ("agent", &["prompt"]),
     ("runtime", &["installation", "scheduler", "view"]),
     ("host", &["relay", "render"]),
+    ("http", &[]),
 ];
 
 /// The attributes that mark test code: `#[cfg(test)]`, and the gate of a fixture another crate's
@@ -825,7 +828,7 @@ const WALL_CLOCK_READERS: &[(&str, &str)] = &[
         "a provider's reset time turned into a wait; the provider layer holds no clock",
     ),
     (
-        "src/host/http/webhook.rs",
+        "crates/meka-http/src/webhook.rs",
         "record: when a webhook was sent",
     ),
     (
@@ -1400,7 +1403,12 @@ fn a_longer_name_ending_in_command_is_not_a_process_start() {
 /// is `<path>.rs` or under `<path>/`. Its production code names no crate below the runtime but as
 /// [`HOST_LEDGER`] allows; what a host presents of those layers, it names where the runtime
 /// re-exports it, beside the door that hands it out.
-const MOVED_HOSTS: &[&str] = &["src/host", "src/cli", "crates/meka-host/src"];
+const MOVED_HOSTS: &[&str] = &[
+    "src/host",
+    "src/cli",
+    "crates/meka-host/src",
+    "crates/meka-http/src",
+];
 
 /// The crates below the runtime, which a moved host reaches only through it. `meka_base` is not
 /// among them: its model is every layer's.

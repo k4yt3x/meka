@@ -63,7 +63,7 @@ pub enum MekaError {
     /// *provider* rejected a body and arms the turn's degrade path.
     ///
     /// Raised by the two agent builders as a backstop, and by the doors that have to refuse before
-    /// they write anything. Mapped to 422 by `host::http::sessions::agent_build_problem`.
+    /// they write anything. Mapped to 422 by `meka_http::sessions::agent_build_problem`.
     #[error("{0}")]
     SessionNotDrivable(String),
 
