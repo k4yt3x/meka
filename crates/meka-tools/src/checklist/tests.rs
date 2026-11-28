@@ -177,6 +177,44 @@ async fn a_deferral_on_an_unknown_task_is_refused() {
     assert_eq!(family.list.get().items[0].status, ChecklistStatus::Pending);
 }
 
+/// Another session's task, named in full, is no task of this session's to wait on: its report
+/// goes to its own session and would never reopen the item.
+#[tokio::test]
+async fn a_deferral_on_another_session_s_task_is_refused() {
+    let store = Store::for_test().await;
+    let session_id = store
+        .create_session(None, "test-profile".to_string())
+        .await
+        .expect("a session");
+    let other = store
+        .create_session(None, "test-profile".to_string())
+        .await
+        .expect("another session");
+    let theirs = meka_store::background::testing::task_fixture(&store, other, "make").await;
+    let site = ToolSite::for_test();
+    site.session_id.set(session_id);
+    let family = family_on(store.clone(), site.clone());
+    let edit = ChecklistEditTool {
+        checklist: family.list.clone(),
+        store,
+        site,
+    };
+    call(&family.add, serde_json::json!({ "items": ["A"] })).await;
+
+    let refused = call(
+        &edit,
+        serde_json::json!({ "id": 1, "status": "deferred", "reason": "building", "task": theirs.id }),
+    )
+    .await;
+    assert!(refused.is_error, "{}", refused.text_content());
+    assert!(
+        refused.text_content().contains("task_list"),
+        "{}",
+        refused.text_content()
+    );
+    assert_eq!(family.list.get().items[0].status, ChecklistStatus::Pending);
+}
+
 /// A task that has reported has nothing left to wait for, so an item cannot be deferred on
 /// it, named or kept from an earlier deferral: it would be open the moment it was deferred,
 /// and a model answering the nudge by deferring it on the same task again would never run

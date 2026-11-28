@@ -298,13 +298,14 @@ fn every_enum_flag_takes_one_spelling_and_refuses_the_rest() {
             }
         })
     ));
-    let refused: [&[&str]; 6] = [
+    let refused: [&[&str]; 7] = [
         &["meka", "session", "export", "x", "--format", "md"],
         &["meka", "session", "export", "x", "--format", "JSON"],
         &["meka", "--oneshot", "-p", "x", "--format", "Json"],
         &["meka", "--sandbox-backend", "Landlock", "-p", "x"],
         &["meka", "--permission", "Read", "-p", "x"],
         &["meka", "mcp", "add", "s", "http://x", "--transport", "HTTP"],
+        &["meka", "task", "list", "--status", "Running"],
     ];
     for arguments in refused {
         let error = Cli::try_parse_from(arguments)
@@ -434,7 +435,7 @@ fn cli_session_list_subcommand() {
 /// has, defaulting to plain, and refuses a spelling it does not have.
 #[test]
 fn every_listing_and_show_command_takes_the_same_format_flag() {
-    let commands: [&[&str]; 20] = [
+    let commands: [&[&str]; 22] = [
         &["session", "list"],
         &["session", "show", "0e5f"],
         &["account", "list"],
@@ -447,6 +448,8 @@ fn every_listing_and_show_command_takes_the_same_format_flag() {
         &["mcp", "tools", "s"],
         &["schedule", "list"],
         &["schedule", "show", "7f3a"],
+        &["task", "list"],
+        &["task", "show", "7f3a"],
         &["memory", "list"],
         &["memory", "get", "m"],
         &["memory", "show", "m"],
@@ -465,7 +468,7 @@ fn every_listing_and_show_command_takes_the_same_format_flag() {
         let json = Cli::try_parse_from(&arguments)
             .unwrap_or_else(|error| panic!("{command:?} must take --format json: {error}"));
         // The flag is inside each variant, so its value is read back through `Debug`: one
-        // assertion shape for twenty variants.
+        // assertion shape for every variant.
         assert!(
             format!("{:?}", plain.command).contains("format: Plain"),
             "{command:?} must default to plain: {:?}",
@@ -482,6 +485,32 @@ fn every_listing_and_show_command_takes_the_same_format_flag() {
             .expect_err("a second spelling must not parse")
             .to_string();
         assert!(refused.contains("Supported:"), "{command:?}: {refused}");
+    }
+}
+
+/// `meka task`'s `-h` pages fit 120 columns as written, unwrapped, with the status list and the
+/// format list each on its flag's line.
+#[test]
+fn every_task_help_page_fits_120_columns() {
+    use clap::CommandFactory;
+    for page in [
+        &["meka", "task", "-h"][..],
+        &["meka", "task", "list", "-h"],
+        &["meka", "task", "show", "-h"],
+    ] {
+        let help = Cli::command()
+            .term_width(0)
+            .try_get_matches_from(page)
+            .expect_err("`-h` answers with the page")
+            .render()
+            .to_string();
+        for line in help.lines() {
+            assert!(
+                meka_base::text::display_width(line) <= meka_base::text::TABLE_WIDTH,
+                "{page:?}: {line:?}"
+            );
+        }
+        assert!(help.lines().count() > 3, "{page:?} rendered a page: {help}");
     }
 }
 

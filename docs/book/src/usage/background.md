@@ -157,6 +157,25 @@ outcome is gone rather than redelivered. `meka session export` still has it: the
 (within `[session].turn_retention`, when set), and a rewind changes what the model sees rather than
 what was recorded.
 
+### From the shell
+
+`meka task` reads the tasks of every session from a terminal, a session another Meka process has
+open included:
+
+```bash
+meka task list [--session <SESSION>] [--status <STATUS>] [--format <FORMAT>]
+meka task show <ID> [--format <FORMAT>]
+```
+
+`list` shows each task's id, its session, its status, the tool, how long it ran and what it was
+started on, newest first. `--session` takes a session's id or a unique prefix of one and
+`--status` one of `running`, `completed`, `failed`, `canceled` and `interrupted`; given both, a
+task has to match both. `show` takes a task's id or a unique prefix of one among every session's
+tasks and prints the task as `/task show` does, its whole result included. Under `--format json`
+the listing is what `GET /v1/tasks` answers, and `show` prints one of its objects.
+
+There is no `cancel`: a task runs in the process that has its session open, and is stopped there.
+
 ## Esc and Ctrl+C
 
 **The first Esc or Ctrl+C cancels the turn only. Background tasks keep running.**

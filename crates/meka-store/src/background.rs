@@ -501,25 +501,42 @@ impl BackgroundStore {
         }
     }
 
-    /// Resolve a full or unique-prefix task id within a session. An ambiguous prefix is an error
-    /// rather than an arbitrary pick, matching
-    /// [`crate::schedule::ScheduleStore::cancel_schedule`] in behavior and in error
-    /// variant, so a tool, the screen's `/task` and `meka` name a prefix the same way for tasks
-    /// and schedules. The HTTP routes take a task's full id ([`Self::background_task_by_id`]).
+    /// The one task whose id `id_prefix` begins, in `within`'s tasks or in every session's: in one
+    /// session's for a caller answering inside one conversation (a tool, the screen's `/task`), in
+    /// every session's for `meka task show`, where the operator has an id and no session. `None`
+    /// when it begins none, and an unusable prefix begins none, so a blank one cannot reach every
+    /// task. A prefix that begins several is refused rather than picked from. The HTTP routes take
+    /// a task's full id ([`Self::background_task_by_id`]).
     pub async fn resolve_background_task(
         &self,
-        session_id: Uuid,
         id_prefix: &str,
+        within: Option<Uuid>,
     ) -> meka_base::error::Result<Option<BackgroundTask>> {
         if !meka_base::text::is_usable_id_prefix(id_prefix) {
             return Ok(None);
         }
         let wanted = meka_base::text::id_prefix_for_matching(id_prefix);
-        let tasks = self.list_background_tasks(session_id).await?;
-        let matches: Vec<BackgroundTask> = tasks
-            .into_iter()
-            .filter(|task| task.id.starts_with(&wanted))
-            .collect();
+        let matches = match within {
+            Some(session) => {
+                self.query_background_tasks(
+                    "SELECT id, session_id, tool, label, status, outcome, scratchpad_entry, \
+                     started_at, finished_at, announced_at, delivered_at, subagent_id \
+                     FROM background_tasks \
+                     WHERE session_id = ?1 AND substr(id, 1, length(?2)) = ?2",
+                    vec![session.to_string(), wanted],
+                )
+                .await?
+            }
+            None => {
+                self.query_background_tasks(
+                    "SELECT id, session_id, tool, label, status, outcome, scratchpad_entry, \
+                     started_at, finished_at, announced_at, delivered_at, subagent_id \
+                     FROM background_tasks WHERE substr(id, 1, length(?1)) = ?1",
+                    vec![wanted],
+                )
+                .await?
+            }
+        };
         match matches.len() {
             0 => Ok(None),
             1 => Ok(matches.into_iter().next()),

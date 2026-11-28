@@ -6287,10 +6287,11 @@ const LISTING_CONFIG: &str = "default_profile = \"mock\"\n\n[accounts.mock]\nbac
                               [permissions]\ndefault = \"read\"\nenabled = [\"read\"]\n";
 
 /// The listings that answer from the store alone, each with what it says over an empty one.
-const EMPTY_LISTINGS: [(&str, &str); 3] = [
+const EMPTY_LISTINGS: [(&str, &str); 4] = [
     ("session", "No sessions."),
     ("project", "No projects."),
     ("recall", "No recall entries."),
+    ("task", "No background tasks."),
 ];
 
 /// The listings of the memories and the skills, each with what it says over an empty store. Apart
@@ -6299,10 +6300,11 @@ const STORE_LISTINGS: [(&str, &str); 2] = [("memory", "No memories."), ("skill",
 
 /// [`EMPTY_LISTINGS`] and `schedule list`, which answers from the store too but refuses a
 /// `config.toml` that does not load.
-const READ_ONLY_LISTINGS: [(&str, &str); 4] = [
+const READ_ONLY_LISTINGS: [(&str, &str); 5] = [
     EMPTY_LISTINGS[0],
     EMPTY_LISTINGS[1],
     EMPTY_LISTINGS[2],
+    EMPTY_LISTINGS[3],
     ("schedule", "No schedules."),
 ];
 
@@ -6315,8 +6317,8 @@ fn run_scripted_in_work_dir(install: &Install, args: &[&str]) -> std::process::O
 }
 
 /// A configured MCP server is started by a run and by no listing: `session list`, `project list`,
-/// `recall list`, `schedule list`, `memory list`, `skill list`, and `tool list` and `tool show`
-/// in both formats start nothing, and say what they say without the server.
+/// `recall list`, `task list`, `schedule list`, `memory list`, `skill list`, and `tool list` and
+/// `tool show` in both formats start nothing, and say what they say without the server.
 #[cfg(unix)]
 #[test]
 fn the_listings_start_no_configured_mcp_server() {
@@ -6746,8 +6748,8 @@ fn plant_schedule(install: &Install, session: &str, schedule: &str) {
 /// A session another process holds answers every `meka session` command as before: it is listed,
 /// shown and found, takes a title and a pin, which move neither its `updated_at` nor, pinned
 /// again, its pin's time; a fork and an export are refused as a copy of a conversation being
-/// written, a rewind and a removal as the holder's; the sweeps leave it and say so; and its
-/// schedule is canceled. Nothing of its conversation changes.
+/// written, a rewind and a removal as the holder's; the sweeps leave it and say so; its tasks are
+/// listed and shown; and its schedule is canceled. Nothing of its conversation changes.
 #[test]
 fn a_held_session_is_read_labeled_and_its_schedule_canceled_and_refuses_a_copy_rewind_or_removal() {
     let install = Install::new();
@@ -6761,6 +6763,8 @@ fn a_held_session_is_read_labeled_and_its_schedule_canceled_and_refuses_a_copy_r
     let id = only_session(&install);
     let schedule = "7f3a1b2c-0000-4000-8000-000000000000";
     plant_schedule(&install, &id, schedule);
+    let task = "4e5f6a7b-0000-4000-8000-000000000000";
+    plant_task(&install, task, &id, "running", "cargo build");
     let messages = || -> i64 {
         store(&install)
             .query_row(
@@ -6799,6 +6803,23 @@ fn a_held_session_is_read_labeled_and_its_schedule_canceled_and_refuses_a_copy_r
             "{arguments:?} names the session"
         );
     }
+    assert_eq!(
+        listed_ids(&install, &["task", "list", "--session", &id], "tasks"),
+        [task],
+        "its task is listed"
+    );
+    let shown = json_stdout(run_isolated(&install, &[
+        "task",
+        "show",
+        &task[..8],
+        "--format",
+        "json",
+    ]));
+    assert_eq!(
+        (shown["session_id"].as_str(), shown["status"].as_str()),
+        (Some(id.as_str()), Some("running")),
+        "and shown, still running: a reader takes the session from nobody"
+    );
 
     let titled = run_isolated(&install, &["session", "set", &id, "title", "Held"]);
     assert!(
@@ -7436,6 +7457,204 @@ fn schedule_list_narrows_to_the_session_named() {
             [schedule],
             "`--session` narrows the listing to that session's"
         );
+    }
+}
+
+/// A background task of `session` in the store, by `id`, in `status`; a finished one with
+/// `outcome` as its result.
+fn plant_task(install: &Install, id: &str, session: &str, status: &str, label: &str) {
+    let now = chrono::Utc::now();
+    let finished = (status != "running").then(|| now.to_rfc3339());
+    let outcome = (status != "running").then_some("test result: ok");
+    store(install)
+        .execute(
+            "INSERT INTO background_tasks (id, session_id, tool, label, status, outcome, \
+             started_at, finished_at) VALUES (?1, ?2, 'shell_execute', ?3, ?4, ?5, ?6, ?7)",
+            rusqlite::params![
+                id,
+                session,
+                label,
+                status,
+                outcome,
+                (now - chrono::Duration::seconds(90)).to_rfc3339(),
+                finished
+            ],
+        )
+        .expect("plant a background task");
+}
+
+/// `task list` lists every session's tasks as `GET /v1/tasks` does under `--format json`, and in
+/// the table with each task's session; `--session` and `--status` narrow it, together as alone.
+/// `task show` prints one by its whole id or a prefix, the listing's object under json.
+#[test]
+fn task_list_and_show_print_every_session_s_tasks_and_narrow_by_session_and_status() {
+    let install = Install::new();
+    install.write_config(LISTING_CONFIG);
+    for prompt in ["first", "second"] {
+        let created = run_scripted_in_work_dir(&install, &["--oneshot", "-p", prompt]);
+        assert!(
+            created.status.success(),
+            "{}",
+            String::from_utf8_lossy(&created.stderr)
+        );
+    }
+    let roots = root_sessions(&install);
+    let (running, completed) = (
+        "7f3a1b2c-0000-4000-8000-000000000000",
+        "9d4e5f6a-0000-4000-8000-000000000000",
+    );
+    plant_task(&install, running, &roots[0], "running", "cargo build");
+    plant_task(&install, completed, &roots[1], "completed", "cargo test");
+
+    let listed = json_stdout(run_isolated(&install, &[
+        "task", "list", "--format", "json",
+    ]));
+    let rows = listed["tasks"].as_array().expect("a `tasks` array");
+    assert_eq!(rows.len(), 2, "every session's tasks: {listed}");
+    let object = rows
+        .iter()
+        .find(|row| row["id"] == completed)
+        .unwrap_or_else(|| panic!("the completed task is listed: {listed}"));
+    assert_eq!(object["session_id"], roots[1].as_str());
+    assert_eq!(object["status"], "completed");
+    assert_eq!(object["tool"], "shell_execute");
+    assert_eq!(object["label"], "cargo test");
+    assert_eq!(object["outcome"], "test result: ok");
+    for (args, expected) in [
+        (vec!["--session", roots[0].as_str()], vec![running]),
+        (vec!["--session", &roots[1][..8]], vec![completed]),
+        (vec!["--status", "completed"], vec![completed]),
+        (
+            vec!["--session", roots[0].as_str(), "--status", "completed"],
+            vec![],
+        ),
+    ] {
+        let mut command = vec!["task", "list"];
+        command.extend(&args);
+        assert_eq!(
+            listed_ids(&install, &command, "tasks"),
+            expected,
+            "{args:?} narrows the listing"
+        );
+    }
+
+    let plain = run_isolated(&install, &["task", "list"]);
+    assert!(plain.status.success(), "{:?}", plain.status);
+    assert!(
+        plain.stderr.is_empty(),
+        "{}",
+        String::from_utf8_lossy(&plain.stderr)
+    );
+    let table = String::from_utf8_lossy(&plain.stdout);
+    let lines: Vec<&str> = table.lines().collect();
+    assert_eq!(
+        lines[0].split_whitespace().collect::<Vec<_>>(),
+        ["ID", "Session", "Status", "Tool", "Elapsed", "What"],
+        "{table}"
+    );
+    assert_eq!(lines.len(), 3, "a header and a row per task: {table}");
+    // The finished task's, since its elapsed time is its own and the running one's grows.
+    let row = lines
+        .iter()
+        .find(|line| line.starts_with(&completed[..8]))
+        .unwrap_or_else(|| panic!("a row for the completed task: {table}"));
+    assert_eq!(
+        row.split_whitespace().collect::<Vec<_>>().join(" "),
+        format!(
+            "{} {} completed shell_execute 1m 30s cargo test",
+            &completed[..8],
+            &roots[1][..8]
+        ),
+    );
+
+    let shown = run_isolated(&install, &["task", "show", completed]);
+    assert!(shown.status.success(), "{:?}", shown.status);
+    let shown = String::from_utf8_lossy(&shown.stdout);
+    let fields: Vec<Vec<&str>> = shown
+        .lines()
+        .map(|line| line.split_whitespace().collect())
+        .collect();
+    for field in [
+        vec!["id:", completed],
+        vec!["session:", roots[1].as_str()],
+        vec!["status:", "completed"],
+        vec!["result:"],
+    ] {
+        assert!(fields.contains(&field), "{field:?}: {shown}");
+    }
+    assert!(shown.contains("\n  test result: ok\n"), "{shown}");
+    for id in [completed, &completed[..6]] {
+        let shown = json_stdout(run_isolated(&install, &[
+            "task", "show", id, "--format", "json",
+        ]));
+        assert_eq!(shown, *object, "show {id} prints the listing's object");
+    }
+}
+
+/// An empty `task list` says so on stderr and prints nothing, or the empty envelope under json;
+/// `task show` of an id no task has, and of a prefix two sessions' tasks begin, is refused on
+/// stderr with the runtime's sentence and exit code 1.
+#[test]
+fn task_show_refuses_an_unknown_id_and_an_ambiguous_prefix_and_an_empty_list_says_so() {
+    let install = Install::new();
+    install.write_config(LISTING_CONFIG);
+    let empty = run_isolated(&install, &["task", "list"]);
+    assert_eq!(empty.status.code(), Some(0));
+    assert!(
+        empty.stdout.is_empty(),
+        "{}",
+        String::from_utf8_lossy(&empty.stdout)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&empty.stderr),
+        "No background tasks.\n"
+    );
+    let json = run_isolated(&install, &["task", "list", "--format", "json"]);
+    assert!(
+        json.stderr.is_empty(),
+        "{}",
+        String::from_utf8_lossy(&json.stderr)
+    );
+    assert_eq!(json_stdout(json), serde_json::json!({ "tasks": [] }));
+
+    for prompt in ["first", "second"] {
+        let created = run_scripted_in_work_dir(&install, &["--oneshot", "-p", prompt]);
+        assert!(
+            created.status.success(),
+            "{}",
+            String::from_utf8_lossy(&created.stderr)
+        );
+    }
+    let roots = root_sessions(&install);
+    plant_task(
+        &install,
+        "abcd1111-0000-4000-8000-000000000000",
+        &roots[0],
+        "running",
+        "a",
+    );
+    plant_task(
+        &install,
+        "abcd2222-0000-4000-8000-000000000000",
+        &roots[1],
+        "failed",
+        "b",
+    );
+
+    for (id, sentence) in [
+        ("deadbeef", "Error: no background task 'deadbeef'"),
+        (
+            "abcd",
+            "Error: task id 'abcd' is ambiguous; it matches 2 tasks",
+        ),
+    ] {
+        for format in ["plain", "json"] {
+            let refused = run_isolated(&install, &["task", "show", id, "--format", format]);
+            let stderr = String::from_utf8_lossy(&refused.stderr);
+            assert_eq!(refused.status.code(), Some(1), "{id} {format}: {stderr}");
+            assert!(refused.stdout.is_empty(), "{id} {format}");
+            assert_eq!(stderr.trim_end(), sentence, "{id} {format}");
+        }
     }
 }
 

@@ -796,6 +796,10 @@ const WALL_CLOCK_READERS: &[(&str, &str)] = &[
         "display: how long a task ran, and the time a report's header shows",
     ),
     (
+        "src/cli/background.rs",
+        "display: how long a task ran or has been running",
+    ),
+    (
         "src/cli/memory.rs",
         "display: ages and expiries in a listing",
     ),

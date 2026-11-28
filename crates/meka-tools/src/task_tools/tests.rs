@@ -163,6 +163,45 @@ async fn task_cancel_rejects_an_unknown_id() {
     assert!(result.text_content().contains("no background task"));
 }
 
+/// The model reaches its own session's tasks alone: another session's task, named in full, is no
+/// task of this one, and it goes on running.
+#[tokio::test]
+async fn task_cancel_does_not_reach_another_session_s_task() {
+    let (context, _) = context().await;
+    let other = context
+        .store
+        .create_session(None, "test-profile".to_string())
+        .await
+        .expect("create session");
+    let theirs = seed(&context, other, "sleep 600").await;
+    let store = context.store.clone();
+    let tool = TaskCancelTool {
+        tasks: store_tasks(&context, BackgroundTasks::default()),
+        context,
+    };
+
+    let result = tool
+        .execute(
+            serde_json::json!({"id": &theirs.id}),
+            crate::ToolContext::for_test(CancellationToken::new()),
+        )
+        .await
+        .expect("ok");
+    assert!(result.is_error, "{}", result.text_content());
+    assert!(
+        result.text_content().contains("no background task"),
+        "{}",
+        result.text_content()
+    );
+    let row = store
+        .background_store()
+        .background_task_by_id(&theirs.id)
+        .await
+        .expect("read")
+        .expect("the task is still there");
+    assert_eq!(row.status, TaskStatus::Running);
+}
+
 /// Canceling in bulk must record `canceled`, not leave the task's own interruption to land as
 /// `failed`. "Your build failed" and "you stopped your build" call for different next moves.
 /// Outcome delivery is stamped before its turn runs, so a turn that fails consumes the report.

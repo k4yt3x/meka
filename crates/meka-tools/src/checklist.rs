@@ -296,7 +296,7 @@ impl Tool for ChecklistEditTool {
             let known = self
                 .store
                 .background_store()
-                .resolve_background_task(session_id, task)
+                .resolve_background_task(task, Some(session_id))
                 .await?;
             match known {
                 None => {

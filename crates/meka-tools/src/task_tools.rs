@@ -278,7 +278,7 @@ impl Tool for TaskCancelTool {
             .context
             .store
             .background_store()
-            .resolve_background_task(session_id, &id_prefix)
+            .resolve_background_task(&id_prefix, Some(session_id))
             .await?
         else {
             return Ok(ToolOutput::text(

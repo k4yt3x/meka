@@ -3042,7 +3042,13 @@ impl<'held> Screen<'held> {
                 None => self.reply("No active session yet"),
             },
             SlashCommand::TaskShow { id } => match session_id {
-                Some(session) => match self.held.runtime().tasks().resolve(session, &id).await {
+                Some(session) => match self
+                    .held
+                    .runtime()
+                    .tasks()
+                    .resolve(&id, Some(session))
+                    .await
+                {
                     Ok(task) => self.listing_panel(
                         crate::cli::background::show_lines(&task, chrono::Utc::now()),
                         Ok::<(), String>(()),
@@ -3116,7 +3122,7 @@ impl<'held> Screen<'held> {
             }
             return;
         };
-        let canceled = match tasks.resolve(session, &prefix).await {
+        let canceled = match tasks.resolve(&prefix, Some(session)).await {
             Ok(task) => tasks.cancel(&task.id).await,
             Err(error) => Err(error),
         };

@@ -606,14 +606,15 @@ impl Tasks {
         })
     }
 
-    /// The task of session `session` whose id `prefix` begins, when it names one.
-    pub(crate) fn resolve(&self, session: Uuid, prefix: &str) -> Pending<BackgroundTask> {
+    /// The task whose id `prefix` begins, in `within`'s tasks or in every session's, when it names
+    /// one.
+    pub(crate) fn resolve(&self, prefix: &str, within: Option<Uuid>) -> Pending<BackgroundTask> {
         let store = self.store();
         let prefix = prefix.to_string();
         answered(async move {
             store
                 .background_store()
-                .resolve_background_task(session, &prefix)
+                .resolve_background_task(&prefix, within)
                 .await?
                 .ok_or(MekaError::TaskNotFound { task: prefix })
         })

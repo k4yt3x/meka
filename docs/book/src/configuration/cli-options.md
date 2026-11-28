@@ -187,6 +187,20 @@ meka schedule cancel <ID>
 
 See [Scheduling](../usage/scheduling.md) for details.
 
+### `task`
+
+Read the background tasks of every session. There is no `cancel`: a task runs in the process that
+has its session open, and is stopped there.
+
+Every `<ID>` is a full id or any unique prefix of one, which is what `list` prints.
+
+```bash
+meka task list [--session <SESSION>] [--status <STATUS>] [--format <FORMAT>]   # all tasks, or one session's or status's
+meka task show <ID> [--format <FORMAT>]   # one task in full, its whole result included
+```
+
+See [Background tasks](../usage/background.md#from-the-shell) for details.
+
 ### `acp`
 
 Run Meka as an [ACP](../usage/acp.md) agent over stdio. Takes no flags of its own; `-c`, `-r` and

@@ -557,7 +557,7 @@ async fn resolve_background_task_by_prefix() {
 
     let found = store
         .background_store()
-        .resolve_background_task(session_id, &task.id[..8])
+        .resolve_background_task(&task.id[..8], Some(session_id))
         .await
         .expect("resolve")
         .expect("matched");
@@ -566,10 +566,98 @@ async fn resolve_background_task_by_prefix() {
     assert!(
         store
             .background_store()
-            .resolve_background_task(session_id, "zzzzzzzz")
+            .resolve_background_task("zzzzzzzz", Some(session_id))
             .await
             .expect("resolve")
             .is_none()
+    );
+}
+
+/// A prefix resolves among one session's tasks when the caller names the session, and among every
+/// session's when it names none: a task of another session is no match inside one, and a prefix
+/// two tasks begin is refused, not picked from, wherever the second one is.
+#[tokio::test]
+async fn a_task_prefix_resolves_within_one_session_or_across_every_session() {
+    let store = Store::for_test().await;
+    let mine = store
+        .create_session(None, "test-profile".to_string())
+        .await
+        .expect("create session");
+    let theirs = store
+        .create_session(None, "test-profile".to_string())
+        .await
+        .expect("create session");
+    for (id, session_id) in [
+        ("aaaa1111-0000-4000-8000-000000000000", mine),
+        ("aaaa2222-0000-4000-8000-000000000000", mine),
+        ("bbbb1111-0000-4000-8000-000000000000", theirs),
+        ("aaaa1112-0000-4000-8000-000000000000", theirs),
+    ] {
+        store
+            .background_store()
+            .start_background_task(&BackgroundTask {
+                id: id.to_string(),
+                session_id,
+                tool: "shell_execute".to_string(),
+                label: "planted".to_string(),
+                status: TaskStatus::Running,
+                outcome: None,
+                scratchpad_entry: None,
+                started_at: chrono::Utc::now(),
+                finished_at: None,
+                announced_at: None,
+                delivered_at: None,
+                subagent_id: None,
+            })
+            .await
+            .expect("plant a task");
+    }
+    let background = store.background_store();
+    let resolve = |prefix: &'static str, within: Option<Uuid>| {
+        let background = background.clone();
+        async move { background.resolve_background_task(prefix, within).await }
+    };
+
+    let found = resolve("aaaa2", Some(mine)).await.expect("resolve");
+    assert_eq!(
+        found.map(|task| task.id).as_deref(),
+        Some("aaaa2222-0000-4000-8000-000000000000"),
+        "a unique prefix names its task"
+    );
+    assert!(
+        resolve("bbbb", Some(mine))
+            .await
+            .expect("resolve")
+            .is_none(),
+        "another session's task is no match inside this one"
+    );
+    let found = resolve("BBBB", None).await.expect("resolve");
+    assert_eq!(
+        found.map(|task| task.session_id),
+        Some(theirs),
+        "and is found across every session's, in either case"
+    );
+    assert!(
+        resolve("cccc", None).await.expect("resolve").is_none(),
+        "a prefix no task begins names none"
+    );
+
+    let found = resolve("aaaa111", Some(mine)).await.expect("resolve");
+    assert_eq!(
+        found.map(|task| task.id).as_deref(),
+        Some("aaaa1111-0000-4000-8000-000000000000"),
+        "a prefix another session's task shares is unique inside this one"
+    );
+    let ambiguous = resolve("aaaa111", None)
+        .await
+        .expect_err("two sessions' tasks begin it");
+    assert_eq!(
+        ambiguous.to_string(),
+        "task id 'aaaa111' is ambiguous; it matches 2 tasks"
+    );
+    assert!(
+        resolve("aaaa", Some(mine)).await.is_err(),
+        "and two of one session's tasks are as ambiguous inside it"
     );
 }
 

@@ -78,6 +78,11 @@ pub(crate) enum Command {
         #[command(subcommand)]
         action: ScheduleAction,
     },
+    /// Inspect background tasks
+    Task {
+        #[command(subcommand)]
+        action: TaskAction,
+    },
     /// Run as an ACP agent over stdio
     ///
     /// Speaks newline-framed JSON-RPC on stdin and stdout; diagnostics go to stderr.
@@ -704,6 +709,29 @@ pub(crate) enum ScheduleAction {
     },
 }
 
+/// Read the background tasks of every session: list and show, never cancel, since the run goes on
+/// in the process holding its session.
+#[derive(clap::Subcommand, Debug)]
+pub(crate) enum TaskAction {
+    /// List background tasks
+    List {
+        /// Only one session's tasks
+        #[arg(long)]
+        session: Option<String>,
+        #[arg(long, help = task_status_help())]
+        status: Option<meka_base::task::TaskStatus>,
+        #[arg(long, default_value = "plain", help = output_format_help())]
+        format: OutputFormat,
+    },
+    /// Show a background task
+    Show {
+        /// Task id or unique prefix
+        id: String,
+        #[arg(long, default_value = "plain", help = output_format_help())]
+        format: OutputFormat,
+    },
+}
+
 #[derive(clap::Subcommand, Debug)]
 pub(crate) enum InstructionsAction {
     /// Show the resolved instructions
@@ -1161,6 +1189,17 @@ fn output_format_help() -> String {
     listed(
         "Output format",
         OutputFormat::ALL.iter().map(|format| format.name()),
+        "",
+    )
+}
+
+/// The `task list --status` summary, from the table the parser reads.
+fn task_status_help() -> String {
+    listed(
+        "Only tasks in this status",
+        meka_base::task::TaskStatus::ALL
+            .iter()
+            .map(|status| status.name()),
         "",
     )
 }

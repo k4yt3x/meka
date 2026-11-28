@@ -1335,3 +1335,67 @@ async fn an_import_says_what_it_wrote_and_a_bad_file_is_refused_in_the_shell_s_w
         .expect("the imported root is stored");
     assert_eq!(held.session().id(), Some(session), "the screen stays");
 }
+
+/// `/task show` and `/task cancel` reach the tasks of the session on the screen alone: another
+/// session's task, named by its prefix, is one the screen does not have, and it goes on running.
+#[tokio::test]
+async fn another_session_s_task_is_none_of_the_screen_s_to_show_or_cancel() {
+    let (_root, mut held, snapshot, sandbox, _receiver, sender) = held_on_for_test(true).await;
+    let store = held.runtime().store_for_test();
+    let other = store
+        .create_session(None, "mock".to_string())
+        .await
+        .expect("another session");
+    let task = meka_base::task::BackgroundTask {
+        id: Uuid::new_v4().to_string(),
+        session_id: other,
+        tool: "shell_execute".to_string(),
+        label: "sleep 600".to_string(),
+        status: meka_base::task::TaskStatus::Running,
+        outcome: None,
+        scratchpad_entry: None,
+        started_at: chrono::Utc::now(),
+        finished_at: None,
+        announced_at: None,
+        delivered_at: None,
+        subagent_id: None,
+    };
+    store
+        .background_store()
+        .start_background_task(&task)
+        .await
+        .expect("a task started");
+    let logs = crate::relay::RELAY.attach_screen(8);
+    let mut screen = screen_for_test(
+        &mut held,
+        snapshot,
+        sandbox,
+        receiver_for_test(),
+        sender,
+        logs,
+    );
+    let prefix = task.id[..8].to_string();
+    let refusal = format!("No background task matching '{prefix}'");
+
+    screen
+        .answer_locally(SlashCommand::TaskShow { id: prefix.clone() })
+        .await;
+    let shown = panel_shows(&mut screen);
+    assert!(shown.contains(&refusal), "`/task show`: {shown}");
+    screen.close_overlay();
+    screen
+        .answer_locally(SlashCommand::TaskCancel {
+            id: Some(prefix.clone()),
+        })
+        .await;
+    let shown = panel_shows(&mut screen);
+    assert!(shown.contains(&refusal), "`/task cancel`: {shown}");
+    assert_eq!(drawn_with(&screen, "Canceling"), 0);
+    let row = store
+        .background_store()
+        .background_task_by_id(&task.id)
+        .await
+        .expect("read the task")
+        .expect("the task is there");
+    assert_eq!(row.status, meka_base::task::TaskStatus::Running);
+}

@@ -1560,7 +1560,9 @@ async fn a_cancel_answers_by_where_its_task_is() {
     within(run.stopped.notified()).await;
     let again = within(tasks.cancel(&task)).await.expect("no refusal");
     assert!(matches!(again, Canceled::Finished(_)), "{again:?}");
-    let shown = within(tasks.resolve(id, &task[..8])).await.expect("found");
+    let shown = within(tasks.resolve(&task[..8], Some(id)))
+        .await
+        .expect("found");
     assert_eq!(shown.status, TaskStatus::Canceled);
 
     let dormant = stored(&install, &runtime).await;
@@ -1588,19 +1590,54 @@ async fn a_prefix_that_begins_no_task_or_is_blank_names_none_and_stops_nothing()
     let task = meka_store::background::testing::task_fixture(&store, session, "sleep 600").await;
     let tasks = runtime.tasks();
 
-    let error = within(tasks.resolve(session, ""))
+    let error = within(tasks.resolve("", Some(session)))
         .await
         .expect_err("an empty prefix names no task");
     assert!(
         error.to_string().contains("no background task"),
         "it must read as a miss, not as an ambiguity: {error}"
     );
-    assert!(within(tasks.resolve(session, "deadbeef")).await.is_err());
+    assert!(
+        within(tasks.resolve("deadbeef", Some(session)))
+            .await
+            .is_err()
+    );
     assert_eq!(
         row(&store, &task.id).await.status,
         TaskStatus::Running,
         "and the task must still be running"
     );
+}
+
+/// A prefix names a task among one session's when the caller names the session, as the screen
+/// does, and among every session's when it names none, as `meka task show` does: another
+/// session's task is a miss inside one, found across all of them.
+#[tokio::test(start_paused = true)]
+async fn a_task_prefix_resolves_in_its_session_or_across_every_session() {
+    let install = Install::with("\n[background]\nenabled = true\n");
+    let scripts = Scripts::new();
+    let runtime = door(&install, &scripts, Vec::new()).await;
+    let mine = stored(&install, &runtime).await;
+    let theirs = stored(&install, &runtime).await;
+    let store = runtime.store_for_test();
+    let task = meka_store::background::testing::task_fixture(&store, theirs, "sleep 600").await;
+    let tasks = runtime.tasks();
+
+    assert!(
+        matches!(
+            within(tasks.resolve(&task.id[..8], Some(mine))).await,
+            Err(MekaError::TaskNotFound { .. })
+        ),
+        "another session's task is no task of this one"
+    );
+    let found = within(tasks.resolve(&task.id[..8], None))
+        .await
+        .expect("found across every session");
+    assert_eq!((found.id, found.session_id), (task.id.clone(), theirs));
+    let found = within(tasks.resolve(&task.id[..8], Some(theirs)))
+        .await
+        .expect("found in its own session");
+    assert_eq!(found.id, task.id);
 }
 
 /// A cancel through the session tells the record as canceled by the time it is answered, though
