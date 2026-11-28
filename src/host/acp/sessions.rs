@@ -82,13 +82,18 @@ pub(super) struct Host {
     /// Where a test holds every reader as it is about to take its session's `Closed`.
     #[cfg(test)]
     held_at_closed: std::sync::Mutex<Option<Arc<HeldForTest>>>,
+    /// Where a test holds every delete the runtime has answered, ahead of the host forgetting its
+    /// session.
+    #[cfg(test)]
+    held_at_forgetting: std::sync::Mutex<Option<Arc<HeldForTest>>>,
     /// A test has every reader take a turn's end before the admission of the prompt that started
     /// it.
     #[cfg(test)]
     ends_ahead_of_admissions: AtomicBool,
 }
 
-/// A point a test holds a reader at: it says it has reached it, and waits to be let go.
+/// A point a test holds a reader or a delete at: it says it has reached it, and waits to be let
+/// go.
 #[cfg(test)]
 #[derive(Default)]
 pub(super) struct HeldForTest {
@@ -211,6 +216,8 @@ impl Host {
             #[cfg(test)]
             held_at_closed: std::sync::Mutex::default(),
             #[cfg(test)]
+            held_at_forgetting: std::sync::Mutex::default(),
+            #[cfg(test)]
             ends_ahead_of_admissions: AtomicBool::new(false),
         })
     }
@@ -233,6 +240,25 @@ impl Host {
         let held = Arc::new(HeldForTest::default());
         *meka_base::sync::lock(&self.held_at_closed) = Some(Arc::clone(&held));
         held
+    }
+
+    /// Hold every delete the runtime has answered as it is about to forget its session, from now
+    /// on.
+    #[cfg(test)]
+    pub(super) fn hold_at_forgetting_for_test(&self) -> Arc<HeldForTest> {
+        let held = Arc::new(HeldForTest::default());
+        *meka_base::sync::lock(&self.held_at_forgetting) = Some(Arc::clone(&held));
+        held
+    }
+
+    /// Where a delete the runtime has answered waits while a test holds it.
+    #[cfg(test)]
+    pub(super) async fn forgetting_for_test(&self) {
+        let held = meka_base::sync::lock(&self.held_at_forgetting).clone();
+        if let Some(held) = held {
+            held.reached.notify_one();
+            held.go.notified().await;
+        }
     }
 
     /// What a session opened with `directory` and `roots` the editor named is opened with, then
@@ -386,7 +412,8 @@ impl Host {
         !gone
     }
 
-    /// Session `id` taken out of the table: the editor closes it.
+    /// Session `id` taken out of the table: the editor closes it, or it was deleted, and a request
+    /// naming it from now on is answered as one for a session the editor has not open.
     pub(super) fn take(&self, id: Uuid) -> Option<Session> {
         meka_base::sync::lock(&self.sessions)
             .remove(&id)

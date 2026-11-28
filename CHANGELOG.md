@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `/pin [on|off]` pins or unpins the session on the screen.
 - `/import <file>` imports a session archive from the screen.
+- `meka acp` serves `session/delete`, so an editor can delete a session it lists.
 
 ### Changed
 

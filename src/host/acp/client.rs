@@ -6,8 +6,8 @@ use std::sync::Arc;
 use agent_client_protocol::v1::schema::{
     AgentCapabilities, ClientCapabilities, Implementation, InitializeRequest, InitializeResponse,
     PromptCapabilities, SessionAdditionalDirectoriesCapabilities, SessionCapabilities,
-    SessionCloseCapabilities, SessionForkCapabilities, SessionListCapabilities,
-    SessionResumeCapabilities,
+    SessionCloseCapabilities, SessionDeleteCapabilities, SessionForkCapabilities,
+    SessionListCapabilities, SessionResumeCapabilities,
 };
 
 /// Answer the editor's `initialize`: what it advertised is kept in `client_state`, and what Meka
@@ -32,6 +32,7 @@ pub(super) fn initialized(
     let session_caps = SessionCapabilities::new()
         .additional_directories(Some(SessionAdditionalDirectoriesCapabilities::new()))
         .list(Some(SessionListCapabilities::new()))
+        .delete(Some(SessionDeleteCapabilities::new()))
         .resume(Some(SessionResumeCapabilities::new()))
         .fork(Some(SessionForkCapabilities::new()))
         .close(Some(SessionCloseCapabilities::new()));

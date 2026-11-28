@@ -11,10 +11,11 @@ use agent_client_protocol::{
     v1::{
         ConnectionTo, Responder,
         schema::{
-            CancelNotification, CloseSessionRequest, CloseSessionResponse, ForkSessionRequest,
-            InitializeRequest, ListSessionsRequest, ListSessionsResponse, LoadSessionRequest,
-            NewSessionRequest, PromptRequest, PromptResponse, ResumeSessionRequest,
-            SetSessionConfigOptionRequest, SetSessionModeRequest, StopReason,
+            CancelNotification, CloseSessionRequest, CloseSessionResponse, DeleteSessionRequest,
+            DeleteSessionResponse, ForkSessionRequest, InitializeRequest, ListSessionsRequest,
+            ListSessionsResponse, LoadSessionRequest, NewSessionRequest, PromptRequest,
+            PromptResponse, ResumeSessionRequest, SetSessionConfigOptionRequest,
+            SetSessionModeRequest, StopReason,
         },
     },
 };
@@ -137,6 +138,15 @@ pub(super) async fn serve<T>(
                 let host = Arc::clone(&host);
                 async move |request: CloseSessionRequest, responder, cx: ConnectionTo<Client>| {
                     close(&host, &request, responder, &cx)
+                }
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .on_receive_request(
+            {
+                let host = Arc::clone(&host);
+                async move |request: DeleteSessionRequest, responder, cx: ConnectionTo<Client>| {
+                    delete(&host, &request, responder, &cx)
                 }
             },
             agent_client_protocol::on_receive_request!(),
@@ -401,6 +411,52 @@ fn close(
             None => responder.respond(CloseSessionResponse::new()),
         }
     })
+}
+
+/// `session/delete`: the session deleted with its tree by the runtime's delete, which refuses one
+/// with a turn in flight or one another process holds; an id no session has, whatever its shape,
+/// is answered as deleted, as the protocol asks of a session that never existed. One the editor
+/// has open is forgotten, and answered once every reader it had here has ended, so nothing is sent
+/// for it behind the answer.
+fn delete(
+    host: &Arc<Host>,
+    request: &DeleteSessionRequest,
+    responder: Responder<DeleteSessionResponse>,
+    cx: &ConnectionTo<Client>,
+) -> Result<(), agent_client_protocol::Error> {
+    let relay = host.serving.relay_provider_errors;
+    let named = request.session_id.0.as_ref();
+    let id = match Uuid::parse_str(named) {
+        Ok(id) => id,
+        Err(error) => {
+            never_existed(named, &error);
+            return responder.respond(DeleteSessionResponse::new());
+        }
+    };
+    // The reader open as the delete is sent: a request behind it, finding the session closed, puts
+    // the reader of a session opened again in its place in the table.
+    let open = host.resident(id);
+    let deleting = host.runtime.catalog().delete(id);
+    let host = Arc::clone(host);
+    cx.spawn(async move {
+        match deleting.await {
+            Ok(()) => {}
+            Err(error @ MekaError::SessionNotFound(_)) => never_existed(id, &error),
+            Err(error) => return responder.respond_with_error(acp_error_for(&error, relay)),
+        }
+        #[cfg(test)]
+        host.forgetting_for_test().await;
+        for session in open.into_iter().chain(host.take(id)) {
+            session.ended().await;
+        }
+        responder.respond(DeleteSessionResponse::new())
+    })
+}
+
+/// Say in the log that `session/delete` of `named`, which names no session as `why` says, was
+/// answered as deleted.
+fn never_existed(named: impl std::fmt::Display, why: &dyn std::fmt::Display) {
+    tracing::debug!("answered session/delete of session '{named}' as deleted: {why}");
 }
 
 /// `session/cancel`: the turn in flight stopped, or the one the prompt behind it starts. Dropped

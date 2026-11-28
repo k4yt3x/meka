@@ -12,8 +12,8 @@ use agent_client_protocol::{
         ConnectionTo,
         schema::{
             CancelNotification, ClientCapabilities, CloseSessionRequest, ContentBlock,
-            InitializeRequest, LoadSessionRequest, NewSessionRequest, PromptRequest, SessionId,
-            SessionNotification, SessionUpdate, StopReason, TextContent,
+            DeleteSessionRequest, InitializeRequest, LoadSessionRequest, NewSessionRequest,
+            PromptRequest, SessionId, SessionNotification, SessionUpdate, StopReason, TextContent,
         },
     },
 };
@@ -222,6 +222,106 @@ async fn a_session_let_go_for_idleness_is_opened_again_by_the_request_that_finds
                 .collect::<Vec<_>>(),
             ["second answer", "third answer"]
         );
+    })
+    .await;
+}
+
+/// A delete of a session the editor has open is answered once the session's reader has taken its
+/// end, so nothing is sent for it behind the answer, and the host has forgotten it by then.
+#[tokio::test(start_paused = true)]
+async fn a_delete_of_a_session_the_editor_has_open_is_answered_once_its_reader_has_ended() {
+    let fixture = Fixture::new(Vec::new()).await;
+    let host = Host::new(fixture.runtime.clone(), serving());
+    fixture.scripts.give(Vec::new());
+    with_editor(Arc::clone(&host), async |editor| {
+        let created = within(
+            editor
+                .connection
+                .send_request(NewSessionRequest::new(fixture.work()))
+                .block_task(),
+        )
+        .await
+        .expect("created");
+        let id = Uuid::parse_str(created.session_id.0.as_ref()).expect("an id");
+        let held = host.hold_at_closed_for_test();
+        let mut deleting = std::pin::pin!(
+            editor
+                .connection
+                .send_request(DeleteSessionRequest::new(created.session_id.clone()))
+                .block_task()
+        );
+        within(held.reached.notified()).await;
+        // The paused clock reaches the bound only once nothing else can run.
+        assert!(
+            tokio::time::timeout(Duration::from_secs(60), deleting.as_mut())
+                .await
+                .is_err(),
+            "not answered while the reader has yet to take the session's end"
+        );
+        host.stop_holding_for_test();
+        held.go.notify_one();
+        within(deleting).await.expect("deleted");
+        assert!(host.resident(id).is_none(), "forgotten");
+        let store = fixture.runtime.store_for_test();
+        assert!(!store.session_exists(id).await.expect("reads"), "deleted");
+    })
+    .await;
+}
+
+/// A prompt sent behind a delete the runtime has answered finds the session closed and puts the
+/// reader of a session opened again in the first one's place in the table: the delete is answered
+/// once the first reader has taken its session's end all the same.
+#[tokio::test(start_paused = true)]
+async fn a_delete_waits_for_the_reader_a_request_behind_it_put_another_in_place_of() {
+    let fixture = Fixture::new(Vec::new()).await;
+    let host = Host::new(fixture.runtime.clone(), serving());
+    fixture.scripts.give(Vec::new());
+    with_editor(Arc::clone(&host), async |editor| {
+        let created = within(
+            editor
+                .connection
+                .send_request(NewSessionRequest::new(fixture.work()))
+                .block_task(),
+        )
+        .await
+        .expect("created");
+        let id = Uuid::parse_str(created.session_id.0.as_ref()).expect("an id");
+        let first = host.resident(id).expect("open");
+        let closing = host.hold_at_closed_for_test();
+        let forgetting = host.hold_at_forgetting_for_test();
+        let mut deleting = std::pin::pin!(
+            editor
+                .connection
+                .send_request(DeleteSessionRequest::new(created.session_id.clone()))
+                .block_task()
+        );
+        within(forgetting.reached.notified()).await;
+        within(closing.reached.notified()).await;
+        host.stop_holding_for_test();
+        let prompted = within(
+            editor
+                .connection
+                .send_request(prompt(&created.session_id, "again"))
+                .block_task(),
+        )
+        .await;
+        assert!(prompted.is_err(), "the session is gone: {prompted:?}");
+        assert!(
+            host.resident(id)
+                .is_none_or(|open| !Arc::ptr_eq(&open.phase, &first.phase)),
+            "the premise: the prompt put another reader in the first one's place"
+        );
+        forgetting.go.notify_one();
+        // The paused clock reaches the bound only once nothing else can run.
+        assert!(
+            tokio::time::timeout(Duration::from_secs(60), deleting.as_mut())
+                .await
+                .is_err(),
+            "not answered while the first reader has yet to take the session's end"
+        );
+        closing.go.notify_one();
+        within(deleting).await.expect("deleted");
+        assert!(host.resident(id).is_none(), "forgotten");
     })
     .await;
 }

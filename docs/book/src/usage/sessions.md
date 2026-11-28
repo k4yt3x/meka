@@ -804,6 +804,10 @@ meka session remove --all
 different requests, and it refuses rather than quietly doing the wider one. It means every session,
 pinned ones included.
 
+An editor removes a session it lists with ACP's `session/delete`, which `meka acp` serves as
+`meka session remove <id>` and the HTTP API's `DELETE /v1/sessions/{id}` do, a session the editor
+has open included; see [ACP](./acp.md#session-lifecycle).
+
 ## Recall
 
 Separate from your saved conversations, Meka keeps a rolling list of the prompts you *type* on the screen, its recall, so **Up-arrow** recall and **Ctrl+R** reverse-search work across runs (shell-style). This is distinct from a session (a stored conversation), which the screen reads back as you scroll up.

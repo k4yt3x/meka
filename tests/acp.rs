@@ -9693,6 +9693,227 @@ fn acp_session_fork_refuses_a_source_another_process_holds() {
     );
 }
 
+/// How many sessions `session/list` answers with.
+fn sessions_listed(harness: &mut AcpTestHarness) -> Option<usize> {
+    let listed = harness.request("session/list", serde_json::json!({}));
+    listed["result"]["sessions"].as_array().map(Vec::len)
+}
+
+/// A session with one turn behind it, which the editor has closed.
+fn closed_session_with_a_turn() -> (AcpTestHarness, String) {
+    let turn = [
+        serde_json::json!({ "type": "text", "text": "ok" }),
+        serde_json::json!({ "type": "message_end", "stop_reason": "end_turn" }),
+    ];
+    let mut harness =
+        AcpTestHarness::spawn(ACP_INVALID_PARAMS_CONFIG, Some(serde_json::json!([turn])));
+    let session_id = harness.new_session();
+    let id = harness.prompt(&session_id, "seed");
+    harness.collect_updates(&session_id, id);
+    let closed = harness.close_session(&session_id);
+    assert!(closed["error"].is_null(), "session/close failed: {closed}");
+    (harness, session_id)
+}
+
+/// `session/delete` is advertised, and a stored session is deleted with its rows and leaves the
+/// listing; an id no session has, whatever its shape (the one just deleted, one that is not an id
+/// Meka issues), is answered as deleted too, as the protocol asks of a session that never existed.
+#[test]
+fn acp_session_delete_deletes_a_stored_session_and_answers_one_already_gone_alike() {
+    let (mut harness, session_id) = closed_session_with_a_turn();
+    let initialized = harness.request("initialize", serde_json::json!({ "protocolVersion": 1 }));
+    assert!(
+        initialized["result"]["agentCapabilities"]["sessionCapabilities"]["delete"].is_object(),
+        "expected delete to be advertised; got: {initialized}",
+    );
+
+    let deleted = harness.request(
+        "session/delete",
+        serde_json::json!({ "sessionId": session_id }),
+    );
+    assert_eq!(deleted["result"], serde_json::json!({}), "{deleted}");
+    assert_eq!(sessions_listed(&mut harness), Some(0));
+    let store = rusqlite::Connection::open(harness.database()).expect("open the store");
+    let rows: i64 = store
+        .query_row("SELECT COUNT(*) FROM sessions", [], |row| row.get(0))
+        .expect("count");
+    assert_eq!(rows, 0, "its row went with it");
+    drop(store);
+
+    let again = harness.request(
+        "session/delete",
+        serde_json::json!({ "sessionId": session_id }),
+    );
+    assert_eq!(again["result"], serde_json::json!({}), "{again}");
+    let malformed = harness.request(
+        "session/delete",
+        serde_json::json!({ "sessionId": "not-a-session" }),
+    );
+    assert_eq!(malformed["result"], serde_json::json!({}), "{malformed}");
+}
+
+/// `session/delete` refuses a session with a turn in flight in the runtime's words, and deletes
+/// nothing: the turn, held on an approval the editor has yet to answer, goes on to its end.
+#[test]
+fn acp_session_delete_refuses_a_session_with_a_turn_in_flight() {
+    let config_toml = format!(
+        "{ACP_INVALID_PARAMS_CONFIG}\n[permissions]\ndefault = \"read\"\napprovals = \
+         true\nenabled = [\"read\", \"unrestricted\"]\n"
+    );
+    let mut harness = AcpTestHarness::builder()
+        .config(&config_toml)
+        .pre_spawn(|config_dir| {
+            let target = work_dir_beside(config_dir).join("out.txt");
+            serde_json::json!([
+                [
+                    { "type": "tool_use_start", "id": "call_write", "name": "file_write" },
+                    {
+                        "type": "tool_use_end",
+                        "input": { "path": target.to_str().unwrap(), "content": "hello" }
+                    },
+                    { "type": "message_end", "stop_reason": "tool_use" }
+                ],
+                [
+                    { "type": "text", "text": "done" },
+                    { "type": "message_end", "stop_reason": "end_turn" }
+                ]
+            ])
+        })
+        .build();
+    let session_id = harness.new_session();
+    let prompt = harness.prompt(&session_id, "write the file");
+    let asked = read_until(&mut harness.reader, window(15), |line| {
+        line.contains("session/request_permission")
+    });
+    let permission = asked
+        .last()
+        .and_then(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .filter(|value| value["method"] == "session/request_permission")
+        .unwrap_or_else(|| panic!("the premise: the turn waits on an approval: {asked:?}"));
+
+    let refused = harness.request(
+        "session/delete",
+        serde_json::json!({ "sessionId": session_id }),
+    );
+    assert_invalid_params(
+        &refused,
+        "session/delete of a session with a turn in flight",
+    );
+    assert_eq!(
+        refused["error"]["data"],
+        "cannot delete the session while a turn is in flight; cancel it first",
+        "{refused}"
+    );
+
+    let answer = serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": permission["id"].clone(),
+        "result": { "outcome": { "outcome": "selected", "optionId": "reject_once" } }
+    });
+    writeln!(harness.stdin, "{answer}").expect("answer the approval");
+    let (_updates, response) = harness.collect_updates(&session_id, prompt);
+    assert_eq!(response["result"]["stopReason"], "end_turn", "{response}");
+    assert_eq!(sessions_listed(&mut harness), Some(1), "the session stays");
+}
+
+/// `session/delete` refuses a session another process holds, as `session/fork` refuses such a
+/// source, and deletes nothing; once it is let go, the delete goes through.
+#[test]
+fn acp_session_delete_refuses_a_session_another_process_holds() {
+    let (mut harness, session_id) = closed_session_with_a_turn();
+    let lock_path = harness
+        .install
+        .data_dir()
+        .join("locks")
+        .join(format!("{session_id}.lock"));
+    let held = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&lock_path)
+        .unwrap_or_else(|error| panic!("open {}: {error}", lock_path.display()));
+    held.try_lock()
+        .expect("the closed session's lock is free for this test to take");
+
+    let refused = harness.request(
+        "session/delete",
+        serde_json::json!({ "sessionId": session_id }),
+    );
+    assert_invalid_params(
+        &refused,
+        "session/delete of a session another process holds",
+    );
+    let detail = refused["error"]["data"].as_str().unwrap_or_default();
+    assert!(
+        detail.contains("another process") && detail.contains(&session_id),
+        "the refusal says who has it and names the session: {refused}"
+    );
+    assert_eq!(sessions_listed(&mut harness), Some(1), "the session stays");
+
+    drop(held);
+    let deleted = harness.request(
+        "session/delete",
+        serde_json::json!({ "sessionId": session_id }),
+    );
+    assert_eq!(deleted["result"], serde_json::json!({}), "{deleted}");
+}
+
+/// `session/delete` deletes a session the editor has open as any other, and the requests naming it
+/// from then on are answered as they are for a session that never was.
+#[test]
+fn acp_session_delete_of_a_session_the_editor_has_open_leaves_it_unknown_to_the_editor() {
+    let turn = [
+        serde_json::json!({ "type": "text", "text": "ok" }),
+        serde_json::json!({ "type": "message_end", "stop_reason": "end_turn" }),
+    ];
+    let mut harness =
+        AcpTestHarness::spawn(ACP_INVALID_PARAMS_CONFIG, Some(serde_json::json!([turn])));
+    let session_id = harness.new_session();
+    let id = harness.prompt(&session_id, "seed");
+    harness.collect_updates(&session_id, id);
+
+    let deleted = harness.request(
+        "session/delete",
+        serde_json::json!({ "sessionId": session_id }),
+    );
+    assert_eq!(deleted["result"], serde_json::json!({}), "{deleted}");
+    assert_eq!(sessions_listed(&mut harness), Some(0));
+
+    let never = "00000000-0000-0000-0000-000000000000";
+    let cwd = harness.work_dir();
+    // The close first: a session still in the table would be let go again and the close answered.
+    let asks = |id: &str| {
+        [
+            ("session/close", serde_json::json!({ "sessionId": id })),
+            (
+                "session/prompt",
+                serde_json::json!({ "sessionId": id, "prompt": [{ "type": "text", "text": "hi" }] }),
+            ),
+            (
+                "session/load",
+                serde_json::json!({ "sessionId": id, "cwd": cwd, "mcpServers": [] }),
+            ),
+        ]
+    };
+    let words = |answer: &serde_json::Value, id: &str| {
+        answer["error"]["data"]
+            .as_str()
+            .unwrap_or_default()
+            .replace(id, "<id>")
+    };
+    for ((method, named), (_, unknown)) in asks(&session_id).into_iter().zip(asks(never)) {
+        let named = harness.request(method, named);
+        assert_invalid_params(&named, method);
+        let unknown = harness.request(method, unknown);
+        assert_eq!(
+            words(&named, &session_id),
+            words(&unknown, never),
+            "{method}: {named}"
+        );
+    }
+}
+
 /// The project picker is offered only where the store has a project, read at every build so one
 /// added while the editor runs is offered on the next session; picking one moves the session's
 /// row, the empty entry takes it off, and an unknown name is refused without moving it.
