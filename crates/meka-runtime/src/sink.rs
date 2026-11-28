@@ -29,7 +29,7 @@ use meka_base::{
     conversation::{ContentBlock, Event as LogEvent, Message, Role},
     error::{MekaError, Result},
     frontend::{
-        Delegation, ElicitationPrompt, ElicitationResponse, EngineEvent, Frontend,
+        Asks, Delegation, ElicitationPrompt, ElicitationResponse, EngineEvent, Files, Frontend,
         PermissionOutcome, PermissionRequest,
     },
     fs::FileLock,
@@ -49,7 +49,7 @@ use super::{
         RowPosition,
     },
     history::{HistoryEdge, history},
-    prompt::{Ask, Asks},
+    prompt::Ask,
     tree::RunRequest,
 };
 
@@ -177,6 +177,7 @@ pub(crate) struct Sink {
     /// between the two.
     order: Arc<tokio::sync::Mutex<()>>,
     asks: Arc<dyn Asks>,
+    files: Arc<dyn Files>,
     /// Whether an observer attached is shown reasoning as it streams, which only the session's
     /// task writes.
     shows_reasoning: Arc<AtomicBool>,
@@ -194,15 +195,20 @@ struct TurnSide {
 }
 
 impl Sink {
-    /// A sink writing onto `store`, and the end of its channel the session's side reads.
+    /// A sink writing onto `store`, which puts its questions and its files to `asking`, and the end
+    /// of its channel the session's side reads.
     #[cfg(test)]
-    pub(crate) fn for_test(
+    pub(crate) fn for_test<A: Asks + Files + 'static>(
         store: Store,
-        asks: Arc<dyn Asks>,
+        asking: Arc<A>,
         shows_reasoning: Arc<AtomicBool>,
     ) -> (Arc<Self>, mpsc::Receiver<Report>) {
         let (reports, received) = Self::channel();
-        (Self::on(store, reports, asks, shows_reasoning), received)
+        let asks = Arc::clone(&asking);
+        (
+            Self::on(store, reports, asks, asking, shows_reasoning),
+            received,
+        )
     }
 
     /// The channel of one session's reports: what its sink and its asker send, and the end the
@@ -213,11 +219,12 @@ impl Sink {
     }
 
     /// A sink writing onto `store` and sending on `reports`, which the session's asker sends on
-    /// too.
+    /// too, and putting its questions to `asks` and its files to `files`.
     pub(crate) fn on(
         store: Store,
         reports: mpsc::Sender<Report>,
         asks: Arc<dyn Asks>,
+        files: Arc<dyn Files>,
         shows_reasoning: Arc<AtomicBool>,
     ) -> Arc<Self> {
         Arc::new(Self {
@@ -225,6 +232,7 @@ impl Sink {
             store,
             order: Arc::default(),
             asks,
+            files,
             shows_reasoning,
             side: tokio::sync::Mutex::new(TurnSide {
                 reports,
@@ -299,10 +307,23 @@ impl Sink {
 }
 
 #[async_trait]
-impl Frontend for Sink {
+impl meka_base::frontend::Events for Sink {
     async fn emit(&self, event: EngineEvent) {
         self.send(|drafts| drafts.translate(event, tokio::time::Instant::now()))
             .await;
+    }
+
+    /// Not while an observer attached is shown reasoning as it streams, since it keeps what it was
+    /// shown.
+    fn may_retry_silently(&self) -> bool {
+        !self.shows_reasoning.load(Ordering::SeqCst)
+    }
+}
+
+#[async_trait]
+impl Frontend for Sink {
+    async fn emit(&self, event: EngineEvent) {
+        meka_base::frontend::Events::emit(self, event).await;
     }
 
     async fn request_permission(&self, request: PermissionRequest) -> PermissionOutcome {
@@ -319,19 +340,19 @@ impl Frontend for Sink {
         line: Option<u32>,
         limit: Option<u32>,
     ) -> Delegation<String> {
-        self.asks.read_file(path, line, limit).await
+        self.files.read(path, line, limit).await
     }
 
     async fn delegate_fs_write(&self, path: &Path, content: &str) -> Delegation<()> {
-        self.asks.write_file(path, content).await
+        self.files.write(path, content).await
     }
 
     fn accepts_fs_writes(&self) -> bool {
-        self.asks.writes_files()
+        self.files.accepts_writes()
     }
 
     fn retains_reasoning(&self) -> bool {
-        self.shows_reasoning.load(Ordering::SeqCst)
+        !meka_base::frontend::Events::may_retry_silently(self)
     }
 
     async fn handle_elicitation(&self, prompt: ElicitationPrompt) -> ElicitationResponse {

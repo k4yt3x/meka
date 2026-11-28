@@ -949,7 +949,14 @@ impl SessionChildren {
         let arrivals = Arc::new(SessionArrivals::new(waiting, sender.clone(), store.clone()));
         let (news, heard) = mpsc::unbounded_channel();
         let children = Arc::new(Self::new(self.runtime.clone(), Arc::clone(&asking), news));
-        let sink = Sink::on(store.clone(), sender, asking, Arc::clone(&shows_reasoning));
+        let files = Arc::clone(&asking);
+        let sink = Sink::on(
+            store.clone(),
+            sender,
+            asking,
+            files,
+            Arc::clone(&shows_reasoning),
+        );
         Wiring {
             write_order: sink.write_order(),
             sink,

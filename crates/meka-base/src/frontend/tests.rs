@@ -1,5 +1,48 @@
 use super::{testing::RecordingFrontend, *};
 
+/// With nobody attending, an approval is refused and an elicitation declined, since nobody could
+/// answer either; a file is the disk's; and nothing told is kept, so a retry shows nobody anything
+/// twice.
+#[tokio::test]
+async fn nobody_attending_refuses_approvals_declines_elicitations_and_leaves_files_to_the_disk() {
+    let nobody = Unattended;
+    nobody
+        .emit(EngineEvent::ThinkingDelta("hmm".to_string()))
+        .await;
+    assert!(nobody.may_retry_silently());
+    let outcome = nobody
+        .approve(PermissionRequest {
+            tool_name: "file_write".to_string(),
+            primary_param: Some("notes.txt".to_string()),
+            input: serde_json::json!({"path": "notes.txt", "content": "words"}),
+            cancellation: tokio_util::sync::CancellationToken::new(),
+            tool_call: None,
+            subagent_id: None,
+        })
+        .await;
+    assert_eq!(outcome, PermissionOutcome::Deny);
+    let response = nobody
+        .elicit(ElicitationPrompt {
+            server_name: "notion".to_string(),
+            kind: ElicitationKind::Url {
+                url: "https://example.com/".to_string(),
+            },
+            message: "authorize?".to_string(),
+            deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(60),
+            subagent_id: None,
+        })
+        .await;
+    assert!(
+        matches!(response, ElicitationResponse::Decline),
+        "{response:?}"
+    );
+    let read = nobody.read(Path::new("notes.txt"), None, None).await;
+    assert!(matches!(read, Delegation::Local), "{read:?}");
+    let wrote = nobody.write(Path::new("notes.txt"), "words").await;
+    assert!(matches!(wrote, Delegation::Local), "{wrote:?}");
+    assert!(!nobody.accepts_writes());
+}
+
 #[tokio::test]
 async fn silent_frontend_emit_is_no_op_and_does_not_panic() {
     let frontend = SilentFrontend;

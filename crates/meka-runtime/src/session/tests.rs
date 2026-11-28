@@ -22,6 +22,7 @@ use meka_base::{
     clock::Clock,
     conversation::{ContentBlock, Conversation, Event as LogEvent, Message, PromptRetention},
     error::{MekaError, Result},
+    frontend::{Asks, Files},
     fs::FileLock,
     image::ImageSource,
     permission::{EnabledPermissions, Permission, SharedPermission},
@@ -41,7 +42,7 @@ use crate::{
     event::{HistoryChange, PartKind, Published, ReadFrom},
     handle::TurnInput,
     process::WeakRuntime,
-    prompt::{AllowingAsks, Asking, Asks},
+    prompt::{AllowingAsks, Asking},
     sink::Sink,
     stream::{Entering, ProcessStream, Sharing},
     tree::SessionRuns,
@@ -587,9 +588,12 @@ impl Setup {
             None => Sink::channel(),
         };
         let desk = Arc::new(Desk::default());
-        let asks: Arc<dyn Asks> = match self.answers {
-            Some(answers) => Arc::new(Asking::new(sender.clone(), answers, Arc::clone(&desk))),
-            None => Arc::new(AllowingAsks),
+        let (asks, files): (Arc<dyn Asks>, Arc<dyn Files>) = match self.answers {
+            Some(answers) => {
+                let asking = Arc::new(Asking::new(sender.clone(), answers, Arc::clone(&desk)));
+                (Arc::clone(&asking) as Arc<dyn Asks>, asking)
+            }
+            None => (Arc::new(AllowingAsks), Arc::new(AllowingAsks)),
         };
         let runs = Arc::new(SessionRuns::new(
             sender.clone(),
@@ -597,7 +601,13 @@ impl Setup {
             WeakRuntime::gone_for_test(),
         ));
         let reports_sender = sender.clone();
-        let sink = Sink::on(store.clone(), sender, asks, Arc::clone(&shows_reasoning));
+        let sink = Sink::on(
+            store.clone(),
+            sender,
+            asks,
+            files,
+            Arc::clone(&shows_reasoning),
+        );
         let write_order = sink.write_order();
         if self.dies_at_session_started {
             agent.set_frontend_for_test(Arc::new(DiesAtSessionStarted(sink.clone())));

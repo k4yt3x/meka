@@ -44,6 +44,134 @@ pub const APPROVAL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs
 /// holds an MCP request open against a server with a patience of its own.
 pub const ELICITATION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
+/// What a session's engine, its tools and its MCP calls tell as they go: each event of its turns,
+/// its compactions and its calls, in the order it happens. The session's runtime implements it and
+/// turns each event into what the session tells its observers; the engine does not know who, if
+/// anyone, is watching.
+#[async_trait]
+pub trait Events: Send + Sync {
+    /// Tell `event`. An implementation tolerates any order, but may rely on a turn's
+    /// [`EngineEvent::TurnStarted`] coming ahead of everything the turn does and its
+    /// [`EngineEvent::TurnEnded`] after it. The engine waits on the call, so an implementation that
+    /// holds it back holds the turn.
+    async fn emit(&self, event: EngineEvent);
+
+    /// Whether a provider attempt that has streamed reasoning and nothing else may be retried
+    /// without anyone being shown that reasoning twice: nothing these events reach keeps streamed
+    /// reasoning where a person or a client still has it once the attempt fails.
+    ///
+    /// Asked at each streamed [`EngineEvent::ThinkingDelta`], because reasoning is the first thing
+    /// a turn produces: counting every turn that reasoned as having shown output would refuse the
+    /// retry for almost any mid-turn failure, which is when an overloaded provider most needs one,
+    /// and retrying one whose reasoning a client is concatenating corrupts what it rebuilds. A
+    /// whole [`EngineEvent::ThinkingBlock`] needs no answer here: neither of its emitters can be
+    /// followed by a retry, since the streaming one marks the turn started in the same branch and
+    /// the non-streaming one emits a whole message only after the provider call has returned.
+    fn may_retry_silently(&self) -> bool;
+}
+
+/// What a session's work asks a person: an approval of a call the approvals switch submits, and an
+/// MCP server's elicitation. The session's runtime implements it and puts each question to the
+/// observers attached to the session's root, naming the sub-agent that asks.
+#[async_trait]
+pub trait Asks: Send + Sync {
+    /// Whether the call `request` describes may run. [`PermissionOutcome::Canceled`] is not a deny:
+    /// the question was withdrawn before anyone answered it, its work stopped or everyone who could
+    /// answer gone.
+    async fn approve(&self, request: PermissionRequest) -> PermissionOutcome;
+
+    /// Put an MCP server's elicitation to a person, as a form to fill or a URL to visit, and answer
+    /// with what they said. The MCP client declines for the person once `prompt.deadline` passes.
+    async fn elicit(&self, prompt: ElicitationPrompt) -> ElicitationResponse;
+
+    /// How long an elicitation stays answerable before the MCP client declines it for the person:
+    /// [`ELICITATION_TIMEOUT`], unless the implementation knows its client comes back to answer, as
+    /// a session that answers prompts on return does. The server holds its own request open for as
+    /// long as it chooses, so a longer wait is an offer, not a promise.
+    fn elicitation_timeout(&self) -> std::time::Duration {
+        ELICITATION_TIMEOUT
+    }
+
+    /// The session whose observers answer what is asked here, once it has an id. An MCP server's
+    /// question names no call, so the MCP client puts it to the calls in flight on the server, and
+    /// those of one session's tree name the same root. `None` for an implementation that answers
+    /// its own questions, whose route is itself.
+    fn prompts_reach(&self) -> Option<Uuid> {
+        None
+    }
+}
+
+/// The files a client holds for a session, an editor's buffers, which the file tools read and write
+/// in place of the disk. The session's runtime implements it over the file service an observer
+/// attached with.
+///
+/// The file tools route on the answer by one rule: a read that fails as
+/// [`FrontendError::is_unservable_path`] leaves the disk as the only route, and the disk is read;
+/// any other failure, and any failed write, means the client may hold the file, and the operation
+/// fails rather than routing around it. Which paths a client serves differs between editors, so
+/// Meka models none of them: it asks per path and believes the answer.
+#[async_trait]
+pub trait Files: Send + Sync {
+    /// Read `path` from 1-based `line`, `limit` lines, as ACP counts them: [`Delegation::Local`]
+    /// when no client serves the session's files.
+    async fn read(&self, path: &Path, line: Option<u32>, limit: Option<u32>) -> Delegation<String>;
+
+    /// Write `content` to `path`, where the read it follows was served: an edit computed from one
+    /// client's buffer is neither the disk's nor another client's to take.
+    async fn write(&self, path: &Path, content: &str) -> Delegation<()>;
+
+    /// Whether [`Self::write`] hands a write to the client rather than answering
+    /// [`Delegation::Local`]. Asked before an edit reads, because an edit is computed from the file
+    /// its write lands on: a client that serves reads but takes no writes leaves the write on disk,
+    /// and a second edit computed from its buffer would undo the first.
+    fn accepts_writes(&self) -> bool;
+}
+
+/// Nobody attending: what the work says goes nowhere, every approval is refused and every
+/// elicitation declined, since nobody could answer either, and files are the disk's. For work Meka
+/// runs with no person behind it.
+pub struct Unattended;
+
+#[async_trait]
+impl Events for Unattended {
+    async fn emit(&self, _event: EngineEvent) {}
+
+    fn may_retry_silently(&self) -> bool {
+        true
+    }
+}
+
+#[async_trait]
+impl Asks for Unattended {
+    async fn approve(&self, _request: PermissionRequest) -> PermissionOutcome {
+        PermissionOutcome::Deny
+    }
+
+    async fn elicit(&self, _prompt: ElicitationPrompt) -> ElicitationResponse {
+        ElicitationResponse::Decline
+    }
+}
+
+#[async_trait]
+impl Files for Unattended {
+    async fn read(
+        &self,
+        _path: &Path,
+        _line: Option<u32>,
+        _limit: Option<u32>,
+    ) -> Delegation<String> {
+        Delegation::Local
+    }
+
+    async fn write(&self, _path: &Path, _content: &str) -> Delegation<()> {
+        Delegation::Local
+    }
+
+    fn accepts_writes(&self) -> bool {
+        false
+    }
+}
+
 /// Trait the agent loop talks through to surface output and ask the user to approve tool calls.
 /// Implementations are responsible for rendering mode, newline spacing, and any inter-event
 /// formatting.

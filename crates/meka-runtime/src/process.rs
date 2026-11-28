@@ -59,7 +59,7 @@ use super::{
     },
     login::LoginTable,
     observer::{Observer, Subscription},
-    prompt::{Asking, Asks, ClientAnswers, Desk},
+    prompt::{Asking, ClientAnswers, Desk},
     schedules::SessionSchedules,
     session::{self, Profiles, Residency, SessionParts, Stays, TurnSlot, TurnSlots},
     sink::{Intake, Report, Sink},
@@ -2088,13 +2088,19 @@ impl Opening {
             Arc::clone(&asking),
             news,
         ));
-        let asks: Arc<dyn Asks> = asking;
         let runs = Arc::new(SessionRuns::new(
             sender.clone(),
             store.clone(),
             self.runtime.clone(),
         ));
-        let sink = Sink::on(store.clone(), sender, asks, Arc::clone(&shows_reasoning));
+        let files = Arc::clone(&asking);
+        let sink = Sink::on(
+            store.clone(),
+            sender,
+            asking,
+            files,
+            Arc::clone(&shows_reasoning),
+        );
         let write_order = sink.write_order();
         let ports = meka_tools::Ports {
             children,

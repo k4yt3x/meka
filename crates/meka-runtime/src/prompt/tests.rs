@@ -2225,7 +2225,7 @@ async fn a_write_with_no_read_before_it_goes_to_the_service_attached_now() {
     let (id, observers) = serving(&editor);
     prompts.attached(id, &observers);
     let path = PathBuf::from("/workspace/notes.txt");
-    let wrote = asking.write_file(&path, "words").await;
+    let wrote = asking.write(&path, "words").await;
     assert!(matches!(wrote, Delegation::Served(())), "{wrote:?}");
     assert_eq!(editor.written(), vec![(path, "words".to_string())]);
 }
@@ -2242,12 +2242,12 @@ async fn a_read_from_the_disk_after_the_reading_editor_left_lets_its_write_go_to
     let (id, observers) = serving(&editor);
     prompts.attached(id, &observers);
     let wrote = within_turn(Uuid::new_v4(), false, CancellationToken::new(), async {
-        let read = asking.read_file(&path, None, None).await;
+        let read = asking.read(&path, None, None).await;
         assert!(matches!(read, Delegation::Served(_)), "{read:?}");
         prompts.detached(id, &HashMap::new());
-        let read = asking.read_file(&path, None, None).await;
+        let read = asking.read(&path, None, None).await;
         assert!(matches!(read, Delegation::Local), "{read:?}");
-        asking.write_file(&path, "words").await
+        asking.write(&path, "words").await
     })
     .await;
     assert!(matches!(wrote, Delegation::Local), "{wrote:?}");
@@ -2270,7 +2270,7 @@ async fn a_stop_during_the_file_services_read_answers_it_canceled() {
     let path = PathBuf::from("/workspace/notes.txt");
     let stop = CancellationToken::new();
     let read = within(within_turn(Uuid::new_v4(), false, stop.clone(), async {
-        let (read, ()) = tokio::join!(asking.read_file(&path, None, None), async {
+        let (read, ()) = tokio::join!(asking.read(&path, None, None), async {
             reached.notified().await;
             stop.cancel();
         });
@@ -2299,10 +2299,10 @@ async fn a_detached_runs_write_fails_once_the_editor_that_served_its_read_left()
                 let asking = asker(&desk);
                 let (id, observers) = serving(&editor);
                 prompts.attached(id, &observers);
-                let read = asking.read_file(&path, None, None).await;
+                let read = asking.read(&path, None, None).await;
                 assert!(matches!(read, Delegation::Served(_)), "{read:?}");
                 prompts.detached(id, &HashMap::new());
-                asking.write_file(&path, "words").await
+                asking.write(&path, "words").await
             }
         },
     ));

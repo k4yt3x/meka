@@ -1,14 +1,14 @@
 //! Prompts: what a session's work asks the people attached to it, and the editor's files it reads
 //! and writes through the one of them that serves them.
 //!
-//! Two sides, as the sink has. The turn's side is [`Asking`], the [`Asks`] a session's sink is
-//! built with: it puts each question on the sink's channel, behind what the engine said before
-//! asking, and waits for the answer on the task that asked. The session's side is [`Prompts`],
-//! which the session's task owns: it answers a question at once or opens a prompt as it takes one,
-//! and closes every prompt it opened in one of the ways `target.md` 4.5 names, each decided on the
-//! session's own task: answered; expired; canceled once nobody who could answer it has been
-//! attached for the grace; canceled because the work that asked was stopped. The fifth, refused
-//! because nobody can answer, is a prompt never opened.
+//! Two sides, as the sink has. The turn's side is [`Asking`], the [`Asks`] and [`Files`] a
+//! session's sink is built with: it puts each question on the sink's channel, behind what the
+//! engine said before asking, and waits for the answer on the task that asked. The session's side
+//! is [`Prompts`], which the session's task owns: it answers a question at once or opens a prompt
+//! as it takes one, and closes every prompt it opened in one of the ways `target.md` 4.5 names,
+//! each decided on the session's own task: answered; expired; canceled once nobody who could answer
+//! it has been attached for the grace; canceled because the work that asked was stopped. The fifth,
+//! refused because nobody can answer, is a prompt never opened.
 //!
 //! A file read or write is no prompt: the asker calls the service the one observer that serves the
 //! session's files attached with, which the session posts on the [`Desk`] its askers read.
@@ -31,9 +31,9 @@ use chrono::{DateTime, Utc};
 use meka_base::{
     error::{MekaError, Result},
     frontend::{
-        APPROVAL_TIMEOUT, Delegation, ELICITATION_TIMEOUT, ElicitationKind, ElicitationPrompt,
-        ElicitationResponse, FrontendError, NoticeLevel, PermissionOutcome, PermissionRequest,
-        StickyApprovals,
+        APPROVAL_TIMEOUT, Asks, Delegation, ELICITATION_TIMEOUT, ElicitationKind,
+        ElicitationPrompt, ElicitationResponse, Files, FrontendError, NoticeLevel,
+        PermissionOutcome, PermissionRequest, StickyApprovals,
     },
 };
 use tokio::{
@@ -52,30 +52,6 @@ use super::{
     sink::Report,
 };
 
-// The port the turn asks through.
-
-/// What a turn asks of the people attached to its session: approvals, an MCP server's
-/// elicitations, and an editor's files. The session's sink forwards the engine's and the tools'
-/// questions here.
-#[async_trait]
-pub(crate) trait Asks: Send + Sync {
-    async fn approve(&self, request: PermissionRequest) -> PermissionOutcome;
-    async fn elicit(&self, prompt: ElicitationPrompt) -> ElicitationResponse;
-    /// How long an elicitation stays answerable before it is declined for the person.
-    fn elicitation_timeout(&self) -> Duration;
-    async fn read_file(
-        &self,
-        path: &Path,
-        line: Option<u32>,
-        limit: Option<u32>,
-    ) -> Delegation<String>;
-    async fn write_file(&self, path: &Path, content: &str) -> Delegation<()>;
-    /// Whether writes are served too.
-    fn writes_files(&self) -> bool;
-    /// The session whose observers answer what is asked here.
-    fn prompts_reach(&self) -> Option<Uuid>;
-}
-
 /// The stand-in for prompts in the runtime's tests where prompts are not the subject: allows every
 /// call, declines every elicitation, and leaves files to the local disk.
 #[cfg(test)]
@@ -91,12 +67,12 @@ impl Asks for AllowingAsks {
     async fn elicit(&self, _prompt: ElicitationPrompt) -> ElicitationResponse {
         ElicitationResponse::Decline
     }
+}
 
-    fn elicitation_timeout(&self) -> Duration {
-        ELICITATION_TIMEOUT
-    }
-
-    async fn read_file(
+#[cfg(test)]
+#[async_trait]
+impl Files for AllowingAsks {
+    async fn read(
         &self,
         _path: &Path,
         _line: Option<u32>,
@@ -105,16 +81,12 @@ impl Asks for AllowingAsks {
         Delegation::Local
     }
 
-    async fn write_file(&self, _path: &Path, _content: &str) -> Delegation<()> {
+    async fn write(&self, _path: &Path, _content: &str) -> Delegation<()> {
         Delegation::Local
     }
 
-    fn writes_files(&self) -> bool {
+    fn accepts_writes(&self) -> bool {
         false
-    }
-
-    fn prompts_reach(&self) -> Option<Uuid> {
-        None
     }
 }
 
@@ -394,8 +366,9 @@ struct Serving {
 
 // The turn's side.
 
-/// The turn's side: the [`Asks`] a session's sink is built with, which sends on the sink's own
-/// channel so a question reaches the session behind what the engine said before it asked.
+/// The turn's side: the [`Asks`] and [`Files`] a session's sink is built with, which sends on the
+/// sink's own channel so a question reaches the session behind what the engine said before it
+/// asked.
 pub(crate) struct Asking {
     reports: mpsc::Sender<Report>,
     answers: ClientAnswers,
@@ -569,12 +542,14 @@ impl Asks for Asking {
         }
     }
 
-    async fn read_file(
-        &self,
-        path: &Path,
-        line: Option<u32>,
-        limit: Option<u32>,
-    ) -> Delegation<String> {
+    fn prompts_reach(&self) -> Option<Uuid> {
+        self.desk.session.get().copied()
+    }
+}
+
+#[async_trait]
+impl Files for Asking {
+    async fn read(&self, path: &Path, line: Option<u32>, limit: Option<u32>) -> Delegation<String> {
         let work = Work::of_this_task();
         // A read replaces the pin its path had, whatever serves it.
         self.unpin(&work, path);
@@ -590,7 +565,7 @@ impl Asks for Asking {
         }
     }
 
-    async fn write_file(&self, path: &Path, content: &str) -> Delegation<()> {
+    async fn write(&self, path: &Path, content: &str) -> Delegation<()> {
         let work = Work::of_this_task();
         // A write goes where the read it follows was served, or nowhere: an edit computed from one
         // editor's buffer is neither the disk's nor another editor's to take.
@@ -612,14 +587,10 @@ impl Asks for Asking {
         }
     }
 
-    fn writes_files(&self) -> bool {
+    fn accepts_writes(&self) -> bool {
         self.desk
             .serving()
             .is_some_and(|serving| serving.service.writes())
-    }
-
-    fn prompts_reach(&self) -> Option<Uuid> {
-        self.desk.session.get().copied()
     }
 }
 
