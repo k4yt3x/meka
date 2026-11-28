@@ -251,9 +251,9 @@ fn declares_test_module(source: &str, name: &str) -> bool {
         .any(|line| TEST_GATES.contains(line))
 }
 
-/// The source with every item under one of the [`TEST_GATES`] removed: a module, a function, an
-/// `impl` block, a `use`, whatever the attribute is on. The item runs to its closing brace, or to
-/// the `;` when it has no body.
+/// The source with whatever stands under one of the [`TEST_GATES`] removed: an item (a module, a
+/// function, an `impl` block, a `use`) or a part of one (a field, a match arm, a statement), each
+/// to where [`skip_item`] says it ends.
 fn strip_test_code(source: &str) -> String {
     let mut kept = String::with_capacity(source.len());
     let mut rest = source;
@@ -275,8 +275,9 @@ fn strip_test_code(source: &str) -> String {
     kept
 }
 
-/// What follows one item: the text after its closing brace, or after its `;` when it has no body.
-/// Further attributes on the same item are part of it.
+/// What follows whatever an attribute is on. An item ends at its closing brace, or at its `;` when
+/// it has no body; anything else (a field, a variant, an argument, a match arm, a statement) ends
+/// where [`element_end`] says. Further attributes on the same thing are part of it.
 fn skip_item(text: &str) -> &str {
     let mut rest = text;
     loop {
@@ -289,6 +290,9 @@ fn skip_item(text: &str) -> &str {
         rest = trimmed;
         break;
     }
+    if !opens_an_item(rest) {
+        return &rest[element_end(rest)..];
+    }
     match item_end(rest) {
         Some((end, ';')) => &rest[end + 1..],
         Some((open, _)) => {
@@ -297,6 +301,139 @@ fn skip_item(text: &str) -> &str {
         }
         None => "",
     }
+}
+
+/// The words an item opens with, after its visibility.
+const ITEM_KEYWORDS: &[&str] = &[
+    "mod",
+    "fn",
+    "async",
+    "const",
+    "static",
+    "struct",
+    "enum",
+    "union",
+    "trait",
+    "impl",
+    "unsafe",
+    "extern",
+    "use",
+    "type",
+    "macro_rules",
+];
+
+/// Whether `text` opens an item rather than a part of one: a field named `publisher` or
+/// `type_name` opens none, so a keyword counts only as a whole word.
+fn opens_an_item(text: &str) -> bool {
+    let whole_word = |text: &str, word: &str| {
+        text.strip_prefix(word).is_some_and(|after| {
+            !after
+                .chars()
+                .next()
+                .is_some_and(|next| next.is_alphanumeric() || next == '_')
+        })
+    };
+    let after_visibility = if whole_word(text, "pub") {
+        let after = text["pub".len()..].trim_start();
+        match after.strip_prefix('(') {
+            Some(scope) => scope
+                .split_once(')')
+                .map_or(after, |(_, rest)| rest.trim_start()),
+            None => after,
+        }
+    } else {
+        text
+    };
+    ITEM_KEYWORDS
+        .iter()
+        .any(|keyword| whole_word(after_visibility, keyword))
+}
+
+/// Where a part of an item ends, as an offset into `text`: after the `,` or `;` that closes it,
+/// after the block it ends with, or at the close of the group that holds it, whichever comes first
+/// outside its own groups.
+///
+/// An attribute on a field, a variant, an argument, a match arm or a statement covers that part
+/// alone. Read as an item it would run to the next brace group, and take whatever product code
+/// stands between out of every ledger's sight. A comma between generic arguments ends nothing, so
+/// angle brackets are counted where they open after a name or a path.
+fn element_end(text: &str) -> usize {
+    let characters: Vec<(usize, char)> = text.char_indices().collect();
+    let mut depth = 0_usize;
+    let mut angles = 0_usize;
+    let mut index = 0;
+    while index < characters.len() {
+        let (offset, character) = characters[index];
+        let next = characters.get(index + 1).map(|(_, next)| *next);
+        let previous = index.checked_sub(1).map(|before| characters[before].1);
+        match character {
+            '/' if next == Some('/') => {
+                while index < characters.len() && characters[index].1 != '\n' {
+                    index += 1;
+                }
+            }
+            '/' if next == Some('*') => {
+                index += 2;
+                while index + 1 < characters.len()
+                    && !(characters[index].1 == '*' && characters[index + 1].1 == '/')
+                {
+                    index += 1;
+                }
+                index += 2;
+            }
+            '"' => index = skip_string(&characters, index),
+            'r' if matches!(next, Some('"') | Some('#'))
+                && raw_string_starts(&characters, index) =>
+            {
+                index = skip_raw_string(&characters, index);
+            }
+            '\'' => index = skip_char_literal(&characters, index),
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' if depth == 0 => return offset,
+            ')' | ']' => depth -= 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    let after = offset + 1;
+                    let following = text[after..].trim_start();
+                    if following.starts_with([',', ';']) {
+                        return text.len() - following.len() + 1;
+                    }
+                    if !continues_after_a_block(following) {
+                        return after;
+                    }
+                }
+            }
+            '<' if previous.is_some_and(|before| {
+                before.is_alphanumeric() || before == '_' || before == ':'
+            }) =>
+            {
+                angles += 1;
+            }
+            '>' if angles > 0 && !matches!(previous, Some('-' | '=')) => angles -= 1,
+            ',' | ';' if depth == 0 && angles == 0 => return offset + 1,
+            _ => {}
+        }
+        index += 1;
+    }
+    text.len()
+}
+
+/// Whether what follows a block still belongs to the part the block is in: a match arm's `=>`, its
+/// guard or its next pattern after a pattern in braces, an `else`, a method call, a `?`, an
+/// assignment or a cast.
+fn continues_after_a_block(following: &str) -> bool {
+    ["=", ".", "?", "|"]
+        .iter()
+        .any(|token| following.starts_with(token))
+        || ["else", "if", "as"].iter().any(|word| {
+            following.strip_prefix(word).is_some_and(|after| {
+                !after
+                    .chars()
+                    .next()
+                    .is_some_and(|next| next.is_alphanumeric() || next == '_')
+            })
+        })
 }
 
 /// Where an item's head ends: its first `{` or `;`, whichever comes first, and which it is.
@@ -1332,6 +1469,83 @@ fn only_main_reads_the_installation_and_the_environment() {
     );
 }
 
+/// The entry points that stay single, each with the one file whose production code calls it and
+/// what that caller owns. A second caller would be a second owner: of a turn's lifecycle, of making
+/// a stored session resident, of how the process ends.
+const SINGLE_CALLERS: &[(&str, &str, &str)] = &[
+    (
+        ".run_turn(",
+        "crates/meka-runtime/src/session.rs",
+        "the engine's turn, which a session's task alone runs, admitting it before and settling \
+         it after",
+    ),
+    (
+        ".open_session_row(",
+        "crates/meka-runtime/src/process.rs",
+        "a stored session's lock and row, which the runtime alone takes as it makes the session \
+         resident",
+    ),
+    (
+        "process::exit(",
+        "src/main.rs",
+        "the process ending with a status of its own, which `main` alone decides: a `meka \
+         confine` that could not become its command, an interrupt, a failure a host has already \
+         reported",
+    ),
+];
+
+/// Production code calls each entry point of [`SINGLE_CALLERS`] in its one file and nowhere else,
+/// so a second caller is argued for in the ledger rather than slipped in. An entry whose file
+/// stops calling it fails too.
+#[test]
+fn an_entry_point_that_stays_single_is_called_from_one_file() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let files = workspace_production_files(root);
+    let mut called: BTreeSet<&str> = BTreeSet::new();
+    let mut violations = Vec::new();
+
+    for path in &files {
+        let relative = path
+            .strip_prefix(root)
+            .expect("a path under the manifest directory")
+            .to_string_lossy()
+            .replace('\\', "/");
+        let source = fs::read_to_string(path).expect("read a source file");
+        // Without whitespace, so a call rustfmt broke before its dot is still one.
+        let code: String = strip_test_code(&source)
+            .lines()
+            .filter(|line| !line.trim_start().starts_with("//"))
+            .flat_map(str::split_whitespace)
+            .collect();
+        for (call, caller, _) in SINGLE_CALLERS {
+            if !code.contains(call) {
+                continue;
+            }
+            if relative == *caller {
+                called.insert(call);
+            } else {
+                violations.push(format!(
+                    "{relative} calls `{call}`, which {caller} alone calls"
+                ));
+            }
+        }
+    }
+
+    for (call, caller, _) in SINGLE_CALLERS {
+        if !called.contains(call) {
+            violations.push(format!(
+                "{caller} no longer calls `{call}`; remove it from the ledger"
+            ));
+        }
+    }
+
+    assert!(
+        violations.is_empty(),
+        "calls outside the ledger of single callers:\n  {}",
+        violations.join("\n  ")
+    );
+}
+
 /// A path to an item at the crate root is an edge to a name with no rank, and is seen as one.
 #[test]
 fn a_root_item_is_an_edge() {
@@ -1385,6 +1599,27 @@ fn a_test_only_constant_holding_a_brace_ends_at_its_semicolon() {
     let edges = edges_of(&strip_test_code(source));
     let expected: BTreeSet<String> = ["agent"].iter().map(|s| (*s).to_string()).collect();
     assert_eq!(edges, expected);
+}
+
+/// A test-only part of an item ends where the part does, so the product code after it stays in
+/// sight: a field, whatever commas its type holds; a match arm, with or without a block; a
+/// statement; a block; a field of a literal; an argument.
+#[test]
+fn a_test_only_part_of_an_item_ends_where_the_part_does() {
+    let kept: BTreeSet<String> = ["agent"].iter().map(|s| (*s).to_string()).collect();
+    for source in [
+        "struct S {\n    #[cfg(test)]\n    hold: Map<crate::store::K, V>,\n}\nfn kept() { crate::agent::y(); }\n",
+        "struct S {\n    #[cfg(test)]\n    pub(crate) publisher: crate::store::K\n}\nfn kept() { crate::agent::y(); }\n",
+        "enum E {\n    #[cfg(test)]\n    Held { by: crate::store::K },\n    Kept(crate::agent::Y),\n}\n",
+        "match c {\n    #[cfg(test)]\n    C::A { .. } => crate::store::x(),\n    C::B => crate::agent::y(),\n}\n",
+        "match c {\n    #[cfg(test)]\n    C::A { .. } | C::D if held => {\n        crate::store::x();\n    }\n    C::B => crate::agent::y(),\n}\n",
+        "fn f() {\n    #[cfg(test)]\n    crate::store::x(|held| { held.wait() }).await;\n    crate::agent::y();\n}\n",
+        "fn f() {\n    #[cfg(test)]\n    if held {\n        crate::store::x();\n    } else {\n        crate::store::z();\n    }\n    crate::agent::y();\n}\n",
+        "S {\n    #[cfg(test)]\n    hold: crate::store::x::<Vec<u8>>(1, 2),\n    kept: crate::agent::y(),\n}\n",
+        "f(\n    #[cfg(test)]\n    crate::store::x(),\n    crate::agent::y(),\n)\n",
+    ] {
+        assert_eq!(edges_of(&strip_test_code(source)), kept, "{source}");
+    }
 }
 
 /// The spawn matcher takes a command however its path is spelled, a raw process creation and
