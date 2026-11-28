@@ -13,6 +13,7 @@ use super::{
     errors::{acp_error_text, internal_error, invalid_params_error},
     options::level_display_name,
 };
+use crate::host::CommandWords;
 
 /// What an editor's prompt says as one string, its parts' text a newline apart, for the local
 /// commands to recognize: a command with a resource attached is not one.
@@ -126,16 +127,58 @@ pub(super) async fn decode_acp_image(
         .await
         .map_err(|error| format!("failed to decode the image: {error}"))?
 }
-/// The local command `prompt_text` is, alone on its line, if it is one.
-pub(super) fn local_command(prompt_text: &str) -> Option<&'static str> {
+/// A local command an editor sent: its name, and what its words ask for a command whose words are
+/// read.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct LocalCommand {
+    pub(super) name: &'static str,
+    pub(super) words: Option<CommandWords>,
+}
+
+/// The local command `prompt_text` is, if it is one: a command whose words are read, bare or with
+/// words that are one of its shapes; any other alone on its line. Other words after a command leave
+/// the prompt to the model.
+pub(super) fn local_command(prompt_text: &str) -> Option<LocalCommand> {
     let (name, extra) = split_acp_slash(prompt_text)?;
-    if !meka_base::text::is_blank(&extra) {
-        return None;
-    }
-    crate::host::COMMANDS
+    let command = crate::host::COMMANDS
         .iter()
-        .find(|command| command.editor_help.is_some() && command.name == name)
-        .map(|command| command.name)
+        .find(|command| command.editor_help.is_some() && command.name == name)?;
+    let words = match CommandWords::read(command.name, &extra) {
+        Some(read) => Some(read?),
+        None if meka_base::text::is_blank(&extra) => None,
+        None => return None,
+    };
+    Some(LocalCommand {
+        name: command.name,
+        words,
+    })
+}
+
+/// What a local command answers the editor with.
+pub(super) enum LocalAnswer {
+    /// A listing or a report, set in a fenced block.
+    Fenced(String),
+    /// What an act did, as one plain line.
+    Line(String),
+}
+
+impl LocalAnswer {
+    /// A listing or a report of `text`, whose closing line breaks the fence takes the place of.
+    pub(super) fn fenced(text: &str) -> Self {
+        Self::Fenced(text.trim_end().to_string())
+    }
+
+    /// The update that shows it.
+    pub(super) fn update(&self) -> SessionUpdate {
+        match self {
+            Self::Fenced(output) => local_command_update(output),
+            Self::Line(line) => {
+                SessionUpdate::AgentMessageChunk(ContentChunk::new(ContentBlock::Text(
+                    agent_client_protocol::v1::schema::TextContent::new(line.clone()),
+                )))
+            }
+        }
+    }
 }
 /// The `/usage` output for an account's usage as it was `fetched`.
 pub(super) fn usage_text(
@@ -181,14 +224,20 @@ pub(super) fn mcp_list_text(servers: Vec<(String, Option<meka_mcp::ServerState>)
     out.truncate(out.trim_end().len());
     out
 }
-/// The `available_commands_update` of the local commands and the skills `snapshot` holds.
+/// The `available_commands_update` of the local commands and the skills `snapshot` holds: a local
+/// command whose words are read carries its words' hint as its input, and any other none.
 pub(super) fn available_commands(snapshot: &meka_base::skills::SkillIndex) -> SessionUpdate {
     let mut commands: Vec<AvailableCommand> = crate::host::COMMANDS
         .iter()
         .filter_map(|command| {
-            command
-                .editor_help
-                .map(|help| AvailableCommand::new(command.name, help))
+            let offered = AvailableCommand::new(command.name, command.editor_help?);
+            Some(if CommandWords::is_read_for(command.name) {
+                offered.input(AvailableCommandInput::Unstructured(
+                    UnstructuredCommandInput::new(command.arg_hint),
+                ))
+            } else {
+                offered
+            })
         })
         .collect();
     commands.extend(
@@ -417,7 +466,8 @@ pub(super) async fn sent_prompt(
     // nowhere.
     if has_images && let Some(command) = local_command(&prompt_text) {
         return Err(invalid_params_error(format!(
-            "`/{command}` takes no image; send it without one"
+            "`/{name}` takes no image; send it without one",
+            name = command.name
         )));
     }
     Ok((parts, images))

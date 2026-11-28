@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `/import <file>` imports a session archive from the screen.
 - `/remove <session>` removes a stored session from the screen.
 - `meka acp` serves `session/delete`, so an editor can delete a session it lists.
+- `meka acp` offers `/task` and `/schedule`, each with `show` and `cancel`.
 - `meka task list` and `meka task show` read background tasks from the shell.
 - `meka inbox list`, `add` and `withdraw` read and write a session's inbox from the shell.
 
@@ -24,6 +25,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking:** Export answers 409 while the session is busy or another process holds it.
 - **Breaking:** Compacting at `max_concurrent_turns` is refused with 429.
 - **Breaking:** An approval an editor answers `cancelled` stops the turn, as ACP defines it.
+- **Breaking:** Over ACP, `/task` and `/schedule` are Meka's commands, not a skill of either name.
 - Log targets name their crate: `meka_base::sandbox`, where it was `meka::sandbox`.
 - A turn whose inbox items are all withdrawn while it starts is recorded as a canceled turn.
 - `inbox.delivered` can be followed by `inbox.withdrawn`, `inbox.deferred` or `inbox.failed`.
@@ -70,6 +72,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `session/close` waits up to 2 seconds for the background work its session started to stop.
 - `meka skill` and `meka memory` refusals match the hosts': no `invalid request:`, no skill path.
 - `meka schedule list --format json` gives `withheld` at each session's level, as `show` does.
+- On the screen, `/task` and `/schedule` take `show` or `cancel` and one id; other words list.
 
 ### Removed
 

@@ -2,6 +2,7 @@ use base64::Engine as _;
 use meka_base::skills::SkillCache;
 
 use super::*;
+use crate::host::{ScheduleWords, TaskWords};
 
 /// A prompt's `usage` is what that turn spent, as its end carries it: each tier in its own field
 /// and every tier in the total.
@@ -214,6 +215,90 @@ async fn a_local_command_with_words_after_it_reaches_the_model() {
         .await
         .expect("pass-through");
     assert_eq!(out, None);
+}
+
+/// A command whose words are read is a local command bare and with a shape of its words, which
+/// it answers with what they ask; one that takes none is one alone on its line.
+#[test]
+fn a_shape_of_a_command_s_words_is_a_local_command() {
+    for (prompt, name, words) in [
+        ("/task", "task", Some(CommandWords::Task(TaskWords::List))),
+        (
+            "/task show 7f3a1c22",
+            "task",
+            Some(CommandWords::Task(TaskWords::Show("7f3a1c22".to_string()))),
+        ),
+        (
+            "/task cancel all",
+            "task",
+            Some(CommandWords::Task(TaskWords::Cancel(None))),
+        ),
+        (
+            "/schedule cancel 1a2b3c4d",
+            "schedule",
+            Some(CommandWords::Schedule(ScheduleWords::Cancel(
+                "1a2b3c4d".to_string(),
+            ))),
+        ),
+        ("/status", "status", None),
+        ("/mcp", "mcp", None),
+    ] {
+        assert_eq!(
+            local_command(prompt),
+            Some(LocalCommand { name, words }),
+            "{prompt}"
+        );
+    }
+}
+
+/// Words after a command that are no shape of its words, or any words after a command that
+/// takes none, leave the prompt to the model as it was sent.
+#[tokio::test]
+async fn words_that_are_no_shape_of_a_command_reach_the_model() {
+    let cache = SkillCache::for_root(None);
+    for prompt in [
+        "/task what is running",
+        "/task show a b",
+        "/schedule showabc",
+        "/status now",
+        "/mcp login exa",
+    ] {
+        assert_eq!(local_command(prompt), None, "{prompt}");
+        let out = invocation_of(&words(prompt), &cache)
+            .await
+            .expect("pass-through");
+        assert_eq!(out, None, "{prompt}");
+    }
+}
+
+/// An editor is told of an input for a command whose words are read, the hint its help shows, and
+/// of none for one that takes no words there: `/mcp` among them, whose words only the screen reads.
+#[test]
+fn only_a_command_whose_words_are_read_is_offered_with_an_input() {
+    let SessionUpdate::AvailableCommandsUpdate(update) =
+        available_commands(&meka_base::skills::SkillIndex::default())
+    else {
+        panic!("the palette is an available_commands_update");
+    };
+    let hints: Vec<(String, Option<String>)> = update
+        .available_commands
+        .iter()
+        .map(|command| {
+            let hint = command.input.as_ref().map(|input| match input {
+                AvailableCommandInput::Unstructured(input) => input.hint.clone(),
+                _ => panic!("an input Meka sends is unstructured"),
+            });
+            (command.name.clone(), hint)
+        })
+        .collect();
+    let hint = |hint: &str| Some(hint.to_string());
+    assert_eq!(hints, [
+        ("schedule".to_string(), hint("[show|cancel <id>]")),
+        ("task".to_string(), hint("[show|cancel <id>]")),
+        ("mcp".to_string(), None),
+        ("status".to_string(), None),
+        ("usage".to_string(), None),
+    ]);
 }
 
 #[tokio::test]

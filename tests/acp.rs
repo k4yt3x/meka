@@ -11102,7 +11102,7 @@ fn a_prompt_or_a_local_command_while_a_turn_runs_is_refused_in_today_s_words() {
             .any(|line| is_update_of(line, &session_id, "tool_call")),
         "the turn never reached its call: {started:#?}"
     );
-    for words in ["another prompt", "/status"] {
+    for words in ["another prompt", "/status", "/task cancel all", "/schedule"] {
         let refused_id = harness.prompt(&session_id, words);
         let refused = harness.await_response(refused_id);
         assert_invalid_params(&refused, words);
@@ -11114,6 +11114,299 @@ fn a_prompt_or_a_local_command_while_a_turn_runs_is_refused_in_today_s_words() {
     std::fs::write(harness.work_dir().join("released"), "").expect("release the call");
     let response = harness.await_response(id);
     assert_eq!(response["result"]["stopReason"], "end_turn", "{response}");
+}
+
+/// What the editor is told of `words` sent as a prompt on `session_id`: the reply's text, and the
+/// response.
+fn local_answer(
+    harness: &mut AcpTestHarness,
+    session_id: &str,
+    words: &str,
+) -> (String, serde_json::Value) {
+    let id = harness.prompt(session_id, words);
+    let (updates, response) = harness.collect_updates(session_id, id);
+    (agent_text(&updates), response)
+}
+
+/// A task of `session_id` in `status` seeded straight into the store at `database`, finished
+/// unless it runs; its id.
+fn seeded_task(database: &Path, session_id: &str, status: &str) -> String {
+    let id = uuid::Uuid::new_v4().to_string();
+    let now = chrono::Utc::now().to_rfc3339();
+    let finished = (status != "running").then(|| now.clone());
+    rusqlite::Connection::open(database)
+        .expect("open the store")
+        .execute(
+            "INSERT INTO background_tasks (id, session_id, tool, label, status, started_at, \
+             finished_at) VALUES (?1, ?2, 'shell_execute', 'cargo test', ?3, ?4, ?5)",
+            rusqlite::params![id, session_id, status, now, finished],
+        )
+        .expect("seed the task");
+    id
+}
+
+/// An hourly schedule of `session_id` seeded straight into the store at `database`, due in an
+/// hour; its id.
+fn seeded_schedule(database: &Path, session_id: &str) -> String {
+    let id = uuid::Uuid::new_v4().to_string();
+    let now = chrono::Utc::now();
+    rusqlite::Connection::open(database)
+        .expect("open the store")
+        .execute(
+            "INSERT INTO schedules (id, session_id, kind, spec, prompt, created_at, \
+             next_fire_at) VALUES (?1, ?2, 'every', '1h', 'watch the build', ?3, ?4)",
+            rusqlite::params![
+                id,
+                session_id,
+                now.to_rfc3339(),
+                (now + chrono::Duration::hours(1)).to_rfc3339()
+            ],
+        )
+        .expect("seed the schedule");
+    id
+}
+
+/// The text of a prompt refused with `InvalidParams`, its sentence.
+fn refusal_of(harness: &mut AcpTestHarness, session_id: &str, words: &str) -> String {
+    let id = harness.prompt(session_id, words);
+    let refused = harness.await_response(id);
+    assert_invalid_params(&refused, words);
+    refused["error"]["data"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string()
+}
+
+/// The palette offers `/task` and `/schedule` with the hint of their words, and a skill of neither
+/// name, which `/task` does not run either; a skill of another name is offered with its own hint.
+#[test]
+fn acp_offers_task_and_schedule_in_the_place_of_skills_of_their_names() {
+    let mut harness = AcpTestHarness::builder()
+        .config(ACP_INVALID_PARAMS_CONFIG)
+        .pre_spawn(|config_dir| {
+            for name in ["task", "schedule", "demo"] {
+                let skill_dir = config_dir.join("skills").join(name);
+                std::fs::create_dir_all(&skill_dir).expect("mkdir skill");
+                std::fs::write(
+                    skill_dir.join("SKILL.md"),
+                    format!("---\ndescription: the {name} skill\n---\ndo the {name} thing\n"),
+                )
+                .expect("write SKILL.md");
+            }
+            serde_json::json!([])
+        })
+        .build();
+    let session_id = harness.new_session();
+    let id = harness.prompt(&session_id, "/task");
+    let (updates, response) = harness.collect_updates(&session_id, id);
+    assert_eq!(response["result"]["stopReason"], "end_turn", "{response}");
+    assert_eq!(
+        agent_text(&updates),
+        "No background tasks.",
+        "Meka's command answered, not the skill"
+    );
+    let palette = updates
+        .iter()
+        .map(|update| &update["params"]["update"])
+        .find(|update| update["sessionUpdate"] == "available_commands_update")
+        .unwrap_or_else(|| panic!("the prompt refreshes the palette: {updates:#?}"));
+    let offered = |name: &str| -> Vec<serde_json::Value> {
+        palette["availableCommands"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|command| command["name"] == name)
+            .cloned()
+            .collect()
+    };
+    for name in ["task", "schedule"] {
+        let offered = offered(name);
+        assert_eq!(offered.len(), 1, "one `/{name}`: {palette}");
+        assert_eq!(
+            offered[0]["input"]["hint"], "[show|cancel <id>]",
+            "{palette}"
+        );
+        assert!(
+            !offered[0]["description"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("skill"),
+            "Meka's `/{name}`, not the skill's: {palette}"
+        );
+    }
+    let demo = offered("demo");
+    assert_eq!(demo.len(), 1, "{palette}");
+    assert_eq!(
+        demo[0]["input"]["hint"], "additional context (optional)",
+        "{palette}"
+    );
+}
+
+/// `/task` lists the session's tasks in `meka task list`'s table without its `Session` column and
+/// shows one in full, each in a fenced block, and a cancel of one or of every running one says
+/// what it did in a plain line, as the screen words it; an id the session has no task of is the
+/// prompt's error.
+#[test]
+fn acp_task_lists_shows_and_cancels_the_session_s_tasks() {
+    let mut harness = AcpTestHarness::spawn(ACP_INVALID_PARAMS_CONFIG, None);
+    let session_id = harness.new_session();
+    let (said, response) = local_answer(&mut harness, &session_id, "/task");
+    assert_eq!(said, "No background tasks.", "{response}");
+    assert_eq!(response["result"]["stopReason"], "end_turn", "{response}");
+
+    let database = harness.database();
+    let running = seeded_task(&database, &session_id, "running");
+    let finished = seeded_task(&database, &session_id, "completed");
+    let (listed, _) = local_answer(&mut harness, &session_id, "/task");
+    assert!(
+        listed.starts_with("```\nID") && listed.ends_with("\n```"),
+        "{listed}"
+    );
+    let header = listed.lines().nth(1).unwrap_or_default();
+    assert!(
+        header.contains("Status") && !header.contains("Session"),
+        "{listed}"
+    );
+    for id in [&running, &finished] {
+        assert!(listed.contains(&id[..8]), "{listed}");
+    }
+
+    let show = format!("/task show {}", &finished[..8]);
+    let (shown, _) = local_answer(&mut harness, &session_id, &show);
+    assert!(
+        shown.starts_with("```\n")
+            && shown.ends_with("\n```")
+            && shown.contains(finished.as_str())
+            && shown.contains("completed"),
+        "{shown}"
+    );
+
+    let cancel = format!("/task cancel {}", &running[..8]);
+    let (said, response) = local_answer(&mut harness, &session_id, &cancel);
+    assert_eq!(said, "Canceling 1 background task", "{response}");
+    assert_eq!(response["result"]["stopReason"], "end_turn", "{response}");
+    let (said, _) = local_answer(&mut harness, &session_id, &cancel);
+    assert_eq!(
+        said,
+        format!("Background task {} had already finished.", &running[..8])
+    );
+    let (said, _) = local_answer(&mut harness, &session_id, "/task cancel all");
+    assert_eq!(said, "No running background tasks.");
+
+    assert_eq!(
+        refusal_of(&mut harness, &session_id, "/task show zzzzzzzz"),
+        "no background task 'zzzzzzzz'"
+    );
+}
+
+/// `/schedule` lists the session's schedules in `meka schedule list`'s table without its
+/// `Session` column and shows one in full, each in a fenced block, and a cancel says what it did in
+/// a plain line, as the screen words it; an id the session has no schedule of is the prompt's
+/// error.
+#[test]
+fn acp_schedule_lists_shows_and_cancels_the_session_s_schedules() {
+    let mut harness = AcpTestHarness::spawn(ACP_INVALID_PARAMS_CONFIG, None);
+    let session_id = harness.new_session();
+    let (said, response) = local_answer(&mut harness, &session_id, "/schedule");
+    assert_eq!(said, "No schedules.", "{response}");
+
+    let schedule = seeded_schedule(&harness.database(), &session_id);
+    let prefix = &schedule[..8];
+    let (listed, _) = local_answer(&mut harness, &session_id, "/schedule");
+    assert!(
+        listed.starts_with("```\nID") && listed.ends_with("\n```"),
+        "{listed}"
+    );
+    let header = listed.lines().nth(1).unwrap_or_default();
+    assert!(
+        header.contains("Timing") && !header.contains("Session"),
+        "{listed}"
+    );
+    assert!(
+        listed.contains(prefix) && listed.contains("watch the build"),
+        "{listed}"
+    );
+
+    let (shown, _) = local_answer(
+        &mut harness,
+        &session_id,
+        &format!("/schedule show {prefix}"),
+    );
+    assert!(
+        shown.starts_with("```\n")
+            && shown.ends_with("\n```")
+            && shown.contains(schedule.as_str())
+            && shown.contains("watch the build"),
+        "{shown}"
+    );
+
+    let (said, response) = local_answer(
+        &mut harness,
+        &session_id,
+        &format!("/schedule cancel {prefix}"),
+    );
+    assert_eq!(said, format!("Canceled schedule {prefix}"), "{response}");
+    assert_eq!(response["result"]["stopReason"], "end_turn", "{response}");
+
+    assert_eq!(
+        refusal_of(
+            &mut harness,
+            &session_id,
+            &format!("/schedule show {prefix}")
+        ),
+        format!("no schedule matching '{prefix}'")
+    );
+}
+
+/// `/task` and `/schedule` reach the session they are sent on alone: another session's task and
+/// schedule, named by their prefixes, are none of this one's to list, show or cancel, and both are
+/// left as they were.
+#[test]
+fn acp_task_and_schedule_reach_no_other_session_s() {
+    let mut harness = AcpTestHarness::spawn(ACP_INVALID_PARAMS_CONFIG, None);
+    let session_id = harness.new_session();
+    let other = harness.new_session();
+    let database = harness.database();
+    let task = seeded_task(&database, &other, "running");
+    let schedule = seeded_schedule(&database, &other);
+    let (task_prefix, schedule_prefix) = (&task[..8], &schedule[..8]);
+
+    assert_eq!(
+        local_answer(&mut harness, &session_id, "/task").0,
+        "No background tasks."
+    );
+    assert_eq!(
+        local_answer(&mut harness, &session_id, "/schedule").0,
+        "No schedules."
+    );
+    let no_task = format!("no background task '{task_prefix}'");
+    let no_schedule = format!("no schedule matching '{schedule_prefix}'");
+    for (words, refusal) in [
+        (format!("/task show {task_prefix}"), &no_task),
+        (format!("/task cancel {task_prefix}"), &no_task),
+        (format!("/schedule show {schedule_prefix}"), &no_schedule),
+        (format!("/schedule cancel {schedule_prefix}"), &no_schedule),
+    ] {
+        assert_eq!(&refusal_of(&mut harness, &session_id, &words), refusal);
+    }
+
+    let store = rusqlite::Connection::open(&database).expect("open the store");
+    let status: String = store
+        .query_row(
+            "SELECT status FROM background_tasks WHERE id = ?1",
+            [&task],
+            |row| row.get(0),
+        )
+        .expect("the task is there");
+    assert_eq!(status, "running", "the other session's task runs on");
+    let schedules: i64 = store
+        .query_row(
+            "SELECT COUNT(*) FROM schedules WHERE id = ?1",
+            [&schedule],
+            |row| row.get(0),
+        )
+        .expect("count");
+    assert_eq!(schedules, 1, "the other session's schedule stays");
 }
 
 /// A switch of the profile or of the project while a turn runs is refused in the words an editor

@@ -1,8 +1,8 @@
 //! `meka task`, and how a background task is shown outside the agent: the listing `meka task list`
-//! prints and the lines `meka task show` and the screen's `/task show` print. Nothing here starts
-//! or stops one: the decision to detach belongs to the agent making the call, and a task runs in
-//! the process holding its session, so a cancel recorded from a shell would say canceled of a run
-//! that goes on.
+//! prints, the lines `meka task show` and `/task show` print, and what `/task cancel` says, the
+//! screen's and an editor's alike. Nothing here starts or stops one: the decision to detach belongs
+//! to the agent making the call, and a task runs in the process holding its session, so a cancel
+//! recorded from a shell would say canceled of a run that goes on.
 
 use meka_base::{
     error::Result,
@@ -53,7 +53,7 @@ async fn list(
     }
     if listed.is_empty() {
         // stderr: an empty list is a status note, not the data a script asked for.
-        meka_base::streams::write_stderr_line("No background tasks.");
+        meka_base::streams::write_stderr_line(no_tasks());
         return Ok(());
     }
     // Every task and every session, not the rows, once the listing is narrowed: `show` and
@@ -180,6 +180,29 @@ fn rows_for(
             row
         })
         .collect()
+}
+
+/// What a listing of a session's tasks, or every session's, says when there are none.
+pub(crate) fn no_tasks() -> &'static str {
+    "No background tasks."
+}
+
+/// What a cancel of every running task of a session says when none was running.
+pub(crate) fn none_running() -> &'static str {
+    "No running background tasks."
+}
+
+/// What a cancel says of the `count` tasks it told to stop.
+pub(crate) fn canceling(count: usize) -> String {
+    format!(
+        "Canceling {}",
+        meka_base::text::counted(count as u64, "background task", "background tasks")
+    )
+}
+
+/// What a cancel of `task` says when it had finished before the cancel reached it.
+pub(crate) fn already_finished(task: &BackgroundTask) -> String {
+    format!("Background task {} had already finished.", task.short_id())
 }
 
 /// One `name: value` line per field, separated from printing so the alignment and the sanitizing

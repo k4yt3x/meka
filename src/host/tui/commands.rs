@@ -18,11 +18,14 @@ use super::{
     held::{Posted, refusal},
     model::Item,
 };
-use crate::runtime::{
-    edits::{Compact, RewindTo},
-    handle::{SessionHandle, SettingChange, TurnInput},
-    login::{LoginEnd, LoginSubject},
-    process::Runtime,
+use crate::{
+    host::{ScheduleWords, TaskWords},
+    runtime::{
+        edits::{Compact, RewindTo},
+        handle::{SessionHandle, SettingChange, TurnInput},
+        login::{LoginEnd, LoginSubject},
+        process::Runtime,
+    },
 };
 
 /// What a command the holder answers is asked with: the process, the session held, where the
@@ -830,36 +833,26 @@ fn parse_memory_slash(rest: &str) -> SlashCommand {
     }
 }
 
-/// `/schedule`: bare lists; `show <id>` prints one in full; `cancel <id>` cancels. There is no
-/// `create`: a schedule's prompt is prose the agent writes for its own future self.
+/// `/schedule`: its words as both hosts read them ([`ScheduleWords`]). There is no `create`: a
+/// schedule's prompt is prose the agent writes for its own future self.
 fn parse_schedule_slash(rest: &str) -> SlashCommand {
-    let rest = rest.trim();
-    if let Some(id) = rest.strip_prefix("show").map(str::trim)
-        && !id.is_empty()
-    {
-        return SlashCommand::ScheduleShow { id: id.to_string() };
-    }
-    match rest.strip_prefix("cancel").map(str::trim) {
-        Some(id) if !id.is_empty() => SlashCommand::ScheduleCancel { id: id.to_string() },
-        _ => SlashCommand::ScheduleList,
+    match ScheduleWords::read(rest) {
+        Some(ScheduleWords::Show(id)) => SlashCommand::ScheduleShow { id },
+        Some(ScheduleWords::Cancel(id)) => SlashCommand::ScheduleCancel { id },
+        // Words that are none of its shapes name nothing; listing is the safe reading, and the
+        // user sees the ids.
+        Some(ScheduleWords::List) | None => SlashCommand::ScheduleList,
     }
 }
 
-/// `/task`: bare lists; `show <id>`; `cancel <id>`; `cancel --all`.
+/// `/task`: its words as both hosts read them ([`TaskWords`]).
 fn parse_task_slash(rest: &str) -> SlashCommand {
-    let rest = rest.trim();
-    if let Some(id) = rest.strip_prefix("show").map(str::trim)
-        && !id.is_empty()
-    {
-        return SlashCommand::TaskShow { id: id.to_string() };
-    }
-    match rest.strip_prefix("cancel").map(str::trim) {
-        Some("--all" | "all") => SlashCommand::TaskCancel { id: None },
-        Some(id) if !id.is_empty() => SlashCommand::TaskCancel {
-            id: Some(id.to_string()),
-        },
-        // A bare `cancel` names nothing; listing is the safe reading, and the user sees the ids.
-        _ => SlashCommand::TaskList,
+    match TaskWords::read(rest) {
+        Some(TaskWords::Show(id)) => SlashCommand::TaskShow { id },
+        Some(TaskWords::Cancel(id)) => SlashCommand::TaskCancel { id },
+        // Words that are none of its shapes name nothing; listing is the safe reading, and the
+        // user sees the ids.
+        Some(TaskWords::List) | None => SlashCommand::TaskList,
     }
 }
 

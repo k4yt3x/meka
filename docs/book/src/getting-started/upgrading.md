@@ -49,6 +49,11 @@ it used to run. Wait for the `Retry-After` and send it again.
 the call does not run and the prompt answers `stopReason: "cancelled"`. An editor that answered
 `cancelled` to refuse one call and let the turn go on answers with the `reject_once` option instead.
 
+**`/task` and `/schedule` are Meka's commands in an editor.** `meka acp` answers both itself, as the
+screen does, so a skill named `task` or `schedule` leaves the editor's command palette, and typing
+`/task` or `/schedule` there no longer runs it. Rename the skill, its directory and the `name` its
+`SKILL.md` declares, to offer it under the new name.
+
 ## 0.95 to 0.96
 
 **A working directory whose path is not valid Unicode is refused.** That is a path holding bytes that are not UTF-8, or on Windows an unpaired surrogate; any other name, in any script, is unaffected. Meka used to run there and record a different directory, with the unreadable part replaced, which it then told the model and every client. Now the screen and a one-shot run do not start in such a directory or beneath one, `/cd`, an editor's `cwd` and the HTTP API's `working_directory` refuse one, and a `meka serve` started there refuses a session that names no directory. Rename the directory, or start Meka from one outside it. A session recorded there earlier names a directory that does not exist, and a resume opens it where Meka is launched, with the warning a removed directory gets.

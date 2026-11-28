@@ -19,6 +19,34 @@ fn a_refusal_the_editor_can_act_on_is_invalid_params() {
     assert!(data.contains("work"), "{data}");
 }
 
+/// A thing the caller named that is not there is the caller's to act on, as a session that is not
+/// there is: `InvalidParams` with the refusal's own sentence, not an internal error.
+#[test]
+fn a_thing_the_caller_named_that_is_not_there_is_invalid_params() {
+    for (error, sentence) in [
+        (
+            MekaError::TaskNotFound {
+                task: "7f3a1c22".to_string(),
+            },
+            "no background task '7f3a1c22'",
+        ),
+        (
+            MekaError::ScheduleNotFound {
+                id: "1a2b3c4d".to_string(),
+            },
+            "no schedule matching '1a2b3c4d'",
+        ),
+    ] {
+        let reported = acp_error_for(&error, false);
+        assert_eq!(
+            reported.code,
+            agent_client_protocol::ErrorCode::INVALID_PARAMS,
+            "{error}"
+        );
+        assert_eq!(reported.data, Some(serde_json::json!(sentence)), "{error}");
+    }
+}
+
 /// What an editor may read of a failed turn, per class.
 ///
 /// "The caller can act on it" and "Meka wrote the sentence" are not the same question: an

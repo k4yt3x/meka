@@ -336,9 +336,14 @@ with `--oneshot`.
 | Approvals | `/approvals` | config only | `session/set_config_option` | `PATCH` `approvals`, live | no |
 | List, show | `/session`, `/status` | no | `session/list` | `GET`, `GET /{id}` | `list`, `show` |
 | Cancel a turn | Esc, Ctrl+C | Ctrl+C | `session/cancel` | `POST /{id}/cancel` | no |
+| Background tasks | `/task`, `show`, `cancel`; a second Ctrl+C stops them | waited for at exit, outcomes on stderr; a second Ctrl+C stops them | `/task`, `show`, `cancel` | `GET /v1/tasks`, `DELETE /v1/tasks/{task_id}` | `meka task list`, `show` |
+| Schedules | `/schedule`, `show`, `cancel` | no | `/schedule`, `show`, `cancel` | `GET`, `POST /v1/schedules`, `DELETE /v1/schedules/{schedule_id}` | `meka schedule list`, `show`, `cancel` |
 
-The screen and the one-shot share `COMMANDS` in `host.rs` for what a slash command is; ACP advertises
-the three rows with an `editor_help` (`/mcp`, `/status`, `/usage`) as `available_commands`.
+The screen and the one-shot share `COMMANDS` in `host.rs` for what a slash command is, and the
+screen and ACP share `CommandWords` beside it for what the words after `/task` and `/schedule` ask.
+ACP advertises the five rows with an `editor_help` (`/mcp`, `/schedule`, `/status`, `/task`,
+`/usage`) as `available_commands`, the two whose words `CommandWords` reads with their `arg_hint` as
+the input.
 
 ### Mid-turn
 

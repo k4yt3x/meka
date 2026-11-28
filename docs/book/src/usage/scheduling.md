@@ -519,7 +519,14 @@ A fire that is waiting is not a schedule's: it is an item in its session's inbox
 On the screen, `/schedule` is a picker of the current session's schedules, each with its timing and
 prompt, and Enter (or `/schedule show <id>`) shows one in full; `/schedule cancel <id>` cancels one.
 All three answer inside the conversation you are in: a schedule belonging to another session is not
-found here, which is what makes the ids the picker shows the ids the other two take.
+found here, which is what makes the ids the picker shows the ids the other two take. Words that are
+none of these shapes (`/schedule show` alone, `/schedule show a b`) open the picker too.
+
+In an editor over [ACP](./acp.md#slash-commands), `/schedule`, `/schedule show <id>` and
+`/schedule cancel <id>` answer in the conversation with no model call, inside that session as on
+the screen: the listing as `meka schedule list` prints it without its `Session` column, one schedule
+as `meka schedule show` prints it, and a cancel in a line. Other words after `/schedule` go to the
+model as typed, and all three are refused while a turn runs.
 
 ## Configuration
 

@@ -800,6 +800,10 @@ const WALL_CLOCK_READERS: &[(&str, &str)] = &[
         "display: how long a task ran or has been running",
     ),
     (
+        "src/host/acp/requests.rs",
+        "display: how long a task ran or has been running, as an editor's `/task` shows it",
+    ),
+    (
         "src/cli/memory.rs",
         "display: ages and expiries in a listing",
     ),

@@ -19,11 +19,12 @@ pub(super) fn invalid_params_error(message: impl ToString) -> agent_client_proto
 /// The JSON-RPC error a [`MekaError`] becomes on this host, decided once for every handler.
 ///
 /// A refusal the caller can act on is `InvalidParams`: a session that is not there, a turn already
-/// holding it, a level or profile this configuration does not have, an empty prompt, a sub-agent's
-/// id, a session another process holds, a request over the profile's own size ceiling, and the
-/// configuration and usage refusals that name their remedy. Their `Display` is the `data`, so no
-/// handler rewrites the sentence, except a login that must be redone, whose `Display` quotes the
-/// upstream: its `data` is its sentence, and the quote travels as an upstream's text does.
+/// holding it, anything else the caller named that is not there (a task, a schedule), a level or
+/// profile this configuration does not have, an empty prompt, a sub-agent's id, a session another
+/// process holds, a request over the profile's own size ceiling, and the configuration and usage
+/// refusals that name their remedy. Their `Display` is the `data`, so no handler rewrites the
+/// sentence, except a login that must be redone, whose `Display` quotes the upstream: its `data` is
+/// its sentence, and the quote travels as an upstream's text does.
 ///
 /// **Everything else is withheld on the same terms `ProblemDetail::for_error` withholds it**, which
 /// is why this takes `relay_provider_errors` rather than reading it: a `.into()` that silently
@@ -72,6 +73,7 @@ pub(super) fn acp_error_for(
         | meka_base::error::ErrorKind::SessionNotDrivable
         | meka_base::error::ErrorKind::SessionLocked
         | meka_base::error::ErrorKind::SessionNotFound
+        | meka_base::error::ErrorKind::NotFound
         | meka_base::error::ErrorKind::TurnInFlight
         | meka_base::error::ErrorKind::AccountInUse => invalid_params_error(error),
         meka_base::error::ErrorKind::Provider

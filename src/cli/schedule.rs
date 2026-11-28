@@ -1,4 +1,5 @@
-//! `meka schedule`: inspecting and canceling the schedules the agent created for itself.
+//! `meka schedule`: inspecting and canceling the schedules the agent created for itself, and how a
+//! schedule is shown and its cancel said on the screen's and an editor's `/schedule`.
 //!
 //! Read-and-cancel only. Creating a schedule needs a session for the resulting turn to run in, and
 //! picking one from the command line would mean guessing which conversation the user meant; the
@@ -94,20 +95,24 @@ const COLUMNS: [meka_base::text::Column; 6] = [
     meka_base::text::Column::remainder("Prompt"),
 ];
 
+/// Where `Session` stands in [`COLUMNS`] and in each of [`rows_for`]'s rows.
+const SESSION_COLUMN: usize = 1;
+
 /// What a printed prefix will be resolved against: every schedule, and every session that owns one.
 ///
 /// Not the rows being drawn. `meka schedule list --session <id>` shows one conversation's schedules
 /// while `show` and `cancel` scan all of them, so a width sized to the rows printed an id those
 /// commands then refused as ambiguous.
-struct Resolvable {
+pub(crate) struct Resolvable {
     schedules: Vec<String>,
     sessions: Vec<String>,
 }
 
 impl Resolvable {
-    /// The rows as their own universe, which is the truth for an unfiltered listing and what a
-    /// test about layout wants.
-    fn of(schedules: &[&Schedule]) -> Self {
+    /// The rows as their own universe: the truth for an unfiltered listing, for one session's
+    /// schedules where the id is resolved in that session alone, and what a test about layout
+    /// wants.
+    pub(crate) fn of(schedules: &[&Schedule]) -> Self {
         Self {
             schedules: schedules
                 .iter()
@@ -206,16 +211,53 @@ fn render(
     if listed.is_empty() {
         // stderr: an empty list is a status note, not the data a script asked for. A caller piping
         // this still gets a clean empty stdout.
-        meka_base::streams::write_stderr_line("No schedules.");
+        meka_base::streams::write_stderr_line(no_schedules());
         return Ok(());
     }
 
     let schedules: Vec<&Schedule> = listed.iter().map(|listed| &listed.schedule).collect();
-    crate::render::write_stdout(meka_base::text::format_table(
-        &COLUMNS,
-        &rows_for(&schedules, resolvable),
-    ))?;
+    crate::render::write_stdout(table(&schedules, resolvable, true))?;
     Ok(())
+}
+
+/// The schedule listing as a terminal shows it, the `Session` column among the rest when
+/// `with_session`: the shell's, and an editor's of one session's schedules.
+pub(crate) fn table(
+    schedules: &[&Schedule],
+    resolvable: &Resolvable,
+    with_session: bool,
+) -> String {
+    let kept = |place: usize| with_session || place != SESSION_COLUMN;
+    let columns: Vec<meka_base::text::Column> = COLUMNS
+        .iter()
+        .enumerate()
+        .filter(|(place, _)| kept(*place))
+        .map(|(_, column)| *column)
+        .collect();
+    let rows: Vec<Vec<String>> = rows_for(schedules, resolvable)
+        .into_iter()
+        .map(|row| {
+            row.into_iter()
+                .enumerate()
+                .filter(|(place, _)| kept(*place))
+                .map(|(_, cell)| cell)
+                .collect()
+        })
+        .collect();
+    meka_base::text::format_table(&columns, &rows)
+}
+
+/// What a listing of a session's schedules, or every session's, says when there are none.
+pub(crate) fn no_schedules() -> &'static str {
+    "No schedules."
+}
+
+/// What a cancel of the schedule `id` says, naming it by the prefix the screen shows.
+pub(crate) fn canceled(id: &str) -> String {
+    format!(
+        "Canceled schedule {}",
+        id.get(..meka_base::text::ID_PREFIX).unwrap_or(id)
+    )
 }
 
 /// `meka schedule show <id>`: one schedule, in full.

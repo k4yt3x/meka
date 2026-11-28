@@ -255,12 +255,26 @@ it. It stays on the profile.
 
 Two kinds of slash command are advertised through `session/update: available_commands_update` (after `session/new` / `session/load` / `session/resume` / `session/fork`, and refreshed at the top of every `session/prompt` so a skill installed mid-session shows up without a reconnect):
 
-- **Built-in local commands**: `/status` (the permission level, then the screen's block: profile, model, context usage, effort, thinking, compaction count, cumulative tokens), `/mcp` (configured MCP servers and their connection status) and `/usage` (the account's rate-limit windows, subscription backends only). They render text back as an `agent_message_chunk` and end the turn immediately, with no model call. They take no argument, so a command followed by words, `/usage looks wrong, why?`, goes to the model as typed, and one sent with an image is refused with `InvalidParams`, since nothing would read the image.
+- **Built-in local commands**: `/status` (the permission level, then the screen's block: profile, model, context usage, effort, thinking, compaction count, cumulative tokens), `/mcp` (configured MCP servers and their connection status), `/usage` (the account's rate-limit windows, subscription backends only), and `/task` and `/schedule` (the session's [background tasks](./background.md#managing-tasks) and [schedules](./scheduling.md)). They render text back as an `agent_message_chunk` and end the turn immediately, with no model call, and are refused with `InvalidParams` while a turn runs, as a prompt is.
 - **Skills** (see [Skills](./skills.md)): each installed skill is a top-level command carrying a free-form input hint (`"additional context (optional)"`).
+
+`/status`, `/mcp` and `/usage` take no words. `/task` and `/schedule` take the words their input hint shows, `[show|cancel <id>]`:
+
+| Prompt | Answers |
+|---|---|
+| `/task` | The session's tasks, in `meka task list`'s table without its `Session` column, or `No background tasks.` |
+| `/task show <id>` | One task in full, as `meka task show` prints it |
+| `/task cancel <id>` | `Canceling 1 background task`, or `Background task <id> had already finished.` |
+| `/task cancel all` | `Canceling N background tasks`, or `No running background tasks.`; `--all` works too |
+| `/schedule` | The session's schedules, in `meka schedule list`'s table without its `Session` column, or `No schedules.` |
+| `/schedule show <id>` | One schedule in full, as `meka schedule show` prints it |
+| `/schedule cancel <id>` | `Canceled schedule <id>` |
+
+A listing or a schedule or task in full comes in a fenced code block; what a cancel did is one plain line. An id is a unique prefix among this session's tasks or schedules alone, so another session's is never shown or canceled; one that names none, or several, is the prompt's error (`InvalidParams`, `no background task '<id>'`). A shape is whole words: `show` or `cancel` and exactly one word more. Any other words after a command, `/usage looks wrong, why?` or `/task what is running?`, go to the model as typed. A local command sent with an image is refused with `InvalidParams`, since nothing would read the image.
 
 When the user picks one from the palette, the client typically inserts `/<name> ` and lets the user type extra context. Meka parses the prompt as follows:
 
-- A built-in local command (`/status`, `/mcp`, `/usage`): handled agent-side, output streamed back, turn ends with no model call. Checked first, so a skill can't shadow a built-in (a skill named `status`, `mcp` or `usage` is dropped from the palette).
+- A built-in local command (`/status`, `/mcp`, `/usage`, `/task`, `/schedule`): handled agent-side, output streamed back, turn ends with no model call. Checked first, so a skill can't shadow a built-in: a skill named after one is dropped from the palette, and `/<name>` runs Meka's command.
 - Plain text (no leading slash): passes through to the model unchanged.
 - `/<skill-name>` matching an installed skill: loads the skill body via the same path as the screen's `/skill` command and prepends any extra context the user typed.
 - Slash with a syntactically valid but unknown skill name (`/nonexistent`): passes through to the model unchanged, with a `debug` log. The filter false-positives on pasted text like `/usr local lib`, so a miss is read as "not a skill invocation after all" and the model can say it does not know the command. Only a skill that exists but cannot be read is an error (`InternalError`).

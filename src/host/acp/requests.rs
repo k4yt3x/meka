@@ -21,7 +21,7 @@ use agent_client_protocol::{
 };
 use meka_base::{
     conversation::PromptRetention, error::MekaError, permission::SharedPermission,
-    turn::CancelReason,
+    schedule::Schedule, task::Canceled, turn::CancelReason,
 };
 use uuid::Uuid;
 
@@ -37,18 +37,25 @@ use super::{
         listing_fallback_cwd, parse_session_id, session_info, validate_additional_roots,
     },
     prompt::{
-        available_commands, images_refused, invocation_in, invoked, local_command,
-        local_command_update, mcp_list_text, sent_prompt, sent_text, status_text, usage_text,
+        LocalAnswer, LocalCommand, available_commands, images_refused, invocation_in, invoked,
+        local_command, mcp_list_text, sent_prompt, sent_text, status_text, usage_text,
     },
     sessions::{ANSWERS, ChangeResponder, Host, Job, Opening, Session, no_id, nothing_spent},
     updates::AskedBy,
 };
-use crate::runtime::{
-    catalog::{ContextView, Page, SessionCursor, SessionFilter},
-    edits::Fork,
-    event::SessionState,
-    handle::{NewTurn, Pending, SessionStatus, SettingChange, TurnInput, TurnOrigin, Undelivered},
-    process::{NewSession, WriteRow},
+use crate::{
+    cli::{background, schedule},
+    host::{CommandWords, ScheduleWords, TaskWords},
+    runtime::{
+        catalog::{ContextView, Page, SessionCursor, SessionFilter},
+        edits::Fork,
+        event::SessionState,
+        handle::{
+            NewTurn, Pending, SessionStatus, SettingChange, TurnInput, TurnOrigin, Undelivered,
+        },
+        process::{NewSession, WriteRow},
+        tree::TaskFilter,
+    },
 };
 
 /// Serve the editor on `transport` with `host`'s sessions until `main` ends.
@@ -588,7 +595,7 @@ async fn prompt(
     }
     let index = host.skill_index().await;
     host.tell(&session, available_commands(&index));
-    if let Some(command @ ("status" | "mcp" | "usage")) = local_command(&prompt_text) {
+    if let Some(command) = local_command(&prompt_text) {
         return local(host, &session, command, responder, cx);
     }
     let skills = host.runtime.skills();
@@ -637,17 +644,18 @@ fn reads_images(host: &Host, session: &Session) -> bool {
 }
 
 /// A local command, `command`, answered with what it renders and a turn's end that spent nothing;
-/// refused while a turn holds the session, as a prompt is.
+/// refused while a turn holds the session, as a prompt is, and with the runtime's refusal of what
+/// its words name.
 fn local(
     host: &Arc<Host>,
     session: &Session,
-    command: &'static str,
+    command: LocalCommand,
     responder: Responder<PromptResponse>,
     cx: &ConnectionTo<Client>,
 ) -> Result<(), agent_client_protocol::Error> {
     let relay = host.serving.relay_provider_errors;
     let status = session.handle.status();
-    let context = match (command, session.handle.id()) {
+    let context = match (command.name, session.handle.id()) {
         ("status", Some(id)) => Some(host.runtime.catalog().context(id)),
         _ => None,
     };
@@ -664,13 +672,105 @@ fn local(
                 relay,
             ));
         }
-        let output = match command {
-            "status" => status_shown(&host, &status, context).await,
-            "usage" => usage_shown(&host, &status).await,
-            _ => mcp_shown(&host).await,
+        let within = session.handle.id();
+        let answer = match command.words {
+            Some(CommandWords::Task(words)) => tasks_shown(&host, within, words).await,
+            Some(CommandWords::Schedule(words)) => schedules_shown(&host, within, words).await,
+            None => Ok(LocalAnswer::Fenced(match command.name {
+                "status" => status_shown(&host, &status, context).await,
+                "usage" => usage_shown(&host, &status).await,
+                _ => mcp_shown(&host).await,
+            })),
         };
-        host.tell(&session, local_command_update(&output));
+        match answer {
+            Ok(answer) => host.tell(&session, answer.update()),
+            Err(error) => return responder.respond_with_error(acp_error_for(&error, relay)),
+        }
         responder.respond(PromptResponse::new(StopReason::EndTurn).usage(nothing_spent()))
+    })
+}
+
+/// `/task`: the tasks of session `within`, one of them in full, or a cancel of one or of every
+/// running one, each said as the screen says it. A session with no row yet is refused as the
+/// runtime refuses what waits on one, since no listing of its tasks is narrowed to it.
+async fn tasks_shown(
+    host: &Host,
+    within: Option<Uuid>,
+    words: TaskWords,
+) -> meka_base::error::Result<LocalAnswer> {
+    let session = within.ok_or(MekaError::SessionNotStored)?;
+    let tasks = host.runtime.tasks();
+    Ok(match words {
+        TaskWords::List => {
+            let filter = TaskFilter {
+                session: Some(session),
+                status: None,
+            };
+            let listed = tasks.list(filter).await?;
+            if listed.is_empty() {
+                LocalAnswer::Line(background::no_tasks().to_string())
+            } else {
+                let resolvable = background::Resolvable::of(&listed);
+                LocalAnswer::fenced(&background::table(
+                    &listed,
+                    &resolvable,
+                    false,
+                    chrono::Utc::now(),
+                ))
+            }
+        }
+        TaskWords::Show(prefix) => {
+            let task = tasks.resolve(&prefix, Some(session)).await?;
+            LocalAnswer::fenced(&background::show_lines(&task, chrono::Utc::now()))
+        }
+        TaskWords::Cancel(Some(prefix)) => {
+            let task = tasks.resolve(&prefix, Some(session)).await?;
+            LocalAnswer::Line(match tasks.cancel(&task.id).await? {
+                Canceled::Finished(task) => background::already_finished(&task),
+                Canceled::Stopping(_) | Canceled::Recorded(_) => background::canceling(1),
+            })
+        }
+        TaskWords::Cancel(None) => LocalAnswer::Line(match tasks.cancel_every(session).await? {
+            0 => background::none_running().to_string(),
+            canceled => background::canceling(canceled),
+        }),
+    })
+}
+
+/// `/schedule`: the schedules of session `within`, one of them in full, or a cancel of one, each
+/// said as the screen says it; a session with no row yet is refused as `/task` refuses it.
+async fn schedules_shown(
+    host: &Host,
+    within: Option<Uuid>,
+    words: ScheduleWords,
+) -> meka_base::error::Result<LocalAnswer> {
+    let session = within.ok_or(MekaError::SessionNotStored)?;
+    let schedules = host.runtime.schedules();
+    Ok(match words {
+        ScheduleWords::List => {
+            let listed = schedules.list(Some(session)).await?;
+            if listed.is_empty() {
+                LocalAnswer::Line(schedule::no_schedules().to_string())
+            } else {
+                let rows: Vec<&Schedule> = listed.iter().map(|listed| &listed.schedule).collect();
+                LocalAnswer::fenced(&schedule::table(
+                    &rows,
+                    &schedule::Resolvable::of(&rows),
+                    false,
+                ))
+            }
+        }
+        ScheduleWords::Show(prefix) => {
+            let listed = schedules.show(&prefix, Some(session)).await?;
+            LocalAnswer::fenced(&schedule::show_lines(
+                &listed.schedule,
+                schedule::withheld_words(&listed.withheld, listed.level),
+            ))
+        }
+        ScheduleWords::Cancel(prefix) => {
+            let canceled = schedules.cancel(&prefix, Some(session)).await?;
+            LocalAnswer::Line(schedule::canceled(&canceled.id))
+        }
     })
 }
 

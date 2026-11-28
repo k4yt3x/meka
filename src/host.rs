@@ -120,8 +120,10 @@ pub(crate) async fn wait_for_shutdown_signal() {
 /// A slash command a host answers itself. The screen offers every one; an editor over ACP is told
 /// about the ones with an `editor_help`, as its `available_commands`.
 ///
-/// The execution-side grammar (aliases, argument splitting, `/mcp` and `/skill` subcommands) stays
-/// in `parse_slash_command`; this table only models the names that are completed and documented.
+/// The words after `/task` and `/schedule` are read by [`CommandWords`], which both hosts share;
+/// the rest of the screen's grammar (aliases, argument splitting, `/mcp` and `/skill`
+/// subcommands) stays in `parse_slash_command`. This table only models the names that are
+/// completed and documented.
 pub(crate) struct HostCommand {
     pub(crate) name: &'static str,
     pub(crate) help: &'static str,
@@ -129,8 +131,9 @@ pub(crate) struct HostCommand {
     /// hint is the "takes an argument" predicate that drives completion's trailing space.
     pub(crate) arg_hint: &'static str,
     /// What an ACP client is offered it as, or `None` for a command no client is offered. Only
-    /// what makes sense with no terminal, the three that print a report, and said as an editor
-    /// runs it: there, each takes no argument.
+    /// what makes sense with no terminal, the three that print a report and the two over what the
+    /// session left running, said as an editor runs it: there, a command takes the words
+    /// [`CommandWords`] reads for it, and any other takes none.
     pub(crate) editor_help: Option<&'static str>,
 }
 
@@ -253,13 +256,13 @@ pub(crate) const COMMANDS: &[HostCommand] = &[
         name: "schedule",
         help: "List this session's schedules, show one, or cancel one by id",
         arg_hint: "[show|cancel <id>]",
-        editor_help: None,
+        editor_help: Some("List, show or cancel this session's schedules"),
     },
     HostCommand {
         name: "task",
         help: "List background tasks, show one, or cancel one by id or all",
         arg_hint: "[show|cancel <id>]",
-        editor_help: None,
+        editor_help: Some("List, show or cancel this session's background tasks"),
     },
     HostCommand {
         name: "mcp",
@@ -286,3 +289,97 @@ pub(crate) const COMMANDS: &[HostCommand] = &[
         editor_help: None,
     },
 ];
+
+/// What the words after a command ask, for the commands whose words both hosts read alike.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum CommandWords {
+    /// `/task`'s.
+    Task(TaskWords),
+    /// `/schedule`'s.
+    Schedule(ScheduleWords),
+}
+
+impl CommandWords {
+    /// The words after `/name` as one of that command's shapes: `None` for a command whose words
+    /// are not read here, and `Some(None)` for words that are no shape of it.
+    pub(crate) fn read(name: &str, words: &str) -> Option<Option<Self>> {
+        Some(match name {
+            "task" => TaskWords::read(words).map(Self::Task),
+            "schedule" => ScheduleWords::read(words).map(Self::Schedule),
+            _ => return None,
+        })
+    }
+
+    /// Whether the words after `/name` are read here: what an editor is told takes words.
+    pub(crate) fn is_read_for(name: &str) -> bool {
+        Self::read(name, "").is_some()
+    }
+}
+
+/// What the words after `/task` ask, when they are one of its shapes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum TaskWords {
+    /// None: the session's tasks.
+    List,
+    /// `show <id>`: one task in full.
+    Show(String),
+    /// `cancel <id>`, or `cancel all` and `cancel --all` as `None`: every running task.
+    Cancel(Option<String>),
+}
+
+impl TaskWords {
+    /// The words after `/task` as one of its shapes, or `None` for words that are none.
+    pub(crate) fn read(words: &str) -> Option<Self> {
+        match Shape::of(words) {
+            Shape::Bare => Some(Self::List),
+            Shape::Verb("show", id) => Some(Self::Show(id.to_string())),
+            Shape::Verb("cancel", "all" | "--all") => Some(Self::Cancel(None)),
+            Shape::Verb("cancel", id) => Some(Self::Cancel(Some(id.to_string()))),
+            Shape::Verb(..) | Shape::Other => None,
+        }
+    }
+}
+
+/// What the words after `/schedule` ask, when they are one of its shapes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ScheduleWords {
+    /// None: the session's schedules.
+    List,
+    /// `show <id>`: one schedule in full.
+    Show(String),
+    /// `cancel <id>`.
+    Cancel(String),
+}
+
+impl ScheduleWords {
+    /// The words after `/schedule` as one of its shapes, or `None` for words that are none.
+    pub(crate) fn read(words: &str) -> Option<Self> {
+        match Shape::of(words) {
+            Shape::Bare => Some(Self::List),
+            Shape::Verb("show", id) => Some(Self::Show(id.to_string())),
+            Shape::Verb("cancel", id) => Some(Self::Cancel(id.to_string())),
+            Shape::Verb(..) | Shape::Other => None,
+        }
+    }
+}
+
+/// Words as a command's shapes are made of whole words: none, or a verb and exactly one more.
+enum Shape<'a> {
+    Bare,
+    Verb(&'a str, &'a str),
+    Other,
+}
+
+impl<'a> Shape<'a> {
+    fn of(words: &'a str) -> Self {
+        let mut each = words.split_whitespace();
+        match (each.next(), each.next(), each.next()) {
+            (None, ..) => Self::Bare,
+            (Some(verb), Some(word), None) => Self::Verb(verb, word),
+            _ => Self::Other,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

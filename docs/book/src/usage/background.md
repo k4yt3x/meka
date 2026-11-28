@@ -140,6 +140,14 @@ A task reports to the session it started in, so the screen's `/resume` and `/for
 while one of the session's tasks still runs: stop them with `/task cancel --all`, or wait for them
 to end.
 
+On the screen, `/task` is a picker of the session's tasks. Words that are none of these shapes
+(`/task cancel` alone, `/task show a b`) list too, since they name no task.
+
+In an editor over [ACP](./acp.md#slash-commands), `/task` takes the same words and answers in the
+conversation, with no model call: the listing as `meka task list` prints it without its `Session`
+column, one task as `meka task show` prints it, and a cancel in a line. Other words after `/task`
+go to the model as typed, and all of it is refused while a turn runs.
+
 Under `meka serve` the turn that delivers an outcome is on the session's
 [event feed](./http-api.md#the-session-feed), opening with a `turn.started` whose `source` is
 `background`, so a client watching the session sees the report arrive and the agent act on it. One
