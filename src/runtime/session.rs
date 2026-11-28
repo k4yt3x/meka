@@ -411,12 +411,12 @@ async fn refuse_every_command(mut mailbox: mpsc::UnboundedReceiver<Command>, fai
             | Command::RenamesServed
             | Command::Mirror(_) => {}
             #[cfg(test)]
-            Command::AbortTurn | Command::AbortAfterTheTake => {}
-            #[cfg(test)]
-            Command::StallForTest { .. }
-            | Command::HoldFlightForTest { .. }
+            Command::AbortTurn
+            | Command::AbortAfterTheTake
             | Command::HoldAtForTest { .. }
             | Command::HoldChildrenForTest { .. } => {}
+            #[cfg(test)]
+            Command::StallForTest { .. } | Command::HoldFlightForTest { .. } => {}
         }
     }
 }
@@ -4019,10 +4019,10 @@ fn is_activity(command: &Command) -> bool {
         #[cfg(test)]
         Command::AbortTurn
         | Command::AbortAfterTheTake
-        | Command::StallForTest { .. }
-        | Command::HoldFlightForTest { .. }
         | Command::HoldAtForTest { .. }
         | Command::HoldChildrenForTest { .. } => false,
+        #[cfg(test)]
+        Command::StallForTest { .. } | Command::HoldFlightForTest { .. } => false,
         // An export and a transcript are reads of the rows, made while the session stands still.
         Command::Export { .. } | Command::Transcript { .. } => false,
         Command::Start { .. }
