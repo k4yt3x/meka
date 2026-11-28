@@ -784,31 +784,34 @@ What waits for a session to read it is an inbox item: a row of `inbox_items` who
 (`InboxOrigin`: something sent, or a schedule's fire). A producer writes the item and stops. The
 scheduler's sweep runs a due schedule's gate and queues the fire in the transaction that spends
 the occurrence; it runs no turn. Reading is the inbox's: a running turn takes what waits at its
-pauses, and one driver (`host::scheduler::run_inbox_turns`) opens a turn for an idle session on
-every host. What becomes of an item whose turn fails, is stopped or is cut short by the host
-leaving, and of one on a session another process holds, is decided there, once.
+pauses, and an idle session's own task opens a turn for what waits (`runtime::session`), woken by
+the runtime's watcher, on every host. What becomes of an item whose turn fails, is stopped or is
+cut short by the host leaving is decided there, once; an item on a session another process holds
+is left for that process.
 
 A new kind of thing to deliver is a new origin, never a second queue, a delivery loop or a turn
 runner of its own. A background task's outcome is the one exception: its task row is the record,
-and `deliver_ready_outcomes` reports it.
+and its session's task reports it, on the next turn or on one it opens while idle.
 
 ## Layering
 
-The tree reads top-down. `src/main.rs` dispatches to `host/` and `cli/`; the screen's slash commands
-run the `cli` handlers, so `host` sits above `cli`. Both edit the installation (`config.toml`'s
-accounts, profiles and MCP servers, and the credential rows) through `installation`, below them and
-above `mcp`: a prompt belongs to `cli`, a request body to `host`, the door to neither. On a host
-that serves the file, every write of the installation runs through `SharedDeps::write_installation`,
-the door deciding on the parse it hands over, and a browser login commits through it.
+The tree reads top-down. `src/main.rs` dispatches to `host/` and `cli/`; the screen and ACP draw a
+schedule, a background task and a session's export with `cli`'s functions, so `host` sits above
+`cli`. Both edit the installation (`config.toml`'s accounts, profiles and MCP servers, and the
+credential rows) through `installation`, below them and above `mcp`: a prompt belongs to `cli`, a
+request body to `host`, the door to neither. On a host that serves the file, every write of the
+installation runs through `SharedDeps::write_installation`, the door deciding on the parse it hands
+over, and a browser login commits through it.
 
-`host` and `cli` call `runtime`, the layer that owns sessions, and `agent`; `runtime` calls `agent`,
-which calls `tools`, which calls `provider` and `mcp`, which call `store`. A tool that needs the
-layer above it calls a port defined beside the tools and implemented there: `agent_spawn` and
-`agent_followup` start and resume a worker through `meka_tools::subagent::ChildSessions`, which
-`runtime` implements. `mcp` publishes its tools and never names a registry;
-`crates/meka-tools/src/mcp_adapter.rs` is where they become `Tool`s. `render` is reached only from
-`host`, `cli` and the frontend implementations; `streams` is the leaf that writes stderr for
-everyone.
+Each host under `host/` and every `cli` command calls `runtime`, the layer that owns sessions, and
+names no crate below it but `meka-base` and what `HOST_LEDGER` in `tests/layering.rs` lists;
+`runtime` calls `agent`, which calls `tools`, which calls `provider` and `mcp`, which call `store`.
+A tool that needs the layer above it calls a port defined beside the tools and implemented there:
+`agent_spawn` and `agent_followup` start and resume a worker through
+`meka_tools::subagent::ChildSessions`, which `runtime` implements. `mcp` publishes its tools and
+never names a registry; `crates/meka-tools/src/mcp_adapter.rs` is where they become `Tool`s.
+`render` is reached only from `main`, `host` and `cli`; `streams` is the leaf that writes stderr
+for everyone.
 
 Between crates the compiler holds the direction: a crate cannot name one above it, and may name
 anything in one below it. Inside a crate `tests/layering.rs` does: it ranks every top-level module
