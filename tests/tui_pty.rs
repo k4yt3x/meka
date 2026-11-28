@@ -3471,6 +3471,52 @@ fn resume_runs_the_session_under_its_own_directory_s_instructions() {
     assert_eq!(run.exit, Some(0), "{:#?}", run.screens);
 }
 
+/// `/remove <session>` removes another stored session, named by a prefix, from the screen and says
+/// so with its whole id, and the `/resume` picker offers it no more; the session on screen, by its
+/// whole id, is refused in a panel.
+#[test]
+fn a_session_is_removed_by_a_prefix_and_the_one_on_screen_is_refused() {
+    let install = screen_install("read", "", "");
+    let work = install.work_dir();
+    let kept = seed_session(&install, &work, "KEPT_TOPIC");
+    let removed = seed_session(&install, &work, "REMOVED_TOPIC");
+    let run = drive_run_with(
+        &install,
+        &["-r", &kept],
+        &[
+            "/resume",
+            "\x1b",
+            &format!("/remove {}", &removed[..8]),
+            "/resume",
+            "\x1b",
+            &format!("/remove {kept}"),
+            "\x1b",
+            "/exit",
+        ],
+        false,
+    );
+    let screens = &run.screens;
+    assert!(
+        screens[1].iter().any(|row| row.contains("REMOVED_TOPIC")),
+        "the other session is offered before: {:#?}",
+        screens[1]
+    );
+    assert!(
+        screens[3]
+            .iter()
+            .any(|row| *row == format!("• Removed session {removed}")),
+        "the removal is said with the whole id: {:#?}",
+        screens[3]
+    );
+    assert_panel_says(&screens[4], "No sessions to resume");
+    assert_panel_says(&screens[6], "Cannot remove the active session");
+    let rows = final_screen(screens);
+    assert!(
+        rows.iter().any(|row| row == "▎ KEPT_TOPIC"),
+        "the screen stays on its session: {rows:#?}"
+    );
+}
+
 /// A switch is refused while the session on screen still runs a background task, by `/resume`
 /// and by `/fork`: the screen stays on its session, no copy is made, and the task's report, with
 /// what its command printed, lands in the session it was started in.

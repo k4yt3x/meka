@@ -1235,27 +1235,95 @@ async fn import_answered(
     directory: &Path,
     file: Option<&str>,
 ) -> Vec<String> {
-    super::super::commands::answer(
+    holder_says(
+        held,
+        sender,
+        directory,
         SlashCommand::Import(file.map(str::to_string)),
-        super::super::commands::Asking {
-            runtime: held.runtime().clone(),
-            session: held.session().clone(),
-            sender: sender.clone(),
-            launch_cwd: directory.to_path_buf(),
-            directory: directory.to_path_buf(),
-        },
     )
+    .await
+}
+
+/// What the holder answers `command` with on the session `held`, whose directory is `directory`:
+/// the words of each reply and each note.
+async fn holder_says(
+    held: &Held,
+    sender: &UiSender,
+    directory: &Path,
+    command: SlashCommand,
+) -> Vec<String> {
+    super::super::commands::answer(command, super::super::commands::Asking {
+        runtime: held.runtime().clone(),
+        session: held.session().clone(),
+        sender: sender.clone(),
+        launch_cwd: directory.to_path_buf(),
+        directory: directory.to_path_buf(),
+    })
     .await
     .into_iter()
     .map(|posted| match posted {
         Posted::Reply(text) => text,
         Posted::Item(item) => match *item {
             Item::Notice { text, .. } => text,
-            other => panic!("an import notes what it did: {other:?}"),
+            other => panic!("a command notes what it did: {other:?}"),
         },
-        _ => panic!("an import replies or notes"),
+        _ => panic!("a command replies or notes"),
     })
     .collect()
+}
+
+/// `/remove <session>` removes another stored session, named by a prefix, says so with its whole
+/// id, and leaves the screen on its session. The session on screen is refused, by its whole id and
+/// by a prefix, and stays stored; an unknown prefix is refused as `/resume` refuses it, and a bare
+/// `/remove` says what it takes.
+#[tokio::test]
+async fn a_remove_takes_another_session_and_refuses_the_one_on_screen() {
+    let (root, held, _snapshot, _sandbox, _receiver, sender) = held_on_for_test(true).await;
+    let session = held.session().id().expect("a stored session");
+    let other = held
+        .runtime()
+        .store_for_test()
+        .create_session(None, "mock".to_string())
+        .await
+        .expect("another session");
+    let says = async |words: Option<String>| {
+        holder_says(&held, &sender, root.path(), SlashCommand::Remove(words)).await
+    };
+    let prefix = |id: Uuid| id.to_string()[..8].to_string();
+
+    assert_eq!(says(None).await, ["/remove takes a session"]);
+    let unknown = held
+        .runtime()
+        .resolve("zzzz")
+        .await
+        .expect_err("no session matches");
+    assert_eq!(says(Some("zzzz".to_string())).await, [
+        super::super::held::refusal(&unknown, "/resume").expect("a refusal said")
+    ]);
+    for own in [session.to_string(), prefix(session)] {
+        assert_eq!(
+            says(Some(own.clone())).await,
+            ["Cannot remove the active session"],
+            "{own}"
+        );
+    }
+    held.runtime()
+        .catalog()
+        .show(session)
+        .await
+        .expect("the session on screen is stored still");
+
+    assert_eq!(says(Some(prefix(other))).await, [format!(
+        "Removed session {other}"
+    )]);
+    assert!(
+        matches!(
+            held.runtime().catalog().show(other).await,
+            Err(meka_base::error::MekaError::SessionNotFound(id)) if id == other
+        ),
+        "the other session's row is gone"
+    );
+    assert_eq!(held.session().id(), Some(session), "the screen stays");
 }
 
 /// `/import <file>` reads the archive from the session's directory and imports it, saying how

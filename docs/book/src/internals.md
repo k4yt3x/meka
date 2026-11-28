@@ -326,7 +326,7 @@ with `--oneshot`.
 | New session | at launch | at launch | `session/new` | `POST /v1/sessions` | no |
 | Resume | `-c`, `-r` at launch; `/resume` | `-c`, `-r` at launch | `session/load`, `session/resume` | implicit re-attach of a dormant id on any request | no |
 | Fork | `/fork` | no | `session/fork` | `POST /{id}/fork` | `fork` |
-| Delete | no | no | `session/delete` | `DELETE /{id}` | `remove` |
+| Delete | `/remove`, not the session on screen | no | `session/delete` | `DELETE /{id}` | `remove` |
 | Rewind | `/rewind` | no | no | `POST /{id}/rewind` | `rewind` |
 | Compact | `/compact` | automatic only | automatic only | `POST /{id}/compact` | no |
 | Export | `/export` (Markdown) | no | no | `GET /{id}/export` | `export` |

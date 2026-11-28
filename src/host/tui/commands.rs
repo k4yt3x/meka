@@ -160,6 +160,27 @@ pub(crate) async fn answer(command: SlashCommand, asking: Asking) -> Vec<Posted>
                 Err(error) => refused(&error, "/import"),
             }
         }
+        SlashCommand::Remove(None) => {
+            vec![Posted::Reply("/remove takes a session".to_string())]
+        }
+        SlashCommand::Remove(Some(prefix)) => {
+            // Resolved and refused as `/resume <session>` is.
+            let id = match runtime.resolve(&prefix).await {
+                Ok(id) => id,
+                Err(error) => return refused(&error, "/remove"),
+            };
+            // The screen's rule, not the catalog's: another host deletes a session it has open,
+            // while this one would delete the conversation it shows.
+            if session.id() == Some(id) {
+                return vec![Posted::Reply(
+                    "Cannot remove the active session".to_string(),
+                )];
+            }
+            match runtime.catalog().delete(id).await {
+                Ok(()) => vec![note(format!("Removed session {id}"))],
+                Err(error) => refused(&error, "/remove"),
+            }
+        }
         SlashCommand::Cd(argument) => {
             let moved = match super::input::handle_cd(
                 &directory,
@@ -590,6 +611,9 @@ pub(crate) enum SlashCommand {
     /// `/resume [session]`: pick a session to switch this screen to, or switch to one by id or
     /// unique prefix.
     Resume(Option<String>),
+    /// `/remove <session>`: remove a stored session by id or unique prefix; none when no session
+    /// was named.
+    Remove(Option<String>),
     /// `/compact [instructions]`: compact now, optionally saying what to keep or drop.
     Compact(Option<String>),
     Export,
@@ -687,6 +711,7 @@ impl SlashCommand {
             SlashCommand::Project(_) => Answerer::Host,
             SlashCommand::Resume(None) => Answerer::Screen,
             SlashCommand::Resume(Some(_)) => Answerer::Host,
+            SlashCommand::Remove(_) => Answerer::Host,
             SlashCommand::Compact { .. } => Answerer::Host,
             SlashCommand::Export => Answerer::Host,
             SlashCommand::Import(_) => Answerer::Host,
@@ -750,6 +775,9 @@ pub(crate) fn parse_slash_command(input: &str) -> Option<SlashCommand> {
         "profile" => Some(SlashCommand::Profile(argument)),
         "project" => Some(parse_project_slash(argument.as_deref().unwrap_or(""))),
         "resume" => Some(SlashCommand::Resume(argument)),
+        "remove" => Some(SlashCommand::Remove(
+            argument.filter(|session| !session.is_empty()),
+        )),
         "compact" => Some(SlashCommand::Compact(argument)),
         "rewind" => Some(match argument.as_deref().map(str::trim) {
             None | Some("") => SlashCommand::Rewind(None),

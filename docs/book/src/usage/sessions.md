@@ -804,6 +804,9 @@ meka session remove --all
 different requests, and it refuses rather than quietly doing the wider one. It means every session,
 pinned ones included.
 
+From the screen, `/remove <session>` removes one session, named by its id or a unique prefix as
+`/resume` takes one; the session the screen is on is refused.
+
 An editor removes a session it lists with ACP's `session/delete`, which `meka acp` serves as
 `meka session remove <id>` and the HTTP API's `DELETE /v1/sessions/{id}` do, a session the editor
 has open included; see [ACP](./acp.md#session-lifecycle).

@@ -196,6 +196,12 @@ pub(crate) const COMMANDS: &[HostCommand] = &[
         editor_help: None,
     },
     HostCommand {
+        name: "remove",
+        help: "Remove a stored session",
+        arg_hint: "<session>",
+        editor_help: None,
+    },
+    HostCommand {
         name: "compact",
         help: "Summarize and compact the session, optionally saying what to keep",
         arg_hint: "[instructions]",

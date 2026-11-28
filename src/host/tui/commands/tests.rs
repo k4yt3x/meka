@@ -162,6 +162,32 @@ fn the_pin_and_import_grammar_parses_every_shape_to_a_verb() {
     }
 }
 
+/// Every shape `/remove` takes parses to its verb, which the holder answers: the whole of what
+/// follows as the session, an id or a prefix, or none.
+#[test]
+fn the_remove_grammar_parses_every_shape_to_a_verb() {
+    for (line, session) in [
+        ("/remove", None),
+        ("/remove   ", None),
+        ("/remove 7f3a", Some("7f3a")),
+        (
+            "/remove 550e8400-e29b-41d4-a716-446655440000",
+            Some("550e8400-e29b-41d4-a716-446655440000"),
+        ),
+    ] {
+        let command = parse_slash_command(line);
+        assert!(
+            matches!(&command, Some(SlashCommand::Remove(parsed)) if parsed.as_deref() == session),
+            "{line}"
+        );
+        assert_eq!(
+            command.map(|command| command.answered_by()),
+            Some(Answerer::Host),
+            "{line}"
+        );
+    }
+}
+
 /// A login from the screen that ends other than done or failed says how, where a failed one is
 /// said: not completed in time, with how to start it again; no address to open; its server
 /// removed. One a newer login replaced, or that leaving cut, says nothing.

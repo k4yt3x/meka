@@ -354,10 +354,11 @@ listings and pickers (`/skill`, `/memory`, `/schedule`, `/task`, `/session`, `/h
 settings (`/permission`, `/approvals`, `/title`, `/pin`), `/task cancel` and `/schedule cancel`, and `/exit`.
 A change of level, approvals, title or pin takes effect once the session has served it, a moment after the
 key, and is refused when the session's row cannot record it.
-A command that needs the agent's turn to be over (`/compact`, `/rewind`, `/resume <id>`, `/fork`, `/export`, `/import`,
-`/cd`, `/status`, `/usage`, every `/mcp` verb and prompt, `/skill <name>`,
-`/profile <name>`, `/project open <name>` and `/project close`) is refused while a turn runs, in a panel naming it: stop the turn with Esc
-first, or wait for it to end. `/resume` and `/fork` are refused as well while the session
+A command that needs the agent's turn to be over (`/compact`, `/rewind`, `/resume <id>`,
+`/remove`, `/fork`, `/export`, `/import`, `/cd`, `/status`, `/usage`, every `/mcp` verb and prompt,
+`/skill <name>`, `/profile <name>`, `/project open <name>` and `/project close`) is refused while a
+turn runs, in a panel naming it: stop the turn with Esc first, or wait for it to end.
+`/resume` and `/fork` are refused as well while the session
 still runs a background task or a sub-agent, which reports to the session it started in; the panel
 says how to stop them. What a command *does* (set a level, change directory,
 cancel a schedule) is one dimmed `•` row on the transcript. What a command has to *say back* instead, a
@@ -387,6 +388,7 @@ with their state, and **Enter** offers reconnect, login and logout for the picke
 | `/profile [name]` | Pick or set the profile this session runs on |
 | `/project [open <name>\|close]` | Pick, open or close the [project](./projects.md) this session is on |
 | `/resume [session]` | Pick a session to switch to, or switch to one by id or unique prefix |
+| `/remove <session>` | Remove a stored session |
 | `/compact [instructions]` | Summarize and compact the session, optionally saying what to keep |
 | `/rewind [N]` | Drop the last N turns from the conversation (default 1) |
 | `/export` | Export the current session as Markdown |
@@ -411,12 +413,15 @@ Some of the grammar the table compresses: a bare `/mcp` is `/mcp list`, and the 
 server the session's MCP client holds with its live state (`pending` / `connected` / `failed` /
 `disabled`), and a reconnect of one still pending says its state; `/task cancel all` is
 accepted for `--all`, and cancelling a task that has already finished says so; a schedule's row in
-the `/schedule` picker says `held` when its gate says it cannot fire; `/schedule cancel`, `/task cancel` and the two `show`s take an id or any
-unique prefix; `/cd ~` still goes home; `/export` writes `session-<id>.md` in the working directory
-and prints where it landed; `/import <file>` reads a relative path from the session's working
-directory and `~` as home, as `/cd` does, imports the [archive](./sessions.md#importing-a-session) as `meka session import` does
-without `--profile`, and names the root it wrote for `/resume`, leaving the screen on the session
-it is on; `/title` and `/pin` before the first turn say there is no session yet; `/skill <name>` prepends anything typed after the name to the skill body,
+the `/schedule` picker says `held` when its gate says it cannot fire; `/schedule cancel`,
+`/task cancel` and the two `show`s take an id or any unique prefix; `/remove <session>` takes a
+session's id or unique prefix as `/resume` does, and refuses the session the screen is on; `/cd ~`
+still goes home; `/export` writes `session-<id>.md` in the working directory and prints where it
+landed; `/import <file>` reads a relative path from the session's working directory and `~` as
+home, as `/cd` does, imports the [archive](./sessions.md#importing-a-session) as
+`meka session import` does without `--profile`, and names the root it wrote for `/resume`, leaving
+the screen on the session it is on; `/title` and `/pin` before the first turn say there is no
+session yet; `/skill <name>` prepends anything typed after the name to the skill body,
 and the transcript shows `Running skill '<name>'` with those words under it, live and on a resume,
 as it does `Running prompt '<server>:<prompt>'` for an MCP prompt;
 `/memory` lists memories most important first; `/mcp login <server>` puts the authorization URL
