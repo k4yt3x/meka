@@ -26,7 +26,7 @@ use meka_base::{
         ContentBlock, Conversation, Message, Role, Stop, StopReason, ToolResultContent,
     },
     error::{MekaError, Result},
-    frontend::{FrontendEvent, PermissionOutcome, PermissionRequest, PromptedCall},
+    frontend::{EngineEvent, PermissionOutcome, PermissionRequest, PromptedCall},
     image::ImageSource,
     skills::SkillCache,
 };
@@ -514,7 +514,7 @@ impl Agent {
         self.cells.record_context_tokens(total);
         self.cells
             .frontend
-            .emit(FrontendEvent::ContextMeasured {
+            .emit(EngineEvent::ContextMeasured {
                 used: total,
                 window: self.context_window(),
             })
@@ -762,7 +762,7 @@ impl Agent {
         );
         self.cells
             .frontend
-            .emit(FrontendEvent::Notice(meka_base::frontend::Notice::warn(
+            .emit(EngineEvent::Notice(meka_base::frontend::Notice::warn(
                 "A save failed, so the conversation goes on as the session's store holds it."
                     .to_string(),
             )))
@@ -912,7 +912,7 @@ impl Agent {
         if changed {
             self.cells
                 .frontend
-                .emit(FrontendEvent::ChecklistUpdated { items: state.items })
+                .emit(EngineEvent::ChecklistUpdated { items: state.items })
                 .await;
         }
     }

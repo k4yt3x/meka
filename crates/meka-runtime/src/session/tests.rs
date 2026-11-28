@@ -736,10 +736,10 @@ struct DiesAtSessionStarted(Arc<Sink>);
 
 #[async_trait]
 impl meka_base::frontend::Frontend for DiesAtSessionStarted {
-    async fn emit(&self, event: meka_base::frontend::FrontendEvent) {
+    async fn emit(&self, event: meka_base::frontend::EngineEvent) {
         if matches!(
             event,
-            meka_base::frontend::FrontendEvent::SessionStarted { .. }
+            meka_base::frontend::EngineEvent::SessionStarted { .. }
         ) {
             die();
         }
@@ -765,11 +765,8 @@ struct HeldAfterTurnStarted {
 
 #[async_trait]
 impl meka_base::frontend::Frontend for HeldAfterTurnStarted {
-    async fn emit(&self, event: meka_base::frontend::FrontendEvent) {
-        let started = matches!(
-            event,
-            meka_base::frontend::FrontendEvent::TurnStarted { .. }
-        );
+    async fn emit(&self, event: meka_base::frontend::EngineEvent) {
+        let started = matches!(event, meka_base::frontend::EngineEvent::TurnStarted { .. });
         meka_base::frontend::Frontend::emit(&*self.sink, event).await;
         if started && !self.held.swap(true, Ordering::SeqCst) {
             self.reached.notify_one();

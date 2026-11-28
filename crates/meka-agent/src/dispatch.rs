@@ -119,7 +119,7 @@ impl Agent {
                         .flatten();
                     self.cells
                         .frontend
-                        .emit(FrontendEvent::ToolCallStarted {
+                        .emit(EngineEvent::ToolCallStarted {
                             id: id.clone(),
                             name: name.clone(),
                             input: input.clone(),
@@ -235,7 +235,7 @@ impl Agent {
             }
             self.cells
                 .frontend
-                .emit(FrontendEvent::ToolCallCompleted {
+                .emit(EngineEvent::ToolCallCompleted {
                     id: tool_use_id.clone(),
                     name,
                     is_error: *is_error,
@@ -262,7 +262,7 @@ impl Agent {
             if changed {
                 self.cells
                     .frontend
-                    .emit(FrontendEvent::ChecklistUpdated { items: state.items })
+                    .emit(EngineEvent::ChecklistUpdated { items: state.items })
                     .await;
             }
         }

@@ -507,7 +507,7 @@ async fn a_compaction_records_its_checkpoint_and_its_summary_as_announced() {
         .events()
         .into_iter()
         .find_map(|event| match event {
-            FrontendEvent::Compacted { record, .. } => Some(record),
+            EngineEvent::Compacted { record, .. } => Some(record),
             _ => None,
         })
         .expect("the compaction was announced");
@@ -3680,14 +3680,14 @@ async fn a_checkpoint_tells_each_call_as_it_finishes() {
     let compaction = events
         .iter()
         .find_map(|event| match event {
-            FrontendEvent::CompactionStarted { id, .. } => Some(id.clone()),
+            EngineEvent::CompactionStarted { id, .. } => Some(id.clone()),
             _ => None,
         })
         .expect("the compaction opens");
     let told = events
         .iter()
         .position(|event| {
-            matches!(event, FrontendEvent::CheckpointCallCompleted { id, name, is_error, .. }
+            matches!(event, EngineEvent::CheckpointCallCompleted { id, name, is_error, .. }
                 if *id == meka_base::frontend::checkpoint_call_id(&compaction, 1)
                     && name == "memory_write"
                     && !is_error)
@@ -3695,7 +3695,7 @@ async fn a_checkpoint_tells_each_call_as_it_finishes() {
         .unwrap_or_else(|| panic!("the write is told: {events:?}"));
     let failed = events
         .iter()
-        .position(|event| matches!(event, FrontendEvent::CompactionFailed { .. }))
+        .position(|event| matches!(event, EngineEvent::CompactionFailed { .. }))
         .expect("the failure is announced");
     assert!(
         told < failed,

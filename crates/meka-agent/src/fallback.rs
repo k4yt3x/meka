@@ -16,7 +16,7 @@ use std::sync::Arc;
 
 use meka_base::{
     error::{MekaError, Result},
-    frontend::{FrontendEvent, Notice},
+    frontend::{EngineEvent, Notice},
 };
 use meka_provider::{
     CompletionRequest, ResolvedProfile, resolved_profile, retry::fallback_cooldown,
@@ -156,7 +156,7 @@ impl Agent {
     async fn announce_fallback(&self, unavailable: &str, fallback: &str) {
         self.cells
             .frontend
-            .emit(FrontendEvent::Notice(Notice::warn(format!(
+            .emit(EngineEvent::Notice(Notice::warn(format!(
                 "Profile '{unavailable}' is unavailable; this turn runs on '{fallback}'."
             ))))
             .await;

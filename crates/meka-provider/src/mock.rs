@@ -64,7 +64,7 @@ pub enum MockEvent {
     },
     /// Caps an in-flight thinking block. `opaque` carries whichever wire shape the script is
     /// standing in for: a Claude signature, or a Responses reasoning item's sealed content. The
-    /// agent treats it as pass-through (see [`meka_base::frontend::FrontendEvent::ThinkingBlock`]),
+    /// agent treats it as pass-through (see [`meka_base::frontend::EngineEvent::ThinkingBlock`]),
     /// so a script sets it to check that the turn it records can be replayed. Defaulted so existing
     /// scripts keep loading.
     ThinkingComplete {

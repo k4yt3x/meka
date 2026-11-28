@@ -1,4 +1,4 @@
-use meka_base::frontend::{Frontend, FrontendEvent, testing::RecordingFrontend};
+use meka_base::frontend::{EngineEvent, Frontend, testing::RecordingFrontend};
 use meka_store::Store;
 
 use super::{
@@ -1641,7 +1641,7 @@ fn a_built_in_is_shown_by_its_rule_alone() {
 }
 
 /// The agent pre-resolves the primary argument through [`crate::resolve_primary_param`]
-/// and ships it on [`FrontendEvent::ToolCallStarted`], so no frontend needs the tool's JSON
+/// and ships it on [`EngineEvent::ToolCallStarted`], so no frontend needs the tool's JSON
 /// Schema. End-to-end emission from `Agent::run_turn` is covered by `tests/acp.rs`.
 #[tokio::test]
 async fn tool_call_started_carries_resolved_display_summary() {
@@ -1650,7 +1650,7 @@ async fn tool_call_started_carries_resolved_display_summary() {
     let display_summary = crate::resolve_primary_param("file_read", &input);
     assert_eq!(display_summary.as_deref(), Some("/etc/hosts"));
     recorder
-        .emit(FrontendEvent::ToolCallStarted {
+        .emit(EngineEvent::ToolCallStarted {
             id: "call_1".to_string(),
             name: "file_read".to_string(),
             input: input.clone(),
@@ -1661,7 +1661,7 @@ async fn tool_call_started_carries_resolved_display_summary() {
     let events = recorder.events();
     assert_eq!(events.len(), 1);
     match &events[0] {
-        FrontendEvent::ToolCallStarted {
+        EngineEvent::ToolCallStarted {
             display_summary, ..
         } => {
             assert_eq!(display_summary.as_deref(), Some("/etc/hosts"));

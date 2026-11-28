@@ -209,7 +209,7 @@ async fn mock_provider_complete_on_exhausted_script_is_empty() {
 }
 
 /// `ThinkingDelta` + `ThinkingComplete` map straight through to the same-named `StreamEvent`
-/// variants. The agent loop collapses the pair into a single `FrontendEvent::ThinkingBlock`,
+/// variants. The agent loop collapses the pair into a single `EngineEvent::ThinkingBlock`,
 /// which the ACP frontend renders as a `SessionUpdate::AgentThoughtChunk` notification.
 #[tokio::test]
 async fn mock_provider_emits_thinking_delta_and_complete() {

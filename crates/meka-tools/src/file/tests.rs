@@ -111,7 +111,7 @@ impl ScriptedDelegateFrontend {
 
 #[async_trait]
 impl meka_base::frontend::Frontend for ScriptedDelegateFrontend {
-    async fn emit(&self, _event: meka_base::frontend::FrontendEvent) {}
+    async fn emit(&self, _event: meka_base::frontend::EngineEvent) {}
 
     async fn request_permission(
         &self,
@@ -165,7 +165,7 @@ struct ConcurrencyProbeFrontend {
 
 #[async_trait]
 impl meka_base::frontend::Frontend for ConcurrencyProbeFrontend {
-    async fn emit(&self, _event: meka_base::frontend::FrontendEvent) {}
+    async fn emit(&self, _event: meka_base::frontend::EngineEvent) {}
 
     async fn request_permission(
         &self,

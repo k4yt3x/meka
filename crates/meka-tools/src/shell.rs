@@ -996,7 +996,7 @@ impl OutputRelay {
 
     async fn send(&self, chunk: String) {
         self.frontend
-            .emit(meka_base::frontend::FrontendEvent::ToolCallOutputDelta {
+            .emit(meka_base::frontend::EngineEvent::ToolCallOutputDelta {
                 id: self.tool_call_id.clone(),
                 chunk,
             })

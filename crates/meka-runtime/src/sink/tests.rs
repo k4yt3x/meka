@@ -1393,9 +1393,8 @@ async fn a_reply_after_one_cut_and_left_out_stands_under_its_own_ref() {
         Arc::new(AllowingAsks),
         Arc::new(AtomicBool::new(false)),
     );
-    sink.emit(FrontendEvent::TurnStarted { turn_id: turn })
-        .await;
-    sink.emit(FrontendEvent::AssistantTextDelta(
+    sink.emit(EngineEvent::TurnStarted { turn_id: turn }).await;
+    sink.emit(EngineEvent::AssistantTextDelta(
         "the first words".to_string(),
     ))
     .await;
@@ -1418,7 +1417,7 @@ async fn a_reply_after_one_cut_and_left_out_stands_under_its_own_ref() {
     )
     .await
     .expect("written");
-    sink.emit(FrontendEvent::AssistantTextDelta("the answer".to_string()))
+    sink.emit(EngineEvent::AssistantTextDelta("the answer".to_string()))
         .await;
     sink.save_events(
         session,
@@ -1475,9 +1474,8 @@ async fn results_an_interrupt_writes_again_joined_stand_under_the_ref_they_were_
         Arc::new(AllowingAsks),
         Arc::new(AtomicBool::new(false)),
     );
-    sink.emit(FrontendEvent::TurnStarted { turn_id: turn })
-        .await;
-    sink.emit(FrontendEvent::ToolCallStarted {
+    sink.emit(EngineEvent::TurnStarted { turn_id: turn }).await;
+    sink.emit(EngineEvent::ToolCallStarted {
         id: "call-1".to_string(),
         name: "echo".to_string(),
         input: serde_json::json!({"text": "pong"}),
@@ -1485,7 +1483,7 @@ async fn results_an_interrupt_writes_again_joined_stand_under_the_ref_they_were_
         unparsed: None,
     })
     .await;
-    sink.emit(FrontendEvent::ToolCallCompleted {
+    sink.emit(EngineEvent::ToolCallCompleted {
         id: "call-1".to_string(),
         name: "echo".to_string(),
         is_error: false,
@@ -1531,7 +1529,7 @@ async fn results_an_interrupt_writes_again_joined_stand_under_the_ref_they_were_
     while let Ok(report) = reports.try_recv() {
         published.extend(intake.take(report).await);
     }
-    sink.emit(FrontendEvent::ThinkingProgress {
+    sink.emit(EngineEvent::ThinkingProgress {
         estimated_tokens: Some(4),
     })
     .await;
@@ -2230,7 +2228,7 @@ async fn a_write_of_more_rows_than_one_read_holds_is_read_back_whole() {
 // What each of the engine's events becomes.
 
 /// What a sink on a store of its own reports for `events`, emitted in order.
-async fn emitted(events: Vec<FrontendEvent>) -> Vec<Report> {
+async fn emitted(events: Vec<EngineEvent>) -> Vec<Report> {
     let (sink, mut reports) = Sink::for_test(
         store().await,
         Arc::new(AllowingAsks),
@@ -2276,21 +2274,21 @@ fn usage() -> meka_base::stats::TokenUsage {
 async fn the_engines_turn_and_session_events_are_handed_to_the_session_as_they_are() {
     let turn_id = Uuid::new_v4();
     let reports = emitted(vec![
-        FrontendEvent::SessionStarted { id: Uuid::new_v4() },
-        FrontendEvent::TurnStarted { turn_id },
-        FrontendEvent::TurnOpened {
+        EngineEvent::SessionStarted { id: Uuid::new_v4() },
+        EngineEvent::TurnStarted { turn_id },
+        EngineEvent::TurnOpened {
             permission: Permission::Read,
         },
-        FrontendEvent::TokenUsage(usage()),
-        FrontendEvent::TurnFinished,
-        FrontendEvent::TurnEnded {
+        EngineEvent::TokenUsage(usage()),
+        EngineEvent::TurnFinished,
+        EngineEvent::TurnEnded {
             turn_id,
             ending: TurnEnding::succeeded(
                 meka_base::conversation::StopReason::EndTurn,
                 meka_base::turn::TurnUsage::default(),
             ),
         },
-        FrontendEvent::PromptWithdrawn,
+        EngineEvent::PromptWithdrawn,
     ])
     .await;
     assert_eq!(reported(&reports), vec![
@@ -2307,8 +2305,8 @@ async fn the_engines_turn_and_session_events_are_handed_to_the_session_as_they_a
 #[tokio::test(start_paused = true)]
 async fn streamed_words_are_one_text_part_started_once_and_never_completed() {
     let reports = emitted(vec![
-        FrontendEvent::AssistantTextDelta("the ".to_string()),
-        FrontendEvent::AssistantTextDelta("answer".to_string()),
+        EngineEvent::AssistantTextDelta("the ".to_string()),
+        EngineEvent::AssistantTextDelta("answer".to_string()),
     ])
     .await;
     assert_eq!(reported(&reports), vec![
@@ -2328,14 +2326,14 @@ async fn streamed_words_are_one_text_part_started_once_and_never_completed() {
 #[tokio::test(start_paused = true)]
 async fn reasoning_streams_into_one_part_its_block_completes() {
     let reports = emitted(vec![
-        FrontendEvent::ThinkingProgress {
+        EngineEvent::ThinkingProgress {
             estimated_tokens: Some(4),
         },
-        FrontendEvent::ThinkingDelta("weighing".to_string()),
-        FrontendEvent::ThinkingBlock {
+        EngineEvent::ThinkingDelta("weighing".to_string()),
+        EngineEvent::ThinkingBlock {
             content: "weighing".to_string(),
         },
-        FrontendEvent::AssistantTextDelta("so".to_string()),
+        EngineEvent::AssistantTextDelta("so".to_string()),
     ])
     .await;
     assert_eq!(reported(&reports), vec![
@@ -2362,11 +2360,11 @@ async fn reasoning_streams_into_one_part_its_block_completes() {
 #[tokio::test(start_paused = true)]
 async fn a_thought_that_ends_never_ends_its_replys_message() {
     let reports = emitted(vec![
-        FrontendEvent::ThinkingProgress {
+        EngineEvent::ThinkingProgress {
             estimated_tokens: None,
         },
-        FrontendEvent::ThinkingEnded,
-        FrontendEvent::AssistantTextDelta("the answer".to_string()),
+        EngineEvent::ThinkingEnded,
+        EngineEvent::AssistantTextDelta("the answer".to_string()),
     ])
     .await;
     assert_eq!(
@@ -2385,15 +2383,15 @@ async fn a_thought_that_ends_never_ends_its_replys_message() {
 #[tokio::test(start_paused = true)]
 async fn a_turns_end_ends_its_replys_message() {
     let reports = emitted(vec![
-        FrontendEvent::AssistantTextDelta("cut short".to_string()),
-        FrontendEvent::TurnEnded {
+        EngineEvent::AssistantTextDelta("cut short".to_string()),
+        EngineEvent::TurnEnded {
             turn_id: Uuid::new_v4(),
             ending: TurnEnding::succeeded(
                 meka_base::conversation::StopReason::EndTurn,
                 meka_base::turn::TurnUsage::default(),
             ),
         },
-        FrontendEvent::AssistantTextDelta("another".to_string()),
+        EngineEvent::AssistantTextDelta("another".to_string()),
     ])
     .await;
     assert_eq!(reported(&reports), vec![
@@ -2407,7 +2405,7 @@ async fn a_turns_end_ends_its_replys_message() {
 
 #[tokio::test(start_paused = true)]
 async fn redacted_thinking_is_one_completed_part() {
-    let reports = emitted(vec![FrontendEvent::RedactedThinking]).await;
+    let reports = emitted(vec![EngineEvent::RedactedThinking]).await;
     assert_eq!(reported(&reports), vec!["completed 1.0"]);
     assert!(
         matches!(event_of(&reports[0]), Some(Event::Part(PartEvent::Completed { block, .. }))
@@ -2418,22 +2416,22 @@ async fn redacted_thinking_is_one_completed_part() {
 #[tokio::test(start_paused = true)]
 async fn a_call_is_its_use_in_the_reply_and_its_result_in_the_message_after() {
     let reports = emitted(vec![
-        FrontendEvent::ToolCallComposing {
+        EngineEvent::ToolCallComposing {
             id: "call-1".to_string(),
             name: "shell_execute".to_string(),
         },
-        FrontendEvent::ToolCallStarted {
+        EngineEvent::ToolCallStarted {
             id: "call-1".to_string(),
             name: "shell_execute".to_string(),
             input: serde_json::json!({"command": "make"}),
             display_summary: Some("make".to_string()),
             unparsed: None,
         },
-        FrontendEvent::ToolCallOutputDelta {
+        EngineEvent::ToolCallOutputDelta {
             id: "call-1".to_string(),
             chunk: "building".to_string(),
         },
-        FrontendEvent::McpProgress(ProgressUpdate {
+        EngineEvent::McpProgress(ProgressUpdate {
             server_name: "exa".to_string(),
             tool_name: "search".to_string(),
             tool_use_id: "call-1".to_string(),
@@ -2441,11 +2439,11 @@ async fn a_call_is_its_use_in_the_reply_and_its_result_in_the_message_after() {
             total: Some(2.0),
             message: None,
         }),
-        FrontendEvent::SubAgentActivity {
+        EngineEvent::SubAgentActivity {
             tool_call_id: "call-1".to_string(),
             summary: "reading".to_string(),
         },
-        FrontendEvent::ToolCallCompleted {
+        EngineEvent::ToolCallCompleted {
             id: "call-1".to_string(),
             name: "shell_execute".to_string(),
             is_error: false,
@@ -2511,14 +2509,14 @@ async fn a_call_is_its_use_in_the_reply_and_its_result_in_the_message_after() {
 #[tokio::test(start_paused = true)]
 async fn a_call_nothing_will_run_has_both_its_parts_dropped() {
     let reports = emitted(vec![
-        FrontendEvent::ToolCallStarted {
+        EngineEvent::ToolCallStarted {
             id: "call-1".to_string(),
             name: "echo".to_string(),
             input: serde_json::json!({}),
             display_summary: None,
             unparsed: None,
         },
-        FrontendEvent::ToolCallDropped {
+        EngineEvent::ToolCallDropped {
             id: "call-1".to_string(),
             started: true,
         },
@@ -2533,8 +2531,8 @@ async fn a_call_nothing_will_run_has_both_its_parts_dropped() {
 }
 
 /// A call to a command that streams, as the engine starts it.
-fn command_started(id: &str) -> FrontendEvent {
-    FrontendEvent::ToolCallStarted {
+fn command_started(id: &str) -> EngineEvent {
+    EngineEvent::ToolCallStarted {
         id: id.to_string(),
         name: "shell_execute".to_string(),
         input: serde_json::json!({"command": "make"}),
@@ -2543,8 +2541,8 @@ fn command_started(id: &str) -> FrontendEvent {
     }
 }
 
-fn output_of(id: &str, chunk: &str) -> FrontendEvent {
-    FrontendEvent::ToolCallOutputDelta {
+fn output_of(id: &str, chunk: &str) -> EngineEvent {
+    EngineEvent::ToolCallOutputDelta {
         id: id.to_string(),
         chunk: chunk.to_string(),
     }
@@ -2596,7 +2594,7 @@ async fn a_command_s_output_is_coalesced_per_call_and_flushed_ahead_of_its_resul
     tokio::time::advance(std::time::Duration::from_millis(1)).await;
     sink.emit(output_of("one", "d")).await;
     sink.emit(output_of("one", "e")).await;
-    sink.emit(FrontendEvent::ToolCallCompleted {
+    sink.emit(EngineEvent::ToolCallCompleted {
         id: "one".to_string(),
         name: "shell_execute".to_string(),
         is_error: false,
@@ -2623,7 +2621,7 @@ async fn a_dropped_call_drops_the_output_held_for_it() {
         command_started("one"),
         output_of("one", "a"),
         output_of("one", "b"),
-        FrontendEvent::ToolCallDropped {
+        EngineEvent::ToolCallDropped {
             id: "one".to_string(),
             started: true,
         },
@@ -2642,14 +2640,14 @@ async fn a_dropped_call_drops_the_output_held_for_it() {
 #[tokio::test(start_paused = true)]
 async fn progress_for_a_call_whose_result_completed_publishes_nothing() {
     let reports = emitted(vec![
-        FrontendEvent::ToolCallStarted {
+        EngineEvent::ToolCallStarted {
             id: "call-1".to_string(),
             name: "echo".to_string(),
             input: serde_json::json!({}),
             display_summary: None,
             unparsed: None,
         },
-        FrontendEvent::ToolCallCompleted {
+        EngineEvent::ToolCallCompleted {
             id: "call-1".to_string(),
             name: "echo".to_string(),
             is_error: false,
@@ -2657,7 +2655,7 @@ async fn progress_for_a_call_whose_result_completed_publishes_nothing() {
             metadata: None,
             display: None,
         },
-        FrontendEvent::McpProgress(ProgressUpdate {
+        EngineEvent::McpProgress(ProgressUpdate {
             server_name: "exa".to_string(),
             tool_name: "search".to_string(),
             tool_use_id: "call-1".to_string(),
@@ -2665,11 +2663,11 @@ async fn progress_for_a_call_whose_result_completed_publishes_nothing() {
             total: Some(2.0),
             message: None,
         }),
-        FrontendEvent::ToolCallOutputDelta {
+        EngineEvent::ToolCallOutputDelta {
             id: "call-1".to_string(),
             chunk: "late".to_string(),
         },
-        FrontendEvent::SubAgentActivity {
+        EngineEvent::SubAgentActivity {
             tool_call_id: "call-1".to_string(),
             summary: "late".to_string(),
         },
@@ -2721,7 +2719,7 @@ async fn a_user_role_message_announces_nothing_and_its_row_stands_under_no_previ
         }],
         provider_fields: None,
     };
-    sink.emit(FrontendEvent::AssistantTextDelta("so far".to_string()))
+    sink.emit(EngineEvent::AssistantTextDelta("so far".to_string()))
         .await;
     sink.save_events(
         session,
@@ -2735,20 +2733,20 @@ async fn a_user_role_message_announces_nothing_and_its_row_stands_under_no_previ
     .await
     .expect("written");
     for event in [
-        FrontendEvent::Nudged {
+        EngineEvent::Nudged {
             kind: NudgeKind::Checklist,
             text: "items are open".to_string(),
         },
-        FrontendEvent::MessageAppended {
+        EngineEvent::MessageAppended {
             message: nudge,
             outcomes: Vec::new(),
             late: Vec::new(),
         },
-        FrontendEvent::BackgroundReported {
+        EngineEvent::BackgroundReported {
             tasks: Vec::new(),
             text: "finished".to_string(),
         },
-        FrontendEvent::InboxAppended {
+        EngineEvent::InboxAppended {
             blocks: Vec::new(),
             late: Vec::new(),
         },
@@ -2785,14 +2783,14 @@ async fn the_sink_tells_the_engine_whether_reasoning_is_shown() {
 #[tokio::test(start_paused = true)]
 async fn what_says_something_of_the_session_is_published_as_it_is() {
     let reports = emitted(vec![
-        FrontendEvent::ChecklistUpdated { items: Vec::new() },
-        FrontendEvent::ContextMeasured { used: 5, window: 0 },
-        FrontendEvent::ContextMeasured {
+        EngineEvent::ChecklistUpdated { items: Vec::new() },
+        EngineEvent::ContextMeasured { used: 5, window: 0 },
+        EngineEvent::ContextMeasured {
             used: 5,
             window: 100,
         },
-        FrontendEvent::Notice(meka_base::frontend::Notice::info("hello")),
-        FrontendEvent::Notice(meka_base::frontend::Notice {
+        EngineEvent::Notice(meka_base::frontend::Notice::info("hello")),
+        EngineEvent::Notice(meka_base::frontend::Notice {
             redaction: Some(meka_base::stats::Redaction {
                 images: 1,
                 bytes: 10,
@@ -2837,11 +2835,11 @@ async fn what_says_something_of_the_session_is_published_as_it_is() {
 #[tokio::test(start_paused = true)]
 async fn a_compaction_is_its_start_and_its_calls_under_its_id() {
     let reports = emitted(vec![
-        FrontendEvent::CompactionStarted {
+        EngineEvent::CompactionStarted {
             id: "c-1".to_string(),
             trigger: CompactionTrigger::Manual,
         },
-        FrontendEvent::CheckpointCallCompleted {
+        EngineEvent::CheckpointCallCompleted {
             id: "c-1/0".to_string(),
             name: "memory_write".to_string(),
             input: serde_json::json!({}),
@@ -2849,12 +2847,12 @@ async fn a_compaction_is_its_start_and_its_calls_under_its_id() {
             is_error: false,
             display: None,
         },
-        FrontendEvent::Compacted {
+        EngineEvent::Compacted {
             id: "c-1".to_string(),
             record: meka_base::conversation::CompactionRecord::for_test(),
             generation: 1,
         },
-        FrontendEvent::CompactionFailed {
+        EngineEvent::CompactionFailed {
             id: "c-2".to_string(),
             trigger: CompactionTrigger::Manual,
             error: meka_base::error::RecordedFailure::Sentence("no".to_string()),
@@ -2875,10 +2873,10 @@ async fn a_compaction_is_its_start_and_its_calls_under_its_id() {
 #[tokio::test(start_paused = true)]
 async fn how_a_reply_stopped_is_left_to_its_row() {
     let reports = emitted(vec![
-        FrontendEvent::ReplyStopped {
+        EngineEvent::ReplyStopped {
             stop_reason: meka_base::conversation::StopReason::MaxTokens,
         },
-        FrontendEvent::NoAnswer,
+        EngineEvent::NoAnswer,
     ])
     .await;
     assert!(reports.is_empty(), "{reports:?}");
@@ -2886,43 +2884,43 @@ async fn how_a_reply_stopped_is_left_to_its_row() {
 
 /// Every variant of the engine's events, by name, which fails to build when one is added: the
 /// sink's translation, which has no arm for the rest, fails with it.
-fn variant(event: &FrontendEvent) -> &'static str {
+fn variant(event: &EngineEvent) -> &'static str {
     match event {
-        FrontendEvent::SessionStarted { .. } => "SessionStarted",
-        FrontendEvent::TurnStarted { .. } => "TurnStarted",
-        FrontendEvent::TurnOpened { .. } => "TurnOpened",
-        FrontendEvent::TurnEnded { .. } => "TurnEnded",
-        FrontendEvent::TurnFinished => "TurnFinished",
-        FrontendEvent::PromptWithdrawn => "PromptWithdrawn",
-        FrontendEvent::InboxAppended { .. } => "InboxAppended",
-        FrontendEvent::InboxDelivered { .. } => "InboxDelivered",
-        FrontendEvent::InboxWithdrawn { .. } => "InboxWithdrawn",
-        FrontendEvent::Nudged { .. } => "Nudged",
-        FrontendEvent::BackgroundReported { .. } => "BackgroundReported",
-        FrontendEvent::MessageAppended { .. } => "MessageAppended",
-        FrontendEvent::AssistantTextDelta(_) => "AssistantTextDelta",
-        FrontendEvent::ReplyStopped { .. } => "ReplyStopped",
-        FrontendEvent::NoAnswer => "NoAnswer",
-        FrontendEvent::ThinkingProgress { .. } => "ThinkingProgress",
-        FrontendEvent::ThinkingEnded => "ThinkingEnded",
-        FrontendEvent::ThinkingDelta(_) => "ThinkingDelta",
-        FrontendEvent::ThinkingBlock { .. } => "ThinkingBlock",
-        FrontendEvent::RedactedThinking => "RedactedThinking",
-        FrontendEvent::ToolCallComposing { .. } => "ToolCallComposing",
-        FrontendEvent::ToolCallStarted { .. } => "ToolCallStarted",
-        FrontendEvent::ToolCallDropped { .. } => "ToolCallDropped",
-        FrontendEvent::ToolCallCompleted { .. } => "ToolCallCompleted",
-        FrontendEvent::ToolCallOutputDelta { .. } => "ToolCallOutputDelta",
-        FrontendEvent::ChecklistUpdated { .. } => "ChecklistUpdated",
-        FrontendEvent::SubAgentActivity { .. } => "SubAgentActivity",
-        FrontendEvent::TokenUsage(_) => "TokenUsage",
-        FrontendEvent::ContextMeasured { .. } => "ContextMeasured",
-        FrontendEvent::Notice(_) => "Notice",
-        FrontendEvent::McpProgress(_) => "McpProgress",
-        FrontendEvent::CompactionStarted { .. } => "CompactionStarted",
-        FrontendEvent::Compacted { .. } => "Compacted",
-        FrontendEvent::CompactionFailed { .. } => "CompactionFailed",
-        FrontendEvent::CheckpointCallCompleted { .. } => "CheckpointCallCompleted",
+        EngineEvent::SessionStarted { .. } => "SessionStarted",
+        EngineEvent::TurnStarted { .. } => "TurnStarted",
+        EngineEvent::TurnOpened { .. } => "TurnOpened",
+        EngineEvent::TurnEnded { .. } => "TurnEnded",
+        EngineEvent::TurnFinished => "TurnFinished",
+        EngineEvent::PromptWithdrawn => "PromptWithdrawn",
+        EngineEvent::InboxAppended { .. } => "InboxAppended",
+        EngineEvent::InboxDelivered { .. } => "InboxDelivered",
+        EngineEvent::InboxWithdrawn { .. } => "InboxWithdrawn",
+        EngineEvent::Nudged { .. } => "Nudged",
+        EngineEvent::BackgroundReported { .. } => "BackgroundReported",
+        EngineEvent::MessageAppended { .. } => "MessageAppended",
+        EngineEvent::AssistantTextDelta(_) => "AssistantTextDelta",
+        EngineEvent::ReplyStopped { .. } => "ReplyStopped",
+        EngineEvent::NoAnswer => "NoAnswer",
+        EngineEvent::ThinkingProgress { .. } => "ThinkingProgress",
+        EngineEvent::ThinkingEnded => "ThinkingEnded",
+        EngineEvent::ThinkingDelta(_) => "ThinkingDelta",
+        EngineEvent::ThinkingBlock { .. } => "ThinkingBlock",
+        EngineEvent::RedactedThinking => "RedactedThinking",
+        EngineEvent::ToolCallComposing { .. } => "ToolCallComposing",
+        EngineEvent::ToolCallStarted { .. } => "ToolCallStarted",
+        EngineEvent::ToolCallDropped { .. } => "ToolCallDropped",
+        EngineEvent::ToolCallCompleted { .. } => "ToolCallCompleted",
+        EngineEvent::ToolCallOutputDelta { .. } => "ToolCallOutputDelta",
+        EngineEvent::ChecklistUpdated { .. } => "ChecklistUpdated",
+        EngineEvent::SubAgentActivity { .. } => "SubAgentActivity",
+        EngineEvent::TokenUsage(_) => "TokenUsage",
+        EngineEvent::ContextMeasured { .. } => "ContextMeasured",
+        EngineEvent::Notice(_) => "Notice",
+        EngineEvent::McpProgress(_) => "McpProgress",
+        EngineEvent::CompactionStarted { .. } => "CompactionStarted",
+        EngineEvent::Compacted { .. } => "Compacted",
+        EngineEvent::CompactionFailed { .. } => "CompactionFailed",
+        EngineEvent::CheckpointCallCompleted { .. } => "CheckpointCallCompleted",
     }
 }
 
@@ -2953,66 +2951,66 @@ async fn every_variant_of_the_engines_events_becomes_what_it_stands_for() {
             meka_base::turn::TurnUsage::default(),
         )
     };
-    let cases: Vec<(FrontendEvent, Vec<&str>)> = vec![
-        (FrontendEvent::SessionStarted { id: Uuid::new_v4() }, vec![
+    let cases: Vec<(EngineEvent, Vec<&str>)> = vec![
+        (EngineEvent::SessionStarted { id: Uuid::new_v4() }, vec![
             "fact SessionStarted",
         ]),
         (
-            FrontendEvent::TurnStarted {
+            EngineEvent::TurnStarted {
                 turn_id: Uuid::new_v4(),
             },
             vec!["fact TurnStarted"],
         ),
         (
-            FrontendEvent::TurnOpened {
+            EngineEvent::TurnOpened {
                 permission: Permission::Read,
             },
             vec!["fact TurnOpened"],
         ),
         (
-            FrontendEvent::TurnEnded {
+            EngineEvent::TurnEnded {
                 turn_id: Uuid::new_v4(),
                 ending: ending(),
             },
             vec!["fact TurnEnded"],
         ),
-        (FrontendEvent::TurnFinished, vec!["fact TurnFinished"]),
-        (FrontendEvent::PromptWithdrawn, vec!["fact PromptWithdrawn"]),
+        (EngineEvent::TurnFinished, vec!["fact TurnFinished"]),
+        (EngineEvent::PromptWithdrawn, vec!["fact PromptWithdrawn"]),
         (
-            FrontendEvent::InboxAppended {
+            EngineEvent::InboxAppended {
                 blocks: vec![text()],
                 late: Vec::new(),
             },
             Vec::new(),
         ),
         (
-            FrontendEvent::InboxDelivered {
+            EngineEvent::InboxDelivered {
                 item_ids: vec![Uuid::new_v4()],
             },
             Vec::new(),
         ),
         (
-            FrontendEvent::InboxWithdrawn {
+            EngineEvent::InboxWithdrawn {
                 item_id: Uuid::new_v4(),
             },
             Vec::new(),
         ),
         (
-            FrontendEvent::Nudged {
+            EngineEvent::Nudged {
                 kind: NudgeKind::VisibleReply,
                 text: "say it".to_string(),
             },
             Vec::new(),
         ),
         (
-            FrontendEvent::BackgroundReported {
+            EngineEvent::BackgroundReported {
                 tasks: vec![task],
                 text: "finished".to_string(),
             },
             Vec::new(),
         ),
         (
-            FrontendEvent::MessageAppended {
+            EngineEvent::MessageAppended {
                 message: Message {
                     role: Role::User,
                     content: vec![text()],
@@ -3023,44 +3021,44 @@ async fn every_variant_of_the_engines_events_becomes_what_it_stands_for() {
             },
             Vec::new(),
         ),
-        (
-            FrontendEvent::AssistantTextDelta("words".to_string()),
-            vec!["started 1.0", "delta 1.0"],
-        ),
-        (
-            FrontendEvent::ReplyStopped {
-                stop_reason: meka_base::conversation::StopReason::MaxTokens,
-            },
-            Vec::new(),
-        ),
-        (FrontendEvent::NoAnswer, Vec::new()),
-        (
-            FrontendEvent::ThinkingProgress {
-                estimated_tokens: None,
-            },
-            vec!["started 1.0", "delta 1.0"],
-        ),
-        (FrontendEvent::ThinkingEnded, Vec::new()),
-        (FrontendEvent::ThinkingDelta("so".to_string()), vec![
+        (EngineEvent::AssistantTextDelta("words".to_string()), vec![
             "started 1.0",
             "delta 1.0",
         ]),
         (
-            FrontendEvent::ThinkingBlock {
+            EngineEvent::ReplyStopped {
+                stop_reason: meka_base::conversation::StopReason::MaxTokens,
+            },
+            Vec::new(),
+        ),
+        (EngineEvent::NoAnswer, Vec::new()),
+        (
+            EngineEvent::ThinkingProgress {
+                estimated_tokens: None,
+            },
+            vec!["started 1.0", "delta 1.0"],
+        ),
+        (EngineEvent::ThinkingEnded, Vec::new()),
+        (EngineEvent::ThinkingDelta("so".to_string()), vec![
+            "started 1.0",
+            "delta 1.0",
+        ]),
+        (
+            EngineEvent::ThinkingBlock {
                 content: "so".to_string(),
             },
             vec!["completed 1.0"],
         ),
-        (FrontendEvent::RedactedThinking, vec!["completed 1.0"]),
+        (EngineEvent::RedactedThinking, vec!["completed 1.0"]),
         (
-            FrontendEvent::ToolCallComposing {
+            EngineEvent::ToolCallComposing {
                 id: "call-1".to_string(),
                 name: "echo".to_string(),
             },
             vec!["started 1.0"],
         ),
         (
-            FrontendEvent::ToolCallStarted {
+            EngineEvent::ToolCallStarted {
                 id: "call-1".to_string(),
                 name: "echo".to_string(),
                 input: serde_json::json!({}),
@@ -3070,14 +3068,14 @@ async fn every_variant_of_the_engines_events_becomes_what_it_stands_for() {
             vec!["completed 1.0", "started 2.0"],
         ),
         (
-            FrontendEvent::ToolCallDropped {
+            EngineEvent::ToolCallDropped {
                 id: "call-1".to_string(),
                 started: false,
             },
             Vec::new(),
         ),
         (
-            FrontendEvent::ToolCallCompleted {
+            EngineEvent::ToolCallCompleted {
                 id: "call-1".to_string(),
                 name: "echo".to_string(),
                 is_error: false,
@@ -3088,32 +3086,32 @@ async fn every_variant_of_the_engines_events_becomes_what_it_stands_for() {
             vec!["completed 1.0"],
         ),
         (
-            FrontendEvent::ToolCallOutputDelta {
+            EngineEvent::ToolCallOutputDelta {
                 id: "call-1".to_string(),
                 chunk: "out".to_string(),
             },
             Vec::new(),
         ),
-        (FrontendEvent::ChecklistUpdated { items: Vec::new() }, vec![
+        (EngineEvent::ChecklistUpdated { items: Vec::new() }, vec![
             "Checklist",
         ]),
         (
-            FrontendEvent::SubAgentActivity {
+            EngineEvent::SubAgentActivity {
                 tool_call_id: "call-1".to_string(),
                 summary: "reading".to_string(),
             },
             Vec::new(),
         ),
-        (FrontendEvent::TokenUsage(usage()), vec!["fact TokenUsage"]),
-        (FrontendEvent::ContextMeasured { used: 1, window: 2 }, vec![
+        (EngineEvent::TokenUsage(usage()), vec!["fact TokenUsage"]),
+        (EngineEvent::ContextMeasured { used: 1, window: 2 }, vec![
             "Context",
         ]),
         (
-            FrontendEvent::Notice(meka_base::frontend::Notice::info("hello")),
+            EngineEvent::Notice(meka_base::frontend::Notice::info("hello")),
             vec!["Notice"],
         ),
         (
-            FrontendEvent::McpProgress(ProgressUpdate {
+            EngineEvent::McpProgress(ProgressUpdate {
                 server_name: "exa".to_string(),
                 tool_name: "search".to_string(),
                 tool_use_id: "call-1".to_string(),
@@ -3124,14 +3122,14 @@ async fn every_variant_of_the_engines_events_becomes_what_it_stands_for() {
             Vec::new(),
         ),
         (
-            FrontendEvent::CompactionStarted {
+            EngineEvent::CompactionStarted {
                 id: "c-1".to_string(),
                 trigger: CompactionTrigger::Manual,
             },
             vec!["Compaction"],
         ),
         (
-            FrontendEvent::Compacted {
+            EngineEvent::Compacted {
                 id: "c-1".to_string(),
                 record: meka_base::conversation::CompactionRecord::for_test(),
                 generation: 1,
@@ -3139,7 +3137,7 @@ async fn every_variant_of_the_engines_events_becomes_what_it_stands_for() {
             Vec::new(),
         ),
         (
-            FrontendEvent::CompactionFailed {
+            EngineEvent::CompactionFailed {
                 id: "c-1".to_string(),
                 trigger: CompactionTrigger::Manual,
                 error: meka_base::error::RecordedFailure::Sentence("no".to_string()),
@@ -3148,7 +3146,7 @@ async fn every_variant_of_the_engines_events_becomes_what_it_stands_for() {
             Vec::new(),
         ),
         (
-            FrontendEvent::CheckpointCallCompleted {
+            EngineEvent::CheckpointCallCompleted {
                 id: "c-1/0".to_string(),
                 name: "memory_write".to_string(),
                 input: serde_json::json!({}),

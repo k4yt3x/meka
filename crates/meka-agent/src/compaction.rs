@@ -641,7 +641,7 @@ impl Agent {
         if outcome.is_ok() {
             self.cells
                 .frontend
-                .emit(FrontendEvent::TokenUsage(spent))
+                .emit(EngineEvent::TokenUsage(spent))
                 .await;
         }
     }
@@ -670,7 +670,7 @@ impl Agent {
         let trigger = request.trigger;
         self.cells
             .frontend
-            .emit(FrontendEvent::CompactionStarted {
+            .emit(EngineEvent::CompactionStarted {
                 id: id.clone(),
                 trigger,
             })
@@ -712,7 +712,7 @@ impl Agent {
                 }
                 self.cells
                     .frontend
-                    .emit(FrontendEvent::CompactionFailed {
+                    .emit(EngineEvent::CompactionFailed {
                         id,
                         trigger,
                         error: recorded,
@@ -1104,7 +1104,7 @@ impl Agent {
         let reported_generation = self.compaction_generation(session_id).await;
         self.cells
             .frontend
-            .emit(FrontendEvent::Compacted {
+            .emit(EngineEvent::Compacted {
                 id: compaction_id.to_string(),
                 record: record.clone(),
                 generation: reported_generation,
@@ -1429,7 +1429,7 @@ impl Agent {
                 if !hands_in_the_summary {
                     self.cells
                         .frontend
-                        .emit(FrontendEvent::CheckpointCallCompleted {
+                        .emit(EngineEvent::CheckpointCallCompleted {
                             id: shown_as,
                             name: name.clone(),
                             input,

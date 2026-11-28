@@ -2038,7 +2038,7 @@ struct AcceptingFrontend(serde_json::Value);
 #[cfg(unix)]
 #[async_trait::async_trait]
 impl meka_base::frontend::Frontend for AcceptingFrontend {
-    async fn emit(&self, _event: meka_base::frontend::FrontendEvent) {}
+    async fn emit(&self, _event: meka_base::frontend::EngineEvent) {}
 
     async fn request_permission(
         &self,
@@ -2257,7 +2257,7 @@ struct AnswersOnceClosed(Arc<ServerEntry>);
 #[cfg(unix)]
 #[async_trait::async_trait]
 impl meka_base::frontend::Frontend for AnswersOnceClosed {
-    async fn emit(&self, _event: meka_base::frontend::FrontendEvent) {}
+    async fn emit(&self, _event: meka_base::frontend::EngineEvent) {}
 
     async fn request_permission(
         &self,
@@ -2544,7 +2544,7 @@ struct AbsentFrontend;
 #[cfg(unix)]
 #[async_trait::async_trait]
 impl meka_base::frontend::Frontend for AbsentFrontend {
-    async fn emit(&self, _event: meka_base::frontend::FrontendEvent) {}
+    async fn emit(&self, _event: meka_base::frontend::EngineEvent) {}
 
     async fn request_permission(
         &self,
@@ -2938,7 +2938,7 @@ async fn a_progress_notification_reaches_the_call_s_frontend() {
             .iter()
             .any(|event| matches!(
                 event,
-                meka_base::frontend::FrontendEvent::McpProgress(update)
+                meka_base::frontend::EngineEvent::McpProgress(update)
                     if update.message.as_deref() == Some("halfway")
                         && update.tool_use_id == "tu-1"
             )))
@@ -2980,7 +2980,7 @@ async fn a_call_with_no_live_view_shows_no_progress() {
         !recorder
             .events()
             .iter()
-            .any(|event| matches!(event, meka_base::frontend::FrontendEvent::McpProgress(_))),
+            .any(|event| matches!(event, meka_base::frontend::EngineEvent::McpProgress(_))),
         "{:?}",
         recorder.events()
     );

@@ -58,8 +58,8 @@ impl ChunkRecorder {
 
 #[async_trait]
 impl meka_base::frontend::Frontend for ChunkRecorder {
-    async fn emit(&self, event: meka_base::frontend::FrontendEvent) {
-        if let meka_base::frontend::FrontendEvent::ToolCallOutputDelta { chunk, .. } = event
+    async fn emit(&self, event: meka_base::frontend::EngineEvent) {
+        if let meka_base::frontend::EngineEvent::ToolCallOutputDelta { chunk, .. } = event
             && let Ok(mut chunks) = self.chunks.lock()
         {
             chunks.push(chunk);

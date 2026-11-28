@@ -4,14 +4,14 @@ use super::{testing::RecordingFrontend, *};
 async fn silent_frontend_emit_is_no_op_and_does_not_panic() {
     let frontend = SilentFrontend;
     frontend
-        .emit(FrontendEvent::TurnStarted {
+        .emit(EngineEvent::TurnStarted {
             turn_id: Uuid::nil(),
         })
         .await;
     frontend
-        .emit(FrontendEvent::AssistantTextDelta("hello".to_string()))
+        .emit(EngineEvent::AssistantTextDelta("hello".to_string()))
         .await;
-    frontend.emit(FrontendEvent::TurnFinished).await;
+    frontend.emit(EngineEvent::TurnFinished).await;
 }
 
 #[tokio::test]
@@ -52,7 +52,7 @@ async fn the_default_elicitation_decline_is_announced_as_a_warn_notice() {
     assert!(
         matches!(
             events.as_slice(),
-            [FrontendEvent::Notice(notice)]
+            [EngineEvent::Notice(notice)]
                 if notice.level == NoticeLevel::Warn && notice.text.contains("'notion'")
         ),
         "the decline must be said once, at warn, naming the server: {events:?}"
@@ -105,19 +105,19 @@ fn activity_is_still_recorded_after_the_lock_was_poisoned() {
 async fn recording_frontend_records_events_in_order() {
     let frontend = RecordingFrontend::new();
     frontend
-        .emit(FrontendEvent::TurnStarted {
+        .emit(EngineEvent::TurnStarted {
             turn_id: Uuid::nil(),
         })
         .await;
     frontend
-        .emit(FrontendEvent::AssistantTextDelta("hi".to_string()))
+        .emit(EngineEvent::AssistantTextDelta("hi".to_string()))
         .await;
-    frontend.emit(FrontendEvent::TurnFinished).await;
+    frontend.emit(EngineEvent::TurnFinished).await;
     let events = frontend.events();
     assert_eq!(events.len(), 3);
-    assert!(matches!(events[0], FrontendEvent::TurnStarted { .. }));
-    assert!(matches!(events[1], FrontendEvent::AssistantTextDelta(ref s) if s == "hi"));
-    assert!(matches!(events[2], FrontendEvent::TurnFinished));
+    assert!(matches!(events[0], EngineEvent::TurnStarted { .. }));
+    assert!(matches!(events[1], EngineEvent::AssistantTextDelta(ref s) if s == "hi"));
+    assert!(matches!(events[2], EngineEvent::TurnFinished));
 }
 
 #[tokio::test]
@@ -145,7 +145,7 @@ async fn permission_forwarding_frontend_names_the_sub_agent_on_an_elicitation() 
 
     #[async_trait]
     impl Frontend for Capturing {
-        async fn emit(&self, _event: FrontendEvent) {}
+        async fn emit(&self, _event: EngineEvent) {}
 
         async fn request_permission(&self, _request: PermissionRequest) -> PermissionOutcome {
             PermissionOutcome::Deny
@@ -193,7 +193,7 @@ fn permission_forwarding_frontend_reaches_where_its_delegate_does() {
 
     #[async_trait]
     impl Frontend for Reaching {
-        async fn emit(&self, _event: FrontendEvent) {}
+        async fn emit(&self, _event: EngineEvent) {}
 
         async fn request_permission(&self, _request: PermissionRequest) -> PermissionOutcome {
             PermissionOutcome::Deny
@@ -219,12 +219,12 @@ async fn permission_forwarding_frontend_drops_sub_agent_chrome() {
     let forwarder = PermissionForwardingFrontend::new(delegate, None, None);
 
     forwarder
-        .emit(FrontendEvent::TurnStarted {
+        .emit(EngineEvent::TurnStarted {
             turn_id: Uuid::nil(),
         })
         .await;
     forwarder
-        .emit(FrontendEvent::AssistantTextDelta("ignored".into()))
+        .emit(EngineEvent::AssistantTextDelta("ignored".into()))
         .await;
 
     assert!(
@@ -245,7 +245,7 @@ async fn permission_forwarding_frontend_rolls_up_sub_agent_tool_calls() {
         ("checklist_read", None),
     ] {
         forwarder
-            .emit(FrontendEvent::ToolCallStarted {
+            .emit(EngineEvent::ToolCallStarted {
                 id: format!("toolu_{name}"),
                 name: name.to_string(),
                 input: serde_json::json!({}),
@@ -259,7 +259,7 @@ async fn permission_forwarding_frontend_rolls_up_sub_agent_tool_calls() {
     assert_eq!(events.len(), 3, "one update per sub-agent tool call");
     // Each update carries the whole block, not a delta: ACP replaces tool call content.
     match &events[2] {
-        FrontendEvent::SubAgentActivity {
+        EngineEvent::SubAgentActivity {
             tool_call_id,
             summary,
         } => {
@@ -282,7 +282,7 @@ async fn permission_forwarding_frontend_caps_activity_lines() {
     let total = PermissionForwardingFrontend::MAX_ACTIVITY_LINES + 5;
     for i in 0..total {
         forwarder
-            .emit(FrontendEvent::ToolCallStarted {
+            .emit(EngineEvent::ToolCallStarted {
                 id: format!("toolu_{i}"),
                 name: "file_read".to_string(),
                 input: serde_json::json!({}),
@@ -293,7 +293,7 @@ async fn permission_forwarding_frontend_caps_activity_lines() {
     }
 
     let events = recorder.events();
-    let FrontendEvent::SubAgentActivity { summary, .. } = events.last().expect("an event") else {
+    let EngineEvent::SubAgentActivity { summary, .. } = events.last().expect("an event") else {
         panic!("expected SubAgentActivity");
     };
     let lines: Vec<&str> = summary.lines().collect();
@@ -320,7 +320,7 @@ async fn permission_forwarding_frontend_without_tool_call_id_stays_silent() {
     let forwarder = PermissionForwardingFrontend::new(delegate, None, None);
 
     forwarder
-        .emit(FrontendEvent::ToolCallStarted {
+        .emit(EngineEvent::ToolCallStarted {
             id: "toolu_1".into(),
             name: "file_read".into(),
             input: serde_json::json!({}),
@@ -342,7 +342,7 @@ async fn permission_forwarding_frontend_drops_nested_sub_agent_activity() {
     let forwarder = PermissionForwardingFrontend::new(delegate, Some("toolu_parent".into()), None);
 
     forwarder
-        .emit(FrontendEvent::SubAgentActivity {
+        .emit(EngineEvent::SubAgentActivity {
             tool_call_id: "toolu_nested".into(),
             summary: "file_read: /deep".into(),
         })
@@ -363,13 +363,13 @@ async fn permission_forwarding_frontend_drops_events_keyed_by_sub_agent_call_id(
     let forwarder = PermissionForwardingFrontend::new(delegate, Some("toolu_parent".into()), None);
 
     forwarder
-        .emit(FrontendEvent::ToolCallComposing {
+        .emit(EngineEvent::ToolCallComposing {
             id: "toolu_child".into(),
             name: "file_read".into(),
         })
         .await;
     forwarder
-        .emit(FrontendEvent::ToolCallOutputDelta {
+        .emit(EngineEvent::ToolCallOutputDelta {
             id: "toolu_child".into(),
             chunk: "building...".into(),
         })
@@ -418,14 +418,14 @@ async fn permission_forwarding_frontend_forwards_notice() {
     let delegate: Arc<dyn Frontend> = recorder.clone();
     let forwarder = PermissionForwardingFrontend::new(delegate, None, None);
     forwarder
-        .emit(FrontendEvent::Notice(crate::frontend::Notice::info(
+        .emit(EngineEvent::Notice(crate::frontend::Notice::info(
             "redacted 2 images",
         )))
         .await;
     let events = recorder.events();
     assert_eq!(events.len(), 1, "exactly one event should forward");
     match &events[0] {
-        FrontendEvent::Notice(notice) => {
+        EngineEvent::Notice(notice) => {
             assert_eq!(notice.text, "redacted 2 images");
             assert_eq!(notice.level, crate::frontend::NoticeLevel::Info);
         }
@@ -441,12 +441,12 @@ async fn permission_forwarding_frontend_keeps_a_stage_direction_to_the_sub_agent
     let delegate: Arc<dyn Frontend> = recorder.clone();
     let forwarder = PermissionForwardingFrontend::new(delegate, None, None);
     forwarder
-        .emit(FrontendEvent::Notice(
+        .emit(EngineEvent::Notice(
             crate::frontend::Notice::checklist_nudged(1, 1, 3),
         ))
         .await;
     forwarder
-        .emit(FrontendEvent::Notice(
+        .emit(EngineEvent::Notice(
             crate::frontend::Notice::checklist_left_open(1, 3, false),
         ))
         .await;
@@ -456,7 +456,7 @@ async fn permission_forwarding_frontend_keeps_a_stage_direction_to_the_sub_agent
         recorder.events()
     );
     forwarder
-        .emit(FrontendEvent::Notice(crate::frontend::Notice::warn(
+        .emit(EngineEvent::Notice(crate::frontend::Notice::warn(
             "an advisory",
         )))
         .await;
@@ -519,7 +519,7 @@ impl DelegatingRecorder {
 
 #[async_trait]
 impl Frontend for DelegatingRecorder {
-    async fn emit(&self, _event: FrontendEvent) {}
+    async fn emit(&self, _event: EngineEvent) {}
 
     async fn request_permission(&self, _request: PermissionRequest) -> PermissionOutcome {
         PermissionOutcome::Allow

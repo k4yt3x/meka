@@ -29,7 +29,7 @@ use meka_base::{
     conversation::{ContentBlock, Conversation, InboxClass},
     error::{MekaError, Result},
     frontend::{
-        Delegation, ElicitationPrompt, ElicitationResponse, Frontend, FrontendEvent,
+        Delegation, ElicitationPrompt, ElicitationResponse, EngineEvent, Frontend,
         PermissionOutcome, PermissionRequest,
     },
     inbox::InboxItem,
@@ -1396,7 +1396,7 @@ struct ChildFrontend {
 
 #[async_trait]
 impl Frontend for ChildFrontend {
-    async fn emit(&self, event: FrontendEvent) {
+    async fn emit(&self, event: EngineEvent) {
         self.own.emit(event.clone()).await;
         self.parent.emit(event).await;
     }

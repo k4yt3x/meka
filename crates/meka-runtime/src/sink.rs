@@ -29,7 +29,7 @@ use meka_base::{
     conversation::{ContentBlock, Event as LogEvent, Message, Role},
     error::{MekaError, Result},
     frontend::{
-        Delegation, ElicitationPrompt, ElicitationResponse, Frontend, FrontendEvent,
+        Delegation, ElicitationPrompt, ElicitationResponse, EngineEvent, Frontend,
         PermissionOutcome, PermissionRequest,
     },
     fs::FileLock,
@@ -300,7 +300,7 @@ impl Sink {
 
 #[async_trait]
 impl Frontend for Sink {
-    async fn emit(&self, event: FrontendEvent) {
+    async fn emit(&self, event: EngineEvent) {
         self.send(|drafts| drafts.translate(event, tokio::time::Instant::now()))
             .await;
     }
@@ -666,56 +666,56 @@ impl Drafts {
 
     /// What the engine's `event` becomes, under what the turn's side knows by now, `now` being
     /// when it arrived.
-    fn translate(&mut self, event: FrontendEvent, now: tokio::time::Instant) -> Vec<Report> {
+    fn translate(&mut self, event: EngineEvent, now: tokio::time::Instant) -> Vec<Report> {
         let mut out = Vec::new();
         match event {
-            FrontendEvent::SessionStarted { id } => {
+            EngineEvent::SessionStarted { id } => {
                 out.push(Report::Fact(EngineFact::SessionStarted { id }));
             }
-            FrontendEvent::TurnStarted { turn_id } => {
+            EngineEvent::TurnStarted { turn_id } => {
                 self.begin_turn(turn_id);
                 out.push(Report::Fact(EngineFact::TurnStarted { turn_id }));
             }
-            FrontendEvent::TurnOpened { .. } => out.push(Report::Fact(EngineFact::TurnOpened)),
-            FrontendEvent::TurnEnded { turn_id, ending } => {
+            EngineEvent::TurnOpened { .. } => out.push(Report::Fact(EngineFact::TurnOpened)),
+            EngineEvent::TurnEnded { turn_id, ending } => {
                 self.end_reply();
                 out.push(Report::Fact(EngineFact::TurnEnded { turn_id, ending }));
             }
-            FrontendEvent::TurnFinished => out.push(Report::Fact(EngineFact::TurnFinished)),
-            FrontendEvent::PromptWithdrawn => out.push(Report::Fact(EngineFact::PromptWithdrawn)),
-            FrontendEvent::TokenUsage(_) => out.push(Report::Fact(EngineFact::TokenUsage)),
+            EngineEvent::TurnFinished => out.push(Report::Fact(EngineFact::TurnFinished)),
+            EngineEvent::PromptWithdrawn => out.push(Report::Fact(EngineFact::PromptWithdrawn)),
+            EngineEvent::TokenUsage(_) => out.push(Report::Fact(EngineFact::TokenUsage)),
             // A user-role message does not stream: its row is written as it enters the
             // conversation, and is what announces it, with the tasks it reports and the items it
             // carries ahead of it.
-            FrontendEvent::MessageAppended { .. }
-            | FrontendEvent::InboxAppended { .. }
-            | FrontendEvent::BackgroundReported { .. }
-            | FrontendEvent::Nudged { .. } => {}
+            EngineEvent::MessageAppended { .. }
+            | EngineEvent::InboxAppended { .. }
+            | EngineEvent::BackgroundReported { .. }
+            | EngineEvent::Nudged { .. } => {}
             // The write that made it reported what it changed: the journal's of a delivery, the
             // schedules port's of a withdrawal.
-            FrontendEvent::InboxDelivered { .. } | FrontendEvent::InboxWithdrawn { .. } => {}
-            FrontendEvent::AssistantTextDelta(text) => {
+            EngineEvent::InboxDelivered { .. } | EngineEvent::InboxWithdrawn { .. } => {}
+            EngineEvent::AssistantTextDelta(text) => {
                 let part = self.streaming_part(Streaming::Text, &mut out);
                 out.push(part_event(PartEvent::Delta {
                     part,
                     delta: PartDelta::Text(text),
                 }));
             }
-            FrontendEvent::ThinkingProgress { estimated_tokens } => {
+            EngineEvent::ThinkingProgress { estimated_tokens } => {
                 let part = self.streaming_part(Streaming::Reasoning, &mut out);
                 out.push(part_event(PartEvent::Delta {
                     part,
                     delta: PartDelta::ReasoningEstimate(estimated_tokens),
                 }));
             }
-            FrontendEvent::ThinkingDelta(text) => {
+            EngineEvent::ThinkingDelta(text) => {
                 let part = self.streaming_part(Streaming::Reasoning, &mut out);
                 out.push(part_event(PartEvent::Delta {
                     part,
                     delta: PartDelta::Reasoning(text),
                 }));
             }
-            FrontendEvent::ThinkingBlock { content } => {
+            EngineEvent::ThinkingBlock { content } => {
                 let part = self
                     .take_open_reasoning()
                     .unwrap_or_else(|| self.next_reply_part());
@@ -731,7 +731,7 @@ impl Drafts {
             }
             // A request sent again after a failed stream goes on under the ref it opened: nothing
             // marks where such an attempt ended.
-            FrontendEvent::ThinkingEnded => {
+            EngineEvent::ThinkingEnded => {
                 if let Some(part) = self.take_open_reasoning() {
                     out.push(part_event(PartEvent::Completed {
                         part,
@@ -744,7 +744,7 @@ impl Drafts {
                     }));
                 }
             }
-            FrontendEvent::RedactedThinking => {
+            EngineEvent::RedactedThinking => {
                 self.streaming = None;
                 let part = self.next_reply_part();
                 out.push(part_event(PartEvent::Completed {
@@ -756,7 +756,7 @@ impl Drafts {
                     live: None,
                 }));
             }
-            FrontendEvent::ToolCallComposing { id, name } => {
+            EngineEvent::ToolCallComposing { id, name } => {
                 self.streaming = None;
                 let part = self.next_reply_part();
                 self.calls.insert(id.clone(), (part, None));
@@ -765,7 +765,7 @@ impl Drafts {
                     kind: PartKind::ToolUse { call: id, name },
                 }));
             }
-            FrontendEvent::ToolCallStarted {
+            EngineEvent::ToolCallStarted {
                 id,
                 name,
                 input,
@@ -797,7 +797,7 @@ impl Drafts {
                     kind: PartKind::ToolResult { call: id },
                 }));
             }
-            FrontendEvent::ToolCallDropped { id, started: _ } => {
+            EngineEvent::ToolCallDropped { id, started: _ } => {
                 self.output.remove(&id);
                 if let Some((part, result)) = self.calls.remove(&id) {
                     out.push(part_event(PartEvent::Dropped { part }));
@@ -806,7 +806,7 @@ impl Drafts {
                     }
                 }
             }
-            FrontendEvent::ToolCallOutputDelta { id, chunk } => {
+            EngineEvent::ToolCallOutputDelta { id, chunk } => {
                 if let Some(part) = self.result_of(&id) {
                     let output = self.output.entry(id).or_default();
                     output.held.push_str(&chunk);
@@ -822,7 +822,7 @@ impl Drafts {
                     }
                 }
             }
-            FrontendEvent::McpProgress(progress) => {
+            EngineEvent::McpProgress(progress) => {
                 if let Some(part) = self.result_of(&progress.tool_use_id) {
                     out.push(part_event(PartEvent::Delta {
                         part,
@@ -836,7 +836,7 @@ impl Drafts {
                     }));
                 }
             }
-            FrontendEvent::SubAgentActivity {
+            EngineEvent::SubAgentActivity {
                 tool_call_id,
                 summary,
             } => {
@@ -847,7 +847,7 @@ impl Drafts {
                     }));
                 }
             }
-            FrontendEvent::ToolCallCompleted {
+            EngineEvent::ToolCallCompleted {
                 id,
                 name: _,
                 is_error,
@@ -877,17 +877,17 @@ impl Drafts {
                 }));
             }
             // The reply's record says both, in its row.
-            FrontendEvent::ReplyStopped { .. } | FrontendEvent::NoAnswer => {}
-            FrontendEvent::ChecklistUpdated { items } => {
+            EngineEvent::ReplyStopped { .. } | EngineEvent::NoAnswer => {}
+            EngineEvent::ChecklistUpdated { items } => {
                 out.push(Report::event(Event::Checklist(items)));
             }
-            FrontendEvent::ContextMeasured { used, window } => {
+            EngineEvent::ContextMeasured { used, window } => {
                 out.push(Report::event(Event::Context {
                     used,
                     window: (window > 0).then_some(window),
                 }));
             }
-            FrontendEvent::Notice(notice) => {
+            EngineEvent::Notice(notice) => {
                 let kind = match notice.redaction {
                     Some(_) => NoticeKind::Redaction,
                     None => match notice.kind {
@@ -903,14 +903,14 @@ impl Drafts {
                     kind,
                 })));
             }
-            FrontendEvent::CompactionStarted { id, trigger } => {
+            EngineEvent::CompactionStarted { id, trigger } => {
                 self.compaction = Some(id.clone());
                 out.push(Report::event(Event::Compaction(CompactionEvent::Started {
                     id,
                     trigger,
                 })));
             }
-            FrontendEvent::CheckpointCallCompleted {
+            EngineEvent::CheckpointCallCompleted {
                 id,
                 name,
                 input,
@@ -930,7 +930,7 @@ impl Drafts {
                 })));
             }
             // Its row was written before it and paired with the compaction then.
-            FrontendEvent::Compacted { .. } | FrontendEvent::CompactionFailed { .. } => {
+            EngineEvent::Compacted { .. } | EngineEvent::CompactionFailed { .. } => {
                 self.compaction = None;
             }
         }

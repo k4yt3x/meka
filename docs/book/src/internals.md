@@ -279,7 +279,7 @@ they guard. When adding a path, call the predicate rather than restating the rul
 | How an error inside a Chat Completions or Responses stream reads | `error::provider_stream_error_object`: what happened, then the object as it arrived, cut by `error::bounded_upstream_body` | the Chat Completions stream, a Responses `response.failed` and `error` frame |
 | Which session a Claude subscription request names | `Agent::root_session_id` through `Attribution::root_session_id`: the root's own session, a worker's from its `WorkerLineage` | a turn's and a compaction's requests; an account read carries one id for the process |
 | Whether an upstream's own words may reach a caller | `relay_provider_errors` in `crates/meka-host/src/host.rs`, bounded by `error::bounded_upstream_body` | `ProblemDetail::for_error`'s `provider_response`, `acp_error_for`'s `data` |
-| What a turn or a compaction failed on, as its record keeps it | `error::RecordedFailure`, from the error by `RecordedFailure::of`: Meka's sentence, or a refusal whose remedy each surface words (`RecordedRefusal`); worded only by `RecordedFailure::sentence` with the surface's wording, `MekaError::sentence` on the shell, ACP and a Markdown export, `host::http::errors::api_wording` over HTTP | written: the `turns` row (`detail` or `refusal`), `Event::CompactionFailed`, `FrontendEvent::CompactionFailed`, an archive's turns; read: `GET /turns`, a session's `last_turn`, the history, `context.compaction_failed`, a sub-agent's terminal, `meka session list` and `show`, ACP's compaction updates |
+| What a turn or a compaction failed on, as its record keeps it | `error::RecordedFailure`, from the error by `RecordedFailure::of`: Meka's sentence, or a refusal whose remedy each surface words (`RecordedRefusal`); worded only by `RecordedFailure::sentence` with the surface's wording, `MekaError::sentence` on the shell, ACP and a Markdown export, `host::http::errors::api_wording` over HTTP | written: the `turns` row (`detail` or `refusal`), `Event::CompactionFailed`, `EngineEvent::CompactionFailed`, an archive's turns; read: `GET /turns`, a session's `last_turn`, the history, `context.compaction_failed`, a sub-agent's terminal, `meka session list` and `show`, ACP's compaction updates |
 | Which URL a server may have a browser sent to | `mcp::handler::browser_url`: `http` or `https`, in its parsed form | `mcp::handler::elicit`, ahead of every host's elicitation prompt; `mcp::auth`, ahead of every `LoginPrompt::authorize_at` |
 | How much of a reply is read | `error::MAX_REPLY_BYTES`, through `error::read_whole_reply` for a whole reply and `provider::sse::drive` for one streamed event; a redirect is refused ahead of either by `provider::succeeded`, since `provider::build_http_client` follows none | every provider reply, the token exchange included |
 | Whether a skill's name resolves outside Meka's own store | `skills::refuse_foreign_write` / `refuse_foreign_delete`, both on `foreign_location` | `skill_write`, `skill_edit`, `skill_delete`, `meka skill add`/`remove`, `PUT`/`DELETE /v1/skills/{name}`; the `ForeignSkill` it hands back renders with the path for a local reader and without it on the wire |
@@ -375,7 +375,7 @@ differently by design.
   keeps the item's `created_at`, so a fire queued after the one handed in was withdrawn is not
   taken for it). It tells the driver what it took (`InboxTaken`), and
   a stop or a failure is dealt with on those, as they are after the turn. The item is `delivered` where `last_accepted_len` is stamped, which is the
-  request the provider accepted, and `FrontendEvent::InboxDelivered` is what the feed and the
+  request the provider accepted, and `EngineEvent::InboxDelivered` is what the feed and the
   webhook relay.
 - **A schedule's fire is an inbox item.** The sweep (`scheduler::run_due`, one `prepare` per due
   schedule) claims the occurrence, runs the gate, and makes one write, `ScheduleStore::queue_fire`:
@@ -394,7 +394,7 @@ differently by design.
   request has delivered (`withdraw_fires_in`) in the delete's own transaction, and answers what it
   withdrew (`CanceledSchedule`, its ids parsed once the delete has committed, so a damaged row
   still cancels), which a door with a feed says: `DELETE /v1/schedules/{schedule_id}` pushes
-  `inbox.withdrawn`, and the `schedule_cancel` tool emits `FrontendEvent::InboxWithdrawn`, which
+  `inbox.withdrawn`, and the `schedule_cancel` tool emits `EngineEvent::InboxWithdrawn`, which
   `meka serve` relays as the same event. A withdrawal and a delivery are separate stamps: a fire
   withdrawn while its text is in the conversation is still stamped delivered when a provider
   accepts the request carrying it (`InboxStore::mark_delivered`), and loses `appended_at` when

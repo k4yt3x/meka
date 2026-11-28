@@ -1516,7 +1516,7 @@ pub(crate) enum LiveOutputMode {
 }
 
 /// Whether a tool's output is relayed while it runs. Only `shell_execute` emits
-/// [`meka_base::frontend::FrontendEvent::ToolCallOutputDelta`], and it is the one tool whose result
+/// [`meka_base::frontend::EngineEvent::ToolCallOutputDelta`], and it is the one tool whose result
 /// can be minutes away; a live view opened for anything else would show nothing.
 fn streams_output(tool_name: &str) -> bool {
     tool_name == "shell_execute"

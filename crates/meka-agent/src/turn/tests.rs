@@ -320,7 +320,7 @@ async fn a_fire_lands_after_the_rounds_tool_results_and_is_delivered_on_the_next
         .position(|event| {
             matches!(
                 event,
-                FrontendEvent::InboxAppended { blocks, late }
+                EngineEvent::InboxAppended { blocks, late }
                     if matches!(blocks.as_slice(), [ContentBlock::Scheduled { .. }])
                         && late.as_slice() == [meka_base::frontend::LateFire {
                             block: 0,
@@ -335,7 +335,7 @@ async fn a_fire_lands_after_the_rounds_tool_results_and_is_delivered_on_the_next
     let delivered = events
         .iter()
         .position(|event| {
-            matches!(event, FrontendEvent::InboxDelivered { item_ids } if item_ids == &[fire_id])
+            matches!(event, EngineEvent::InboxDelivered { item_ids } if item_ids == &[fire_id])
         })
         .unwrap_or_else(|| panic!("the fire is reported read: {events:?}"));
     assert!(appended < delivered, "{events:?}");
@@ -408,7 +408,7 @@ async fn a_turn_opened_on_a_fire_reads_it_in_its_opening_as_the_schedule_s() {
     assert!(
         events.iter().any(|event| matches!(
             event,
-            FrontendEvent::MessageAppended { late, .. }
+            EngineEvent::MessageAppended { late, .. }
                 if late.iter().map(|fire| fire.block).collect::<Vec<_>>() == [1]
         )),
         "{events:?}"
@@ -967,15 +967,15 @@ async fn a_turn_announces_the_message_it_opens_with() {
         .await
         .expect("turn");
     let events = frontend.events();
-    let position = |wanted: fn(&FrontendEvent) -> bool| {
+    let position = |wanted: fn(&EngineEvent) -> bool| {
         events
             .iter()
             .position(wanted)
             .unwrap_or_else(|| panic!("missing from {events:?}"))
     };
-    let started = position(|event| matches!(event, FrontendEvent::TurnStarted { .. }));
-    let announced = position(|event| matches!(event, FrontendEvent::MessageAppended { .. }));
-    let replied = position(|event| matches!(event, FrontendEvent::AssistantTextDelta(_)));
+    let started = position(|event| matches!(event, EngineEvent::TurnStarted { .. }));
+    let announced = position(|event| matches!(event, EngineEvent::MessageAppended { .. }));
+    let replied = position(|event| matches!(event, EngineEvent::AssistantTextDelta(_)));
     assert!(
         started < announced && announced < replied,
         "began at {started}, announced at {announced}, replied at {replied}"
@@ -983,11 +983,11 @@ async fn a_turn_announces_the_message_it_opens_with() {
     assert_eq!(
         events
             .iter()
-            .filter(|event| matches!(event, FrontendEvent::MessageAppended { .. }))
+            .filter(|event| matches!(event, EngineEvent::MessageAppended { .. }))
             .count(),
         1
     );
-    let FrontendEvent::MessageAppended {
+    let EngineEvent::MessageAppended {
         message,
         outcomes,
         late,
@@ -1004,9 +1004,9 @@ async fn a_turn_announces_the_message_it_opens_with() {
     assert_eq!(message.text_content(), "hello");
     assert!(outcomes.is_empty() && late.is_empty());
     // The level the opening told the model is announced ahead of it, and is the row's.
-    let opened = position(|event| matches!(event, FrontendEvent::TurnOpened { .. }));
+    let opened = position(|event| matches!(event, EngineEvent::TurnOpened { .. }));
     assert!(started < opened && opened < announced, "opened at {opened}");
-    let FrontendEvent::TurnOpened { permission } = &events[opened] else {
+    let EngineEvent::TurnOpened { permission } = &events[opened] else {
         unreachable!()
     };
     assert_eq!(*permission, agent.cells().permission.get());
@@ -1765,12 +1765,12 @@ async fn an_empty_reply_is_recorded_as_it_came_and_a_refusal_carries_only_the_mo
     assert!(
         events
             .iter()
-            .any(|event| matches!(event, FrontendEvent::NoAnswer))
+            .any(|event| matches!(event, EngineEvent::NoAnswer))
     );
     assert!(
         !events
             .iter()
-            .any(|event| matches!(event, FrontendEvent::AssistantTextDelta(_))),
+            .any(|event| matches!(event, EngineEvent::AssistantTextDelta(_))),
         "{events:?}"
     );
     let outcome = agent
@@ -1833,7 +1833,7 @@ async fn an_empty_reply_a_stop_lands_behind_is_recorded() {
         frontend
             .events()
             .iter()
-            .any(|event| matches!(event, FrontendEvent::NoAnswer)),
+            .any(|event| matches!(event, EngineEvent::NoAnswer)),
         "{:?}",
         frontend.events()
     );
@@ -1880,8 +1880,8 @@ async fn what_a_failed_stream_held_is_never_shown_and_leaves_the_retry() {
     assert!(
         !frontend.events().iter().any(|event| matches!(
             event,
-            FrontendEvent::ToolCallComposing { id, .. }
-                | FrontendEvent::ToolCallStarted { id, .. } if id == "call-held"
+            EngineEvent::ToolCallComposing { id, .. }
+                | EngineEvent::ToolCallStarted { id, .. } if id == "call-held"
         )),
         "{:?}",
         frontend.events()
@@ -1894,18 +1894,18 @@ async fn what_a_failed_stream_held_is_never_shown_and_leaves_the_retry() {
 }
 
 /// What a draw order shows of `events`, one word per event.
-fn shown(events: Vec<FrontendEvent>) -> Vec<String> {
+fn shown(events: Vec<EngineEvent>) -> Vec<String> {
     events
         .into_iter()
         .map(|event| match event {
-            FrontendEvent::ThinkingProgress { .. } => "progress".to_string(),
-            FrontendEvent::ThinkingDelta(words) => format!("thinking:{words}"),
-            FrontendEvent::ThinkingBlock { content } => format!("thought:{content}"),
-            FrontendEvent::ThinkingEnded => "ended".to_string(),
-            FrontendEvent::RedactedThinking => "redacted".to_string(),
-            FrontendEvent::AssistantTextDelta(words) => format!("text:{words}"),
-            FrontendEvent::ToolCallComposing { id, .. } => format!("composing:{id}"),
-            FrontendEvent::ToolCallStarted { id, .. } => format!("started:{id}"),
+            EngineEvent::ThinkingProgress { .. } => "progress".to_string(),
+            EngineEvent::ThinkingDelta(words) => format!("thinking:{words}"),
+            EngineEvent::ThinkingBlock { content } => format!("thought:{content}"),
+            EngineEvent::ThinkingEnded => "ended".to_string(),
+            EngineEvent::RedactedThinking => "redacted".to_string(),
+            EngineEvent::AssistantTextDelta(words) => format!("text:{words}"),
+            EngineEvent::ToolCallComposing { id, .. } => format!("composing:{id}"),
+            EngineEvent::ToolCallStarted { id, .. } => format!("started:{id}"),
             other => format!("{other:?}"),
         })
         .collect()
@@ -1917,19 +1917,19 @@ fn shown(events: Vec<FrontendEvent>) -> Vec<String> {
 /// comes. The ends that arrive last draw nothing a surface has already shown.
 #[test]
 fn a_part_is_drawn_as_it_arrives_and_ends_the_thought_it_overtakes() {
-    let thinking = |words: &str| FrontendEvent::ThinkingDelta(words.to_string());
-    let thought = |words: &str| FrontendEvent::ThinkingBlock {
+    let thinking = |words: &str| EngineEvent::ThinkingDelta(words.to_string());
+    let thought = |words: &str| EngineEvent::ThinkingBlock {
         content: words.to_string(),
     };
-    let text = |words: &str| FrontendEvent::AssistantTextDelta(words.to_string());
-    let progress = || FrontendEvent::ThinkingProgress {
+    let text = |words: &str| EngineEvent::AssistantTextDelta(words.to_string());
+    let progress = || EngineEvent::ThinkingProgress {
         estimated_tokens: None,
     };
-    let composing = |id: &str| FrontendEvent::ToolCallComposing {
+    let composing = |id: &str| EngineEvent::ToolCallComposing {
         id: id.to_string(),
         name: "file_read".to_string(),
     };
-    let started = |id: &str| FrontendEvent::ToolCallStarted {
+    let started = |id: &str| EngineEvent::ToolCallStarted {
         id: id.to_string(),
         name: "file_read".to_string(),
         input: serde_json::json!({}),
@@ -1984,8 +1984,8 @@ fn a_part_is_drawn_as_it_arrives_and_ends_the_thought_it_overtakes() {
 /// open, the end of one that showed nothing is passed on as it came.
 #[test]
 fn the_end_of_a_thought_ends_no_other_part_s_thought() {
-    let thinking = |words: &str| FrontendEvent::ThinkingDelta(words.to_string());
-    let thought = |words: &str| FrontendEvent::ThinkingBlock {
+    let thinking = |words: &str| EngineEvent::ThinkingDelta(words.to_string());
+    let thought = |words: &str| EngineEvent::ThinkingBlock {
         content: words.to_string(),
     };
     let mut order = DrawOrder::default();
@@ -1997,14 +1997,14 @@ fn the_end_of_a_thought_ends_no_other_part_s_thought() {
         "thinking:second"
     ]);
     assert!(order.arrive(0, thought("first")).is_empty());
-    assert!(order.arrive(1, FrontendEvent::ThinkingEnded).is_empty());
+    assert!(order.arrive(1, EngineEvent::ThinkingEnded).is_empty());
     assert_eq!(shown(order.arrive(2, thinking(" more"))), [
         "thinking: more"
     ]);
     assert_eq!(shown(order.arrive(2, thought("second more"))), [
         "thought:second more"
     ]);
-    assert_eq!(shown(order.arrive(3, FrontendEvent::ThinkingEnded)), [
+    assert_eq!(shown(order.arrive(3, EngineEvent::ThinkingEnded)), [
         "ended"
     ]);
 }
@@ -2014,11 +2014,11 @@ fn the_end_of_a_thought_ends_no_other_part_s_thought() {
 /// block it stood for is still said when its end arrives.
 #[test]
 fn an_overtaken_thought_ends_once_and_then_for_what_it_drew_since() {
-    let thinking = |words: &str| FrontendEvent::ThinkingDelta(words.to_string());
-    let thought = |words: &str| FrontendEvent::ThinkingBlock {
+    let thinking = |words: &str| EngineEvent::ThinkingDelta(words.to_string());
+    let thought = |words: &str| EngineEvent::ThinkingBlock {
         content: words.to_string(),
     };
-    let text = |words: &str| FrontendEvent::AssistantTextDelta(words.to_string());
+    let text = |words: &str| EngineEvent::AssistantTextDelta(words.to_string());
     let mut order = DrawOrder::default();
     assert_eq!(shown(order.arrive(0, thinking("first"))), [
         "thinking:first"
@@ -2047,7 +2047,7 @@ fn an_overtaken_thought_ends_once_and_then_for_what_it_drew_since() {
     assert_eq!(shown(order.arrive(0, thought("again"))), ["thought:again"]);
 
     let mut order = DrawOrder::default();
-    let progress = FrontendEvent::ThinkingProgress {
+    let progress = EngineEvent::ThinkingProgress {
         estimated_tokens: None,
     };
     assert_eq!(shown(order.arrive(0, progress)), ["progress"]);
@@ -2055,7 +2055,7 @@ fn an_overtaken_thought_ends_once_and_then_for_what_it_drew_since() {
         "ended",
         "text:answer"
     ]);
-    assert_eq!(shown(order.arrive(0, FrontendEvent::RedactedThinking)), [
+    assert_eq!(shown(order.arrive(0, EngineEvent::RedactedThinking)), [
         "redacted"
     ]);
 }
@@ -2079,12 +2079,12 @@ async fn drawn_and_recorded(events: Vec<MockEvent>) -> (Vec<String>, Vec<Content
         .filter(|event| {
             matches!(
                 event,
-                FrontendEvent::ThinkingProgress { .. }
-                    | FrontendEvent::ThinkingDelta(_)
-                    | FrontendEvent::ThinkingBlock { .. }
-                    | FrontendEvent::ThinkingEnded
-                    | FrontendEvent::RedactedThinking
-                    | FrontendEvent::AssistantTextDelta(_)
+                EngineEvent::ThinkingProgress { .. }
+                    | EngineEvent::ThinkingDelta(_)
+                    | EngineEvent::ThinkingBlock { .. }
+                    | EngineEvent::ThinkingEnded
+                    | EngineEvent::RedactedThinking
+                    | EngineEvent::AssistantTextDelta(_)
             )
         })
         .collect();
@@ -2318,13 +2318,13 @@ async fn a_round_cut_at_the_limit_is_said_after_its_calls() {
     let stopped: Vec<usize> = events
         .iter()
         .enumerate()
-        .filter(|(_, event)| matches!(event, FrontendEvent::ReplyStopped { .. }))
+        .filter(|(_, event)| matches!(event, EngineEvent::ReplyStopped { .. }))
         .map(|(place, _)| place)
         .collect();
     let completed: Vec<usize> = events
         .iter()
         .enumerate()
-        .filter(|(_, event)| matches!(event, FrontendEvent::ToolCallCompleted { .. }))
+        .filter(|(_, event)| matches!(event, EngineEvent::ToolCallCompleted { .. }))
         .map(|(place, _)| place)
         .collect();
     assert_eq!(stopped.len(), 1, "{events:?}");
@@ -2361,7 +2361,7 @@ async fn a_whole_reply_s_refusal_is_shown() {
     assert!(
         frontend.events().iter().any(|event| matches!(
             event,
-            FrontendEvent::AssistantTextDelta(text) if text == "I can't help with that."
+            EngineEvent::AssistantTextDelta(text) if text == "I can't help with that."
         )),
         "{:?}",
         frontend.events()
@@ -2515,7 +2515,7 @@ fn notices(frontend: &meka_base::frontend::testing::RecordingFrontend) -> Vec<St
         .events()
         .iter()
         .filter_map(|event| match event {
-            FrontendEvent::Notice(notice) => Some(notice.text.clone()),
+            EngineEvent::Notice(notice) => Some(notice.text.clone()),
             _ => None,
         })
         .collect()
@@ -4820,7 +4820,7 @@ async fn a_withdrawal_that_cannot_be_saved_leaves_the_prompt_where_it_was() {
         !frontend
             .events()
             .iter()
-            .any(|event| matches!(event, FrontendEvent::PromptWithdrawn)),
+            .any(|event| matches!(event, EngineEvent::PromptWithdrawn)),
         "nobody is told it went"
     );
 }
@@ -5466,7 +5466,7 @@ async fn a_withdrawal_is_announced_once_and_a_kept_prompt_not_at_all() {
         frontend
             .events()
             .iter()
-            .filter(|event| matches!(event, meka_base::frontend::FrontendEvent::PromptWithdrawn))
+            .filter(|event| matches!(event, meka_base::frontend::EngineEvent::PromptWithdrawn))
             .count()
     };
     let mut messages = Conversation::new();
@@ -5691,14 +5691,14 @@ async fn a_thinking_only_round_shows_its_thinking_without_streaming() {
     assert!(
         events.iter().any(|event| matches!(
             event,
-            FrontendEvent::ThinkingBlock { content } if content == "weighing the options"
+            EngineEvent::ThinkingBlock { content } if content == "weighing the options"
         )),
         "the thinking-only round's reasoning reaches the frontend: {events:?}"
     );
     assert!(
         events.iter().any(|event| matches!(
             event,
-            FrontendEvent::AssistantTextDelta(text) if text == "the answer"
+            EngineEvent::AssistantTextDelta(text) if text == "the answer"
         )),
         "and the nudged answer follows: {events:?}"
     );
@@ -5735,7 +5735,7 @@ async fn a_turn_that_does_not_stream_still_shows_what_the_model_said() {
     let shown: String = events
         .iter()
         .filter_map(|event| match event {
-            FrontendEvent::AssistantTextDelta(text) => Some(text.as_str()),
+            EngineEvent::AssistantTextDelta(text) => Some(text.as_str()),
             _ => None,
         })
         .collect();
@@ -6638,12 +6638,12 @@ async fn a_call_left_open_at_a_clean_end_is_shown_and_answered_not_dropped() {
         .events()
         .iter()
         .filter_map(|event| match event {
-            FrontendEvent::ToolCallDropped { id, .. } if id == "call_open" => Some("dropped"),
-            FrontendEvent::ToolCallStarted { id, unparsed, .. } if id == "call_open" => {
+            EngineEvent::ToolCallDropped { id, .. } if id == "call_open" => Some("dropped"),
+            EngineEvent::ToolCallStarted { id, unparsed, .. } if id == "call_open" => {
                 assert!(unparsed.is_some(), "refused for its arguments");
                 Some("started")
             }
-            FrontendEvent::ToolCallCompleted { id, .. } if id == "call_open" => Some("completed"),
+            EngineEvent::ToolCallCompleted { id, .. } if id == "call_open" => Some("completed"),
             _ => None,
         })
         .collect();
@@ -6748,14 +6748,14 @@ async fn a_call_a_retried_stream_did_not_bring_again_is_dropped_as_composing() {
         .events()
         .into_iter()
         .filter_map(|event| match event {
-            FrontendEvent::ToolCallDropped { id, started } => Some((id, started)),
+            EngineEvent::ToolCallDropped { id, started } => Some((id, started)),
             _ => None,
         })
         .collect();
     assert_eq!(dropped, [("call_a".to_string(), false)]);
     assert!(
         frontend.events().iter().any(
-            |event| matches!(event, FrontendEvent::ToolCallCompleted { id, .. } if id == "call_b")
+            |event| matches!(event, EngineEvent::ToolCallCompleted { id, .. } if id == "call_b")
         ),
         "the call the retry brought runs"
     );
@@ -6812,9 +6812,7 @@ async fn a_retried_attempt_reporting_the_same_redaction_is_counted_and_shown_onc
     let shown = frontend
         .events()
         .iter()
-        .filter(
-            |event| matches!(event, FrontendEvent::Notice(notice) if notice.redaction.is_some()),
-        )
+        .filter(|event| matches!(event, EngineEvent::Notice(notice) if notice.redaction.is_some()))
         .count();
     assert_eq!(shown, 1, "the same redaction is announced once");
 }
@@ -8477,9 +8475,9 @@ async fn the_rewind_hint_is_earned_by_a_tier_that_did_not_help() {
             )
             .await
             .expect_err("every attempt was refused");
-        frontend.events().iter().any(|event| {
-            matches!(event, FrontendEvent::Notice(notice) if notice.text.contains("rewind"))
-        })
+        frontend.events().iter().any(
+            |event| matches!(event, EngineEvent::Notice(notice) if notice.text.contains("rewind")),
+        )
     }
 
     assert!(
@@ -8921,13 +8919,13 @@ async fn a_silent_thinking_block_announces_that_it_ended() {
     assert!(
         events
             .iter()
-            .any(|event| matches!(event, FrontendEvent::ThinkingEnded)),
+            .any(|event| matches!(event, EngineEvent::ThinkingEnded)),
         "a silent block must report its end: {events:?}",
     );
     assert!(
         !events
             .iter()
-            .any(|event| matches!(event, FrontendEvent::ThinkingBlock { .. })),
+            .any(|event| matches!(event, EngineEvent::ThinkingBlock { .. })),
         "there is no text to render, so no block event belongs here: {events:?}",
     );
 }
@@ -9026,7 +9024,7 @@ async fn a_failed_stream_closes_out_thinking() {
     assert!(
         events
             .iter()
-            .any(|event| matches!(event, FrontendEvent::ThinkingEnded)),
+            .any(|event| matches!(event, EngineEvent::ThinkingEnded)),
         "a dying stream must release the indicator's line: {events:?}",
     );
 }
@@ -9070,13 +9068,13 @@ async fn a_thinking_block_with_text_reports_only_the_block() {
     assert!(
         events
             .iter()
-            .any(|event| matches!(event, FrontendEvent::ThinkingBlock { .. })),
+            .any(|event| matches!(event, EngineEvent::ThinkingBlock { .. })),
         "readable thinking must render as a block: {events:?}",
     );
     assert!(
         !events
             .iter()
-            .any(|event| matches!(event, FrontendEvent::ThinkingEnded)),
+            .any(|event| matches!(event, EngineEvent::ThinkingEnded)),
         "the block event already closes the indicator: {events:?}",
     );
 }
@@ -9129,15 +9127,13 @@ async fn a_tool_call_announces_composition_before_dispatch() {
     let composing = events
         .iter()
         .position(|event| {
-            matches!(event, FrontendEvent::ToolCallComposing { id, name }
+            matches!(event, EngineEvent::ToolCallComposing { id, name }
                 if id == "tu_1" && name == "file_read")
         })
         .expect("the call names itself while its arguments are still streaming");
     let dispatched = events
         .iter()
-        .position(
-            |event| matches!(event, FrontendEvent::ToolCallStarted { id, .. } if id == "tu_1"),
-        )
+        .position(|event| matches!(event, EngineEvent::ToolCallStarted { id, .. } if id == "tu_1"))
         .expect("the call is dispatched");
     assert!(
         composing < dispatched,
@@ -9630,7 +9626,7 @@ async fn a_background_outcome_lands_at_the_next_round_boundary_of_a_running_turn
         .events()
         .into_iter()
         .filter_map(|event| match event {
-            meka_base::frontend::FrontendEvent::BackgroundReported { tasks, text } => {
+            meka_base::frontend::EngineEvent::BackgroundReported { tasks, text } => {
                 Some((tasks.len(), text))
             }
             _ => None,
@@ -9745,7 +9741,7 @@ async fn a_message_appended_whole_is_announced_with_its_fires_lateness() {
         .events()
         .into_iter()
         .filter_map(|event| match event {
-            FrontendEvent::MessageAppended { late, .. } => Some(late),
+            EngineEvent::MessageAppended { late, .. } => Some(late),
             _ => None,
         })
         .collect();
@@ -9812,8 +9808,8 @@ async fn arrivals_are_announced_in_the_order_their_blocks_are_stored() {
         .events()
         .iter()
         .map(|event| match event {
-            FrontendEvent::BackgroundReported { .. } => "report",
-            FrontendEvent::InboxAppended { .. } => "item",
+            EngineEvent::BackgroundReported { .. } => "report",
+            EngineEvent::InboxAppended { .. } => "item",
             _ => "other",
         })
         .collect();
@@ -10436,7 +10432,7 @@ async fn the_degrade_notice_says_where_the_original_went() {
         .events()
         .iter()
         .filter_map(|event| match event {
-            FrontendEvent::Notice(notice) => Some(notice.text.clone()),
+            EngineEvent::Notice(notice) => Some(notice.text.clone()),
             _ => None,
         })
         .collect();
@@ -10752,7 +10748,7 @@ fn checklist_notices(frontend: &meka_base::frontend::testing::RecordingFrontend)
         .events()
         .iter()
         .filter_map(|event| match event {
-            FrontendEvent::Notice(notice) if notice.text.starts_with("Checklist:") => {
+            EngineEvent::Notice(notice) if notice.text.starts_with("Checklist:") => {
                 Some(notice.text.clone())
             }
             _ => None,
@@ -11973,7 +11969,7 @@ async fn a_list_read_back_is_announced_only_when_it_has_items_to_show() {
         frontend
             .events()
             .iter()
-            .filter(|event| matches!(event, FrontendEvent::ChecklistUpdated { .. }))
+            .filter(|event| matches!(event, EngineEvent::ChecklistUpdated { .. }))
             .count()
     };
     assert_eq!(announced(), 0, "an emptied list is nothing to show");

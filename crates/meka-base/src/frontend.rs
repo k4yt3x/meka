@@ -12,7 +12,7 @@
 //! `meka_runtime::tree`) so the abstraction layer never depends on a specific frontend by name.
 //!
 //! The event-based shape mirrors ACP's `session/update` notification: one channel for every kind
-//! of agent-emitted output, discriminated by the [`FrontendEvent`] variant.
+//! of agent-emitted output, discriminated by the [`EngineEvent`] variant.
 
 #[cfg(test)]
 use std::path::PathBuf;
@@ -51,7 +51,7 @@ pub const ELICITATION_TIMEOUT: std::time::Duration = std::time::Duration::from_s
 pub trait Frontend: Send + Sync {
     /// Emit a one-way UI event. Implementations must tolerate any order of events but may assume
     /// `TurnStarted` precedes any per-turn activity and `TurnFinished` closes it.
-    async fn emit(&self, event: FrontendEvent);
+    async fn emit(&self, event: EngineEvent);
 
     /// Round-trip request for user approval of a tool call, sent when the session's approvals
     /// switch submits a call above its level. [`PermissionOutcome::Canceled`] is
@@ -147,7 +147,7 @@ pub trait Frontend: Send + Sync {
     /// it after the turn moves on.
     ///
     /// Answers the one thing `content_started` needs to know about a
-    /// [`FrontendEvent::ThinkingDelta`] and the agent cannot: would retrying the attempt
+    /// [`EngineEvent::ThinkingDelta`] and the agent cannot: would retrying the attempt
     /// deliver the same reasoning twice. Only the frontend knows -- the screen keeps deltas in
     /// its thinking block, and the SSE stream forwards them only for a session that asked for
     /// reasoning.
@@ -160,7 +160,7 @@ pub trait Frontend: Send + Sync {
     /// `false` by default, which is right for the frontends that drop reasoning entirely and for
     /// those that read whole blocks. The latter not because a failed attempt is silent -- a block
     /// can complete and the attempt fail after it -- but because neither emitter of
-    /// [`FrontendEvent::ThinkingBlock`] can be followed by a retry: the streaming one marks the
+    /// [`EngineEvent::ThinkingBlock`] can be followed by a retry: the streaming one marks the
     /// turn started in the same branch, and the non-streaming one re-emits a whole message only
     /// once the provider call has returned `Ok`, past its own retry loop.
     fn retains_reasoning(&self) -> bool {
@@ -184,7 +184,7 @@ pub trait Frontend: Send + Sync {
         &self,
         prompt: crate::frontend::ElicitationPrompt,
     ) -> crate::frontend::ElicitationResponse {
-        self.emit(FrontendEvent::Notice(Notice::elicitation_declined(
+        self.emit(EngineEvent::Notice(Notice::elicitation_declined(
             &prompt.server_name,
             "nothing here can show a prompt",
         )))
@@ -412,7 +412,7 @@ pub struct LateFire {
 
 /// One-way UI event emitted by the agent loop.
 #[derive(Debug, Clone)]
-pub enum FrontendEvent {
+pub enum EngineEvent {
     /// A new session was created. Carries the session UUID.
     SessionStarted { id: Uuid },
     /// The agent is about to start a turn, under the id its row and every event about it carry.
@@ -859,7 +859,7 @@ pub enum PermissionOutcome {
 /// - `request_permission` and `handle_elicitation`: round-trips forwarded so the user is asked in
 ///   their original UI (screen approval line, ACP `session/request_permission` /
 ///   `elicitation/create`).
-/// - `ToolCallStarted`: not forwarded as-is, but rolled up into [`FrontendEvent::SubAgentActivity`]
+/// - `ToolCallStarted`: not forwarded as-is, but rolled up into [`EngineEvent::SubAgentActivity`]
 ///   against the parent's `agent_spawn` call so a long delegated task shows its progress instead of
 ///   an opaque spinner.
 ///
@@ -915,13 +915,13 @@ impl PermissionForwardingFrontend {
 
 #[async_trait]
 impl Frontend for PermissionForwardingFrontend {
-    async fn emit(&self, event: FrontendEvent) {
+    async fn emit(&self, event: EngineEvent) {
         match event {
             // Provider advisories about the sub-agent's request belong in the user's primary UI.
             // A stage direction does not: it says what Meka did with the sub-agent's reply, in
             // the register of the turn it belongs to, and shown in the parent's transcript it
             // would read as a note on the parent's own turn and its own list.
-            FrontendEvent::Notice(ref notice) => {
+            EngineEvent::Notice(ref notice) => {
                 if notice.kind == NoticeKind::Advisory {
                     self.delegate.emit(event).await;
                 }
@@ -930,7 +930,7 @@ impl Frontend for PermissionForwardingFrontend {
             // long-running sub-agent shows what it is doing instead of an opaque spinner. Only the
             // call being *started* is recorded: it answers "where is it now", which is the
             // question an unattended run leaves open, and results still arrive in the report.
-            FrontendEvent::ToolCallStarted {
+            EngineEvent::ToolCallStarted {
                 name,
                 display_summary,
                 ..
@@ -946,7 +946,7 @@ impl Frontend for PermissionForwardingFrontend {
                 };
                 let summary = self.record_activity(line);
                 self.delegate
-                    .emit(FrontendEvent::SubAgentActivity {
+                    .emit(EngineEvent::SubAgentActivity {
                         tool_call_id,
                         summary,
                     })
@@ -955,11 +955,11 @@ impl Frontend for PermissionForwardingFrontend {
             // A nested sub-agent's activity is already summarized as a `agent_spawn` line in this
             // sub-agent's own record; forwarding it too would have two writers fighting over one
             // tool call's content.
-            FrontendEvent::SubAgentActivity { .. } => {}
+            EngineEvent::SubAgentActivity { .. } => {}
             // Everything else (text deltas, thinking, tool results, checklists, token usage,
             // session lifecycle) is sub-agent chrome the user shouldn't see.
             //
-            // [`FrontendEvent::ToolCallOutputDelta`] and [`FrontendEvent::ToolCallComposing`] must
+            // [`EngineEvent::ToolCallOutputDelta`] and [`EngineEvent::ToolCallComposing`] must
             // stay in here rather than being forwarded. Both are keyed by the sub-agent's own
             // `tool_use_id`, which names no tool call the client has been told about, so a frontend
             // that holds state per call would accumulate an entry that nothing ever completes and
@@ -1039,12 +1039,12 @@ pub struct SilentFrontend;
 
 #[async_trait]
 impl Frontend for SilentFrontend {
-    async fn emit(&self, _event: FrontendEvent) {}
+    async fn emit(&self, _event: EngineEvent) {}
 
     async fn request_permission(&self, request: PermissionRequest) -> PermissionOutcome {
         // Said through `emit` even though this frontend drops it: the decision reads the same at
         // every door, and the silence is this sink's doing rather than the refusal's.
-        self.emit(FrontendEvent::Notice(
+        self.emit(EngineEvent::Notice(
             Notice::approval_refused_without_asking(&request.tool_name),
         ))
         .await;
@@ -1313,7 +1313,7 @@ pub mod testing {
     use super::*;
 
     pub struct RecordingFrontend {
-        events: Mutex<Vec<FrontendEvent>>,
+        events: Mutex<Vec<EngineEvent>>,
         permission_response: Mutex<PermissionOutcome>,
         /// Tool names this frontend was asked to approve, in order. Lets a test assert that a gate
         /// actually ran, rather than only that its outcome was survivable.
@@ -1351,7 +1351,7 @@ pub mod testing {
             clippy::unwrap_used,
             reason = "a test fixture panics on failure by design"
         )]
-        pub fn events(&self) -> Vec<FrontendEvent> {
+        pub fn events(&self) -> Vec<EngineEvent> {
             self.events.lock().unwrap().clone()
         }
 
@@ -1376,7 +1376,7 @@ pub mod testing {
             clippy::unwrap_used,
             reason = "a test fixture panics on failure by design"
         )]
-        async fn emit(&self, event: FrontendEvent) {
+        async fn emit(&self, event: EngineEvent) {
             self.events.lock().unwrap().push(event);
         }
 

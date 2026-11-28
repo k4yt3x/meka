@@ -13,7 +13,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use meka_base::frontend::{Frontend, FrontendEvent, ProgressUpdate};
+use meka_base::frontend::{EngineEvent, Frontend, ProgressUpdate};
 use rmcp::model::{NumberOrString, ProgressNotificationParam, ProgressToken};
 
 /// The in-flight calls of one MCP client context. Per-call entries are keyed by the server and
@@ -124,7 +124,7 @@ impl ProgressRegistry {
         // progress but the log above: a screen draws progress on whichever call is running.
         if let (Some(tool_use_id), Some(frontend)) = (tool_use_id, frontend) {
             frontend
-                .emit(FrontendEvent::McpProgress(ProgressUpdate {
+                .emit(EngineEvent::McpProgress(ProgressUpdate {
                     server_name: server_name.to_string(),
                     tool_name,
                     tool_use_id,

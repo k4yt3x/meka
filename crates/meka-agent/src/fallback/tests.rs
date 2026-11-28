@@ -163,7 +163,7 @@ fn notices(family: &Family) -> Vec<String> {
         .events()
         .into_iter()
         .filter_map(|event| match event {
-            FrontendEvent::Notice(notice) => Some(notice.text),
+            EngineEvent::Notice(notice) => Some(notice.text),
             _ => None,
         })
         .collect()

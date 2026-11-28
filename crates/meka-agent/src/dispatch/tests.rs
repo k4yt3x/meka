@@ -1024,7 +1024,7 @@ async fn an_unchanged_checklist_is_not_re_announced_and_an_emptied_one_is() {
         frontend
             .events()
             .iter()
-            .filter(|event| matches!(event, FrontendEvent::ChecklistUpdated { .. }))
+            .filter(|event| matches!(event, EngineEvent::ChecklistUpdated { .. }))
             .count()
     };
 
@@ -1051,7 +1051,7 @@ async fn an_unchanged_checklist_is_not_re_announced_and_an_emptied_one_is() {
     );
     assert!(matches!(
         frontend.events().last(),
-        Some(FrontendEvent::ChecklistUpdated { items }) if items.is_empty()
+        Some(EngineEvent::ChecklistUpdated { items }) if items.is_empty()
     ));
 }
 
@@ -1188,7 +1188,7 @@ async fn a_round_announces_each_call_s_end_as_its_result_records_it() {
         .events()
         .into_iter()
         .filter_map(|event| match event {
-            FrontendEvent::ToolCallCompleted { id, content, .. } => Some((id, content)),
+            EngineEvent::ToolCallCompleted { id, content, .. } => Some((id, content)),
             _ => None,
         })
         .collect();
@@ -1308,7 +1308,7 @@ async fn a_round_announces_its_ends_in_the_order_written_and_the_checklist_after
         .iter()
         .enumerate()
         .filter_map(|(place, event)| match event {
-            FrontendEvent::ToolCallCompleted { id, .. } => Some((place, id.as_str())),
+            EngineEvent::ToolCallCompleted { id, .. } => Some((place, id.as_str())),
             _ => None,
         })
         .collect();
@@ -1316,7 +1316,7 @@ async fn a_round_announces_its_ends_in_the_order_written_and_the_checklist_after
     assert_eq!(ids, ["call-1", "call-2", "call-3"]);
     let listed = events
         .iter()
-        .position(|event| matches!(event, FrontendEvent::ChecklistUpdated { .. }))
+        .position(|event| matches!(event, EngineEvent::ChecklistUpdated { .. }))
         .expect("the list is announced");
     assert!(ended.iter().all(|(place, _)| *place < listed), "{events:?}");
 }

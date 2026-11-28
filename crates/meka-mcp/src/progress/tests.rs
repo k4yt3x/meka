@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use meka_base::frontend::{Frontend, FrontendEvent, testing::RecordingFrontend};
+use meka_base::frontend::{EngineEvent, Frontend, testing::RecordingFrontend};
 
 use super::*;
 
@@ -20,7 +20,7 @@ fn progress_messages(recorder: &RecordingFrontend) -> Vec<(String, Option<String
         .events()
         .iter()
         .filter_map(|event| match event {
-            FrontendEvent::McpProgress(update) => {
+            EngineEvent::McpProgress(update) => {
                 Some((update.tool_name.clone(), update.message.clone()))
             }
             _ => None,
@@ -92,7 +92,7 @@ async fn dispatch_forwards_to_per_call_frontend() {
     let update = events
         .iter()
         .filter_map(|event| match event {
-            FrontendEvent::McpProgress(update) => Some(update),
+            EngineEvent::McpProgress(update) => Some(update),
             _ => None,
         })
         .next_back()
@@ -127,7 +127,7 @@ async fn a_call_with_no_live_view_shows_no_progress() {
         !recorder
             .events()
             .iter()
-            .any(|event| matches!(event, FrontendEvent::McpProgress(_))),
+            .any(|event| matches!(event, EngineEvent::McpProgress(_))),
         "{:?}",
         recorder.events()
     );
@@ -278,7 +278,7 @@ async fn an_elicitation_routes_to_the_frontend_with_a_call_in_flight() {
         panic!("one frontend with a call in flight is the route");
     };
     found
-        .emit(FrontendEvent::Notice(meka_base::frontend::Notice::info(
+        .emit(EngineEvent::Notice(meka_base::frontend::Notice::info(
             "probe",
         )))
         .await;
@@ -286,7 +286,7 @@ async fn an_elicitation_routes_to_the_frontend_with_a_call_in_flight() {
         recorder
             .events()
             .iter()
-            .any(|e| matches!(e, FrontendEvent::Notice(n) if n.text == "probe")),
+            .any(|e| matches!(e, EngineEvent::Notice(n) if n.text == "probe")),
         "the found frontend must be the one originally registered",
     );
 }
@@ -382,7 +382,7 @@ struct Reaching(uuid::Uuid);
 
 #[async_trait::async_trait]
 impl Frontend for Reaching {
-    async fn emit(&self, _event: FrontendEvent) {}
+    async fn emit(&self, _event: EngineEvent) {}
 
     async fn request_permission(
         &self,

@@ -8,7 +8,7 @@ use meka_base::{
     conversation::{ContentBlock, Conversation, Event, InboxClass, Message, PromptRetention},
     error::{MekaError, Result},
     frontend::{
-        Frontend, FrontendEvent, PermissionOutcome, PermissionRequest, testing::RecordingFrontend,
+        EngineEvent, Frontend, PermissionOutcome, PermissionRequest, testing::RecordingFrontend,
     },
     inbox::InboxState,
     permission::Permission,
@@ -32,12 +32,12 @@ use crate::{
 /// A frontend that records what it is told and signals once the event a test waits for comes.
 struct Signaling {
     recorded: RecordingFrontend,
-    awaited: fn(&FrontendEvent) -> bool,
+    awaited: fn(&EngineEvent) -> bool,
     arrived: Arc<Notify>,
 }
 
 impl Signaling {
-    fn on(awaited: fn(&FrontendEvent) -> bool) -> Arc<Self> {
+    fn on(awaited: fn(&EngineEvent) -> bool) -> Arc<Self> {
         Arc::new(Self {
             recorded: RecordingFrontend::new(),
             awaited,
@@ -48,7 +48,7 @@ impl Signaling {
 
 #[async_trait::async_trait]
 impl Frontend for Signaling {
-    async fn emit(&self, event: FrontendEvent) {
+    async fn emit(&self, event: EngineEvent) {
         let awaited = (self.awaited)(&event);
         self.recorded.emit(event).await;
         if awaited {
@@ -70,8 +70,8 @@ struct LooksForTheRow {
 
 #[async_trait::async_trait]
 impl Frontend for LooksForTheRow {
-    async fn emit(&self, event: FrontendEvent) {
-        if let FrontendEvent::TurnStarted { turn_id } = event {
+    async fn emit(&self, event: EngineEvent) {
+        if let EngineEvent::TurnStarted { turn_id } = event {
             let row = self
                 .store
                 .turn_store()
@@ -185,8 +185,8 @@ fn held_reply(gate: &CancellationToken) -> Vec<MockEvent> {
     ]
 }
 
-fn began_the_reply(event: &FrontendEvent) -> bool {
-    matches!(event, FrontendEvent::AssistantTextDelta(text) if text == "partial")
+fn began_the_reply(event: &EngineEvent) -> bool {
+    matches!(event, EngineEvent::AssistantTextDelta(text) if text == "partial")
 }
 
 fn prompt(words: &str) -> TurnInput {
@@ -348,7 +348,7 @@ async fn an_opening_left_with_nothing_closes_its_row_from_the_ledger_and_says_no
 
     let events = frontend.events();
     assert!(
-        matches!(events.as_slice(), [FrontendEvent::TurnStarted { .. }]),
+        matches!(events.as_slice(), [EngineEvent::TurnStarted { .. }]),
         "its start and nothing more: {events:?}"
     );
     let rows = store
@@ -820,8 +820,8 @@ async fn settling_a_dead_turn_the_engine_saw_to_its_end_answers_nothing_and_writ
     );
 }
 
-fn streamed_words(event: &FrontendEvent) -> bool {
-    matches!(event, FrontendEvent::AssistantTextDelta(_))
+fn streamed_words(event: &EngineEvent) -> bool {
+    matches!(event, EngineEvent::AssistantTextDelta(_))
 }
 
 /// A reply an inbox interrupt cut after words had streamed is kept, and the items the interrupt
@@ -1522,7 +1522,7 @@ async fn compact_between_turns_records_in_the_caller_s_ledger() {
     );
     assert!(
         frontend.events().iter().any(
-            |event| matches!(event, FrontendEvent::TokenUsage(usage) if usage.input_tokens == 700)
+            |event| matches!(event, EngineEvent::TokenUsage(usage) if usage.input_tokens == 700)
         ),
         "its spend is said"
     );
@@ -1539,8 +1539,8 @@ struct StallsOnTheSpend {
 
 #[async_trait::async_trait]
 impl Frontend for StallsOnTheSpend {
-    async fn emit(&self, event: FrontendEvent) {
-        if matches!(event, FrontendEvent::TokenUsage(_)) {
+    async fn emit(&self, event: EngineEvent) {
+        if matches!(event, EngineEvent::TokenUsage(_)) {
             self.said.notify_one();
             std::future::pending::<()>().await;
         }

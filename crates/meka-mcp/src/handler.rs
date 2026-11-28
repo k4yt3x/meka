@@ -329,7 +329,7 @@ pub(super) async fn elicit(
         ElicitRequestParams::UrlElicitationParams { message, url, .. } => {
             let Some(url) = browser_url(url) else {
                 frontend
-                    .emit(meka_base::frontend::FrontendEvent::Notice(
+                    .emit(meka_base::frontend::EngineEvent::Notice(
                         meka_base::frontend::Notice::elicitation_declined(
                             server,
                             "its URL is not an http or https URL",

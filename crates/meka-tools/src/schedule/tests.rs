@@ -443,7 +443,7 @@ async fn cancel_announces_the_waiting_fire_it_withdraws() {
         .events()
         .into_iter()
         .filter_map(|event| match event {
-            meka_base::frontend::FrontendEvent::InboxWithdrawn { item_id } => Some(item_id),
+            meka_base::frontend::EngineEvent::InboxWithdrawn { item_id } => Some(item_id),
             _ => None,
         })
         .collect();

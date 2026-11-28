@@ -907,11 +907,11 @@ impl BoundaryArrivals {
     /// Tell the frontend what arrived, once the blocks are in the conversation, in the order
     /// [`Self::blocks`] puts them there: what reported, then the items where they landed. That the
     /// items were read is announced when the provider reads them
-    /// ([`FrontendEvent::InboxDelivered`]).
+    /// ([`EngineEvent::InboxDelivered`]).
     pub(super) async fn announce(self, frontend: &Arc<dyn meka_base::frontend::Frontend>) {
         if let Some(text) = self.report {
             frontend
-                .emit(FrontendEvent::BackgroundReported {
+                .emit(EngineEvent::BackgroundReported {
                     tasks: self.outcomes,
                     text,
                 })
@@ -919,7 +919,7 @@ impl BoundaryArrivals {
         }
         if !self.items.is_empty() {
             frontend
-                .emit(FrontendEvent::InboxAppended {
+                .emit(EngineEvent::InboxAppended {
                     blocks: self
                         .items
                         .iter()
@@ -1427,7 +1427,7 @@ impl Agent {
 
         self.cells
             .frontend
-            .emit(FrontendEvent::TurnStarted { turn_id })
+            .emit(EngineEvent::TurnStarted { turn_id })
             .await;
         // After the turn is announced, so the notice a fallback raises lands inside it.
         self.bind_serving_profile().await;
@@ -1557,7 +1557,7 @@ impl Agent {
         self.cells.session_id.set(id);
         self.cells
             .frontend
-            .emit(FrontendEvent::SessionStarted { id })
+            .emit(EngineEvent::SessionStarted { id })
             .await;
         Ok(id)
     }
@@ -1816,14 +1816,14 @@ impl Agent {
         opened_on.record(&inbox_ids);
         self.cells
             .frontend
-            .emit(FrontendEvent::TurnOpened { permission })
+            .emit(EngineEvent::TurnOpened { permission })
             .await;
         // Announced here, where every door's opening passes, and after the save, so an attached
         // image's bytes are usually already where a reader of the announcement fetches them; a
         // save that failed files them with the first provider response instead.
         self.cells
             .frontend
-            .emit(FrontendEvent::MessageAppended {
+            .emit(EngineEvent::MessageAppended {
                 message: user_message.clone(),
                 outcomes: outcomes.clone(),
                 late,
@@ -2043,7 +2043,7 @@ impl Agent {
                     {
                         self.cells
                             .frontend
-                            .emit(FrontendEvent::Notice(meka_base::frontend::Notice::warn(
+                            .emit(EngineEvent::Notice(meka_base::frontend::Notice::warn(
                                 THINKING_RETRY_NOTICE.to_string(),
                             )))
                             .await;
@@ -2064,7 +2064,7 @@ impl Agent {
                             if self.role.is_root() {
                                 self.cells
                                     .frontend
-                                    .emit(FrontendEvent::Notice(meka_base::frontend::Notice::warn(
+                                    .emit(EngineEvent::Notice(meka_base::frontend::Notice::warn(
                                         switch_rejected_notice(&previous),
                                     )))
                                     .await;
@@ -2115,7 +2115,7 @@ impl Agent {
                 Ok(item_ids) if !item_ids.is_empty() => {
                     self.cells
                         .frontend
-                        .emit(FrontendEvent::InboxDelivered { item_ids })
+                        .emit(EngineEvent::InboxDelivered { item_ids })
                         .await;
                 }
                 Ok(_) => {}
@@ -2159,7 +2159,7 @@ impl Agent {
                         self.show_whole_reply(&assistant_message).await;
                     }
                     if assistant_message.holds_no_answer() {
-                        self.cells.frontend.emit(FrontendEvent::NoAnswer).await;
+                        self.cells.frontend.emit(EngineEvent::NoAnswer).await;
                     }
                     record
                 };
@@ -2210,7 +2210,7 @@ impl Agent {
                 self.show_whole_reply(&assistant_message).await;
             }
             if assistant_message.holds_no_answer() {
-                self.cells.frontend.emit(FrontendEvent::NoAnswer).await;
+                self.cells.frontend.emit(EngineEvent::NoAnswer).await;
             }
 
             if should_nudge_thinking_only(
@@ -2271,10 +2271,7 @@ impl Agent {
                                 false,
                             )
                         };
-                    self.cells
-                        .frontend
-                        .emit(FrontendEvent::Notice(notice))
-                        .await;
+                    self.cells.frontend.emit(EngineEvent::Notice(notice)).await;
                 }
             }
 
@@ -2354,7 +2351,7 @@ impl Agent {
                     {
                         self.cells
                             .frontend
-                            .emit(FrontendEvent::ToolCallStarted {
+                            .emit(EngineEvent::ToolCallStarted {
                                 id: id.clone(),
                                 name: name.clone(),
                                 input: input.clone(),
@@ -2374,7 +2371,7 @@ impl Agent {
             if !matches!(stop_reason, StopReason::ToolUse | StopReason::EndTurn) {
                 self.cells
                     .frontend
-                    .emit(FrontendEvent::ReplyStopped { stop_reason })
+                    .emit(EngineEvent::ReplyStopped { stop_reason })
                     .await;
             }
             ran?;
@@ -2602,7 +2599,7 @@ impl Agent {
                 ContentBlock::Text { text, .. } | ContentBlock::Refusal { text, .. } => {
                     self.cells
                         .frontend
-                        .emit(FrontendEvent::AssistantTextDelta(text.clone()))
+                        .emit(EngineEvent::AssistantTextDelta(text.clone()))
                         .await;
                 }
                 // `trim` rather than `is_empty`, matching the question replay asks of the same
@@ -2617,17 +2614,17 @@ impl Agent {
                     let thinking = meka_base::conversation::reasoning_text(parts);
                     self.cells
                         .frontend
-                        .emit(FrontendEvent::ThinkingDelta(thinking.clone()))
+                        .emit(EngineEvent::ThinkingDelta(thinking.clone()))
                         .await;
                     self.cells
                         .frontend
-                        .emit(FrontendEvent::ThinkingBlock { content: thinking })
+                        .emit(EngineEvent::ThinkingBlock { content: thinking })
                         .await;
                 }
                 ContentBlock::RedactedThinking { .. } => {
                     self.cells
                         .frontend
-                        .emit(FrontendEvent::RedactedThinking)
+                        .emit(EngineEvent::RedactedThinking)
                         .await;
                 }
                 _ => {}
@@ -2640,7 +2637,7 @@ impl Agent {
         for (id, started) in unrun {
             self.cells
                 .frontend
-                .emit(FrontendEvent::ToolCallDropped { id, started })
+                .emit(EngineEvent::ToolCallDropped { id, started })
                 .await;
         }
     }
@@ -2880,14 +2877,14 @@ impl Agent {
             // carries it); a failed turn answers with its error, and `/status` reads the stats.
             self.cells
                 .frontend
-                .emit(FrontendEvent::TokenUsage(spent))
+                .emit(EngineEvent::TokenUsage(spent))
                 .await;
-            self.cells.frontend.emit(FrontendEvent::TurnFinished).await;
+            self.cells.frontend.emit(EngineEvent::TurnFinished).await;
         }
         // Last, since a feed built from it closes on it: nothing the turn says follows.
         self.cells
             .frontend
-            .emit(FrontendEvent::TurnEnded { turn_id, ending })
+            .emit(EngineEvent::TurnEnded { turn_id, ending })
             .await;
 
         // What settling decides on is the ledger's, which `TurnRecovery` mirrors where the
@@ -3013,10 +3010,7 @@ impl Agent {
             Err(error) if !matches!(error, MekaError::Interrupted) && !prompt.saved => {
                 if messages.pop_unsaved().is_some() {
                     ledger.prompt_withdrawn();
-                    self.cells
-                        .frontend
-                        .emit(FrontendEvent::PromptWithdrawn)
-                        .await;
+                    self.cells.frontend.emit(EngineEvent::PromptWithdrawn).await;
                 }
                 // The popped message carried this turn's world-state announcement, so put the
                 // snapshot back to what the model has actually seen. The next turn then
@@ -3060,10 +3054,7 @@ impl Agent {
             }
             self.session_stats.record_redaction(redaction);
         }
-        self.cells
-            .frontend
-            .emit(FrontendEvent::Notice(notice))
-            .await;
+        self.cells.frontend.emit(EngineEvent::Notice(notice)).await;
     }
 
     /// Record `reply`, a reply the turn did not run on to its calls, as it arrived under `record`,
@@ -3141,7 +3132,7 @@ impl Agent {
     async fn announce_arrived(&self, arrived: Message, arrivals: &BoundaryArrivals) {
         self.cells
             .frontend
-            .emit(FrontendEvent::MessageAppended {
+            .emit(EngineEvent::MessageAppended {
                 message: arrived,
                 outcomes: arrivals.outcomes().to_vec(),
                 // Behind the report, as `BoundaryArrivals::blocks` puts them.
@@ -3308,9 +3299,7 @@ impl Agent {
             };
             self.cells
                 .frontend
-                .emit(FrontendEvent::Notice(meka_base::frontend::Notice::info(
-                    text,
-                )))
+                .emit(EngineEvent::Notice(meka_base::frontend::Notice::info(text)))
                 .await;
         }
         // A report inside a message appended whole is announced with that message; one joined
@@ -3481,10 +3470,10 @@ impl Agent {
                     } else {
                         text.clone()
                     };
-                    Some(FrontendEvent::ThinkingDelta(text))
+                    Some(EngineEvent::ThinkingDelta(text))
                 }
                 StreamEvent::ThinkingProgress { estimated_tokens } => {
-                    Some(FrontendEvent::ThinkingProgress {
+                    Some(EngineEvent::ThinkingProgress {
                         estimated_tokens: *estimated_tokens,
                     })
                 }
@@ -3496,18 +3485,18 @@ impl Agent {
                 StreamEvent::ThinkingComplete { .. } => {
                     Some(thought_end(accumulator.pending_thinking()))
                 }
-                StreamEvent::RedactedThinking { .. } => Some(FrontendEvent::RedactedThinking),
+                StreamEvent::RedactedThinking { .. } => Some(EngineEvent::RedactedThinking),
                 // A refusal's words are the model's, shown as it streams them.
                 StreamEvent::TextDelta(text) | StreamEvent::RefusalDelta(text) => {
-                    Some(FrontendEvent::AssistantTextDelta(text.clone()))
+                    Some(EngineEvent::AssistantTextDelta(text.clone()))
                 }
-                StreamEvent::ToolUseStart { id, name } => Some(FrontendEvent::ToolCallComposing {
+                StreamEvent::ToolUseStart { id, name } => Some(EngineEvent::ToolCallComposing {
                     id: id.clone(),
                     name: name.clone(),
                 }),
                 StreamEvent::ToolUseEnd {
                     id, name, input, ..
-                } => Some(FrontendEvent::ToolCallStarted {
+                } => Some(EngineEvent::ToolCallStarted {
                     id: id.clone(),
                     name: name.clone(),
                     input: input.clone(),
@@ -3520,7 +3509,7 @@ impl Agent {
                 // arguments the model did not give. Shown the same way.
                 StreamEvent::ToolCallRefused {
                     id, name, unparsed, ..
-                } => Some(FrontendEvent::ToolCallStarted {
+                } => Some(EngineEvent::ToolCallStarted {
                     id: id.clone(),
                     name: name.clone(),
                     input: serde_json::json!({}),
@@ -3567,7 +3556,7 @@ impl Agent {
                     // never reached, so a frontend drawing a live indicator would hold its line
                     // open, and the log below would print onto that row. Sent unconditionally
                     // because every frontend ignores it when nothing is drawn.
-                    self.cells.frontend.emit(FrontendEvent::ThinkingEnded).await;
+                    self.cells.frontend.emit(EngineEvent::ThinkingEnded).await;
                     tracing::debug!("stream error: {error}");
                     failed = true;
                     None
@@ -3613,7 +3602,7 @@ impl Agent {
 impl Agent {
     /// Draw `event` of the reply on every surface, and note what drawing it means for a retry
     /// and for the calls the stream announced.
-    async fn draw(&self, event: FrontendEvent, progress: &mut StreamProgress) {
+    async fn draw(&self, event: EngineEvent, progress: &mut StreamProgress) {
         match &event {
             // Marked like a text delta marks the answer, and for the same reason: this is model
             // output a consumer now holds, and a retry would send it again. Asked of the frontend
@@ -3621,21 +3610,21 @@ impl Agent {
             // every turn that reasoned would refuse the retry for almost any mid-turn failure,
             // which is exactly when an overloaded provider needs one. A frontend that discards
             // these loses nothing to a retry.
-            FrontendEvent::ThinkingDelta(_) => {
+            EngineEvent::ThinkingDelta(_) => {
                 if self.cells.frontend.retains_reasoning() {
                     progress.content_started = true;
                 }
             }
-            FrontendEvent::ThinkingBlock { .. }
-            | FrontendEvent::RedactedThinking
-            | FrontendEvent::AssistantTextDelta(_) => progress.content_started = true,
+            EngineEvent::ThinkingBlock { .. }
+            | EngineEvent::RedactedThinking
+            | EngineEvent::AssistantTextDelta(_) => progress.content_started = true,
             // Deliberately does not set `content_started`, for the same reason a thinking
             // indicator doesn't: a call whose arguments never finish produced no output, and the
             // flag is what decides whether a mid-stream failure is still safe to retry.
-            FrontendEvent::ToolCallComposing { id, .. } => {
+            EngineEvent::ToolCallComposing { id, .. } => {
                 progress.announced.push((id.clone(), false));
             }
-            FrontendEvent::ToolCallStarted { id, .. } => {
+            EngineEvent::ToolCallStarted { id, .. } => {
                 progress.content_started = true;
                 progress.started(id);
             }
@@ -3655,11 +3644,11 @@ impl Agent {
 /// cannot gain or lose a block against the live turn. Nothing to render still ends the thought, so
 /// a frontend showing a live indicator can close it instead of holding the line open for an event
 /// that may never come.
-fn thought_end(words: String) -> FrontendEvent {
+fn thought_end(words: String) -> EngineEvent {
     if words.trim().is_empty() {
-        FrontendEvent::ThinkingEnded
+        EngineEvent::ThinkingEnded
     } else {
-        FrontendEvent::ThinkingBlock { content: words }
+        EngineEvent::ThinkingBlock { content: words }
     }
 }
 
@@ -3684,14 +3673,14 @@ struct DrawOrder {
 
 impl DrawOrder {
     /// What to draw now that the part at `place` arrived with `drawn`.
-    fn arrive(&mut self, place: u64, drawn: FrontendEvent) -> Vec<FrontendEvent> {
+    fn arrive(&mut self, place: u64, drawn: EngineEvent) -> Vec<EngineEvent> {
         let open_here = self
             .thought
             .as_ref()
             .is_some_and(|(open, _)| *open == place);
         if matches!(
             drawn,
-            FrontendEvent::ThinkingBlock { .. } | FrontendEvent::ThinkingEnded
+            EngineEvent::ThinkingBlock { .. } | EngineEvent::ThinkingEnded
         ) {
             let overtaken = self.overtaken.remove(&place);
             // A thought's end ends what that thought has open. One the surfaces ended when it was
@@ -3703,8 +3692,7 @@ impl DrawOrder {
             // With nothing of its own open, an end draws nothing: the surfaces have ended an
             // overtaken thought, and the end of one that showed nothing would end the thought
             // another part has open.
-            if overtaken
-                || (self.thought.is_some() && matches!(drawn, FrontendEvent::ThinkingEnded))
+            if overtaken || (self.thought.is_some() && matches!(drawn, EngineEvent::ThinkingEnded))
             {
                 return Vec::new();
             }
@@ -3714,9 +3702,9 @@ impl DrawOrder {
         let continues = open_here
             && matches!(
                 drawn,
-                FrontendEvent::ThinkingDelta(_)
-                    | FrontendEvent::ThinkingProgress { .. }
-                    | FrontendEvent::RedactedThinking
+                EngineEvent::ThinkingDelta(_)
+                    | EngineEvent::ThinkingProgress { .. }
+                    | EngineEvent::RedactedThinking
             );
         let mut now = Vec::new();
         if !continues && let Some((open, words)) = self.thought.take() {
@@ -3724,17 +3712,17 @@ impl DrawOrder {
             self.overtaken.insert(open);
         }
         match &drawn {
-            FrontendEvent::ThinkingDelta(text) => self
+            EngineEvent::ThinkingDelta(text) => self
                 .thought
                 .get_or_insert_with(|| (place, String::new()))
                 .1
                 .push_str(text),
-            FrontendEvent::ThinkingProgress { .. } => {
+            EngineEvent::ThinkingProgress { .. } => {
                 self.thought.get_or_insert_with(|| (place, String::new()));
             }
             // A withheld block is said by its end alone, so that end is drawn whether or not the
             // block was overtaken while it counted.
-            FrontendEvent::RedactedThinking => {
+            EngineEvent::RedactedThinking => {
                 self.thought = None;
                 self.overtaken.remove(&place);
             }

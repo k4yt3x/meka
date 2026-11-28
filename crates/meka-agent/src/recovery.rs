@@ -336,7 +336,7 @@ impl TurnRecovery {
                 agent
                     .cells
                     .frontend
-                    .emit(FrontendEvent::Notice(meka_base::frontend::Notice::warn(
+                    .emit(EngineEvent::Notice(meka_base::frontend::Notice::warn(
                         "The content this turn added is back in the session; if the next turn \
                          fails the same way, rewind the session."
                             .to_string(),
@@ -367,7 +367,7 @@ impl TurnRecovery {
         agent
             .cells
             .frontend
-            .emit(FrontendEvent::Notice(meka_base::frontend::Notice::warn(
+            .emit(EngineEvent::Notice(meka_base::frontend::Notice::warn(
                 // Says what Meka did, not why the provider did what it did: on the 5xx path the
                 // provider judged nothing, and this is the turn's last guess at the cause.
                 //
@@ -438,7 +438,7 @@ impl TurnRecovery {
         agent
             .cells
             .frontend
-            .emit(FrontendEvent::Notice(meka_base::frontend::Notice::warn(
+            .emit(EngineEvent::Notice(meka_base::frontend::Notice::warn(
                 format!(
                     "The provider failed every retry; waiting {}s and re-sending unchanged before \
                      removing anything from this turn.",
@@ -668,13 +668,13 @@ impl TurnRecovery {
         agent
             .cells
             .frontend
-            .emit(meka_base::frontend::FrontendEvent::Nudged { kind, text })
+            .emit(meka_base::frontend::EngineEvent::Nudged { kind, text })
             .await;
         if let Some(said) = said {
             agent
                 .cells
                 .frontend
-                .emit(meka_base::frontend::FrontendEvent::Notice(said))
+                .emit(meka_base::frontend::EngineEvent::Notice(said))
                 .await;
         }
         arrivals.announce(&agent.cells.frontend).await;
@@ -729,7 +729,7 @@ impl TurnRecovery {
         agent
             .cells
             .frontend
-            .emit(FrontendEvent::PromptWithdrawn)
+            .emit(EngineEvent::PromptWithdrawn)
             .await;
         true
     }

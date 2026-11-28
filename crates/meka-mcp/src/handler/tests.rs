@@ -319,7 +319,7 @@ impl CapturingFrontend {
 
 #[async_trait::async_trait]
 impl Frontend for CapturingFrontend {
-    async fn emit(&self, _event: meka_base::frontend::FrontendEvent) {}
+    async fn emit(&self, _event: meka_base::frontend::EngineEvent) {}
 
     async fn request_permission(
         &self,
@@ -345,7 +345,7 @@ async fn an_elicitation_is_bounded_by_the_frontends_own_patience() {
 
     #[async_trait::async_trait]
     impl Frontend for Impatient {
-        async fn emit(&self, _event: meka_base::frontend::FrontendEvent) {}
+        async fn emit(&self, _event: meka_base::frontend::EngineEvent) {}
 
         async fn request_permission(
             &self,
@@ -486,8 +486,8 @@ async fn a_url_elicitation_that_names_no_web_url_is_declined_unasked() {
 
     #[async_trait::async_trait]
     impl Frontend for Recording {
-        async fn emit(&self, event: meka_base::frontend::FrontendEvent) {
-            if let meka_base::frontend::FrontendEvent::Notice(notice) = event {
+        async fn emit(&self, event: meka_base::frontend::EngineEvent) {
+            if let meka_base::frontend::EngineEvent::Notice(notice) = event {
                 meka_base::sync::lock(&self.notices).push(notice);
             }
         }
@@ -548,7 +548,7 @@ async fn a_url_acceptance_carries_no_content_to_the_server() {
 
     #[async_trait::async_trait]
     impl Frontend for Filling {
-        async fn emit(&self, _event: meka_base::frontend::FrontendEvent) {}
+        async fn emit(&self, _event: meka_base::frontend::EngineEvent) {}
 
         async fn request_permission(
             &self,
