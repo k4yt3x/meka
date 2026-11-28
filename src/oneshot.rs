@@ -40,10 +40,6 @@ use meka_runtime::{
 use meka_runtime::{process::NewSession, process::WriteRow};
 use tokio::time::Instant;
 
-/// Where the lines a plain run's turn says went before the run moved onto the runtime, which they
-/// keep, so a filter on a target still finds them.
-const TURN_TARGET: &str = "meka::host::oneshot::frontend";
-
 /// What the run asks, read off the configuration before the runtime takes it.
 #[derive(Clone)]
 pub(crate) struct Asked {
@@ -678,7 +674,7 @@ impl Told {
                     && !std::mem::replace(&mut self.announced, true)
                     && !self.json
                 {
-                    tracing::info!(target: TURN_TARGET, "created session {id}");
+                    tracing::info!("created session {id}");
                 }
             }
             Event::Part(PartEvent::Delta {
@@ -701,7 +697,7 @@ impl Told {
                     ..
                 } => {
                     if !self.json {
-                        tracing::info!(target: TURN_TARGET, "calling tool '{name}'");
+                        tracing::info!("calling tool '{name}'");
                     }
                     self.boundary();
                     self.answer.answered_nothing = false;
@@ -736,7 +732,7 @@ impl Told {
                 } if reply.cut.is_none() => self.answer.answered_nothing = body.holds_no_answer(),
                 Row::Compaction { record, generation } => {
                     if !self.json {
-                        tracing::info!(target: TURN_TARGET, "{note}", note = record.note());
+                        tracing::info!("{note}", note = record.note());
                     }
                     self.boundary();
                     self.compactions
@@ -839,8 +835,8 @@ fn notice_text(notice: &Notice, json: bool) -> String {
 /// A notice as a plain run says it: a log line at its own level.
 fn say_notice(level: NoticeLevel, text: &str) {
     match level {
-        NoticeLevel::Warn => tracing::warn!(target: TURN_TARGET, "{text}"),
-        NoticeLevel::Info => tracing::info!(target: TURN_TARGET, "{text}"),
+        NoticeLevel::Warn => tracing::warn!("{text}"),
+        NoticeLevel::Info => tracing::info!("{text}"),
     }
 }
 

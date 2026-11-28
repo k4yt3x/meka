@@ -617,9 +617,7 @@ async fn the_first_press_stops_the_turn_it_finds() {
     .await;
     assert!(interrupted(&left), "{left:?}");
     assert!(
-        logged
-            .text()
-            .contains("WARN meka::host::oneshot: interrupted"),
+        logged.text().contains("WARN meka::oneshot: interrupted"),
         "{}",
         logged.text()
     );
@@ -642,11 +640,7 @@ async fn a_first_press_with_no_turn_running_stops_nothing_and_climbs_the_ladder(
         tokio::join!(running, async {
             said(&logged, "waiting for 1 background task(s)").await;
             press.send(Interruption::Press).expect("the run listens");
-            said(
-                &logged,
-                "WARN meka::host::oneshot: stopping 1 background task",
-            )
-            .await;
+            said(&logged, "WARN meka::oneshot: stopping 1 background task").await;
             press.send(Interruption::Press).expect("the run listens");
             press.send(Interruption::Press).expect("the run listens");
         })
@@ -655,7 +649,7 @@ async fn a_first_press_with_no_turn_running_stops_nothing_and_climbs_the_ladder(
     assert!(interrupted(&left), "{left:?}");
     let text = logged.text();
     assert!(
-        text.contains("WARN meka::host::oneshot: interrupted"),
+        text.contains("WARN meka::oneshot: interrupted"),
         "the third press left: {text}"
     );
     assert!(!text.contains("did not stop in time"), "{text}");
@@ -683,11 +677,7 @@ async fn the_second_press_stops_the_tasks_and_the_third_leaves() {
             press.send(Interruption::Press).expect("the run listens");
             press.send(Interruption::Press).expect("the run listens");
             build.stopped.notified().await;
-            said(
-                &logged,
-                "WARN meka::host::oneshot: stopping 1 background task",
-            )
-            .await;
+            said(&logged, "WARN meka::oneshot: stopping 1 background task").await;
             assert!(!logged.text().contains("interrupted"), "{}", logged.text());
             pressed = Some(Instant::now());
             press.send(Interruption::Press).expect("the run listens");
@@ -700,10 +690,7 @@ async fn the_second_press_stops_the_tasks_and_the_third_leaves() {
     );
     assert!(interrupted(&left), "{left:?}");
     let text = logged.text();
-    assert!(
-        text.contains("WARN meka::host::oneshot: interrupted"),
-        "{text}"
-    );
+    assert!(text.contains("WARN meka::oneshot: interrupted"), "{text}");
     assert!(!text.contains("did not unwind"), "{text}");
 }
 
@@ -724,10 +711,10 @@ async fn a_press_during_the_wait_at_exit_ends_it() {
     assert!(interrupted(&left), "{left:?}");
     let text = logged.text();
     let wait_ended = text
-        .find("WARN meka::host::oneshot: stopped waiting for background tasks")
+        .find("WARN meka::oneshot: stopped waiting for background tasks")
         .expect("said");
     let stopping = text
-        .find("WARN meka::host::oneshot: stopping 1 background task")
+        .find("WARN meka::oneshot: stopping 1 background task")
         .expect("said");
     assert!(wait_ended < stopping, "{text}");
     let (turn, task) = fixture.only_turn().await;
@@ -759,7 +746,7 @@ async fn an_interrupted_run_stops_its_background_work_without_waiting() {
     let text = logged.text();
     assert!(!text.contains("waiting for"), "{text}");
     assert!(
-        text.contains("WARN meka::host::oneshot: stopping 1 background task"),
+        text.contains("WARN meka::oneshot: stopping 1 background task"),
         "{text}"
     );
 }
@@ -826,9 +813,7 @@ async fn a_signal_stops_the_turn_as_the_server_s() {
     .await;
     assert!(interrupted(&left), "{left:?}");
     assert!(
-        logged
-            .text()
-            .contains("WARN meka::host::oneshot: interrupted"),
+        logged.text().contains("WARN meka::oneshot: interrupted"),
         "{}",
         logged.text()
     );

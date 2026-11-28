@@ -35,10 +35,10 @@ use std::{
 const RANKS: &[(&str, u32)] = &[
     // The binary.
     ("main", 0),
-    // The hosts and the clap handlers, side by side: a slash command and its subcommand each run
-    // their own handler and draw with the same functions of `render`, so neither names the other.
-    // `host` is also `meka-host`'s root, what the hosts share.
-    ("host", 1),
+    // The one-shot and the clap handlers, side by side, as every host is beside `cli`: a slash
+    // command and its subcommand each run their own handler and draw with the same functions of
+    // `render`, so neither names the other.
+    ("oneshot", 1),
     ("cli", 1),
     // `meka-http`. `meka serve`, a host beside the others.
     ("http", 1),
@@ -46,8 +46,10 @@ const RANKS: &[(&str, u32)] = &[
     ("acp", 1),
     // `meka-tui`. The screen, a host beside the others.
     ("tui", 1),
-    // `meka-host`, beside its root. Presentation, reached only from the layers that own a
-    // terminal; `render` draws what the runtime answers them, so it sits above the runtime.
+    // `meka-host`: what the hosts share, and beside its root the presentation, reached only from
+    // the layers that own a terminal; `render` draws what the runtime answers them, so it sits
+    // above the runtime.
+    ("host", 1),
     ("relay", 2),
     ("render", 3),
     // `meka-runtime`. The layer that owns sessions, between the hosts and the agent.
@@ -517,7 +519,7 @@ fn leading_module(text: &str) -> Option<String> {
 /// the stem of the crate's root file, whether the crate is a library, and the modules
 /// [`BESIDE_THE_ROOT`] lists for it (`None` for a crate whose root is not a ranked module). In the
 /// binary and in a library whose root only declares modules, the first component names it:
-/// `src/host/oneshot.rs` belongs to `host`, `crates/meka-base/src/config/profile.rs` to `config`,
+/// `src/cli/session.rs` belongs to `cli`, `crates/meka-base/src/config/profile.rs` to `config`,
 /// and a crate's root file is its `main`. A library whose root is a ranked module is that module
 /// throughout, but for a module the table lists beside it.
 fn top_module<'a>(
@@ -1410,7 +1412,7 @@ fn a_longer_name_ending_in_command_is_not_a_process_start() {
 /// [`HOST_LEDGER`] allows; what a host presents of those layers, it names where the runtime
 /// re-exports it, beside the door that hands it out.
 const MOVED_HOSTS: &[&str] = &[
-    "src/host",
+    "src/oneshot",
     "src/cli",
     "crates/meka-host/src",
     "crates/meka-http/src",

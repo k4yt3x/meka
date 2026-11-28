@@ -5823,13 +5823,13 @@ fn a_oneshot_warns_of_an_empty_answer_and_of_one_cut_at_the_output_limit() {
         (
             r#"[[{"type":"message_end","stop_reason":"end_turn"}]]"#,
             "",
-            "WARN meka::host::oneshot: the model returned no answer",
+            "WARN meka::oneshot: the model returned no answer",
         ),
         (
             r#"[[{"type":"text","text":"The first half"},
                  {"type":"message_end","stop_reason":"max_tokens"}]]"#,
             "The first half\n",
-            "WARN meka::host::oneshot: the answer stopped at the model's output limit and may be \
+            "WARN meka::oneshot: the answer stopped at the model's output limit and may be \
              cut short",
         ),
     ] {

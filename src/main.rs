@@ -2,7 +2,7 @@
 //! and an LLM-backed agent decides which tools to run.
 //!
 //! The binary parses the command line and hands it to a host or a `cli` command: the screen
-//! ([`meka_tui`]), the one-shot (`host::oneshot`), `meka acp` ([`meka_acp`]) or `meka serve`
+//! ([`meka_tui`]), the one-shot (`oneshot`), `meka acp` ([`meka_acp`]) or `meka serve`
 //! (`meka_http`, behind the `serve` feature). A host opens a [`meka_runtime`], the layer that owns
 //! sessions.
 
@@ -26,7 +26,7 @@
 )]
 
 mod cli;
-mod host;
+mod oneshot;
 
 use clap::Parser;
 use meka_base::config::ResolvedConfig;
@@ -201,10 +201,10 @@ fn run_on_runtime(
     {
         let config = ResolvedConfig::resolve(cli.overrides(), environment, directories);
         return runtime.block_on(async move {
-            let (setup, asked) = host::oneshot::compaction_setup(config);
+            let (setup, asked) = oneshot::compaction_setup(config);
             let opened = meka_runtime::process::Runtime::open(setup).await?;
             let interruptions = meka_host::terminal::Interruptions::of_the_process();
-            host::oneshot::compact(
+            oneshot::compact(
                 opened,
                 asked,
                 session_id,
@@ -515,7 +515,7 @@ fn run_on_runtime(
         config.request.serve_exit_on_stdin_close = *exit_on_stdin_close;
     }
     // Before anything renders. The renderers read this rather than taking it as a parameter because
-    // the one-shot's approval refusal sits several call sites below `host::oneshot::run`, which
+    // the one-shot's approval refusal sits several call sites below `oneshot::run`, which
     // takes flat scalars; the functions that compose a line still take an explicit width, so tests
     // never touch it.
     runtime.block_on(async_main(config, skill_invocation, acp_mode, serve_mode))
@@ -639,10 +639,10 @@ async fn async_main(
         let Some(opening) = opening else {
             anyhow::bail!("`--oneshot` requires `--prompt` or `--skill`");
         };
-        let (setup, asked) = host::oneshot::setup(config);
+        let (setup, asked) = oneshot::setup(config);
         let opened = meka_runtime::process::Runtime::open(setup).await?;
         let interruptions = meka_host::terminal::Interruptions::of_the_process();
-        return host::oneshot::run(opened, asked, opening, interruptions).await;
+        return oneshot::run(opened, asked, opening, interruptions).await;
     }
     if serve_mode {
         #[cfg(feature = "serve")]
