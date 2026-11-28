@@ -2,7 +2,7 @@ use base64::Engine as _;
 use meka_base::skills::SkillCache;
 
 use super::*;
-use crate::host::{ScheduleWords, TaskWords};
+use crate::host::{RewindWords, ScheduleWords, TaskWords};
 
 /// A prompt's `usage` is what that turn spent, as its end carries it: each tier in its own field
 /// and every tier in the total.
@@ -251,6 +251,41 @@ fn a_shape_of_a_command_s_words_is_a_local_command() {
     }
 }
 
+/// `/compact`'s words are its instructions whole, `/rewind`'s one word a count or none, and
+/// `/export` a local command alone on its line.
+#[test]
+fn the_edits_of_the_session_are_local_commands_with_their_words() {
+    for (prompt, name, words) in [
+        (
+            "/compact keep the decisions, drop the logs",
+            "compact",
+            Some(CommandWords::Compact(Some(
+                "keep the decisions, drop the logs".to_string(),
+            ))),
+        ),
+        ("/compact", "compact", Some(CommandWords::Compact(None))),
+        (
+            "/rewind 2",
+            "rewind",
+            Some(CommandWords::Rewind(RewindWords::Count(2))),
+        ),
+        (
+            "/rewind two",
+            "rewind",
+            Some(CommandWords::Rewind(RewindWords::NotACount(
+                "two".to_string(),
+            ))),
+        ),
+        ("/export", "export", None),
+    ] {
+        assert_eq!(
+            local_command(prompt),
+            Some(LocalCommand { name, words }),
+            "{prompt}"
+        );
+    }
+}
+
 /// Words after a command that are no shape of its words, or any words after a command that
 /// takes none, leave the prompt to the model as it was sent.
 #[tokio::test]
@@ -262,6 +297,8 @@ async fn words_that_are_no_shape_of_a_command_reach_the_model() {
         "/schedule showabc",
         "/status now",
         "/mcp login exa",
+        "/rewind back two turns",
+        "/export to my desktop",
     ] {
         assert_eq!(local_command(prompt), None, "{prompt}");
         let out = invocation_of(&words(prompt), &cache)
@@ -293,6 +330,9 @@ fn only_a_command_whose_words_are_read_is_offered_with_an_input() {
         .collect();
     let hint = |hint: &str| Some(hint.to_string());
     assert_eq!(hints, [
+        ("compact".to_string(), hint("[instructions]")),
+        ("rewind".to_string(), hint("[N]")),
+        ("export".to_string(), None),
         ("schedule".to_string(), hint("[show|cancel <id>]")),
         ("task".to_string(), hint("[show|cancel <id>]")),
         ("mcp".to_string(), None),

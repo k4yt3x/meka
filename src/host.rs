@@ -120,10 +120,10 @@ pub(crate) async fn wait_for_shutdown_signal() {
 /// A slash command a host answers itself. The screen offers every one; an editor over ACP is told
 /// about the ones with an `editor_help`, as its `available_commands`.
 ///
-/// The words after `/task` and `/schedule` are read by [`CommandWords`], which both hosts share;
-/// the rest of the screen's grammar (aliases, argument splitting, `/mcp` and `/skill`
-/// subcommands) stays in `parse_slash_command`. This table only models the names that are
-/// completed and documented.
+/// The words after `/task`, `/schedule`, `/compact` and `/rewind` are read by [`CommandWords`],
+/// which both hosts share; the rest of the screen's grammar (aliases, argument splitting, `/mcp`
+/// and `/skill` subcommands) stays in `parse_slash_command`. This table only models the names that
+/// are completed and documented.
 pub(crate) struct HostCommand {
     pub(crate) name: &'static str,
     pub(crate) help: &'static str,
@@ -131,9 +131,9 @@ pub(crate) struct HostCommand {
     /// hint is the "takes an argument" predicate that drives completion's trailing space.
     pub(crate) arg_hint: &'static str,
     /// What an ACP client is offered it as, or `None` for a command no client is offered. Only
-    /// what makes sense with no terminal, the three that print a report and the two over what the
-    /// session left running, said as an editor runs it: there, a command takes the words
-    /// [`CommandWords`] reads for it, and any other takes none.
+    /// what makes sense with no terminal, the three that print a report, the two over what the
+    /// session left running and the three edits of the session, said as an editor runs it: there,
+    /// a command takes the words [`CommandWords`] reads for it, and any other takes none.
     pub(crate) editor_help: Option<&'static str>,
 }
 
@@ -208,19 +208,19 @@ pub(crate) const COMMANDS: &[HostCommand] = &[
         name: "compact",
         help: "Summarize and compact the session, optionally saying what to keep",
         arg_hint: "[instructions]",
-        editor_help: None,
+        editor_help: Some("Summarize and compact the session, optionally saying what to keep"),
     },
     HostCommand {
         name: "rewind",
         help: "Drop the last N turns from the conversation (default 1)",
         arg_hint: "[N]",
-        editor_help: None,
+        editor_help: Some("Drop the last N turns from the conversation"),
     },
     HostCommand {
         name: "export",
         help: "Export the current session as Markdown",
         arg_hint: "",
-        editor_help: None,
+        editor_help: Some("Export the session as Markdown to its directory"),
     },
     HostCommand {
         name: "import",
@@ -297,6 +297,10 @@ pub(crate) enum CommandWords {
     Task(TaskWords),
     /// `/schedule`'s.
     Schedule(ScheduleWords),
+    /// `/compact`'s: every word is what the summary is to keep in mind, none when bare.
+    Compact(Option<String>),
+    /// `/rewind`'s.
+    Rewind(RewindWords),
 }
 
 impl CommandWords {
@@ -306,6 +310,12 @@ impl CommandWords {
         Some(match name {
             "task" => TaskWords::read(words).map(Self::Task),
             "schedule" => ScheduleWords::read(words).map(Self::Schedule),
+            "compact" => Some(Self::Compact(
+                Some(words.trim())
+                    .filter(|words| !words.is_empty())
+                    .map(str::to_string),
+            )),
+            "rewind" => RewindWords::read(words).map(Self::Rewind),
             _ => return None,
         })
     }
@@ -335,7 +345,7 @@ impl TaskWords {
             Shape::Verb("show", id) => Some(Self::Show(id.to_string())),
             Shape::Verb("cancel", "all" | "--all") => Some(Self::Cancel(None)),
             Shape::Verb("cancel", id) => Some(Self::Cancel(Some(id.to_string()))),
-            Shape::Verb(..) | Shape::Other => None,
+            Shape::Word(_) | Shape::Verb(..) | Shape::Other => None,
         }
     }
 }
@@ -358,14 +368,70 @@ impl ScheduleWords {
             Shape::Bare => Some(Self::List),
             Shape::Verb("show", id) => Some(Self::Show(id.to_string())),
             Shape::Verb("cancel", id) => Some(Self::Cancel(id.to_string())),
+            Shape::Word(_) | Shape::Verb(..) | Shape::Other => None,
+        }
+    }
+}
+
+/// What the words after `/rewind` ask, when they are one of its shapes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum RewindWords {
+    /// None: the last turn.
+    Bare,
+    /// One word that is a count, 0 among them, which takes nothing back.
+    Count(usize),
+    /// One word that is no count.
+    NotACount(String),
+}
+
+impl RewindWords {
+    /// The words after `/rewind` as one of its shapes, or `None` for two words or more.
+    pub(crate) fn read(words: &str) -> Option<Self> {
+        match Shape::of(words) {
+            Shape::Bare => Some(Self::Bare),
+            Shape::Word(word) => Some(match word.parse::<usize>() {
+                Ok(turns) => Self::Count(turns),
+                Err(_) => Self::NotACount(word.to_string()),
+            }),
             Shape::Verb(..) | Shape::Other => None,
         }
     }
 }
 
-/// Words as a command's shapes are made of whole words: none, or a verb and exactly one more.
+/// What a rewind says it did.
+pub(crate) fn rewound_note(turns: usize) -> String {
+    format!("Rewound {turns} turn{}", if turns == 1 { "" } else { "s" })
+}
+
+/// The refusal of `/rewind` followed by one word, `word`, that is no count.
+pub(crate) fn rewind_not_a_count(word: &str) -> String {
+    format!("/rewind takes a turn count of 1 or more, not '{word}'")
+}
+
+/// The refusal of `/rewind 0`.
+pub(crate) fn rewind_of_nothing() -> &'static str {
+    "Nothing to rewind: /rewind takes a turn count of 1 or more"
+}
+
+/// The refusal of a rewind of `turns` turns that the conversation does not hold.
+pub(crate) fn rewind_past_the_turns(turns: usize) -> String {
+    format!("Nothing to rewind: the conversation has fewer than {turns} turn(s)")
+}
+
+/// The refusal of an export of a session with no row yet.
+pub(crate) fn no_session_to_export() -> &'static str {
+    "No active session to export"
+}
+
+/// What an export says it did: the file it wrote, `path`, in full.
+pub(crate) fn exported_note(path: &std::path::Path) -> String {
+    format!("Exported session to {}", path.display())
+}
+
+/// Words as a command's shapes are made of whole words: none, one, or a verb and exactly one more.
 enum Shape<'a> {
     Bare,
+    Word(&'a str),
     Verb(&'a str, &'a str),
     Other,
 }
@@ -375,6 +441,7 @@ impl<'a> Shape<'a> {
         let mut each = words.split_whitespace();
         match (each.next(), each.next(), each.next()) {
             (None, ..) => Self::Bare,
+            (Some(word), None, _) => Self::Word(word),
             (Some(verb), Some(word), None) => Self::Verb(verb, word),
             _ => Self::Other,
         }

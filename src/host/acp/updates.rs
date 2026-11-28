@@ -87,12 +87,27 @@ pub(crate) struct Ask {
 /// One stop the host made, as the translator marks it: a stop that found nothing takes back its own
 /// mark and no other.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct HostStop(Uuid);
+pub(crate) struct HostStop {
+    id: Uuid,
+    /// Made on the editor's cancel: its `session/cancel`, or an approval it answered `cancelled`.
+    on_cancel: bool,
+}
 
 impl HostStop {
-    /// A stop the host is about to make.
+    /// A stop the host is about to make of its own: a close, or a turn nobody is left to see.
     pub(crate) fn new() -> Self {
-        Self(Uuid::new_v4())
+        Self {
+            id: Uuid::new_v4(),
+            on_cancel: false,
+        }
+    }
+
+    /// A stop the host is about to make on the editor's cancel.
+    pub(crate) fn on_cancel() -> Self {
+        Self {
+            on_cancel: true,
+            ..Self::new()
+        }
     }
 }
 
@@ -511,7 +526,9 @@ impl Updates {
         self.close_unrun(closing.ending.reason == Some(CancelReason::Client), said);
         self.calls.clear();
         let opening = self.turn.take();
-        let stopped = !std::mem::take(&mut self.host_stops).is_empty();
+        let stops = std::mem::take(&mut self.host_stops);
+        let stopped = !stops.is_empty();
+        let canceled = stops.iter().any(|stop| stop.on_cancel);
         let failure = closing
             .failure
             .as_deref()
@@ -542,6 +559,10 @@ impl Updates {
         }
         let usage = usage_of(&closing.tree_usage);
         let answer = match closing.ending.status {
+            // A turn the editor's cancel stopped, a compaction a person asked for that went on to
+            // its summary among them: the protocol answers a canceled prompt `cancelled` however
+            // its work ended, and the turn's own updates have told what it made.
+            _ if canceled => Ok(PromptResponse::new(StopReason::Cancelled).usage(usage)),
             TurnStatus::Succeeded => Ok(PromptResponse::new(acp_stop_reason(
                 closing
                     .ending
@@ -914,8 +935,14 @@ impl Updates {
                 );
                 self.say(update, said);
             }
-            // The live run said nothing in an editor about a rewind or a joined prompt.
-            Row::Rewind { .. } => {}
+            // Said live by the `/rewind` that made it, and where it was on a replay, as the screen
+            // says it.
+            Row::Rewind { turns, .. } => {
+                if let Drawn::Stored(_) = drawn {
+                    let line = crate::host::rewound_note(*turns);
+                    self.say(super::prompt::line_update(&line), said);
+                }
+            }
             Row::Join { rows } => {
                 self.interrupted = true;
                 if let Some((position, blocks)) = self.last_user_row.take()

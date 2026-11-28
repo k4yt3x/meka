@@ -89,6 +89,8 @@ struct AcpTestHarnessBuilder {
     pre_spawn: Option<PreSpawnHook>,
     flags: Option<FlagsHook>,
     config_window: Option<Duration>,
+    /// Run `meka acp` in the install's root rather than where the tests run.
+    in_its_root: bool,
 }
 
 #[allow(dead_code, reason = "not every test uses every builder method")]
@@ -132,6 +134,12 @@ impl AcpTestHarnessBuilder {
         self
     }
 
+    /// Run `meka acp` in the install's root, so what it writes where it runs lands there.
+    fn in_its_root(mut self) -> Self {
+        self.in_its_root = true;
+        self
+    }
+
     /// Override the default 15s per-request window.
     fn window(mut self, duration: Duration) -> Self {
         self.config_window = Some(duration);
@@ -151,8 +159,11 @@ impl AcpTestHarnessBuilder {
         install.write_script(&script);
         let flags = self.flags.map(|f| f(install.root())).unwrap_or_default();
 
-        let mut child = install
-            .meka(&[])
+        let mut command = install.meka(&[]);
+        if self.in_its_root {
+            command.current_dir(install.root());
+        }
+        let mut child = command
             .args(flags)
             .arg("acp")
             .stdin(Stdio::piped())
@@ -11102,7 +11113,15 @@ fn a_prompt_or_a_local_command_while_a_turn_runs_is_refused_in_today_s_words() {
             .any(|line| is_update_of(line, &session_id, "tool_call")),
         "the turn never reached its call: {started:#?}"
     );
-    for words in ["another prompt", "/status", "/task cancel all", "/schedule"] {
+    for words in [
+        "another prompt",
+        "/status",
+        "/task cancel all",
+        "/schedule",
+        "/compact",
+        "/rewind",
+        "/export",
+    ] {
         let refused_id = harness.prompt(&session_id, words);
         let refused = harness.await_response(refused_id);
         assert_invalid_params(&refused, words);
@@ -11177,14 +11196,15 @@ fn refusal_of(harness: &mut AcpTestHarness, session_id: &str, words: &str) -> St
         .to_string()
 }
 
-/// The palette offers `/task` and `/schedule` with the hint of their words, and a skill of neither
-/// name, which `/task` does not run either; a skill of another name is offered with its own hint.
+/// The palette offers Meka's commands that take words with the hint of their words and
+/// `/export` with none, and a skill of none of their names, which `/task` does not run either; a
+/// skill of another name is offered with its own hint.
 #[test]
-fn acp_offers_task_and_schedule_in_the_place_of_skills_of_their_names() {
+fn acp_offers_its_commands_in_the_place_of_skills_of_their_names() {
     let mut harness = AcpTestHarness::builder()
         .config(ACP_INVALID_PARAMS_CONFIG)
         .pre_spawn(|config_dir| {
-            for name in ["task", "schedule", "demo"] {
+            for name in ["task", "schedule", "compact", "rewind", "export", "demo"] {
                 let skill_dir = config_dir.join("skills").join(name);
                 std::fs::create_dir_all(&skill_dir).expect("mkdir skill");
                 std::fs::write(
@@ -11219,13 +11239,16 @@ fn acp_offers_task_and_schedule_in_the_place_of_skills_of_their_names() {
             .cloned()
             .collect()
     };
-    for name in ["task", "schedule"] {
+    for (name, hint) in [
+        ("task", serde_json::json!("[show|cancel <id>]")),
+        ("schedule", serde_json::json!("[show|cancel <id>]")),
+        ("compact", serde_json::json!("[instructions]")),
+        ("rewind", serde_json::json!("[N]")),
+        ("export", serde_json::Value::Null),
+    ] {
         let offered = offered(name);
         assert_eq!(offered.len(), 1, "one `/{name}`: {palette}");
-        assert_eq!(
-            offered[0]["input"]["hint"], "[show|cancel <id>]",
-            "{palette}"
-        );
+        assert_eq!(offered[0]["input"]["hint"], hint, "{palette}");
         assert!(
             !offered[0]["description"]
                 .as_str()
@@ -11526,4 +11549,327 @@ fn a_prompt_in_flight_at_a_termination_signal_is_answered_cancelled() {
         wait_for_exit(&mut harness.child, Duration::from_secs(15)).is_some(),
         "the process exits once it has answered"
     );
+}
+
+/// The config the `/compact` tests run under: the summarizer alone, so a compaction is one
+/// request, told as `compaction_update` to an editor that advertised it.
+fn compacting_harness(script: serde_json::Value) -> AcpTestHarness {
+    let config = format!("{ACP_INVALID_PARAMS_CONFIG}\n[session]\ncompact_checkpoint = false\n");
+    AcpTestHarness::spawn_with_capabilities(
+        &config,
+        Some(script),
+        serde_json::json!({"session": {"compaction": {}}}),
+    )
+}
+
+/// `/compact` is refused while there is nothing to compact, and then runs as a compaction the
+/// translator shows as an automatic one, its words reaching the summary's request as what it is to
+/// keep in mind; the prompt says nothing of its own and is answered with the compaction's spend.
+#[test]
+fn acp_compact_is_shown_as_a_compaction_and_answered_with_its_spend() {
+    let script = serde_json::json!([
+        [
+            { "type": "text", "text": "ok" },
+            { "type": "message_end", "stop_reason": "end_turn" }
+        ],
+        [
+            { "type": "expect_system_prompt", "contains": "keep the decisions" },
+            { "type": "usage", "input_tokens": 1234 },
+            { "type": "text", "text": "the summary" },
+            { "type": "message_end", "stop_reason": "end_turn" }
+        ]
+    ]);
+    let mut harness = compacting_harness(script);
+    let session_id = harness.new_session();
+    assert_eq!(
+        refusal_of(&mut harness, &session_id, "/compact"),
+        "configuration error: no messages to compact"
+    );
+    let id = harness.prompt(&session_id, "seed");
+    harness.collect_updates(&session_id, id);
+
+    let id = harness.prompt(&session_id, "/compact keep the decisions");
+    let (updates, response) = harness.collect_updates(&session_id, id);
+    assert_eq!(response["result"]["stopReason"], "end_turn", "{response}");
+    assert_eq!(
+        response["result"]["usage"]["inputTokens"], 1234,
+        "{response}"
+    );
+    let statuses: Vec<&str> = updates
+        .iter()
+        .map(|value| &value["params"]["update"])
+        .filter(|update| update["sessionUpdate"] == "compaction_update")
+        .filter_map(|update| update["status"].as_str())
+        .collect();
+    assert_eq!(statuses, ["in_progress", "completed"], "{updates:#?}");
+    assert_eq!(
+        agent_text(&updates),
+        "",
+        "nothing said beside the compaction"
+    );
+}
+
+/// A seeded session under approvals at `none`, whose `/compact` runs its checkpoint, the
+/// checkpoint's first call put to the editor, then `rounds`.
+fn compacting_under_approvals(rounds: &[serde_json::Value]) -> (AcpTestHarness, String) {
+    let mut script = vec![
+        serde_json::json!([
+            { "type": "text", "text": "ok" },
+            { "type": "message_end", "stop_reason": "end_turn" }
+        ]),
+        serde_json::json!([
+            { "type": "tool_use_start", "id": "tu_1", "name": "memory_write" },
+            {
+                "type": "tool_use_end",
+                "input": { "name": "release-notes", "description": "what shipped", "body": "0.88" }
+            },
+            { "type": "message_end", "stop_reason": "tool_use" }
+        ]),
+    ];
+    script.extend_from_slice(rounds);
+    let config = format!(
+        "{ACP_INVALID_PARAMS_CONFIG}\n[permissions]\ndefault = \"none\"\napprovals = true\nenabled \
+         = [\"none\", \"workspace\"]\n"
+    );
+    let mut harness = AcpTestHarness::spawn_with_capabilities(
+        &config,
+        Some(serde_json::Value::Array(script)),
+        serde_json::json!({"session": {"compaction": {}}}),
+    );
+    let session_id = harness.new_session();
+    let id = harness.prompt(&session_id, "seed");
+    harness.collect_updates(&session_id, id);
+    (harness, session_id)
+}
+
+/// The prompt `/compact` answers once `session/cancel` is sent as its checkpoint waits on an
+/// approval, with the updates told on the way.
+fn compact_canceled_at_its_checkpoint(
+    harness: &mut AcpTestHarness,
+    session_id: &str,
+) -> (Vec<serde_json::Value>, serde_json::Value) {
+    let id = harness.prompt(session_id, "/compact");
+    let asked = read_until(&mut harness.reader, window(15), |line| {
+        line.contains("session/request_permission")
+    });
+    assert!(
+        asked
+            .iter()
+            .any(|line| line.contains("session/request_permission")),
+        "the premise: the checkpoint waits on an approval: {asked:?}"
+    );
+    harness.cancel(session_id);
+    harness.collect_updates(session_id, id)
+}
+
+/// The statuses of the `compaction_update`s among `updates`, in order.
+fn compaction_statuses(updates: &[serde_json::Value]) -> Vec<String> {
+    updates
+        .iter()
+        .map(|value| &value["params"]["update"])
+        .filter(|update| update["sessionUpdate"] == "compaction_update")
+        .filter_map(|update| update["status"].as_str().map(str::to_string))
+        .collect()
+}
+
+/// A `session/cancel` during `/compact`'s checkpoint ends the checkpoint, the summary is made all
+/// the same and told as the compaction's row, and the prompt is answered `cancelled`, as the
+/// protocol answers every prompt the editor canceled.
+#[test]
+fn acp_compact_canceled_at_its_checkpoint_still_summarizes_and_answers_cancelled() {
+    let summary = serde_json::json!([
+        { "type": "text", "text": "the summary made after the cancel" },
+        { "type": "message_end", "stop_reason": "end_turn" }
+    ]);
+    let (mut harness, session_id) = compacting_under_approvals(&[summary]);
+    let (updates, response) = compact_canceled_at_its_checkpoint(&mut harness, &session_id);
+    assert_eq!(response["result"]["stopReason"], "cancelled", "{response}");
+    assert_eq!(
+        compaction_statuses(&updates).last().map(String::as_str),
+        Some("completed"),
+        "{updates:#?}"
+    );
+    let store = rusqlite::Connection::open(harness.database()).expect("open the store");
+    let summaries: i64 = store
+        .query_row(
+            "SELECT count(*) FROM messages WHERE session_id = ?1 AND content LIKE ?2",
+            rusqlite::params![session_id, "%the summary made after the cancel%"],
+            |row| row.get(0),
+        )
+        .expect("count");
+    assert!(summaries > 0, "the conversation goes on from the summary");
+}
+
+/// A `session/cancel` while `/compact`'s summarizer waits to ask again ends the compaction with
+/// nothing compacted, and the prompt is answered `cancelled`.
+#[test]
+fn acp_compact_canceled_as_its_summarizer_waits_to_ask_again_compacts_nothing() {
+    let script = serde_json::json!([
+        [
+            { "type": "text", "text": "ok" },
+            { "type": "message_end", "stop_reason": "end_turn" }
+        ],
+        [{ "type": "fail_retryable", "message": "overloaded", "retry_after_secs": 600 }],
+        [
+            { "type": "text", "text": "a summary nobody waited for" },
+            { "type": "message_end", "stop_reason": "end_turn" }
+        ]
+    ]);
+    let mut harness = compacting_harness(script);
+    let session_id = harness.new_session();
+    let id = harness.prompt(&session_id, "seed");
+    harness.collect_updates(&session_id, id);
+
+    let id = harness.prompt(&session_id, "/compact");
+    let started = read_until(&mut harness.reader, window(15), |line| {
+        line.contains("compaction_update")
+    });
+    assert!(
+        started
+            .iter()
+            .any(|line| line.contains("compaction_update")),
+        "the premise: the compaction began: {started:?}"
+    );
+    harness.cancel(&session_id);
+    let (updates, response) = harness.collect_updates(&session_id, id);
+    assert_eq!(response["result"]["stopReason"], "cancelled", "{response}");
+    assert!(
+        !compaction_statuses(&updates).contains(&"completed".to_string()),
+        "nothing compacted: {updates:#?}"
+    );
+}
+
+/// `/rewind` takes turns out of the conversation and says so in the screen's line, which a load
+/// says where the rewind was, the turns it took gone; a word that is no count, a count of none and
+/// more turns than the conversation holds are refused in the screen's words.
+#[test]
+fn acp_rewind_takes_turns_back_and_says_so_live_and_on_a_load() {
+    let turn = |text: &str| {
+        serde_json::json!([
+            { "type": "text", "text": text },
+            { "type": "message_end", "stop_reason": "end_turn" }
+        ])
+    };
+    let script = serde_json::json!([turn("first answer"), turn("second answer")]);
+    let mut harness = AcpTestHarness::spawn(ACP_INVALID_PARAMS_CONFIG, Some(script));
+    let session_id = harness.new_session();
+    for words in ["first", "second"] {
+        let id = harness.prompt(&session_id, words);
+        harness.collect_updates(&session_id, id);
+    }
+    for (words, refusal) in [
+        (
+            "/rewind all",
+            "/rewind takes a turn count of 1 or more, not 'all'",
+        ),
+        (
+            "/rewind 0",
+            "Nothing to rewind: /rewind takes a turn count of 1 or more",
+        ),
+        (
+            "/rewind 9",
+            "Nothing to rewind: the conversation has fewer than 9 turn(s)",
+        ),
+    ] {
+        assert_eq!(refusal_of(&mut harness, &session_id, words), refusal);
+    }
+    let (said, response) = local_answer(&mut harness, &session_id, "/rewind");
+    assert_eq!(said, "Rewound 1 turn", "{response}");
+    assert_eq!(response["result"]["stopReason"], "end_turn", "{response}");
+
+    let closed = harness.close_session(&session_id);
+    assert!(closed["error"].is_null(), "session/close failed: {closed}");
+    let cwd = harness.work_dir();
+    let id = harness.send_request(
+        "session/load",
+        serde_json::json!({ "sessionId": session_id, "cwd": cwd, "mcpServers": [] }),
+    );
+    let (updates, response) = harness.collect_updates(&session_id, id);
+    assert!(response["result"].is_object(), "load failed: {response}");
+    let replayed = agent_text(&updates);
+    assert!(
+        replayed.contains("first answer") && !replayed.contains("second answer"),
+        "the turn taken back is gone from what the model sees: {replayed}"
+    );
+    assert!(
+        replayed.ends_with("Rewound 1 turn"),
+        "said where it was: {replayed}"
+    );
+}
+
+/// `/export` writes the session's transcript as Markdown in its directory, which the editor named,
+/// and says the file's whole path.
+#[test]
+fn acp_export_writes_the_transcript_in_the_session_s_directory() {
+    let script = serde_json::json!([[
+        { "type": "text", "text": "the answer" },
+        { "type": "message_end", "stop_reason": "end_turn" }
+    ]]);
+    // Where `meka acp` runs is the install's root, so an export written anywhere but the session's
+    // directory lands in no repository either.
+    let mut harness = AcpTestHarness::builder()
+        .config(ACP_INVALID_PARAMS_CONFIG)
+        .script(script)
+        .in_its_root()
+        .build();
+    let session_id = harness.new_session();
+    let id = harness.prompt(&session_id, "the question");
+    harness.collect_updates(&session_id, id);
+
+    let (said, response) = local_answer(&mut harness, &session_id, "/export");
+    assert_eq!(response["result"]["stopReason"], "end_turn", "{response}");
+    let path = std::fs::canonicalize(harness.work_dir())
+        .expect("canonical")
+        .join(format!("session-{session_id}.md"));
+    assert_eq!(said, format!("Exported session to {}", path.display()));
+    let written = std::fs::read_to_string(&path).expect("the export is written");
+    assert!(
+        written.contains("the question") && written.contains("the answer"),
+        "{written}"
+    );
+}
+
+/// An editor's `/compact` is a compaction a person asked for, so it keeps no turn verbatim behind
+/// its summary, though the turns ahead of a long one would make a tail worth keeping.
+#[test]
+fn an_editor_s_compact_keeps_no_turn_verbatim() {
+    let reply = serde_json::json!([
+        { "type": "text", "text": "ok" },
+        { "type": "message_end", "stop_reason": "end_turn" }
+    ]);
+    let summary = serde_json::json!([
+        { "type": "text", "text": "the summary" },
+        { "type": "message_end", "stop_reason": "end_turn" }
+    ]);
+    let script = serde_json::json!([reply, reply, reply, reply, summary]);
+    let mut harness = compacting_harness(script);
+    let session_id = harness.new_session();
+    let long = "x".repeat(100_000);
+    for words in ["first", "second", long.as_str(), "fourth"] {
+        let id = harness.prompt(&session_id, words);
+        let (_, response) = harness.collect_updates(&session_id, id);
+        assert_eq!(response["result"]["stopReason"], "end_turn", "{response}");
+    }
+    let id = harness.prompt(&session_id, "/compact");
+    let (_, response) = harness.collect_updates(&session_id, id);
+    assert_eq!(response["result"]["stopReason"], "end_turn", "{response}");
+
+    let store = rusqlite::Connection::open(harness.database()).expect("open the store");
+    let (boundary, kept): (i64, i64) = store
+        .query_row(
+            "SELECT id, json_extract(content, '$.CompactBoundary.kept_recent') FROM messages \
+             WHERE session_id = ?1 AND kind = 'compact_boundary'",
+            [&session_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .expect("the compaction's boundary");
+    assert_eq!(kept, 0, "nothing kept verbatim");
+    let after: i64 = store
+        .query_row(
+            "SELECT count(*) FROM messages WHERE session_id = ?1 AND id > ?2",
+            rusqlite::params![session_id, boundary],
+            |row| row.get(0),
+        )
+        .expect("count");
+    assert_eq!(after, 0, "no row behind the boundary");
 }

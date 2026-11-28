@@ -71,15 +71,56 @@ fn words_that_are_no_shape_of_the_command_read_as_none() {
     }
 }
 
-/// The words of `/task` and `/schedule` are read here and no other command's: `/mcp`'s words, which
-/// the screen reads by a grammar of its own, are not.
+/// The words of `/compact`, `/rewind`, `/task` and `/schedule` are read here and no other
+/// command's: `/mcp`'s words, which the screen reads by a grammar of its own, are not, nor
+/// `/export`'s, which takes none.
 #[test]
-fn only_the_task_and_schedule_words_are_read_here() {
+fn only_the_words_of_the_commands_that_take_them_are_read_here() {
     let read: Vec<&str> = COMMANDS
         .iter()
         .map(|command| command.name)
         .filter(|name| CommandWords::is_read_for(name))
         .collect();
-    assert_eq!(read, ["schedule", "task"]);
+    assert_eq!(read, ["compact", "rewind", "schedule", "task"]);
     assert_eq!(CommandWords::read("mcp", "login exa"), None);
+}
+
+/// Every shape of `/rewind`'s words reads to what it asks: none, or one word, a count (0 among
+/// them) or a word that is none; and `/compact`'s words are its instructions whole, none when bare.
+#[test]
+fn every_shape_of_the_rewind_and_compact_words_reads_to_what_it_asks() {
+    for (words, asked) in [
+        ("", RewindWords::Bare),
+        ("  ", RewindWords::Bare),
+        ("3", RewindWords::Count(3)),
+        (" 3 ", RewindWords::Count(3)),
+        ("0", RewindWords::Count(0)),
+        ("all", RewindWords::NotACount("all".to_string())),
+        ("-1", RewindWords::NotACount("-1".to_string())),
+    ] {
+        assert_eq!(RewindWords::read(words), Some(asked), "/rewind {words}");
+    }
+    assert_eq!(
+        CommandWords::read("compact", " keep  the decisions "),
+        Some(Some(CommandWords::Compact(Some(
+            "keep  the decisions".to_string()
+        ))))
+    );
+    assert_eq!(
+        CommandWords::read("compact", "  "),
+        Some(Some(CommandWords::Compact(None)))
+    );
+}
+
+/// Two words or more after `/rewind` are no shape of it: a sentence, whatever its first word.
+#[test]
+fn two_words_after_rewind_are_no_shape_of_it() {
+    for words in ["2 turns", "back two turns", "0 0"] {
+        assert_eq!(RewindWords::read(words), None, "/rewind {words}");
+        assert_eq!(
+            CommandWords::read("rewind", words),
+            Some(None),
+            "/rewind {words}"
+        );
+    }
 }

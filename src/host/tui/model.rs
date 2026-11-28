@@ -1830,11 +1830,6 @@ fn change_from_input(name: &str, input: &serde_json::Value) -> Option<Change> {
     Some(Change::between(Some(text(old)?), Some(text(new)?)))
 }
 
-/// The row a rewind leaves where the turns it took were, live and on a replay alike.
-pub(crate) fn rewound_note(turns: usize) -> String {
-    format!("Rewound {turns} turn{}", if turns == 1 { "" } else { "s" })
-}
-
 pub(crate) mod events;
 pub(crate) mod rows;
 #[cfg(test)]

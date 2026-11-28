@@ -361,6 +361,40 @@ fn a_turn_that_failed_after_the_host_s_stop_answers_cancelled() {
     );
 }
 
+/// A turn the editor's cancel stopped answers `cancelled` with what it spent, though it completed
+/// all the same; one the host stopped of its own, as a close stops it, answers how it ended.
+#[test]
+fn a_turn_the_editor_canceled_that_completed_answers_cancelled_with_its_spend() {
+    let mut updates = translator();
+    let completed = || {
+        let Event::Turn(TurnEvent::Ended(mut ended)) = closing(TurnStatus::Succeeded, None, None)
+        else {
+            panic!("a turn's end");
+        };
+        ended.tree_usage = TurnUsage {
+            input_tokens: 42,
+            ..Default::default()
+        };
+        Event::Turn(TurnEvent::Ended(ended))
+    };
+    updates.take(&started(TurnSource::Client, OpenedOn::Nothing));
+    updates.host_stopped(None, HostStop::on_cancel());
+    let said = updates.take(&completed());
+    assert_eq!(lines(&said), ["ended cancelled"]);
+    let usage = said
+        .iter()
+        .find_map(|said| match said {
+            Said::Ended(ended) => ended.answer.as_ref().ok()?.usage.clone(),
+            _ => None,
+        })
+        .expect("the prompt's answer carries its usage");
+    assert_eq!(usage.input_tokens, 42);
+
+    updates.take(&started(TurnSource::Client, OpenedOn::Nothing));
+    updates.host_stopped(None, HostStop::new());
+    assert_eq!(lines(&updates.take(&completed())), ["ended end_turn"]);
+}
+
 /// A prompt's answer carries what the turn's tree spent, its sub-agents' spend included, not what
 /// the turn spent on its own.
 #[test]
@@ -722,6 +756,30 @@ fn a_replay_of_rows_says_a_compaction_where_it_happened() {
         "{said:?}"
     );
     assert_eq!(said[3], "user third");
+}
+
+/// A replay says a rewind where it was, in the line the `/rewind` that made it said live, and a
+/// live run says nothing of the row: the command said it.
+#[test]
+fn a_replay_says_a_rewind_where_it_was_and_the_live_run_says_nothing_of_it() {
+    let mut rewind = row(3, Role::User, Vec::new());
+    rewind.row = Row::Rewind {
+        rows: vec![RowPosition(1)..=RowPosition(2)],
+        turns: 2,
+    };
+    let entries = [
+        rewind.clone(),
+        row(4, Role::User, vec![MekaBlock::Text {
+            text: "again".to_string(),
+            provider_fields: None,
+        }]),
+    ];
+    let said = lines(&translator().replay(&entries, &Stored {
+        images: &HashMap::new(),
+        tasks: &[],
+    }));
+    assert_eq!(said, ["says Rewound 2 turns", "user again"]);
+    assert!(translator().take(&Event::Recorded(rewind)).is_empty());
 }
 
 /// A replay sends a reply's words and reasoning as the live turn sent them: a refusal's words

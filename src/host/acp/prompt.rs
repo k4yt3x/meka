@@ -172,13 +172,17 @@ impl LocalAnswer {
     pub(super) fn update(&self) -> SessionUpdate {
         match self {
             Self::Fenced(output) => local_command_update(output),
-            Self::Line(line) => {
-                SessionUpdate::AgentMessageChunk(ContentChunk::new(ContentBlock::Text(
-                    agent_client_protocol::v1::schema::TextContent::new(line.clone()),
-                )))
-            }
+            Self::Line(line) => line_update(line),
         }
     }
+}
+
+/// A plain `line` of Meka's as the editor is shown it: what a local command did, live, and the
+/// same line where a replay reaches what it did.
+pub(super) fn line_update(line: &str) -> SessionUpdate {
+    SessionUpdate::AgentMessageChunk(ContentChunk::new(ContentBlock::Text(
+        agent_client_protocol::v1::schema::TextContent::new(line),
+    )))
 }
 /// The `/usage` output for an account's usage as it was `fetched`.
 pub(super) fn usage_text(

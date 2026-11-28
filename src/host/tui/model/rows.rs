@@ -17,9 +17,10 @@ use uuid::Uuid;
 
 use super::{
     Entry, HISTORY_WINDOW_ROWS, Item, NO_ANSWER, OrphanResult, Page, RanUnder, ToolState,
-    Transcript, compaction_steps, result_text, rewound_note, settle_call,
+    Transcript, compaction_steps, result_text, settle_call,
 };
 use crate::{
+    host::rewound_note,
     render::tui::Picture,
     runtime::{
         event::{Recorded, Row},

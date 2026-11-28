@@ -19,7 +19,7 @@ use super::{
     model::Item,
 };
 use crate::{
-    host::{ScheduleWords, TaskWords},
+    host::{RewindWords, ScheduleWords, TaskWords},
     runtime::{
         edits::{Compact, RewindTo},
         handle::{SessionHandle, SettingChange, TurnInput},
@@ -89,30 +89,28 @@ pub(crate) async fn answer(command: SlashCommand, asking: Asking) -> Vec<Posted>
                 Err(error) => vec![Posted::Item(Box::new(Item::Error(error.to_string())))],
             }
         }
-        SlashCommand::RewindInvalid(argument) => vec![Posted::Reply(format!(
-            "/rewind takes a turn count of 1 or more, not '{argument}'"
-        ))],
+        SlashCommand::RewindInvalid(argument) => {
+            vec![Posted::Reply(crate::host::rewind_not_a_count(&argument))]
+        }
         SlashCommand::Rewind(turns) => {
             let turns = turns.unwrap_or(1);
             let Some(count) = NonZeroUsize::new(turns) else {
-                return vec![Posted::Reply(
-                    "Nothing to rewind: /rewind takes a turn count of 1 or more".to_string(),
-                )];
+                return vec![Posted::Reply(crate::host::rewind_of_nothing().to_string())];
             };
             match session.rewind(RewindTo::Turns(count), None).await {
                 // The rewind's row says so, and the screen reads history again behind it.
                 Ok(_) => Vec::new(),
                 Err(MekaError::TooFewTurns { .. } | MekaError::SessionNotStored) => {
-                    vec![Posted::Reply(format!(
-                        "Nothing to rewind: the conversation has fewer than {turns} turn(s)"
-                    ))]
+                    vec![Posted::Reply(crate::host::rewind_past_the_turns(turns))]
                 }
                 Err(error) => refused(&error, "/rewind"),
             }
         }
         SlashCommand::Export => {
             let Some(id) = session.id() else {
-                return vec![Posted::Reply("No active session to export".to_string())];
+                return vec![Posted::Reply(
+                    crate::host::no_session_to_export().to_string(),
+                )];
             };
             // Read by the session's own command, which refuses while anything is in flight: a
             // copy taken mid-turn ends on a prompt nothing answered.
@@ -132,7 +130,7 @@ pub(crate) async fn answer(command: SlashCommand, asking: Asking) -> Vec<Posted>
                     let shown = std::env::current_dir()
                         .map(|dir| dir.join(&path))
                         .unwrap_or(path);
-                    vec![note(format!("Exported session to {}", shown.display()))]
+                    vec![note(crate::host::exported_note(&shown))]
                 }
                 Ok(None) => Vec::new(),
                 Err(error) => vec![Posted::Reply(error.to_string())],
@@ -782,13 +780,16 @@ pub(crate) fn parse_slash_command(input: &str) -> Option<SlashCommand> {
             argument.filter(|session| !session.is_empty()),
         )),
         "compact" => Some(SlashCommand::Compact(argument)),
-        "rewind" => Some(match argument.as_deref().map(str::trim) {
-            None | Some("") => SlashCommand::Rewind(None),
-            Some(value) => match value.parse::<usize>() {
-                Ok(turns) => SlashCommand::Rewind(Some(turns)),
-                Err(_) => SlashCommand::RewindInvalid(value.to_string()),
-            },
-        }),
+        "rewind" => {
+            let words = argument.as_deref().unwrap_or_default();
+            Some(match RewindWords::read(words) {
+                Some(RewindWords::Bare) => SlashCommand::Rewind(None),
+                Some(RewindWords::Count(turns)) => SlashCommand::Rewind(Some(turns)),
+                Some(RewindWords::NotACount(word)) => SlashCommand::RewindInvalid(word),
+                // More than one word is no count either.
+                None => SlashCommand::RewindInvalid(words.trim().to_string()),
+            })
+        }
         "export" => Some(SlashCommand::Export),
         "import" => Some(SlashCommand::Import(
             argument.filter(|path| !path.is_empty()),

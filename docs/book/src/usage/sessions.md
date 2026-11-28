@@ -375,6 +375,9 @@ With `auto_compact = false` the conversation grows until the provider rejects a 
 
 ### Compacting a session
 
+The screen's `/compact [instructions]` is an editor's too, over ACP: the editor shows the
+compaction as it shows an automatic one, and the prompt answers once it has ended.
+
 `/compact` replaces the conversation the model sees with a summary and keeps no turn verbatim, so the next stretch starts from the summary alone; only `POST /v1/sessions/{id}/compact` with `"keep_recent": true` keeps a tail of a compaction you ask for. That holds when its checkpoint turn fails too and the standalone summarizer, which works from a copy with every long block truncated, writes the summary; the history keeps everything. A compaction Meka runs on its own, at the ceiling or at the agent's request, may keep a token-budgeted tail of recent messages verbatim, without splitting tool calls from their results; if too little older history remains to summarize, the whole conversation is summarized instead. Such a compaction always keeps a trailing prompt nobody has answered yet, since it may run while that prompt waits to be sent; `/compact` summarizes one a failed or canceled turn left with the rest.
 
 From a terminal, `meka session compact <SESSION_ID> [INSTRUCTIONS]` compacts a stored session that no Meka process has open, as `/compact` would: it spends a request on the session's profile, runs the checkpoint in the session's own directory, keeps no turn verbatim, and prints nothing. Nobody can answer a prompt there, so an approval its checkpoint asks for is refused at once. Ctrl+C and a signal stop it as they stop a one-shot turn, but once it has begun an interrupt only ends the checkpoint, and the standalone summarizer finishes the compaction, since a stop does not cut the summary's own request.
@@ -665,6 +668,9 @@ To print to stdout (for piping):
 meka session export 550e8400-e29b-41d4-a716-446655440000 -o -
 ```
 
+In an editor over ACP, `/export` writes the Markdown export to `session-<id>.md` in the session's
+directory, the one the editor opened it in, and says the file's whole path.
+
 ### JSON (structured, round-trippable)
 
 Pass `--format json` for a structured export instead of rendered Markdown:
@@ -750,7 +756,7 @@ meka session rewind 550e8400-e29b-41d4-a716-446655440000 -n 3
 
 The cut lands on a turn boundary, so a tool call is never separated from its result. A compaction summary is never taken, since it stands for turns no rewind can give back: a session whose context holds fewer turns after its summary than `-n` asks for is refused with nothing to rewind. Nothing is deleted: the dropped turns stay in the event log and still appear in `meka session export`, marked at the point of the rewind. The model simply stops seeing them.
 
-The command takes the session lock, so it refuses to run while a screen, `meka serve`, or `meka acp` holds the session; that process has its own copy of the conversation in memory and would write over the rewind on its next turn. On the screen use `/rewind` instead. Under ACP there is no in-session equivalent, so close the session in the editor and run this command; over HTTP, `POST /v1/sessions/{id}/rewind` takes a live session back to before the turn its `turn_id` names.
+The command takes the session lock, so it refuses to run while a screen, `meka serve`, or `meka acp` holds the session; that process has its own copy of the conversation in memory and would write over the rewind on its next turn. On the screen use `/rewind` instead, and in an editor over ACP `/rewind [N]`, which says `Rewound N turns` (the editor keeps showing the dropped turns until it loads the session again); over HTTP, `POST /v1/sessions/{id}/rewind` takes a live session back to before the turn its `turn_id` names.
 
 Its main use is recovering a session a provider has started rejecting. A provider validates the whole conversation on every request, so one piece of content it rejects fails every later turn too.
 

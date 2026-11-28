@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `/remove <session>` removes a stored session from the screen.
 - `meka acp` serves `session/delete`, so an editor can delete a session it lists.
 - `meka acp` offers `/task` and `/schedule`, each with `show` and `cancel`.
+- `meka acp` offers `/compact`, `/rewind` and `/export`.
 - `meka task list` and `meka task show` read background tasks from the shell.
 - `meka inbox list`, `add` and `withdraw` read and write a session's inbox from the shell.
 - `meka session compact` compacts a stored session from the shell.
@@ -26,7 +27,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking:** Export answers 409 while the session is busy or another process holds it.
 - **Breaking:** Compacting at `max_concurrent_turns` is refused with 429.
 - **Breaking:** An approval an editor answers `cancelled` stops the turn, as ACP defines it.
-- **Breaking:** Over ACP, `/task` and `/schedule` are Meka's commands, not a skill of either name.
+- **Breaking:** Over ACP, a skill named after one of Meka's own commands is no longer offered.
 - Log targets name their crate: `meka_base::sandbox`, where it was `meka::sandbox`.
 - A turn whose inbox items are all withdrawn while it starts is recorded as a canceled turn.
 - `inbox.delivered` can be followed by `inbox.withdrawn`, `inbox.deferred` or `inbox.failed`.
@@ -81,6 +82,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Over ACP, a prompt canceled as its turn completes answers `cancelled`, as the protocol requires.
 - An inbox item whose turn ends while the model thinks is withdrawn or retried, not lost as read.
 - A session reopened right after its release is not refused as attached by another process.
 - A turn left open by a process that died is recorded as failed when its session is next opened.

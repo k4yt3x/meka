@@ -327,9 +327,9 @@ with `--oneshot`.
 | Resume | `-c`, `-r` at launch; `/resume` | `-c`, `-r` at launch | `session/load`, `session/resume` | implicit re-attach of a dormant id on any request | no |
 | Fork | `/fork` | no | `session/fork` | `POST /{id}/fork` | `fork` |
 | Delete | `/remove`, not the session on screen | no | `session/delete` | `DELETE /{id}` | `remove` |
-| Rewind | `/rewind` | no | no | `POST /{id}/rewind` | `rewind` |
-| Compact | `/compact` | automatic only | automatic only | `POST /{id}/compact` | `compact` |
-| Export | `/export` (Markdown) | no | no | `GET /{id}/export` | `export` |
+| Rewind | `/rewind` | no | `/rewind` | `POST /{id}/rewind` | `rewind` |
+| Compact | `/compact` | automatic only | `/compact` | `POST /{id}/compact` | `compact` |
+| Export | `/export` (Markdown) | no | `/export` (Markdown) | `GET /{id}/export` | `export` |
 | Import | `/import` | no | no | `POST /v1/sessions/import` | `import` |
 | Profile switch | `/profile` | `--profile` at launch | `session/set_config_option` | `PATCH` `profile` | no; `meka -r --profile` repins |
 | Level switch | `/permission`, Shift+Tab | `--permission` at launch | `session/set_mode`, config option | `PATCH` `permission`, live | no |
@@ -341,9 +341,9 @@ with `--oneshot`.
 
 The screen and the one-shot share `COMMANDS` in `host.rs` for what a slash command is, and the
 screen and ACP share `CommandWords` beside it for what the words after `/task` and `/schedule` ask.
-ACP advertises the five rows with an `editor_help` (`/mcp`, `/schedule`, `/status`, `/task`,
-`/usage`) as `available_commands`, the two whose words `CommandWords` reads with their `arg_hint` as
-the input.
+ACP advertises the eight rows with an `editor_help` (`/compact`, `/export`, `/mcp`, `/rewind`,
+`/schedule`, `/status`, `/task`, `/usage`) as `available_commands`, the four whose words
+`CommandWords` reads with their `arg_hint` as the input.
 
 ### Mid-turn
 

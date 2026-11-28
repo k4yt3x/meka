@@ -4,7 +4,10 @@
 //! What awaits on the loop is the decode of an image and the read of a skill ahead of a turn's
 //! start, which a cancel sent behind the prompt must not overtake.
 
-use std::{num::NonZeroU32, sync::Arc};
+use std::{
+    num::{NonZeroU32, NonZeroUsize},
+    sync::Arc,
+};
 
 use agent_client_protocol::{
     Agent, Client, ConnectTo,
@@ -27,7 +30,7 @@ use uuid::Uuid;
 
 use super::{
     client::initialized,
-    errors::{acp_error_for, build_failure_error, invalid_params_error},
+    errors::{acp_error_for, build_failure_error, internal_error, invalid_params_error},
     options::{
         APPROVALS_CONFIG_ID, PERMISSION_CONFIG_ID, PROFILE_CONFIG_ID, PROJECT_CONFIG_ID,
         approvals_value, option_value, parse_mode_id, unknown_level, unknown_option,
@@ -41,14 +44,14 @@ use super::{
         local_command, mcp_list_text, sent_prompt, sent_text, status_text, usage_text,
     },
     sessions::{ANSWERS, ChangeResponder, Host, Job, Opening, Session, no_id, nothing_spent},
-    updates::AskedBy,
+    updates::{AskedBy, HostStop},
 };
 use crate::{
     cli::{background, schedule},
-    host::{CommandWords, ScheduleWords, TaskWords},
+    host::{CommandWords, RewindWords, ScheduleWords, TaskWords},
     runtime::{
         catalog::{ContextView, Page, SessionCursor, SessionFilter},
-        edits::Fork,
+        edits::{Compact, Fork, RewindTo},
         event::SessionState,
         handle::{
             NewTurn, Pending, SessionStatus, SettingChange, TurnInput, TurnOrigin, Undelivered,
@@ -401,7 +404,7 @@ fn close(
     let Some(session) = host.take(id) else {
         return responder.respond_with_error(acp_error_for(&MekaError::SessionNotFound(id), false));
     };
-    session.stop_and_settle(None, CancelReason::Client);
+    session.stop_and_settle(None, CancelReason::Client, HostStop::new());
     let releasing = session.handle.release(Undelivered::Stay);
     cx.spawn(async move {
         match releasing.await {
@@ -474,7 +477,7 @@ fn cancel(host: &Arc<Host>, notification: &CancelNotification) {
         return;
     };
     if let Some(session) = host.resident(id) {
-        session.stop_and_settle(None, CancelReason::Client);
+        session.stop_and_settle(None, CancelReason::Client, HostStop::on_cancel());
     }
 }
 
@@ -673,21 +676,108 @@ fn local(
             ));
         }
         let within = session.handle.id();
+        let refused = |error: MekaError| acp_error_for(&error, relay);
         let answer = match command.words {
-            Some(CommandWords::Task(words)) => tasks_shown(&host, within, words).await,
-            Some(CommandWords::Schedule(words)) => schedules_shown(&host, within, words).await,
-            None => Ok(LocalAnswer::Fenced(match command.name {
-                "status" => status_shown(&host, &status, context).await,
-                "usage" => usage_shown(&host, &status).await,
-                _ => mcp_shown(&host).await,
-            })),
+            Some(CommandWords::Task(words)) => {
+                tasks_shown(&host, within, words).await.map_err(refused)
+            }
+            Some(CommandWords::Schedule(words)) => {
+                schedules_shown(&host, within, words).await.map_err(refused)
+            }
+            Some(CommandWords::Rewind(words)) => rewound(&session, words, relay).await,
+            // Shown by the translator as every compaction is, and answered by the session's
+            // reader once it has said it.
+            Some(CommandWords::Compact(instructions)) => {
+                let compacted = session.handle.compact(Compact {
+                    instructions,
+                    ..Compact::default()
+                });
+                session.hand(Job::Compacted {
+                    compacted,
+                    responder,
+                });
+                return Ok(());
+            }
+            None => match command.name {
+                "export" => exported(&host, &status, within, relay).await,
+                "status" => Ok(LocalAnswer::Fenced(
+                    status_shown(&host, &status, context).await,
+                )),
+                "usage" => Ok(LocalAnswer::Fenced(usage_shown(&host, &status).await)),
+                _ => Ok(LocalAnswer::Fenced(mcp_shown(&host).await)),
+            },
         };
         match answer {
             Ok(answer) => host.tell(&session, answer.update()),
-            Err(error) => return responder.respond_with_error(acp_error_for(&error, relay)),
+            Err(error) => return responder.respond_with_error(error),
         }
         responder.respond(PromptResponse::new(StopReason::EndTurn).usage(nothing_spent()))
     })
+}
+
+/// `/rewind`: the last turn, or as many as its words count, taken out of what the model sees and
+/// said as the screen says it; refused in the screen's words for no count, for nothing and for
+/// more turns than the conversation holds.
+async fn rewound(
+    session: &Session,
+    words: RewindWords,
+    relay: bool,
+) -> Result<LocalAnswer, agent_client_protocol::Error> {
+    let turns = match words {
+        RewindWords::Bare => 1,
+        RewindWords::Count(turns) => turns,
+        RewindWords::NotACount(word) => {
+            return Err(invalid_params_error(crate::host::rewind_not_a_count(&word)));
+        }
+    };
+    let Some(count) = NonZeroUsize::new(turns) else {
+        return Err(invalid_params_error(crate::host::rewind_of_nothing()));
+    };
+    match session.handle.rewind(RewindTo::Turns(count), None).await {
+        Ok(_) => Ok(LocalAnswer::Line(crate::host::rewound_note(turns))),
+        Err(MekaError::TooFewTurns { .. } | MekaError::SessionNotStored) => Err(
+            invalid_params_error(crate::host::rewind_past_the_turns(turns)),
+        ),
+        Err(error) => Err(acp_error_for(&error, relay)),
+    }
+}
+
+/// `/export`: the session's transcript as Markdown in `session-<id>.md` in its directory, which
+/// the host writes itself, as the person's command and no tool's call; refused as the screen's is.
+async fn exported(
+    host: &Host,
+    status: &SessionStatus,
+    within: Option<Uuid>,
+    relay: bool,
+) -> Result<LocalAnswer, agent_client_protocol::Error> {
+    let Some(id) = within else {
+        return Err(invalid_params_error(crate::host::no_session_to_export()));
+    };
+    let transcript = host
+        .runtime
+        .catalog()
+        .transcript(id)
+        .await
+        .map_err(|error| acp_error_for(&error, relay))?;
+    let path = status
+        .record
+        .settings
+        .directory
+        .join(format!("session-{id}.md"));
+    // A directory a session is opened in is one whose path is valid Unicode.
+    let Some(written) = path.to_str() else {
+        return Err(internal_error(
+            "the session's directory is not valid Unicode",
+        ));
+    };
+    crate::cli::session::write_session_export(
+        id,
+        Some(written),
+        crate::cli::SessionExportFormat::Markdown,
+        &crate::cli::session::transcript_markdown(id, &transcript),
+    )
+    .map_err(|error| internal_error(error.to_string()))?;
+    Ok(LocalAnswer::Line(crate::host::exported_note(&path)))
 }
 
 /// `/task`: the tasks of session `within`, one of them in full, or a cancel of one or of every

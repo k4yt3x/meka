@@ -49,10 +49,10 @@ it used to run. Wait for the `Retry-After` and send it again.
 the call does not run and the prompt answers `stopReason: "cancelled"`. An editor that answered
 `cancelled` to refuse one call and let the turn go on answers with the `reject_once` option instead.
 
-**`/task` and `/schedule` are Meka's commands in an editor.** `meka acp` answers both itself, as the
-screen does, so a skill named `task` or `schedule` leaves the editor's command palette, and typing
-`/task` or `/schedule` there no longer runs it. Rename the skill, its directory and the `name` its
-`SKILL.md` declares, to offer it under the new name.
+**`/compact`, `/rewind`, `/export`, `/task` and `/schedule` are Meka's commands in an editor.**
+`meka acp` answers all five itself, as the screen does, so a skill of one of those names leaves the
+editor's command palette, and typing its name there no longer runs it. Rename the skill, its
+directory and the `name` its `SKILL.md` declares, to offer it under the new name.
 
 ## 0.95 to 0.96
 

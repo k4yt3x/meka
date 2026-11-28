@@ -236,7 +236,17 @@ fn host_stop(
     turn: Option<Uuid>,
     reason: CancelReason,
 ) -> (HostStop, Pending<Stopped>) {
-    let stop = HostStop::new();
+    marked_stop(updates, session, turn, reason, HostStop::new())
+}
+
+/// [`host_stop`], under the mark `stop`, which says whether the editor's cancel made it.
+fn marked_stop(
+    updates: &mut Updates,
+    session: &SessionHandle,
+    turn: Option<Uuid>,
+    reason: CancelReason,
+    stop: HostStop,
+) -> (HostStop, Pending<Stopped>) {
     updates.host_stopped(turn, stop);
     (stop, session.stop(turn, reason))
 }
