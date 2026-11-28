@@ -13,6 +13,7 @@ use meka_base::{
 use meka_provider::mock::{MockEvent, MockProvider, MockStopReason, text_round};
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
 
 use super::*;
 use crate::runtime::event::{MessageRef, PartRef, Recorded, RowPosition};
@@ -321,15 +322,33 @@ impl Fixture {
     }
 
     async fn with(rounds: Vec<Vec<MockEvent>>, obeys: bool, asks: Asks) -> Self {
+        Self::built(rounds, obeys, asks, None).await
+    }
+
+    /// A fixture for `meka session compact`, its runtime opened as that command opens one, over a
+    /// `config.toml` that also says `extra`.
+    async fn compacting(rounds: Vec<Vec<MockEvent>>, extra: &str) -> Self {
+        Self::built(rounds, true, Asks::Never, Some(extra)).await
+    }
+
+    async fn built(
+        rounds: Vec<Vec<MockEvent>>,
+        obeys: bool,
+        asks: Asks,
+        compacting: Option<&str>,
+    ) -> Self {
         let root = tempfile::tempdir().expect("a temporary directory");
         let config = root.path().join("config");
         std::fs::create_dir_all(&config).expect("the config directory");
         std::fs::write(
             config.join("config.toml"),
-            "default_profile = \"mock\"\n\n[accounts.mock]\nbackend = \
-             \"openai-chat-completions\"\nbase_url = \"http://127.0.0.1:9/\"\n\n\
-             [profiles.mock]\naccount = \"mock\"\nmodel = \"mock-model\"\n\n[permissions]\n\
-             default = \"read\"\nenabled = [\"read\"]\n\n[background]\nenabled = true\n",
+            format!(
+                "default_profile = \"mock\"\n\n[accounts.mock]\nbackend = \
+                 \"openai-chat-completions\"\nbase_url = \"http://127.0.0.1:9/\"\n\n\
+                 [profiles.mock]\naccount = \"mock\"\nmodel = \"mock-model\"\n\n[permissions]\n\
+                 default = \"read\"\nenabled = [\"read\"]\n\n[background]\nenabled = true\n{}",
+                compacting.unwrap_or_default()
+            ),
         )
         .expect("config.toml");
         let directories =
@@ -347,7 +366,10 @@ impl Fixture {
             obeys,
             asks,
         });
-        let (mut setup, asked) = setup(config);
+        let (mut setup, asked) = match compacting {
+            Some(_) => compaction_setup(config),
+            None => setup(config),
+        };
         setup.clock = clock();
         setup.providers = Some({
             let provider = Arc::clone(&provider);
@@ -385,6 +407,68 @@ impl Fixture {
             sender,
             run(opened, self.asked.clone(), opening, interruptions),
         )
+    }
+
+    /// `meka session compact` of `session`, to its end, interrupted by what is sent on the sender
+    /// handed back.
+    fn compact(
+        &mut self,
+        session: Uuid,
+        instructions: Option<&str>,
+    ) -> (
+        tokio::sync::mpsc::UnboundedSender<Interruption>,
+        impl Future<Output = anyhow::Result<()>> + use<>,
+    ) {
+        let (sender, interruptions) = Interruptions::for_test();
+        let opened = self.opened.take().expect("one run a fixture");
+        let asked = self.asked.clone();
+        let instructions = instructions.map(str::to_string);
+        (sender, async move {
+            compact(
+                opened,
+                asked,
+                &session.to_string(),
+                instructions,
+                interruptions,
+            )
+            .await
+        })
+    }
+
+    /// A session in the store whose row says `approvals` and `answers`, with one exchange to
+    /// compact, and let go: what `meka session compact` finds.
+    async fn stored_exchange(&self, approvals: bool, answers: ClientAnswers) -> Uuid {
+        let runtime = &self.opened.as_ref().expect("not run yet").runtime;
+        let stored = within(runtime.create(NewSession {
+            level: Permission::Read,
+            approvals,
+            profile: None,
+            project: None,
+            directory: self.root.path().to_path_buf(),
+            roots: Vec::new(),
+            run_roots: Vec::new(),
+            readable_roots: Vec::new(),
+            answers,
+            write_row: WriteRow::Now,
+            token_id: None,
+        }))
+        .await
+        .expect("created");
+        let id = stored.id().expect("its row");
+        within(stored.release(Undelivered::Stay))
+            .await
+            .expect("released");
+        let store = runtime.store_for_test();
+        for message in [
+            meka_base::conversation::Message::user("hello"),
+            meka_base::conversation::Message::assistant_text("hi"),
+        ] {
+            store
+                .save_event(id, &meka_base::conversation::Event::Append(message), None)
+                .await
+                .expect("an exchange");
+        }
+        id
     }
 
     /// The store as the run left it, opened again.
@@ -869,4 +953,91 @@ async fn a_plain_run_says_what_the_session_tells_after_its_turn() {
         "{}",
         logged.text()
     );
+}
+
+/// A compacted session's prompts are this run's to answer, whatever its row says: on a row whose
+/// client answers when it returns, the approval its checkpoint asks is refused at once rather than
+/// left open for that client, the compaction is recorded, and the row says what it said. The
+/// checkpoint is asked to keep the instructions in mind.
+#[tokio::test(start_paused = true)]
+async fn a_compacted_session_s_prompts_are_this_run_s_whatever_its_row_says() {
+    let rounds = vec![
+        tool_round(vec![call(
+            "c1",
+            "file_read",
+            serde_json::json!({"path": "notes.txt"}),
+        )]),
+        tool_round(vec![call(
+            "c2",
+            "context_replace",
+            serde_json::json!({"summary": "the summary"}),
+        )]),
+    ];
+    let mut fixture = Fixture::compacting(
+        rounds,
+        "\n[tools.tool_permissions]\nfile_read = \"workspace\"\n",
+    )
+    .await;
+    let id = fixture
+        .stored_exchange(true, ClientAnswers {
+            approvals: true,
+            elicitations: false,
+            on_return: true,
+            shows_reasoning: false,
+        })
+        .await;
+    let recorded = |store: meka_store::Store| async move {
+        store
+            .session_info(id)
+            .await
+            .expect("the row reads")
+            .expect("the row")
+            .capabilities_json
+    };
+    let before = recorded(fixture.store().await).await;
+    let (_press, compacting) = fixture.compact(id, Some("keep the greeting"));
+    let started = Instant::now();
+    let left = within(compacting).await;
+    assert!(left.is_ok(), "{left:?}");
+    assert!(
+        started.elapsed() < meka_base::frontend::APPROVAL_TIMEOUT,
+        "the approval was not left waiting: {:?}",
+        started.elapsed()
+    );
+    assert_eq!(
+        fixture.provider.completions().len(),
+        2,
+        "both checkpoint rounds ran"
+    );
+    assert!(
+        format!("{:?}", fixture.provider.completions()[0]).contains("keep the greeting"),
+        "the checkpoint was asked to keep the instructions in mind"
+    );
+    let store = fixture.store().await;
+    assert_eq!(store.count_compactions(id).await.expect("counted"), 1);
+    assert_eq!(
+        recorded(store).await,
+        before,
+        "the row's answers are not this run's to write"
+    );
+}
+
+/// A press while the session opens stops the run before anything is asked of its provider: the
+/// run leaves as an interrupted one, and nothing is compacted.
+#[tokio::test(start_paused = true)]
+async fn a_press_while_the_session_opens_compacts_nothing() {
+    let mut fixture = Fixture::compacting(vec![text_round("never asked")], "").await;
+    let id = fixture
+        .stored_exchange(false, ClientAnswers::default())
+        .await;
+    let (press, compacting) = fixture.compact(id, None);
+    press.send(Interruption::Press).expect("the run listens");
+    let left = within(compacting).await;
+    assert!(interrupted(&left), "{left:?}");
+    assert!(
+        fixture.provider.streams().is_empty() && fixture.provider.completions().is_empty(),
+        "nothing was asked of the provider"
+    );
+    let store = fixture.store().await;
+    assert_eq!(store.count_compactions(id).await.expect("counted"), 0);
 }

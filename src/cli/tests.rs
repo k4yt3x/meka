@@ -489,10 +489,10 @@ fn every_listing_and_show_command_takes_the_same_format_flag() {
     }
 }
 
-/// `meka task`'s and `meka inbox`'s `-h` pages fit 120 columns as written, unwrapped, with the
-/// status list and the format list each on its flag's line.
+/// `meka task`'s, `meka inbox`'s and `meka session compact`'s `-h` pages fit 120 columns as
+/// written, unwrapped, with the status list and the format list each on its flag's line.
 #[test]
-fn every_task_and_inbox_help_page_fits_120_columns() {
+fn every_task_inbox_and_compact_help_page_fits_120_columns() {
     use clap::CommandFactory;
     for page in [
         &["meka", "task", "-h"][..],
@@ -502,6 +502,7 @@ fn every_task_and_inbox_help_page_fits_120_columns() {
         &["meka", "inbox", "list", "-h"],
         &["meka", "inbox", "add", "-h"],
         &["meka", "inbox", "withdraw", "-h"],
+        &["meka", "session", "compact", "-h"],
     ] {
         let help = Cli::command()
             .term_width(0)
@@ -516,6 +517,35 @@ fn every_task_and_inbox_help_page_fits_120_columns() {
             );
         }
         assert!(help.lines().count() > 3, "{page:?} rendered a page: {help}");
+    }
+}
+
+/// `session compact` takes what the summary should keep in mind as its second positional, since
+/// `--instructions` is the run's standing instructions.
+#[test]
+fn session_compact_takes_its_instructions_as_a_positional() {
+    for (arguments, instructions) in [
+        (&["meka", "session", "compact", "0e5f"][..], None),
+        (
+            &["meka", "session", "compact", "0e5f", "keep the tests"],
+            Some("keep the tests"),
+        ),
+    ] {
+        let cli = Cli::try_parse_from(arguments).expect("parses");
+        let Some(Command::Session {
+            action:
+                SessionAction::Compact {
+                    session_id,
+                    instructions: given,
+                },
+        }) = cli.command
+        else {
+            panic!("{arguments:?}: {:?}", cli.command);
+        };
+        assert_eq!(
+            (session_id.as_str(), given.as_deref()),
+            ("0e5f", instructions)
+        );
     }
 }
 

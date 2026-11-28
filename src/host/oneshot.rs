@@ -1,4 +1,6 @@
-//! The `--oneshot` host: one turn on the runtime, printed, and out.
+//! The `--oneshot` host: one turn on the runtime, printed, and out. `meka session compact` runs
+//! here too, as a run of the other kind: one stored session compacted, and out, heard through the
+//! same ladder.
 //!
 //! The answer a plain run prints is the last text block the model wrote, the one after its last
 //! tool call, which is what `claude -p` and `codex exec` print of theirs; `--format json` prints
@@ -23,18 +25,17 @@ use super::terminal::{
     self, BACKGROUND_EXIT_GRACE, Heard, INTERRUPT_DRAIN_GRACE, Interruption, Interruptions, Ladder,
     Leaving, Opening, Rung, SIGNALED_EXIT_BOUND, background_cancellation_notice, until,
 };
+#[cfg(test)]
+use crate::runtime::process::{NewSession, WriteRow};
 use crate::runtime::{
+    edits::Compact,
     event::{
         Event, Notice, NoticeKind, PartDelta, PartEvent, Row, Snapshot, TurnClosing, TurnEvent,
         Unasked,
     },
     handle::{NewTurn, SessionHandle, TurnInput, TurnOrigin, Undelivered},
     observer::{Observer, Subscription},
-    process::{Opened, Runtime, RuntimeSettings, RuntimeSetup, Serves},
-};
-#[cfg(test)]
-use crate::runtime::{
-    process::{NewSession, WriteRow},
+    process::{OpenOptions, Opened, Runtime, RuntimeSettings, RuntimeSetup, Serves},
     prompt::ClientAnswers,
 };
 
@@ -94,6 +95,14 @@ pub(crate) fn setup(config: ResolvedConfig) -> (RuntimeSetup, Asked) {
     (setup, asked)
 }
 
+/// What `meka session compact` opens its runtime with: the one-shot's, but for the model being
+/// told the run ends with its answer, since the compaction is no answer.
+pub(crate) fn compaction_setup(config: ResolvedConfig) -> (RuntimeSetup, Asked) {
+    let (mut setup, asked) = setup(config);
+    setup.one_shot = false;
+    (setup, asked)
+}
+
 fn signal_overrun() {
     tracing::warn!(
         "{line}",
@@ -127,22 +136,36 @@ pub(crate) async fn run(
         Ok(leaving) => leaving,
         Err(error) => run.let_go(Err(error)).await,
     };
-    if leaving.now {
-        return leaving.result;
-    }
-    let mut shutdown = std::pin::pin!(run.runtime.clone().shutdown());
-    loop {
-        match run.race(shutdown.as_mut()).await {
-            Raced::Done(_) => break,
-            Raced::Interrupted => {}
-            Raced::Leave(leaving) => return leaving.result,
-        }
-    }
-    match leaving.result {
-        // A signal during the shutdown told the run to leave too.
-        Ok(()) if run.signal_bound.is_some() => Err(MekaError::Interrupted.into()),
-        result => result,
-    }
+    run.leave(leaving).await
+}
+
+/// Compact the stored session `session` names on `opened`'s runtime, with `instructions` for the
+/// summary, and shut the runtime down: the whole way to the process's exit, hearing Ctrl+C and a
+/// signal throughout, through the one-shot's ladder. Nothing is printed; the compaction is said in
+/// the log, as every surface says one a person asked for.
+pub(crate) async fn compact(
+    opened: Opened,
+    asked: Asked,
+    session: &str,
+    instructions: Option<String>,
+    interruptions: Interruptions,
+) -> anyhow::Result<()> {
+    let mut run = Run {
+        runtime: opened.runtime,
+        asked,
+        session: None,
+        held: false,
+        interruptions,
+        ladder: Ladder::default(),
+        signal_bound: None,
+        pressed_idle: false,
+        after: None,
+    };
+    let leaving = match run.compact(session, instructions).await {
+        Ok(leaving) => leaving,
+        Err(error) => run.let_go(Err(error)).await,
+    };
+    run.leave(leaving).await
 }
 
 /// What a run holds as it goes.
@@ -172,6 +195,92 @@ enum Raced<T> {
 }
 
 impl Run {
+    /// Leave as `leaving` says: where the run stands, or once the runtime has shut down, raced as
+    /// every wait of the run is.
+    async fn leave(mut self, leaving: Leaving) -> anyhow::Result<()> {
+        if leaving.now {
+            return leaving.result;
+        }
+        let mut shutdown = std::pin::pin!(self.runtime.clone().shutdown());
+        loop {
+            match self.race(shutdown.as_mut()).await {
+                Raced::Done(_) => break,
+                Raced::Interrupted => {}
+                Raced::Leave(leaving) => return leaving.result,
+            }
+        }
+        match leaving.result {
+            // A signal during the shutdown told the run to leave too.
+            Ok(()) if self.signal_bound.is_some() => Err(MekaError::Interrupted.into()),
+            result => result,
+        }
+    }
+
+    /// Open the session `session` names, its prompts this run's to answer, which nobody here
+    /// can: one its checkpoint asks is refused at once rather than left waiting for a client that
+    /// cannot reach a session this process holds. Then compact it, unless a press or a signal
+    /// came while it opened, and let it go. A compaction a stop did not cut is recorded and said.
+    async fn compact(
+        &mut self,
+        session: &str,
+        instructions: Option<String>,
+    ) -> anyhow::Result<Leaving> {
+        self.interruptions.listen();
+        let id = self.runtime.resolve(session).await?;
+        let session = self.runtime.session_with(id, OpenOptions {
+            answers: Some(ClientAnswers::default()),
+            ..OpenOptions::default()
+        });
+        self.session = Some(session.clone());
+        let mut opening = std::pin::pin!(session.status());
+        loop {
+            match self.race(opening.as_mut()).await {
+                Raced::Done(status) => {
+                    status?;
+                    break;
+                }
+                Raced::Interrupted => {}
+                Raced::Leave(leaving) => return Ok(leaving),
+            }
+        }
+        self.held = true;
+        // Nothing has begun: the press found no turn to stop, so it stops the run.
+        if self.pressed_idle || self.signal_bound.is_some() {
+            tracing::warn!("interrupted");
+            return Ok(self.let_go(Err(MekaError::Interrupted.into())).await);
+        }
+        let mut compacting = std::pin::pin!(self.runtime.catalog().compact(id, Compact {
+            instructions,
+            keep_recent: None,
+            unless_changed: None,
+        }));
+        let compacted = loop {
+            match self.race(compacting.as_mut()).await {
+                Raced::Done(compacted) => break compacted,
+                Raced::Interrupted => {}
+                Raced::Leave(leaving) => return Ok(leaving),
+            }
+        };
+        let result = match compacted {
+            Ok(compacted) => {
+                if let Row::Compaction { record, .. } = &compacted.compaction.row {
+                    tracing::info!("{note}", note = record.note());
+                }
+                // A signal told the run to leave, whatever the compaction made of its stop.
+                match self.signal_bound {
+                    Some(_) => Err(MekaError::Interrupted.into()),
+                    None => Ok(()),
+                }
+            }
+            Err(MekaError::Interrupted) => {
+                tracing::warn!("interrupted");
+                Err(MekaError::Interrupted.into())
+            }
+            Err(error) => Err(error.into()),
+        };
+        Ok(self.let_go(result).await)
+    }
+
     async fn go(
         &mut self,
         sandbox: &SandboxState,

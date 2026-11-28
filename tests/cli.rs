@@ -6763,7 +6763,8 @@ fn plant_schedule(install: &Install, session: &str, schedule: &str) {
 /// A session another process holds answers every `meka session` command as before: it is listed,
 /// shown and found, takes a title and a pin, which move neither its `updated_at` nor, pinned
 /// again, its pin's time; a fork and an export are refused as a copy of a conversation being
-/// written, a rewind and a removal as the holder's; the sweeps leave it and say so; its tasks are
+/// written, a rewind, a compaction and a removal as the holder's; the sweeps leave it and say so;
+/// its tasks are
 /// listed and shown; its inbox is listed and has an item withdrawn, and is refused one left; and
 /// its schedule is canceled. Nothing of its conversation changes.
 #[test]
@@ -6920,6 +6921,14 @@ fn a_held_session_is_read_labeled_and_its_schedule_canceled_and_refuses_a_copy_r
         String::from_utf8_lossy(&rewound.stderr),
         format!("Error: session already attached by another process: {id}\n")
     );
+    install.write_script(CHECKPOINT_SCRIPT);
+    let compacted = compact(&install, &[&id]);
+    assert_eq!(compacted.status.code(), Some(1));
+    assert!(compacted.stdout.is_empty());
+    assert_eq!(
+        String::from_utf8_lossy(&compacted.stderr),
+        format!("Error: session already attached by another process: {id}\n")
+    );
 
     let removed = run_isolated(&install, &["session", "remove", &id]);
     assert_eq!(removed.status.code(), Some(1));
@@ -7008,6 +7017,332 @@ fn a_rewind_past_the_turns_there_are_names_the_count_asked_for() {
         format!("Error: nothing to rewind: session {id} has fewer than 5 turn(s)\n")
     );
     assert_eq!(rows(), before, "nothing was cut");
+}
+
+/// A checkpoint that writes its summary through `context_replace`, which is all a compaction
+/// needs of the mock provider.
+const CHECKPOINT_SCRIPT: &str = r#"[[{"type":"tool_use_start","id":"c1","name":"context_replace"},
+    {"type":"tool_use_end","input":{"summary":"the summary"}},
+    {"type":"message_end","stop_reason":"tool_use"}]]"#;
+
+/// One session of `install` with a turn, made by a one-shot run in its working directory.
+fn session_with_a_turn(install: &Install) -> String {
+    let created = run_scripted_in_work_dir(install, &["--oneshot", "-p", "hello"]);
+    assert!(
+        created.status.success(),
+        "{}",
+        String::from_utf8_lossy(&created.stderr)
+    );
+    only_session(install)
+}
+
+/// `meka session compact` on `install`'s scripted provider.
+fn compact(install: &Install, args: &[&str]) -> std::process::Output {
+    let mut arguments = vec!["session", "compact"];
+    arguments.extend(args);
+    install
+        .meka(&arguments)
+        .output()
+        .unwrap_or_else(|error| panic!("failed to spawn meka {arguments:?}: {error}"))
+}
+
+/// How many rows of `session`'s conversation the store holds, and how many of them are
+/// compactions.
+fn conversation_rows(install: &Install, session: &str) -> (i64, i64) {
+    store(install)
+        .query_row(
+            "SELECT count(*), count(CASE WHEN kind = 'compact_boundary' THEN 1 END) FROM messages \
+             WHERE session_id = ?1",
+            [session],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .expect("count the rows")
+}
+
+/// `session compact` records a compaction a person asked for, prints nothing and exits 0; the
+/// session resumes after it.
+#[test]
+fn session_compact_records_a_manual_compaction_and_says_nothing() {
+    let install = Install::new();
+    install.write_config(LISTING_CONFIG);
+    let id = session_with_a_turn(&install);
+    install.write_script(CHECKPOINT_SCRIPT);
+
+    let compacted = compact(&install, &[&id[..8], "keep the greeting"]);
+    assert_eq!(
+        compacted.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&compacted.stderr)
+    );
+    assert!(compacted.stdout.is_empty(), "{compacted:?}");
+    assert!(compacted.stderr.is_empty(), "{compacted:?}");
+    let boundary: String = store(&install)
+        .query_row(
+            "SELECT content FROM messages WHERE session_id = ?1 AND kind = 'compact_boundary'",
+            [&id],
+            |row| row.get(0),
+        )
+        .expect("one compaction");
+    let boundary: serde_json::Value = serde_json::from_str(&boundary).expect("json");
+    let boundary = &boundary["CompactBoundary"];
+    assert_eq!(
+        (&boundary["trigger"], &boundary["written_summary"]),
+        (
+            &serde_json::json!("manual"),
+            &serde_json::json!("the summary")
+        ),
+        "{boundary}"
+    );
+
+    let resumed = run_scripted_in_work_dir(&install, &["-r", &id, "--oneshot", "-p", "next"]);
+    assert!(
+        resumed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&resumed.stderr)
+    );
+}
+
+/// A compaction a person asks for keeps no turn verbatim: on a conversation where a tail would be
+/// kept, nothing follows the summary in the store, which is where the model's next request starts.
+#[test]
+fn session_compact_keeps_no_turn_verbatim() {
+    let install = Install::new();
+    install.write_config(LISTING_CONFIG);
+    let id = session_with_a_turn(&install);
+    // A third turn too long for a tail's budget, so a tail would stop there and the turns before it
+    // are enough to summarize.
+    let long = "x".repeat(100_000);
+    for words in ["second question", long.as_str(), "fourth question"] {
+        let resumed = run_scripted_in_work_dir(&install, &["-r", &id, "--oneshot", "-p", words]);
+        assert!(
+            resumed.status.success(),
+            "{}",
+            String::from_utf8_lossy(&resumed.stderr)
+        );
+    }
+    install.write_script(CHECKPOINT_SCRIPT);
+    let compacted = compact(&install, &[&id]);
+    assert_eq!(compacted.status.code(), Some(0), "{compacted:?}");
+    let (kept_recent, after): (String, i64) = store(&install)
+        .query_row(
+            "SELECT json_extract(content, '$.CompactBoundary.kept_recent'), (SELECT count(*) FROM \
+             messages AS later WHERE later.session_id = boundary.session_id AND later.id > \
+             boundary.id) FROM messages AS boundary WHERE session_id = ?1 AND kind = \
+             'compact_boundary'",
+            [&id],
+            |row| Ok((row.get::<_, i64>(0)?.to_string(), row.get(1)?)),
+        )
+        .expect("one compaction");
+    assert_eq!(
+        (kept_recent.as_str(), after),
+        ("0", 0),
+        "nothing kept after the summary"
+    );
+}
+
+/// The compaction asks what the screen's `/compact` would: its checkpoint's system prompt is a
+/// session's, which says background results arrive in a later turn, not a one-shot's, which says
+/// they are printed at exit (`what_a_oneshot_sends_the_model_with_and_without_an_mcp_server` holds
+/// the one-shot's own). A round whose prompt lacks the words fails, and the checkpoint with it.
+#[test]
+fn session_compact_asks_as_the_screen_s_compact_does() {
+    let install = Install::new();
+    install.write_config(&format!("{LISTING_CONFIG}\n[background]\nenabled = true\n"));
+    let id = session_with_a_turn(&install);
+    install.write_script(
+        r#"[[{"type":"expect_system_prompt","contains":"Results arrive in a later turn while this host is running."},
+            {"type":"tool_use_start","id":"c1","name":"context_replace"},
+            {"type":"tool_use_end","input":{"summary":"the summary"}},
+            {"type":"message_end","stop_reason":"tool_use"}]]"#,
+    );
+    let compacted = compact(&install, &[&id]);
+    assert_eq!(compacted.status.code(), Some(0), "{compacted:?}");
+    let source: String = store(&install)
+        .query_row(
+            "SELECT json_extract(content, '$.CompactBoundary.source') FROM messages WHERE \
+             session_id = ?1 AND kind = 'compact_boundary'",
+            [&id],
+            |row| row.get(0),
+        )
+        .expect("one compaction");
+    assert_eq!(source, "checkpoint", "the checkpoint wrote the summary");
+}
+
+/// `session compact` is refused with the refusal's own sentence and exit code 1, and writes
+/// nothing: a session no row has, a sub-agent's, one whose profile is gone, one with nothing to
+/// compact, and a compaction its provider fails.
+#[test]
+fn session_compact_refuses_in_the_refusal_s_words_and_writes_nothing() {
+    let install = Install::new();
+    write_capable_config(&install);
+    let delegated = run_scripted_from(
+        &install,
+        &install.work_dir(),
+        r#"[
+          [{"type":"tool_use_start","id":"call-1","name":"agent_spawn"},
+           {"type":"tool_use_end","input":{"prompt":"say hello"}},
+           {"type":"message_end","stop_reason":"tool_use"}],
+          [{"type":"text","text":"hello from the worker"},{"type":"message_end","stop_reason":"end_turn"}],
+          [{"type":"text","text":"dispatched"},{"type":"message_end","stop_reason":"end_turn"}]
+        ]"#,
+        &["--oneshot", "-p", "delegate a hello"],
+    );
+    assert!(
+        delegated.status.success(),
+        "{}",
+        String::from_utf8_lossy(&delegated.stderr)
+    );
+    let parent = root_sessions(&install).remove(0);
+    let worker: String = store(&install)
+        .query_row(
+            "SELECT id FROM sessions WHERE parent_session_id IS NOT NULL",
+            [],
+            |row| row.get(0),
+        )
+        .expect("the worker's row");
+    let missing = "00000000-0000-4000-8000-000000000000";
+    // The checkpoint's failure, then the summarizer's, which the compaction answers with.
+    install.write_script(
+        r#"[[{"type":"fail","message":"the provider is down"}],
+            [{"type":"fail","message":"the provider is down"}]]"#,
+    );
+    for (session, sentence) in [
+        (missing, format!("Error: session '{missing}' not found")),
+        (
+            worker.as_str(),
+            format!(
+                "Error: session '{worker}' is a sub-agent of '{parent}'; continue it with \
+                 `agent_followup` there"
+            ),
+        ),
+        (
+            parent.as_str(),
+            "Error: provider error: the provider is down".to_string(),
+        ),
+    ] {
+        let before = conversation_rows(&install, session);
+        let refused = compact(&install, &[session]);
+        let stderr = String::from_utf8_lossy(&refused.stderr);
+        assert_eq!(refused.status.code(), Some(1), "{session}: {stderr}");
+        assert!(refused.stdout.is_empty(), "{session}");
+        assert_eq!(
+            stderr.lines().last(),
+            Some(sentence.as_str()),
+            "{session}: {stderr}"
+        );
+        assert_eq!(
+            conversation_rows(&install, session).1,
+            before.1,
+            "{session}: nothing compacted"
+        );
+    }
+
+    let rewound = run_isolated(&install, &["session", "rewind", &parent, "-n", "1"]);
+    assert!(rewound.status.success(), "{rewound:?}");
+    let before = conversation_rows(&install, &parent);
+    let empty = compact(&install, &[&parent]);
+    assert_eq!(empty.status.code(), Some(1), "{empty:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&empty.stderr),
+        "Error: configuration error: no messages to compact\n"
+    );
+    assert_eq!(
+        conversation_rows(&install, &parent),
+        before,
+        "nothing written"
+    );
+
+    let ghost = Install::new();
+    write_provider_config(&ghost, "ghost", &["alpha", "ghost"]);
+    let id = session_with_a_turn(&ghost);
+    write_provider_config(&ghost, "alpha", &["alpha"]);
+    let before = conversation_rows(&ghost, &id);
+    let gone = compact(&ghost, &[&id]);
+    let stderr = String::from_utf8_lossy(&gone.stderr);
+    assert_eq!(gone.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains("no profile named 'ghost'"), "{stderr}");
+    assert_eq!(conversation_rows(&ghost, &id), before, "nothing written");
+}
+
+/// `meka session compact` running `script`, signaled with SIGINT once its stderr says `marker`,
+/// answered with its output once it has ended.
+#[cfg(unix)]
+fn compact_interrupted(install: &Install, session: &str, marker: &str) -> std::process::Output {
+    use std::io::Read;
+    let mut child = install
+        .meka(&["session", "compact", session])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("spawn Meka");
+    let mut stderr = child.stderr.take().expect("piped stderr");
+    let mut said = Vec::new();
+    let mut buffer = [0u8; 4096];
+    // A closed pipe here means the command ended on its own, which the status assertion reports.
+    while !String::from_utf8_lossy(&said).contains(marker) {
+        let read = stderr.read(&mut buffer).expect("read stderr");
+        if read == 0 {
+            break;
+        }
+        said.extend_from_slice(&buffer[..read]);
+    }
+    // SAFETY: `child.id()` is a live process this test spawned and still owns.
+    unsafe {
+        libc::kill(child.id() as libc::pid_t, libc::SIGINT);
+    }
+    stderr.read_to_end(&mut said).expect("drain stderr");
+    let mut output = child.wait_with_output().expect("wait for Meka");
+    output.stderr = said;
+    output
+}
+
+/// A press while the checkpoint waits to ask its provider again ends the checkpoint, and the
+/// summarizer the compaction falls back to finishes it: the compaction is recorded, exit 0.
+#[cfg(unix)]
+#[test]
+fn an_interrupted_checkpoint_is_finished_by_the_summarizer() {
+    let install = Install::new();
+    install.write_config(LISTING_CONFIG);
+    let id = session_with_a_turn(&install);
+    install.write_script(
+        r#"[[{"type":"fail_retryable","message":"overloaded","retry_after_secs":30}],
+            [{"type":"text","text":"the summary"},{"type":"message_end","stop_reason":"end_turn"}]]"#,
+    );
+    let output = compact_interrupted(&install, &id, "retrying in");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(0), "{stderr}");
+    assert!(stderr.contains("summarizing instead"), "{stderr}");
+    assert_eq!(
+        conversation_rows(&install, &id).1,
+        1,
+        "the compaction is recorded"
+    );
+}
+
+/// A press while the summarizer waits to ask its provider again stops the compaction: the command
+/// exits as an interrupted one-shot does, and nothing is compacted.
+#[cfg(unix)]
+#[test]
+fn an_interrupted_summary_ends_the_compaction_as_an_interrupted_run() {
+    let install = Install::new();
+    install.write_config(&format!(
+        "{LISTING_CONFIG}\n[session]\ncompact_checkpoint = false\n"
+    ));
+    let id = session_with_a_turn(&install);
+    install.write_script(
+        r#"[[{"type":"fail_retryable","message":"overloaded","retry_after_secs":30}]]"#,
+    );
+    let output = compact_interrupted(&install, &id, "retrying in");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(130), "{stderr}");
+    assert!(stderr.contains("interrupted"), "{stderr}");
+    assert_eq!(
+        conversation_rows(&install, &id).1,
+        0,
+        "nothing is compacted"
+    );
 }
 
 /// The commands that answer from the settings refuse a `config.toml` that does not load, ahead of

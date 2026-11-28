@@ -241,6 +241,15 @@ pub(crate) enum SessionAction {
         #[arg(short = 'n', long, default_value = "1")]
         turns: usize,
     },
+    /// Summarize and compact a session's conversation
+    ///
+    /// Spends a request on the session's profile, and keeps none of the conversation verbatim.
+    Compact {
+        /// Session id or unique prefix
+        session_id: String,
+        /// What the summary should keep in mind
+        instructions: Option<String>,
+    },
     /// Set a session's title or pin it
     ///
     /// `title` takes the text, or an empty string to label the session by its first words again;

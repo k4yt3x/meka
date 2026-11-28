@@ -57,7 +57,7 @@ meka project rename webdev web          # moves its sessions and memories with i
 ### `session`
 
 Manage stored sessions: list or search them, show one in full, export one as Markdown or JSON,
-import a JSON export, fork, rewind, title or pin one, or delete them.
+import a JSON export, fork, rewind or compact one, title or pin one, or delete them.
 
 Every `<SESSION_ID>` is a full id or any unique prefix of one, which is what the listings print.
 
@@ -68,6 +68,7 @@ meka session export <SESSION_ID> [-o <OUTPUT>] [--format <FORMAT>]   # markdown 
 meka session import <INPUT>                           # a JSON export; - reads stdin
 meka session fork <SESSION_ID>                        # prints the copy's id
 meka session rewind <SESSION_ID> [-n <TURNS>]         # default 1
+meka session compact <SESSION_ID> [INSTRUCTIONS]      # a request on the session's profile; keeps nothing verbatim
 meka session set <SESSION_ID> title|pinned <VALUE>      # a title, or true/false
 meka session search <QUERY> [-n <LIMIT>] [--include-children] [--format <FORMAT>]
 meka session remove <SESSION_IDS>...

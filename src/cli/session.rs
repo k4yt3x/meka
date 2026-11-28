@@ -211,6 +211,11 @@ pub(crate) async fn run_session_subcommand(
             include_children,
             format,
         } => search_sessions(runtime, query, *limit, *include_children, *format).await,
+        // A compaction runs a turn, which this runtime opens none for: `main` runs it on a runtime
+        // of its own.
+        cli::SessionAction::Compact { .. } => {
+            anyhow::bail!("`session compact` is handled before the commands' runtime")
+        }
     }
 }
 

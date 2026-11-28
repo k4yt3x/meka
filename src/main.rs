@@ -188,6 +188,32 @@ fn run_on_runtime(
         return Err(anyhow::anyhow!("`--format` needs `--oneshot`"));
     }
 
+    // A compaction runs a turn, so it runs on a runtime of its own, opened as the one-shot's is,
+    // and not on the commands' runtime, which opens no session.
+    if let Some(cli::Command::Session {
+        action:
+            cli::SessionAction::Compact {
+                session_id,
+                instructions,
+            },
+    }) = cli.command.as_ref()
+    {
+        let config = ResolvedConfig::resolve(cli.overrides(), environment, directories);
+        return runtime.block_on(async move {
+            let (setup, asked) = host::oneshot::compaction_setup(config);
+            let opened = runtime::process::Runtime::open(setup).await?;
+            let interruptions = host::terminal::Interruptions::of_the_process();
+            host::oneshot::compact(
+                opened,
+                asked,
+                session_id,
+                instructions.clone(),
+                interruptions,
+            )
+            .await
+        });
+    }
+
     // Handle subcommands that don't need full config resolution.
     if let Some(command) = cli.command.as_ref()
         && !acp_mode

@@ -328,7 +328,7 @@ with `--oneshot`.
 | Fork | `/fork` | no | `session/fork` | `POST /{id}/fork` | `fork` |
 | Delete | `/remove`, not the session on screen | no | `session/delete` | `DELETE /{id}` | `remove` |
 | Rewind | `/rewind` | no | no | `POST /{id}/rewind` | `rewind` |
-| Compact | `/compact` | automatic only | automatic only | `POST /{id}/compact` | no |
+| Compact | `/compact` | automatic only | automatic only | `POST /{id}/compact` | `compact` |
 | Export | `/export` (Markdown) | no | no | `GET /{id}/export` | `export` |
 | Import | `/import` | no | no | `POST /v1/sessions/import` | `import` |
 | Profile switch | `/profile` | `--profile` at launch | `session/set_config_option` | `PATCH` `profile` | no; `meka -r --profile` repins |

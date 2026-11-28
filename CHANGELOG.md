@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `meka acp` offers `/task` and `/schedule`, each with `show` and `cancel`.
 - `meka task list` and `meka task show` read background tasks from the shell.
 - `meka inbox list`, `add` and `withdraw` read and write a session's inbox from the shell.
+- `meka session compact` compacts a stored session from the shell.
 
 ### Changed
 
