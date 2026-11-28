@@ -102,6 +102,34 @@ pub(crate) struct RuntimeSetup {
     pub(crate) tools: Vec<Arc<dyn meka_tools::Tool>>,
 }
 
+impl RuntimeSetup {
+    /// A setup of `config`, `clock`, `serves` and `settings` that serves nothing of a host's own,
+    /// words an inbox item's error as the runtime does, is no one-shot and holds no MCP client
+    /// while no server is configured; a host names what it does differently.
+    pub(crate) fn new(
+        config: ResolvedConfig,
+        clock: Clock,
+        serves: Serves,
+        settings: RuntimeSettings,
+    ) -> Self {
+        Self {
+            config,
+            clock,
+            serves,
+            settings,
+            serving: None,
+            item_error_text: None,
+            item_reason_text: None,
+            one_shot: false,
+            mcp_without_servers: false,
+            #[cfg(test)]
+            providers: None,
+            #[cfg(test)]
+            tools: Vec::new(),
+        }
+    }
+}
+
 /// How a process states an error on an inbox item, from the error to the text the item's row keeps,
 /// which the store does not read.
 pub(crate) type ItemErrorText = Arc<dyn Fn(&MekaError) -> String + Send + Sync>;

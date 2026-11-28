@@ -67,30 +67,24 @@ pub(crate) fn setup(config: ResolvedConfig) -> (RuntimeSetup, Asked) {
         announce_resume: config.show_session_id_on_resume,
     };
     let setup = RuntimeSetup {
-        config,
-        clock: meka_base::clock::Clock::system(),
-        serves: Serves::Nothing,
-        settings: RuntimeSettings {
-            idle_release: None,
-            delete_when_idle: false,
-            max_concurrent_turns: None,
-            // Read by turns the process opens on items, and a one-shot opens none.
-            inbox_retry_ceiling: BACKGROUND_EXIT_GRACE,
-            // Its one observer is attached for the whole run; nobody comes back.
-            reattach_grace: BACKGROUND_EXIT_GRACE,
-            shutdown_grace: BACKGROUND_EXIT_GRACE,
-            replay_events: 0,
-            default_directory: None,
-        },
-        serving: None,
-        item_error_text: None,
-        item_reason_text: None,
         one_shot: true,
-        mcp_without_servers: false,
-        #[cfg(test)]
-        providers: None,
-        #[cfg(test)]
-        tools: Vec::new(),
+        ..RuntimeSetup::new(
+            config,
+            meka_base::clock::Clock::system(),
+            Serves::Nothing,
+            RuntimeSettings {
+                idle_release: None,
+                delete_when_idle: false,
+                max_concurrent_turns: None,
+                // Read by turns the process opens on items, and a one-shot opens none.
+                inbox_retry_ceiling: BACKGROUND_EXIT_GRACE,
+                // Its one observer is attached for the whole run; nobody comes back.
+                reattach_grace: BACKGROUND_EXIT_GRACE,
+                shutdown_grace: BACKGROUND_EXIT_GRACE,
+                replay_events: 0,
+                default_directory: None,
+            },
+        )
     };
     (setup, asked)
 }

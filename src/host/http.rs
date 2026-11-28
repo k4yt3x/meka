@@ -93,23 +93,15 @@ pub(crate) fn setup(mut config: ResolvedConfig) -> anyhow::Result<(RuntimeSetup,
         config: Arc::new(serve),
     };
     let setup = RuntimeSetup {
-        config,
-        clock,
-        serves: Serves::Unheld,
-        settings,
         // Each serving of `config.toml` replaces the tokens with the file's.
         serving: Some(Box::new(ServeSection { auth })),
         item_error_text: Some(frames::item_error_text(
             serving.config.relay_provider_errors,
         )),
         item_reason_text: Some(Arc::new(|error: &MekaError| api_wording(error))),
-        one_shot: false,
         // A server added over the API joins the running client, which has to exist for that.
         mcp_without_servers: true,
-        #[cfg(test)]
-        providers: None,
-        #[cfg(test)]
-        tools: Vec::new(),
+        ..RuntimeSetup::new(config, clock, Serves::Unheld, settings)
     };
     Ok((setup, serving))
 }

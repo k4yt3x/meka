@@ -96,11 +96,11 @@ pub(crate) fn setup(config: ResolvedConfig) -> (RuntimeSetup, Serving) {
         run_roots: config.request.additional_workspace_directories.clone(),
         readable_roots: config.request.additional_readable_directories.clone(),
     };
-    let setup = RuntimeSetup {
+    let setup = RuntimeSetup::new(
         config,
-        clock: meka_base::clock::Clock::system(),
-        serves: Serves::Held,
-        settings: RuntimeSettings {
+        meka_base::clock::Clock::system(),
+        Serves::Held,
+        RuntimeSettings {
             idle_release: Some(IDLE_RELEASE),
             delete_when_idle: false,
             max_concurrent_turns: None,
@@ -110,16 +110,7 @@ pub(crate) fn setup(config: ResolvedConfig) -> (RuntimeSetup, Serving) {
             replay_events: 0,
             default_directory: None,
         },
-        serving: None,
-        item_error_text: None,
-        item_reason_text: None,
-        one_shot: false,
-        mcp_without_servers: false,
-        #[cfg(test)]
-        providers: None,
-        #[cfg(test)]
-        tools: Vec::new(),
-    };
+    );
     (setup, serving)
 }
 

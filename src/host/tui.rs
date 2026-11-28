@@ -127,11 +127,11 @@ pub(crate) fn setup(config: ResolvedConfig) -> anyhow::Result<(RuntimeSetup, Lau
             .clone()
             .or_else(|| config.profiles.keys().next().cloned()),
     };
-    let setup = RuntimeSetup {
+    let setup = RuntimeSetup::new(
         config,
-        clock: meka_base::clock::Clock::system(),
-        serves: Serves::Held,
-        settings: RuntimeSettings {
+        meka_base::clock::Clock::system(),
+        Serves::Held,
+        RuntimeSettings {
             idle_release: None,
             delete_when_idle: false,
             max_concurrent_turns: None,
@@ -142,16 +142,7 @@ pub(crate) fn setup(config: ResolvedConfig) -> anyhow::Result<(RuntimeSetup, Lau
             replay_events: 0,
             default_directory: None,
         },
-        serving: None,
-        item_error_text: None,
-        item_reason_text: None,
-        one_shot: false,
-        mcp_without_servers: false,
-        #[cfg(test)]
-        providers: None,
-        #[cfg(test)]
-        tools: Vec::new(),
-    };
+    );
     Ok((setup, launching))
 }
 
