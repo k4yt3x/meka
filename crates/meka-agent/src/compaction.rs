@@ -443,7 +443,7 @@ pub(super) fn bound_checkpoint_result(
 
 /// Why `messages` cannot be compacted, when it cannot: what every door that compacts refuses
 /// before it announces a compaction, and what the compaction itself refuses.
-pub fn compaction_refusal(messages: &Conversation) -> Option<MekaError> {
+pub(crate) fn compaction_refusal(messages: &Conversation) -> Option<MekaError> {
     messages
         .is_empty()
         .then(|| MekaError::Config("no messages to compact".to_string()))
@@ -497,36 +497,9 @@ impl Agent {
         .await
     }
 
-    /// [`Self::compact_session`] under an id the caller minted: the HTTP door announces the
-    /// checkpoint turn under the id the compaction's own events carry, so a client files them
-    /// together.
-    ///
-    /// A compaction run between turns is a turn of its own under that id, a row with
-    /// [`TurnSource::Compaction`](meka_base::turn::TurnSource::Compaction) that its boundary names
-    /// and its spend closes, so the session's turns account for everything it spent. One run inside
-    /// a turn is that turn's, and its spend goes on that turn's row.
-    pub async fn compact_session_under(
-        &self,
-        messages: &mut Conversation,
-        request: CompactRequest,
-        cancellation: &crate::TurnCancellation,
-        id: uuid::Uuid,
-    ) -> Result<CompactionRecord> {
-        self.compact(
-            messages,
-            request,
-            cancellation.token().clone(),
-            Some(cancellation),
-            id,
-            None,
-            None,
-        )
-        .await
-    }
-
-    /// [`Self::compact_session_under`] in a ledger the caller keeps: the runtime's session runs a
-    /// compaction between turns as a turn of its own and settles one whose task died from that
-    /// ledger, as it settles a turn ([`Self::settle_dead_turn`]).
+    /// [`Self::compact_session`] under an id the caller minted, in a ledger the caller keeps: the
+    /// runtime's session runs a compaction between turns as a turn of its own and settles one
+    /// whose task died from that ledger, as it settles a turn ([`Self::settle_dead_turn`]).
     pub async fn compact_between_turns(
         &self,
         messages: &mut Conversation,

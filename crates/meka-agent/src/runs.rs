@@ -75,11 +75,6 @@ impl Run {
         &self.task.id
     }
 
-    /// The session the task reports into.
-    pub fn session(&self) -> Uuid {
-        self.task.session_id
-    }
-
     /// What stops the run: the token it was reserved with, which none of the turn's stops reach.
     pub fn stop(&self) -> &CancellationToken {
         &self.context.cancellation

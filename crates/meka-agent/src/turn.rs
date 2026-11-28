@@ -104,8 +104,7 @@ pub struct TurnInput {
 }
 
 /// Whether `parts` say anything: a block that is not words, or words that are not blank. The test
-/// every constructor of a typed prompt applies, and the admission applies again to an input an
-/// expansion has since replaced the words of.
+/// every constructor of a typed prompt applies.
 fn says_something(parts: &[ContentBlock]) -> bool {
     parts.iter().any(|part| match part {
         ContentBlock::Text { text, .. } => !meka_base::text::is_blank(text),
@@ -198,16 +197,6 @@ impl TurnInput {
         })
     }
 
-    /// What was sent after a host expanded a slash command in it. The prompt was admitted on what
-    /// was sent, ahead of the session being taken, and an expansion only adds to it; nothing to
-    /// replace on a batch of outcomes, which no host expands.
-    pub fn expanded(mut self, parts: Vec<ContentBlock>) -> Self {
-        if let Prompt::Sent(sent) = &mut self.prompt {
-            *sent = parts;
-        }
-        self
-    }
-
     /// A batch of outcomes that earned a turn of its own. Always kept: the rows are stamped
     /// delivered before the turn starts, and handed out again only if the turn is refused before
     /// it opens or cannot store them.
@@ -280,21 +269,6 @@ impl TurnInput {
             Prompt::Outcomes(_) => 0,
         };
         self.images.len() + sent
-    }
-
-    /// Whether the input holds nothing to open a turn on: words that say nothing, no image, no
-    /// item and no outcome. Every constructor refuses such an input; an expansion can still
-    /// replace its words with nothing.
-    fn says_nothing(&self) -> bool {
-        match &self.prompt {
-            Prompt::Sent(parts) => {
-                !says_something(parts)
-                    && self.images.is_empty()
-                    && self.inbox.is_empty()
-                    && self.riding.is_empty()
-            }
-            Prompt::Outcomes(_) => false,
-        }
     }
 
     /// The words the turn answers, for a compaction to quote: what was sent as the model reads
@@ -718,7 +692,10 @@ impl Agent {
     /// session; never by a fallback, since a chain's profiles share their `vision`
     /// (`config::validate_fallback_chains`). Asked ahead of the session row and `TurnStarted`, as
     /// the MCP gate is, so the refusal leaves no trace.
-    pub fn refuse_images_the_profile_cannot_read(&self, messages: &Conversation) -> Result<()> {
+    pub(crate) fn refuse_images_the_profile_cannot_read(
+        &self,
+        messages: &Conversation,
+    ) -> Result<()> {
         self.refuse_images(meka_base::conversation::count_images(messages.as_slice()))
     }
 
@@ -1010,7 +987,7 @@ impl TurnCancellation {
         &self.token
     }
 
-    pub fn is_canceled(&self) -> bool {
+    pub(crate) fn is_canceled(&self) -> bool {
         self.token.is_cancelled()
     }
 
@@ -1279,20 +1256,16 @@ impl Agent {
         result
     }
 
-    /// Whether the engine would open a turn on `input` over `messages` now. Three questions,
-    /// asked before anything is written for the turn, so a refusal leaves no trace: whether the
-    /// input says anything at all, which an expansion can take away from one every constructor
-    /// admitted; whether the required MCP servers are up, waited for up to the grace; and whether
-    /// the serving profile reads every image the request would carry, the history's and the
-    /// prompt's own. Changes nothing and says nothing.
+    /// Whether the engine would open a turn on `input` over `messages` now. Two questions, asked
+    /// before anything is written for the turn, so a refusal leaves no trace: whether the required
+    /// MCP servers are up, waited for up to the grace; and whether the serving profile reads every
+    /// image the request would carry, the history's and the prompt's own. Changes nothing and says
+    /// nothing.
     pub(crate) async fn admit_turn(
         &self,
         messages: &Conversation,
         input: &TurnInput,
     ) -> Result<()> {
-        if input.says_nothing() {
-            return Err(MekaError::EmptyPrompt);
-        }
         self.await_mcp_ready().await?;
         self.refuse_images_the_profile_cannot_read(messages)?;
         self.refuse_images(input.image_count())

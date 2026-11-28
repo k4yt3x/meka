@@ -1431,12 +1431,12 @@ const RESUMED_SECTION: &str = "[Session resumed]\nThis conversation was loaded f
 /// rather than the system prompt because it moves every turn and the system prompt is the cached
 /// prefix.
 #[derive(Debug, Clone, Copy)]
-pub struct ContextBudget {
+pub(crate) struct ContextBudget {
     /// Input tokens behind the most recent request, provider-reported where possible.
-    pub used: u64,
+    pub(crate) used: u64,
     /// The model's total window. Zero when Meka has no metadata for the model, which suppresses
     /// the section: a percentage of an unknown denominator is worse than silence.
-    pub window: u64,
+    pub(crate) window: u64,
     /// Occupancy at which auto-compaction fires, or `None` when it is switched off.
     pub(crate) compact_at_percent: Option<u64>,
     /// How many times this session has already been compacted.
@@ -1444,7 +1444,7 @@ pub struct ContextBudget {
     /// Reported because fidelity degrades with each pass: a fourth summary is a summary of a
     /// summary of a summary, and an agent that knows which generation it is on can compensate by
     /// writing to memory sooner rather than trusting detail to survive another round.
-    pub generation: u64,
+    pub(crate) generation: u64,
 }
 
 impl ContextBudget {

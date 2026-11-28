@@ -18,15 +18,15 @@ use uuid::Uuid;
 #[derive(Debug, Clone)]
 pub struct NewSessionRow {
     /// The working directory the session runs in.
-    pub cwd: Option<std::path::PathBuf>,
+    pub(crate) cwd: Option<std::path::PathBuf>,
     /// The level the session starts at, which a scheduled gate reads from the row.
-    pub permission: Permission,
+    pub(crate) permission: Permission,
     /// Whether calls above the level are put to a person, carried to a resume.
-    pub approvals: bool,
+    pub(crate) approvals: bool,
     /// The profile the session runs on, by name.
-    pub profile: String,
+    pub(crate) profile: String,
     /// The project the session opens on, empty for none.
-    pub project: String,
+    pub(crate) project: String,
 }
 
 /// Every write to a session's rows the engine makes. Each write of the conversation answers the

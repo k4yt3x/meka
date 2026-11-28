@@ -52,7 +52,6 @@ use meka_tools::session::{AgentOptions, SessionCells};
 
 pub use self::{
     arrivals::{Arrivals, Arrived},
-    compaction::compaction_refusal,
     journal::{Journal, NewSessionRow, StoreJournal},
     ledger::{TurnLedger, TurnSettlement},
     runs::{Run, Runs},
@@ -229,14 +228,6 @@ pub struct Agent {
 pub enum RewindCut {
     Turns(usize),
     Messages(usize),
-}
-
-/// What [`Agent::rewind_resident`] did: the rewind it saved, `None` when the conversation held
-/// nothing to cut there, and whether it first replaced the conversation with what the store holds.
-#[derive(Debug)]
-pub struct ResidentRewind {
-    pub event: Option<meka_base::conversation::Event>,
-    pub matched: bool,
 }
 
 /// What a worker descends from: the prompt its spawning call answered, so its requests bill to
@@ -567,16 +558,6 @@ impl Agent {
         self.cells.project.set(project);
     }
 
-    /// The slot holding the lock on a session this agent created, for a host that has to outlive
-    /// the turn that took it.
-    ///
-    /// The screen needs all three of what this allows: to leave the lock held between turns, to
-    /// replace it when `/fork` moves the conversation to a copy, and to drop it after its last
-    /// message rather than whenever the agent happens to fall out of scope.
-    pub fn session_lock_slot(&self) -> meka_store::SessionLockSlot {
-        Arc::clone(&self.cells.session_lock)
-    }
-
     /// Build an `Agent` configured for sub-agent use: silent, with no MCP readiness gate.
     ///
     /// Inherits `sandboxed_shell` and the auto-compaction settings from the parent's options.
@@ -689,22 +670,6 @@ impl Agent {
         self.session_stats.snapshot()
     }
 
-    /// Live context occupancy for `/status`: `(tokens_in_context, context_window)`.
-    ///
-    /// `tokens_in_context` is the total tokens of this agent's most recent provider round (all
-    /// input tiers + output) = what the next request re-sends minus the new prompt; `0` before
-    /// the first turn. It is per-`Agent`, so sub-agents are excluded; a sub-agent's *returned
-    /// result* counts only insofar as it became a tool result in this agent's own context.
-    /// `context_window` is the resolved window for the active model (`0` if unknown).
-    pub fn context_usage(&self) -> (u64, u64) {
-        (
-            self.cells
-                .context_tokens
-                .load(std::sync::atomic::Ordering::Relaxed),
-            self.context_window(),
-        )
-    }
-
     /// What the system prompt is built from. Read once per build and fixed for the session: the
     /// options never change, and the built-in tools named here are settled before the first turn.
     fn system_prompt_inputs(&self) -> crate::prompt::SystemPromptInputs<'_> {
@@ -738,7 +703,7 @@ impl Agent {
     /// reopened over a row that recorded no measurement: the conversation is long but nothing has
     /// measured it yet. Callers that render a percentage must treat `0` as unmeasured rather than
     /// empty, the way [`crate::prompt::ContextBudget::render`] does.
-    pub async fn context_budget(&self, session_id: Uuid) -> crate::prompt::ContextBudget {
+    pub(crate) async fn context_budget(&self, session_id: Uuid) -> crate::prompt::ContextBudget {
         crate::prompt::ContextBudget {
             used: self
                 .cells
@@ -757,12 +722,6 @@ impl Agent {
     /// sends none. Used by the `/status` model block.
     pub fn resolved_effort(&self) -> Option<String> {
         self.provider().resolved_effort()
-    }
-
-    /// Fetch the account's rate-limit usage from the active provider, for the `/usage` command.
-    /// `Ok(None)` when the provider has no per-account usage endpoint.
-    pub async fn fetch_usage(&self) -> Result<Option<meka_provider::AccountUsage>> {
-        self.provider().fetch_usage().await
     }
 
     /// Replace `conversation` with what the store holds of session `session_id` when the two views
@@ -818,7 +777,7 @@ impl Agent {
     /// [`Self::match_the_store`] when a write of the conversation failed since memory last
     /// matched the store, and nothing otherwise: the doors that would otherwise read the store on
     /// every pass, a turn's start, a compaction and the background poller.
-    pub async fn match_the_store_after_a_failed_save(
+    pub(crate) async fn match_the_store_after_a_failed_save(
         &self,
         session_id: Uuid,
         conversation: &mut meka_base::conversation::Conversation,
@@ -832,33 +791,28 @@ impl Agent {
     /// Rewind the resident `conversation` of session `session_id` by `cut`, in memory and in the
     /// store alike: matched to the store first, so the cut lands in one place on both, then saved,
     /// and put back if the save fails, as a rewind left in memory alone would be undone by the
-    /// next resume. The one rewind of a conversation an agent holds, for every host.
+    /// next resume. The one rewind of a conversation an agent holds, for every host. Answers the
+    /// rewind it saved, `None` when the conversation held nothing to cut there.
     pub async fn rewind_resident(
         &self,
         session_id: Uuid,
         conversation: &mut meka_base::conversation::Conversation,
         cut: RewindCut,
-    ) -> Result<ResidentRewind> {
-        let matched = self.match_the_store(session_id, conversation).await?;
+    ) -> Result<Option<meka_base::conversation::Event>> {
+        self.match_the_store(session_id, conversation).await?;
         let rewound = match cut {
             RewindCut::Turns(turns) => conversation.rewind(turns),
             RewindCut::Messages(count) => conversation.rewind_messages(count),
         };
         let Some(event) = rewound else {
-            return Ok(ResidentRewind {
-                event: None,
-                matched,
-            });
+            return Ok(None);
         };
         if let Err(error) = self.journal.save_rewind(session_id, &event).await {
             conversation.pop_repair();
             return Err(error);
         }
         self.reset_conversation_markers(conversation).await;
-        Ok(ResidentRewind {
-            event: Some(event),
-            matched,
-        })
+        Ok(Some(event))
     }
 
     /// Whether a write of the conversation failed since memory last matched the store.
@@ -1040,27 +994,11 @@ impl Agent {
         self.background_max_tasks = max_tasks;
     }
 
-    /// The shared registry, for the screen's `/task` command and its Ctrl+C handling.
-    pub fn background_tasks(&self) -> meka_tools::background::BackgroundTasks {
+    /// The shared registry of background tasks, for a test that counts, reserves, waits for or
+    /// stops its tasks directly.
+    #[cfg(test)]
+    pub(crate) fn background_tasks(&self) -> meka_tools::background::BackgroundTasks {
         self.cells.background_tasks.clone()
-    }
-
-    /// This agent's session store, so a signal handler can record a terminal outcome without the
-    /// screen threading a second handle through every call site.
-    pub fn store(&self) -> Store {
-        self.store.clone()
-    }
-
-    /// The memory store this agent writes through, for the screen's `/memory` commands, so they
-    /// read the store under the same inline budget the agent's writes are held to.
-    pub fn memories(&self) -> &Arc<MemoryStore> {
-        &self.memories
-    }
-
-    /// Shared handle to the auto-refreshing skill cache. The screen's `/skill <name>` dispatch
-    /// reads from this so the agent's system prompt and the user-invocable list never diverge.
-    pub fn skills(&self) -> &Arc<SkillCache> {
-        &self.skills
     }
 }
 
@@ -1068,15 +1006,15 @@ impl Agent {
 #[cfg(any(test, feature = "testing"))]
 pub mod testing {
     use meka_base::{conversation::InboxClass, permission::SharedPermission};
-    use meka_provider::{
-        PublishedProfile,
-        mock::{MockEvent, MockProvider},
-    };
+    #[cfg(test)]
+    use meka_provider::mock::MockProvider;
+    use meka_provider::{PublishedProfile, mock::MockEvent};
     use meka_store::inbox::NewInboxItem;
 
     use super::*;
 
-    pub async fn agent_for_test(provider: Arc<dyn Provider>) -> (Agent, Store) {
+    #[cfg(test)]
+    pub(crate) async fn agent_for_test(provider: Arc<dyn Provider>) -> (Agent, Store) {
         agent_with_registry_for_test(provider, meka_tools::ToolRegistry::new()).await
     }
 
@@ -1085,7 +1023,10 @@ pub mod testing {
     /// The default one cannot: it sets `auto_compact: false` and a zero window, and the guard
     /// requires both, so a test driving `FailContextOverflow` through `agent_for_test` proves only
     /// that the guard short-circuits.
-    pub async fn agent_that_compacts_for_test(provider: Arc<dyn Provider>) -> (Agent, Store) {
+    #[cfg(test)]
+    pub(crate) async fn agent_that_compacts_for_test(
+        provider: Arc<dyn Provider>,
+    ) -> (Agent, Store) {
         let (mut agent, store) =
             agent_with_registry_for_test(provider, meka_tools::ToolRegistry::new()).await;
         agent.options.auto_compact = true;
@@ -1093,7 +1034,8 @@ pub mod testing {
         (agent, store)
     }
 
-    pub async fn agent_with_registry_for_test(
+    #[cfg(test)]
+    pub(crate) async fn agent_with_registry_for_test(
         provider: Arc<dyn Provider>,
         registry: meka_tools::ToolRegistry,
     ) -> (Agent, Store) {
@@ -1170,16 +1112,6 @@ pub mod testing {
     }
 
     impl Agent {
-        /// [`Self::compact_session`], for a test above.
-        pub async fn compact_session_for_test(
-            &self,
-            messages: &mut Conversation,
-            request: meka_tools::session::CompactRequest,
-            cancellation: CancellationToken,
-        ) -> Result<meka_base::conversation::CompactionRecord> {
-            self.compact_session(messages, request, cancellation).await
-        }
-
         /// Draw this agent's turns on `frontend`, for a test above that watches them.
         pub fn set_frontend_for_test(&mut self, frontend: Arc<dyn meka_base::frontend::Frontend>) {
             self.cells.frontend = frontend;
@@ -1255,11 +1187,12 @@ pub mod testing {
     }
 
     /// Enqueue an item for `session_id` after `delay`, from a task of its own, while a turn runs.
+    #[cfg(test)]
     #[allow(
         clippy::expect_used,
         reason = "a test fixture panics on failure by design"
     )]
-    pub fn enqueue_later(
+    pub(crate) fn enqueue_later(
         store: &Store,
         session_id: uuid::Uuid,
         class: InboxClass,
@@ -1282,7 +1215,8 @@ pub mod testing {
 
     /// An agent on `rounds` with a session of its own, so an item can be enqueued for it before
     /// the turn opens.
-    pub async fn agent_with_session(
+    #[cfg(test)]
+    pub(crate) async fn agent_with_session(
         rounds: Vec<Vec<MockEvent>>,
     ) -> (
         Agent,
@@ -1295,6 +1229,7 @@ pub mod testing {
     }
 
     /// [`agent_with_session`] on `provider`.
+    #[cfg(test)]
     #[allow(
         clippy::expect_used,
         reason = "a test fixture panics on failure by design"
@@ -1320,7 +1255,8 @@ pub mod testing {
         (agent, provider, store, session_id, frontend)
     }
 
-    pub fn a_stalled_answer(first: &str, rest: &str) -> Vec<MockEvent> {
+    #[cfg(test)]
+    pub(crate) fn a_stalled_answer(first: &str, rest: &str) -> Vec<MockEvent> {
         vec![
             MockEvent::Text {
                 text: first.to_string(),
@@ -1336,8 +1272,10 @@ pub mod testing {
     }
 
     /// A tool that blocks until canceled, standing in for a long build.
+    #[cfg(test)]
     pub(crate) struct SlowFixture;
 
+    #[cfg(test)]
     #[async_trait::async_trait]
     impl meka_tools::Tool for SlowFixture {
         fn definition(&self) -> ToolDefinition {
@@ -1371,8 +1309,10 @@ pub mod testing {
     }
 
     /// A tool that returns once its gate opens, for a task that must end while a later round runs.
-    pub struct GatedFixture(pub Arc<tokio::sync::Notify>);
+    #[cfg(test)]
+    pub(crate) struct GatedFixture(pub Arc<tokio::sync::Notify>);
 
+    #[cfg(test)]
     #[async_trait::async_trait]
     impl meka_tools::Tool for GatedFixture {
         fn definition(&self) -> ToolDefinition {
@@ -1395,11 +1335,13 @@ pub mod testing {
 
     /// A tool that opens the gate and returns once the task's row is terminal and undelivered:
     /// the row is written after the tool behind the gate returns, and the boundary reads the row.
-    pub struct AwaitFinished {
-        pub gate: Arc<tokio::sync::Notify>,
-        pub store: Store,
+    #[cfg(test)]
+    pub(crate) struct AwaitFinished {
+        pub(crate) gate: Arc<tokio::sync::Notify>,
+        pub(crate) store: Store,
     }
 
+    #[cfg(test)]
     #[async_trait::async_trait]
     #[allow(
         clippy::expect_used,
@@ -1443,7 +1385,8 @@ pub mod testing {
         }
     }
 
-    pub fn background_round(command: &str) -> Vec<meka_provider::mock::MockEvent> {
+    #[cfg(test)]
+    pub(crate) fn background_round(command: &str) -> Vec<meka_provider::mock::MockEvent> {
         use meka_provider::mock::{MockEvent, MockStopReason};
         vec![
             MockEvent::ToolUseStart {

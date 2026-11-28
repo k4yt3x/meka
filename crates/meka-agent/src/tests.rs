@@ -151,7 +151,7 @@ async fn a_rewind_of_a_conversation_ahead_of_its_store_cuts_both_in_one_place() 
             .rewind_resident(id, &mut conversation, cut)
             .await
             .expect("rewind");
-        assert!(rewind.matched && rewind.event.is_some(), "{cut:?}");
+        assert!(rewind.is_some(), "{cut:?}");
         let stored = Conversation::from_events(store.load_view_events(id).await.expect("view"));
         assert_eq!(
             stored.as_slice(),
@@ -240,7 +240,7 @@ async fn a_rewind_that_takes_every_reply_forgets_the_previous_ids() {
             .rewind_resident(id, &mut conversation, RewindCut::Turns(turns))
             .await
             .expect("rewind");
-        assert!(rewind.event.is_some(), "{turns} turn(s)");
+        assert!(rewind.is_some(), "{turns} turn(s)");
         let expected = |id: &str| kept.then(|| id.to_string());
         assert_eq!(
             *meka_base::sync::lock(&agent.previous_message),

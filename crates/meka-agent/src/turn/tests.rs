@@ -12506,45 +12506,6 @@ async fn a_prompt_carrying_an_image_on_a_profile_that_reads_none_is_refused_befo
     assert!(messages.is_empty());
 }
 
-/// An expansion can replace an admitted prompt's words with nothing, the one way an input past
-/// its constructors says nothing; the admission asks the constructors' own question of it again
-/// and refuses it before the turn's row or its start is written.
-#[tokio::test]
-async fn an_input_an_expansion_left_saying_nothing_is_refused_before_anything_is_written() {
-    let (agent, provider, store, session_id, frontend) =
-        agent_with_session(vec![text_round("never asked")]).await;
-    let mut messages = Conversation::new();
-    let refused = agent
-        .run_turn(
-            &mut messages,
-            crate::TurnInput::from_parts("/expands".to_string(), Vec::new())
-                .expect("a prompt")
-                .expanded(vec![ContentBlock::Text {
-                    text: " ".to_string(),
-                    provider_fields: None,
-                }]),
-            crate::TurnCancellation::new(),
-        )
-        .await
-        .expect_err("an input that says nothing is refused");
-    assert!(matches!(refused, MekaError::EmptyPrompt), "{refused:?}");
-    assert!(
-        store
-            .turn_store()
-            .load_turns(session_id)
-            .await
-            .expect("turns")
-            .is_empty(),
-        "no row for it"
-    );
-    assert!(
-        frontend.events().is_empty(),
-        "nothing was announced: {:?}",
-        frontend.events()
-    );
-    assert!(provider.streams().is_empty(), "nothing was asked");
-}
-
 /// An image block among the parts a prompt was sent as is an image the opening carries like an
 /// attached one, and the admission counts it: a profile that reads none refuses it before anything
 /// is written.

@@ -148,7 +148,6 @@ pub(super) async fn rewind_held(
     if agent
         .rewind_resident(id, conversation, cut)
         .await?
-        .event
         .is_none()
     {
         return Err(cut_nothing(to, conversation));
