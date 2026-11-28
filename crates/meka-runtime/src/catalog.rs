@@ -305,9 +305,8 @@ impl Catalog {
         })
     }
 
-    /// What the model sees of session `id` now, from its rows, by the rules and in the order of
-    /// the store's calls HTTP's `context_view` reads it in; and how full it is, from what its task
-    /// shows when it is resident here, else from its row's profile.
+    /// What the model sees of session `id` now, from its rows; and how full it is, from what its
+    /// task shows when it is resident here, else from its row's profile.
     pub fn context(&self, id: Uuid) -> Pending<ContextView> {
         let catalog = self.clone();
         answered(async move {
@@ -996,9 +995,8 @@ impl Catalog {
     }
 }
 
-/// What the model sees of session `id` now, from its rows, by the rules and in the order of the
-/// store's calls HTTP's `context_view` reads it in, and the conversation's position as it was read:
-/// what the context read answers, and where a rewind to a turn cuts.
+/// What the model sees of session `id` now, from its rows, and the conversation's position as it
+/// was read: what the context read answers, and where a rewind to a turn cuts.
 pub(super) async fn context_messages(
     store: &Store,
     id: Uuid,

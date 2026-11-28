@@ -690,10 +690,10 @@ impl Agent {
 
     /// The occupancy figures behind the `[Context budget]` block the turn path pushes to the model.
     ///
-    /// `GET /v1/sessions/{id}/context` deliberately does *not* route through here: it reads the
-    /// same counters off `SessionEntry` as atomics so it can answer during a turn instead of
-    /// waiting on the runtime mutex. The two agree because they read the same handles, not because
-    /// they share this function, so a change here has to be mirrored there.
+    /// `GET /v1/sessions/{id}/context` deliberately does *not* route through here: it is answered
+    /// with the gauge the session's task shows, read off the same cells, so it can answer during a
+    /// turn. The two agree because they read the same cells, not because they share this function,
+    /// so a change here has to be mirrored there.
     ///
     /// `used` is `0` until the first provider response of this process lands, and for a session
     /// reopened over a row that recorded no measurement: the conversation is long but nothing has

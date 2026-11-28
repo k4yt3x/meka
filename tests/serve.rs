@@ -1918,7 +1918,7 @@ fn a_blocking_turn_survives_the_client_hanging_up() {
         "the turn must have completed and persisted despite the client leaving: {text}"
     );
 
-    // And the session must be usable again rather than stuck holding the runtime mutex.
+    // And the session must be usable again rather than stuck in the turn.
     let next = harness
         .request(reqwest::Method::GET, &format!("/v1/sessions/{id}"))
         .send()
@@ -1933,8 +1933,7 @@ fn a_blocking_turn_survives_the_client_hanging_up() {
 
 #[test]
 fn second_turn_on_same_session_returns_409_turn_in_flight() {
-    // Two-round script so the first turn keeps the runtime mutex held for ~1s while the second
-    // POST tries to acquire it.
+    // Two-round script so the first turn is in flight for ~1s while the second POST arrives.
     let script = serde_json::json!([
         [
             { "type": "sleep", "ms": 1500 },
@@ -1974,7 +1973,7 @@ fn second_turn_on_same_session_returns_409_turn_in_flight() {
             .expect("first send")
     });
 
-    // Give the first turn time to acquire the runtime mutex.
+    // Wait for the first turn to be in flight.
     harness.wait_until_in_flight(&id);
     let second = harness
         .request(reqwest::Method::POST, &format!("/v1/sessions/{id}/turns"))
@@ -6816,8 +6815,8 @@ fn delete_on_idle_true_removes_db_row_on_eviction() {
     assert_eq!(body["type"], "https://meka.bot/errors/session-not-found");
 }
 
-/// A pre-attempt `turn-in-flight` 409 from `run_blocking_turn`'s `try_lock` must NOT be
-/// persisted in the idempotency cache; ticket Drop removes the Pending entry on 409.
+/// A `turn-in-flight` 409 answered before the turn starts must NOT be persisted in the idempotency
+/// cache; ticket Drop removes the Pending entry on 409.
 #[test]
 fn idempotency_cache_does_not_persist_turn_in_flight_409() {
     let script = serde_json::json!([
@@ -6859,11 +6858,11 @@ fn idempotency_cache_does_not_persist_turn_in_flight_409() {
             .expect("first send")
     });
 
-    // Wait for turn A to be admitted so the runtime mutex is held.
+    // Wait for turn A to be admitted, so the session is busy.
     harness.wait_until_in_flight(&id);
 
-    // Turn B uses `Idempotency-Key: k1` and bounces off run_blocking_turn's try_lock → 409
-    // turn-in-flight. The Pending entry must be dropped, not committed to the cache.
+    // Turn B uses `Idempotency-Key: k1` and is refused by the busy session → 409 turn-in-flight.
+    // The Pending entry must be dropped, not committed to the cache.
     let key = "retry-after-in-flight";
     let second = harness
         .request(reqwest::Method::POST, &format!("/v1/sessions/{id}/turns"))
@@ -6874,7 +6873,7 @@ fn idempotency_cache_does_not_persist_turn_in_flight_409() {
     assert_eq!(
         second.status(),
         409,
-        "concurrent turn must hit run_blocking_turn try_lock and 409 with turn-in-flight",
+        "a concurrent turn must be refused 409 with turn-in-flight",
     );
     let problem: serde_json::Value = second.json().expect("parse");
     assert_eq!(problem["type"], "https://meka.bot/errors/turn-in-flight");
@@ -15662,9 +15661,8 @@ fn webhook_payloads_carry_no_message_content() {
 
 /// The real cancel path, which the unknown-id and empty-list tests never reach: resolving an
 /// 8-character prefix, recording the cancellation *before* signaling, and signaling through the
-/// `BackgroundTasks` handle hoisted onto `SessionEntry`. That hoist is what lets the endpoint
-/// answer while a turn holds the runtime mutex, and if it ever captured a different registry than
-/// the agent dispatches through, this endpoint would report 204 over a task that kept running.
+/// session's own runs, which the endpoint reaches while a turn is in flight. Were it to reach other
+/// runs than the agent detaches into, this endpoint would report 204 over a task that kept running.
 #[test]
 fn canceling_a_running_background_task_stops_it() {
     let script = serde_json::json!([
@@ -16079,15 +16077,15 @@ fn only_a_reader_that_could_load_the_session_keeps_it_loaded() {
     drop(reader);
 }
 
-/// The GC counted in-flight *turns* only, so a session whose turn had finished but whose background
-/// command had not was evicted on schedule. Eviction drops the `SessionEntry`, which drops the
-/// session's file lock, while the detached task keeps running -- and the next thing to open the
-/// session sweeps it: the model is told the work "was interrupted", and when the command really
-/// finishes `finish_background_task`'s `AND status = 'running'` guard discards the real outcome.
-/// A false report and a silent loss out of one eviction.
+/// A session whose turn has finished but whose background command has not is not let go for
+/// idleness: a run in the background keeps it loaded, and the run's end starts the idle clock
+/// again. Opening a session sweeps the tasks its row still calls running, so one let go on the
+/// timer and opened again by its next turn would tell the model its own live work "was
+/// interrupted", and when the command really finished `finish_background_task`'s `AND status =
+/// 'running'` guard would discard the real outcome.
 ///
-/// Written against a single server because that reaches it too: evict on the timer, re-attach on
-/// the next turn, sweep your own live task.
+/// Written against a single server because that reaches it too: let go on the timer, opened again
+/// on the next turn, its own live task swept.
 #[test]
 fn a_session_with_a_running_background_task_is_not_evicted() {
     let script = serde_json::json!([
@@ -16274,10 +16272,10 @@ fn a_fire_that_fails_keeps_the_outcome_riding_on_it() {
 fn a_scheduled_fire_announces_what_it_claims() {
     let (port, rx) = spawn_webhook_listener();
     // The poller only sweeps *resident* sessions, so evicting this one takes it out of reach: the
-    // scheduled fire revives it through `ensure_session_loaded`, and is then the only thing that
-    // can announce. A short idle timeout plus a poll interval long enough that the first tick
-    // arrives after the eviction is what arranges that -- the same shape as a restart, where the
-    // load sweep retires the task and a due schedule claims it before the poller has ever ticked.
+    // scheduled fire opens it again, and is then the only thing that can announce. A short idle
+    // timeout plus a poll interval long enough that the first tick arrives after the eviction is
+    // what arranges that -- the same shape as a restart, where the load sweep retires the task and
+    // a due schedule claims it before the poller has ever ticked.
     let config = format!(
         "idle_timeout = \"1s\"\n\
          \n[background]\nenabled = true\n\n[schedule]\npoll_interval = \"10s\"\n\n\
@@ -16890,9 +16888,9 @@ fn a_last_event_id_from_an_earlier_turn_resumes_across_turns() {
     );
 }
 
-/// `GET /context` and `GET /tools` read hoisted handles, not the runtime mutex. Asking about
-/// headroom while the session is busy is the whole point; blocking would make the request hang for
-/// the length of the turn.
+/// `GET /context` and `GET /tools` are answered while a turn runs. Asking about headroom while the
+/// session is busy is the whole point; blocking would make the request hang for the length of the
+/// turn.
 #[test]
 fn context_and_tools_answer_while_a_turn_is_in_flight() {
     let script = serde_json::json!([
@@ -17020,10 +17018,9 @@ fn instructions_require_sessions_read_not_merely_any_read_scope() {
     assert_eq!(palette.status(), 200);
 }
 
-/// The counters `GET /context` reports are hoisted `Arc`s handed to `build_session_agent`, and
-/// the agent writes them through differently-named handles. Nothing type-checks that the two ends
-/// are the same allocation: pass a fresh `Arc` at either site and this endpoint reports an
-/// unmeasured window forever, which `used: null` renders as a plausible answer rather than a bug.
+/// The counters `GET /context` reports are the cells the agent writes, read by the session's task
+/// for what it shows. Were they another allocation, this endpoint would report an unmeasured window
+/// forever, which `used: null` renders as a plausible answer rather than a bug.
 #[test]
 fn context_counters_are_wired_to_the_handles_the_agent_writes() {
     let harness = ServeTestHarness::spawn("", mock_simple_turn());
@@ -18403,18 +18400,17 @@ fn a_malformed_body_is_refused_as_malformed_even_while_a_turn_runs() {
 
 /// Two requests arriving together for a session this process has evicted must both be served.
 ///
-/// Reconstruction takes the session's cross-process file lock, so without serialization the loser
-/// raced the winner for it and got a `session-locked` 409 whose documented remedy ("retry against
-/// the process that holds it") pointed at this very process. `lock_session_reconstruction` makes
-/// the loser wait and then find the winner's entry.
+/// Opening takes the session's cross-process file lock, so two openings racing for it would leave
+/// the loser a `session-locked` 409 whose documented remedy ("retry against the process that holds
+/// it") points at this very process. The registry hands the second request the session the first
+/// is opening, and it is served once that has opened.
 ///
-/// Driven through the real re-attach path rather than the lock helper, which already has a unit
-/// test: that test passes with the helper wired to nothing, because it calls the helper directly.
-/// A short `idle_timeout` gets the GC to evict the session so the next request has to rebuild it.
+/// Driven over HTTP: a short `idle_timeout` gets the session let go, so the next request has to
+/// open it.
 ///
 /// `PATCH` rather than `GET`, deliberately: a read is not permitted to take the session's lock, so
-/// it answers an evicted session from the database and never reaches `ensure_session_loaded` at
-/// all. Only a write reconstructs, which is the path the lock protects.
+/// it answers an evicted session from the database and opens nothing. Only a write opens the
+/// session, which is the path the lock protects.
 #[test]
 fn two_requests_for_an_evicted_session_are_both_served() {
     let harness = ServeTestHarness::spawn("idle_timeout = \"1s\"\n", mock_simple_turn());
@@ -18428,8 +18424,8 @@ fn two_requests_for_an_evicted_session_are_both_served() {
         .expect("id")
         .to_string();
 
-    // Once the session is dropped from the in-memory map, the requests below have to go through
-    // `ensure_session_loaded`, which is the path under test.
+    // Once the session is let go, the requests below have to open it, which is the path under
+    // test.
     harness.wait_until_evicted(&id);
 
     let mut handles = Vec::new();
@@ -18776,10 +18772,8 @@ context_window = 32000
 
     // The name of this test, actually asserted: the session is still not resident.
     //
-    // Without this the test proved nothing: with the whole dormant branch dead, `patch_session`
-    // falls through to `ensure_session_loaded`, revives the session, and returns a byte-identical
-    // body. Every assertion above still passed. Verified by prefixing the branch with `if false
-    // &&`.
+    // Without this the test proves nothing: a `PATCH` that opened the session to change it would
+    // answer a byte-identical body, and every assertion above would still pass.
     assert!(
         !harness.is_resident(&id),
         "the repin revived the session instead of moving it dormant"
@@ -18862,23 +18856,21 @@ fn a_dormant_level_patch_opens_the_session() {
     assert!(harness.is_resident(&id), "the session was opened");
 }
 
-/// A dormant repin and the reconstruction that follows it must agree about the profile.
+/// A dormant repin and the opening that follows it must agree about the profile.
 ///
-/// `repin_dormant_session` decides what to write on the strength of the session not being resident,
-/// then awaits five times before writing: `require_session_exists`, resolving the profile (which
-/// may build a provider and load a credential), reading the recorded binding, the write itself, and
-/// the re-read. Without a residency re-check serialized against reconstruction, any turn, scheduler
-/// fire, compaction or rewind arriving in that window would rebuild the agent from the *old*
-/// profile and insert it. The row would then move and the response quote the new profile, while the
-/// session ran, billed and gauged the old one until it was evicted again: hours, at the default
-/// idle timeout.
+/// A dormant session's change is decided on the strength of the session not being resident, and
+/// awaits several times before it writes: reading the row, resolving the profile (which may build a
+/// provider and load a credential), the write itself, and the re-read. Were an opening not held
+/// behind it, any turn, scheduler fire, compaction or rewind arriving in that window would build
+/// the agent from the *old* profile. The row would then move and the response quote the new
+/// profile, while the session ran, billed and gauged the old one until it was let go again: hours,
+/// at the default idle timeout.
 ///
-/// The race itself is not reproducible from out here: it needs a reconstruction to land inside
-/// those five awaits, and nothing over HTTP can be timed that precisely. What is asserted is the
-/// post-condition the fix guarantees -- that after the repin, the row and the *live agent* rebuilt
-/// from it name the same profile -- which is exactly what the race broke. The serialization itself
-/// lives in `repin_dormant_session`, which now holds `lock_session_reconstruction` for its whole
-/// body and re-checks residency under it.
+/// The race itself is not reproducible from out here: it needs an opening to land inside those
+/// awaits, and nothing over HTTP can be timed that precisely. What is asserted is the
+/// post-condition: after the repin, the row and the *live agent* built from it name the same
+/// profile. The serialization itself is the catalog's claim on the session, which an opening waits
+/// behind.
 #[test]
 fn a_dormant_repin_and_the_agent_rebuilt_after_it_agree() {
     let harness = ServeTestHarness::spawn_with_prelude(
@@ -19016,12 +19008,9 @@ context_window = 32000
 
     // A name the config does not have, refused and leaving nothing behind.
     //
-    // Two things make that true and only one of them is `require_configured_profile`: the row is
-    // written *before* the agent is built, so the up-front check is what produces the good message,
-    // and `SessionRollback` is what deletes the orphan when the build fails anyway. Removing the
-    // check leaves both the 422 and the empty listing intact, so this pair is deliberately a
-    // statement of the contract rather than a discriminator -- the rollback guard is the half worth
-    // pinning, because losing *it* strands a session pinned to a profile that resolves to nothing.
+    // A create the runtime refuses writes nothing and leaves nothing resident. The 422 says so and
+    // the empty listing shows it, and the listing is the half worth pinning: a row left behind is a
+    // session pinned to a profile that resolves to nothing.
     let bad_create = harness
         .request(reqwest::Method::POST, "/v1/sessions")
         .json(&serde_json::json!({
@@ -19914,12 +19903,11 @@ fn relay_provider_errors_decides_whether_the_upstream_body_reaches_the_caller() 
 
 /// The switch reaches the streaming path too, which is the one its own documentation calls risky.
 ///
-/// The streaming path reads the key into its own binding (`relay_for_task`), which the blocking
-/// test above never reaches because it posts a non-streaming turn: hardcoding that binding to
-/// `true` left every test green. It is the value that reaches the terminal `turn.failed` payload,
-/// which `record_terminal` retains for the reattach endpoint to replay at `sessions:r` -- the chain
-/// the config key exists for. This test reads the `POST /turns` stream rather than reattaching, so
-/// it covers the payload the retained terminal is built from.
+/// The streaming path words its terminal `turn.failed` payload itself, which the blocking test
+/// above never reaches because it posts a non-streaming turn. That payload is what is kept for the
+/// reattach endpoint to replay at `sessions:r` -- the chain the config key exists for. This test
+/// reads the `POST /turns` stream rather than reattaching, so it covers the payload the retained
+/// terminal is built from.
 #[test]
 fn relay_provider_errors_is_honored_on_the_streaming_path() {
     let secret = "acct-0f3c-operator-only";

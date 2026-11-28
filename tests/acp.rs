@@ -5810,7 +5810,7 @@ enabled = ["read", "unrestricted"]
     );
     assert!(
         elapsed < Duration::from_secs(1),
-        "set_mode must not block on the runtime mutex; took {elapsed:?}",
+        "set_mode must not wait for the turn; took {elapsed:?}",
     );
 
     let prompt_response = harness.await_response(prompt_id);

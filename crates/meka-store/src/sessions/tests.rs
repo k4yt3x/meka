@@ -2739,9 +2739,9 @@ async fn a_fork_keeps_its_images_when_the_source_is_deleted() {
     );
 }
 
-/// Deleting a fork must sweep the rows it copied. `discard_failed_fork` in the ACP handler
-/// relies on this to undo a fork whose runtime wouldn't build; if the cascade missed, a failed
-/// fork would leave an orphaned transcript with no session row pointing at it.
+/// Deleting a fork must sweep the rows it copied. A host that forks and cannot open the copy
+/// relies on this to undo it; if the cascade missed, a failed fork would leave an orphaned
+/// transcript with no session row pointing at it.
 #[tokio::test]
 async fn deleting_a_fork_removes_the_rows_it_copied() {
     let store = Store::for_test().await;

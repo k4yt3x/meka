@@ -3703,8 +3703,7 @@ async fn a_checkpoint_tells_each_call_as_it_finishes() {
 }
 
 /// The checkpoint is the longest thing compaction does, and with approvals on it can block
-/// on a human. A bare token with no signal source would make Ctrl+C a no-op, which
-/// `run_turn_interruptible` documents as the bug to avoid.
+/// on a human. A bare token with no signal source would make Ctrl+C a no-op.
 #[tokio::test]
 async fn an_interrupt_ends_the_checkpoint_and_falls_back() {
     let provider = Arc::new(MockProvider::from_rounds(vec![text_round("fallback")]));

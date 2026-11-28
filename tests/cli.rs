@@ -1075,10 +1075,10 @@ fn the_long_lived_hosts_refuse_the_flags_that_name_one_session() {
 /// config would close that door: the rule that the ledger must not adopt a profile it inferred from
 /// a parse error belongs at the ledger, not one level higher where every subcommand would refuse.
 ///
-/// The ledger's own protection is asserted where it lives, in
-/// `store::migrations::tests::an_unreadable_config_refuses_to_stamp_carried_sessions_but_not_an_empty_store`:
-/// a store with sessions to stamp is refused and left at its old version, and one with nothing to
-/// stamp opens normally. That split is what lets both properties hold at once.
+/// The ledger's own protection is asserted where it lives, among the store's migration tests, by
+/// `an_unreadable_config_refuses_to_stamp_carried_sessions_but_not_an_empty_store`: a store with
+/// sessions to stamp is refused and left at its old version, and one with nothing to stamp opens
+/// normally. That split is what lets both properties hold at once.
 #[test]
 fn an_unparseable_config_still_lets_the_commands_that_repair_it_run() {
     let install = Install::new();
@@ -3061,8 +3061,7 @@ fn a_worker_session_refuses_a_resume_from_the_command_line() {
         "a refused run must leave the row alone, not rewrite it on the way to the refusal"
     );
 
-    // Both hosts, because they order these two calls independently and the assertion above only
-    // reaches `run_oneshot`. Swapping them in `run_interactive` alone left this test green.
+    // Both hosts: the assertion above only reaches the one-shot.
     let repinned = run_scripted(&install, &["--profile", "second", "-r", &worker]);
     assert!(
         !repinned.status.success(),

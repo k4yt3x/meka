@@ -1027,8 +1027,8 @@ pub fn resolved_profile_on(
 }
 /// A session's context window, answered without building its provider.
 ///
-/// For a host that reports occupancy without reaching through the runtime mutex an in-flight turn
-/// is holding. Same source, so the reported window is the one the agent gauges against.
+/// For a session that is not resident, whose gauge is answered from its row's profile. Same
+/// source, so the reported window is the one the agent gauges against.
 ///
 /// `None` for a profile that cannot resolve, which is not the same as the documented default: that
 /// session's next turn is going to be refused by name, and answering `1000000` beside a refusal
@@ -1074,16 +1074,8 @@ struct Published {
     serving: Option<ResolvedProfile>,
 }
 impl PublishedProfile {
-    /// `window` is supplied rather than made here, for the reason
-    /// `meka_tools::session::SessionCells` gives about its `context_tokens`: a frontend gauge (the
-    /// screen prompt indicator, ACP's `usage_update`) is built before the agent exists and has to
-    /// hold the same cell. Made internally, each host would keep a second copy and re-store it by
-    /// hand beside every `set_provider` call. The caller's seed value is irrelevant; this
-    /// overwrites it.
-    ///
-    /// Two hosts pass a throwaway instead. `serve`'s `SessionEntry` is built *after* the agent, so
-    /// it goes the other way and reads the window back out of the agent's cells; `--oneshot`
-    /// prints one answer and exits, so nothing watches its window at all.
+    /// `window` is the cell the session's context gauge reads. The caller's seed value is
+    /// irrelevant; this overwrites it.
     pub fn new(resolved: &ResolvedProfile, window: Arc<std::sync::atomic::AtomicU64>) -> Self {
         window.store(
             resolved.context_window,

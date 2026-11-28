@@ -113,9 +113,9 @@ pub(super) async fn precondition(
     }
 }
 
-/// Where a rewind to `to` cuts session `id`'s context: before the first message the turn said,
-/// as HTTP's `messages_from_turn` places it, or so many turns back, as the screen's `/rewind` and
-/// `meka session rewind` count.
+/// Where a rewind to `to` cuts session `id`'s context: before the first message the turn said, as
+/// HTTP's rewind names it, or so many turns back, as the screen's `/rewind` and `meka session
+/// rewind` count.
 pub(super) async fn rewind_cut(store: &Store, id: Uuid, to: RewindTo) -> Result<RewindCut> {
     let turn = match to {
         RewindTo::Turns(turns) => return Ok(RewindCut::Turns(turns.get())),
@@ -155,8 +155,7 @@ pub(super) async fn rewind_held(
 }
 
 /// [`rewind_held`] on the rows of a session nothing holds in memory, whose lock the caller holds:
-/// HTTP's `rewind_dormant_session` and `meka session rewind`. Answers too each inbox item it offers
-/// again.
+/// the catalog's rewind of a dormant session. Answers too each inbox item it offers again.
 pub(super) async fn rewind_rows(
     store: &Store,
     id: Uuid,
@@ -199,7 +198,7 @@ fn cut_nothing(to: RewindTo, conversation: &Conversation) -> MekaError {
     }
 }
 
-/// The rewind just written, session `id`'s last row, as history reads it: HTTP's `rewind_item`.
+/// The rewind just written, session `id`'s last row, as history reads it.
 async fn rewound(store: &Store, id: Uuid) -> Result<Rewound> {
     let position = store.last_log_row(id).await?.unwrap_or(0);
     let entry = store.history_entry(id, position).await?.ok_or_else(|| {
