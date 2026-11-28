@@ -2100,7 +2100,12 @@ impl Opening {
             tasks: Arc::clone(&runs) as Arc<dyn meka_tools::task_tools::Tasks>,
             schedules: Arc::new(SessionSchedules::new(Arc::clone(&sink), store.clone())),
         };
-        let agent = build_session_agent(&self.assembly, ports, SessionSpec {
+        let agent_ports = meka_agent::AgentPorts {
+            journal: sink.clone(),
+            arrivals: Arc::clone(&arrivals) as Arc<dyn meka_agent::Arrivals>,
+            runs,
+        };
+        let agent = build_session_agent(&self.assembly, ports, agent_ports, SessionSpec {
             session_id,
             permission: SharedPermission::new(level, self.assembly.config.enabled_permissions)
                 .with_approvals(approvals),
@@ -2122,12 +2127,7 @@ impl Opening {
             agent.tool_registry().register_for_test(Arc::clone(tool))?;
         }
         Ok(Engine {
-            agent: Arc::new(
-                agent
-                    .with_journal(sink)
-                    .with_arrivals(Arc::clone(&arrivals) as Arc<dyn meka_agent::Arrivals>)
-                    .with_runs(runs),
-            ),
+            agent: Arc::new(agent),
             reports,
             shows_reasoning,
             desk,

@@ -961,7 +961,8 @@ impl SessionChildren {
 
     /// Build the child `child` on `wiring`, as `build_worker` builds a worker: what its engine says
     /// goes to its own stream and, of what a parent is shown, to its parent's events; what it asks,
-    /// and the files it reads and writes, go to its own asker.
+    /// and the files it reads and writes, go to its own asker; its rows are written through its own
+    /// sink, what arrives for it is its own session's, and its runs refuse every call.
     #[allow(
         clippy::too_many_arguments,
         reason = "`build_worker`'s, of which this decides the ports"
@@ -993,6 +994,14 @@ impl SessionChildren {
             Arc::clone(&wiring.asking) as Arc<dyn Asks>,
             Arc::clone(&wiring.asking) as Arc<dyn Files>,
             Arc::clone(&wiring.children) as Arc<dyn ChildSessions>,
+            // A worker's registry leaves background off, so its turn claims no outcome and puts
+            // none back, and no task row names it: its session is asked for steers and interrupts
+            // alone.
+            meka_agent::AgentPorts {
+                journal: Arc::clone(&wiring.sink) as Arc<dyn meka_agent::Journal>,
+                arrivals: Arc::clone(&wiring.arrivals) as Arc<dyn meka_agent::Arrivals>,
+                runs: Arc::new(meka_agent::NoRuns),
+            },
         )
         .await
     }
@@ -1018,11 +1027,6 @@ impl SessionChildren {
             spawned,
         } = built;
         let store = &runtime.assembly().store;
-        // A worker's registry leaves background off, so its turn claims no outcome and puts none
-        // back, and no task row names it: its session is asked for steers and interrupts alone.
-        let agent = agent
-            .with_journal(Arc::clone(&wiring.sink) as Arc<dyn meka_agent::Journal>)
-            .with_arrivals(Arc::clone(&wiring.arrivals) as Arc<dyn meka_agent::Arrivals>);
         *meka_base::sync::lock(&agent.cells().session_lock) = lock;
         let intake = Intake::open(store.clone(), Some(child)).await?;
         let row = super::process::session_row(store, child).await?;

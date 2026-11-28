@@ -349,7 +349,7 @@ impl Assembly {
 /// the session's cwd / permission / frontend baked into the builtins, and `agent_spawn` and the
 /// `context_*` tools registered by the builder itself, its tools reaching what sits above them
 /// through `ports`), adds the MCP resource meta-tools, attaches the registry to the MCP manager,
-/// and finally constructs the `Agent` itself.
+/// and finally constructs the `Agent` itself, on `agent_ports`.
 ///
 /// The order this runs in relative to `start_connector` does not matter. [`Assembly::build`] runs
 /// the connector once for the process, before any session exists, and every attached registry
@@ -363,17 +363,19 @@ pub(crate) async fn assemble_agent_with(
     cells: SessionCells,
     agent_options: AgentOptions,
     ports: meka_tools::Ports,
+    agent_ports: meka_agent::AgentPorts,
 ) -> Result<Agent> {
     let tool_registry = ToolRegistry::build_default(&materials, &cells, &agent_options, ports)?;
-    attached(materials, cells, agent_options, tool_registry).await
+    attached(materials, cells, agent_options, tool_registry, agent_ports).await
 }
 
-/// The agent over `tool_registry`, the registry attached to the MCP client first.
+/// The agent over `tool_registry` and `agent_ports`, the registry attached to the MCP client first.
 async fn attached(
     materials: SessionMaterials,
     cells: SessionCells,
     agent_options: AgentOptions,
     tool_registry: ToolRegistry,
+    agent_ports: meka_agent::AgentPorts,
 ) -> Result<Agent> {
     // Attached so the MCP connector and tools/list_changed handler propagate updates into this
     // session's registry, and so it picks up whatever has already been discovered.
@@ -393,6 +395,7 @@ async fn attached(
         tool_registry,
         agent_options,
         meka_agent::AgentRole::Root,
+        agent_ports,
     );
     if let Some(subscription) = subscription {
         agent.hold_mcp_subscription(subscription);
@@ -447,12 +450,14 @@ pub(crate) async fn session_stats_for(
 /// Build one session's `Agent` from the already-prepared [`Assembly`], the one door every session a
 /// host opens is created or reopened through (a sub-agent's is built by `build_worker`), its tools
 /// reaching what sits above them through `ports`: the runtime's sessions run their workers as
-/// sessions of their own, and stop their runs and cancel their schedules themselves. The registry
-/// it dispatches through and the cells it drives are reachable from the agent; the registry is
-/// already attached to the MCP manager.
+/// sessions of their own, and stop their runs and cancel their schedules themselves. The agent
+/// writes the session's rows, hears what arrives and hands over its detached calls through
+/// `agent_ports`, the session's own. The registry it dispatches through and the cells it drives are
+/// reachable from the agent; the registry is already attached to the MCP manager.
 pub(crate) async fn build_session_agent(
     shared: &Assembly,
     ports: meka_tools::Ports,
+    agent_ports: meka_agent::AgentPorts,
     spec: SessionSpec,
 ) -> Result<Agent> {
     let SessionSpec {
@@ -526,7 +531,7 @@ pub(crate) async fn build_session_agent(
     };
     let session_stats = session_stats_for(&shared.store, session_id).await?;
     let materials = shared.materials(session_stats);
-    assemble_agent_with(materials, cells, agent_options, ports).await
+    assemble_agent_with(materials, cells, agent_options, ports, agent_ports).await
 }
 /// This session's copy of the process-wide options: the standing text, with the files
 /// `[instructions].files` names read against `directory` and appended, the whole of it measured

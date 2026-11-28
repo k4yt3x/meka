@@ -216,7 +216,9 @@ pub struct SessionCells {
     pub context_reserved: Arc<std::sync::atomic::AtomicU64>,
     /// Estimated fixed overhead (system prompt and tool schemas); `context_check` reads it.
     pub context_overhead: Arc<std::sync::atomic::AtomicU64>,
-    /// Background tool calls in flight; inert unless `[background] enabled`.
+    /// The registry a test's agent runs its background calls in
+    /// ([`crate::background::BackgroundTasks`]).
+    #[cfg(any(test, feature = "testing"))]
     pub background_tasks: crate::background::BackgroundTasks,
     /// Where every event of this session's turns, compactions and calls is told, its progress and
     /// live output among them.
@@ -267,6 +269,7 @@ impl SessionCells {
             context_tokens: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             context_reserved: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             context_overhead: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            #[cfg(any(test, feature = "testing"))]
             background_tasks: crate::background::BackgroundTasks::default(),
             events,
             asks,

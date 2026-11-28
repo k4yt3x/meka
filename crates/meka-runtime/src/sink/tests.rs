@@ -589,7 +589,7 @@ impl Harness {
         let shows_reasoning = Arc::new(AtomicBool::new(false));
         let (sink, reports) = Sink::for_test(store.clone(), Arc::clone(&shows_reasoning));
         agent.set_ports_for_test(sink.clone(), Arc::new(AllowingAsks), Arc::new(AllowingAsks));
-        let agent = agent.with_journal(sink);
+        let agent = agent.with_journal_for_test(sink);
         let stand = Stand::open(store.clone(), session, reports).await;
         Self {
             stand,

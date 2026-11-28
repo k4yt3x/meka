@@ -21,22 +21,23 @@ use chrono::Utc;
 use meka_base::task::BackgroundTask;
 use uuid::Uuid;
 
-/// Live handles for the tasks *this process* started.
+/// Live handles for the tasks a test's agent started: the registry its detached calls run in, which
+/// the test counts, waits on and stops.
 ///
-/// The database row is the durable record; this is the control surface. Deliberately not persisted
-/// and deliberately not global: a `CancellationToken` cannot outlive the process holding it, and a
-/// task started elsewhere is not this process's to stop. That asymmetry is exactly why the
-/// session-load sweep exists, since a row with no handle behind it is a task nobody can finish.
+/// The database row is the durable record; this is the test's control surface. Not persisted and
+/// not global: a `CancellationToken` cannot outlive the process holding it, and a task started
+/// elsewhere is not this process's to stop.
+#[cfg(any(test, feature = "testing"))]
 #[derive(Clone, Default)]
 pub struct BackgroundTasks {
     inner: std::sync::Arc<tokio::sync::Mutex<std::collections::HashMap<String, TaskHandle>>>,
 }
 
+#[cfg(any(test, feature = "testing"))]
 struct TaskHandle {
     session_id: Uuid,
     /// What stops the task, read by the stops a test makes alone:
     /// [`BackgroundTasks::cancel_all_for_test`], and `task_cancel` over `StoreTasks`.
-    #[cfg(any(test, feature = "testing"))]
     cancellation: tokio_util::sync::CancellationToken,
     /// `None` between reserving the slot and spawning the work. Canceling in that window still
     /// works, because the token exists from the start; only joining has to wait.
@@ -47,6 +48,7 @@ struct TaskHandle {
     stopped_as: Option<meka_base::task::TaskStatus>,
 }
 
+#[cfg(any(test, feature = "testing"))]
 impl BackgroundTasks {
     /// Claim a slot for `session_id`, or refuse because the ceiling is full.
     ///
@@ -61,10 +63,6 @@ impl BackgroundTasks {
         cancellation: tokio_util::sync::CancellationToken,
         max_tasks: usize,
     ) -> bool {
-        // Nothing in this process stops a task through its slot but a test, so only a test's
-        // build keeps the token there.
-        #[cfg(not(any(test, feature = "testing")))]
-        drop(cancellation);
         let mut guard = self.inner.lock().await;
         let running = guard
             .values()
@@ -75,7 +73,6 @@ impl BackgroundTasks {
         }
         guard.insert(id, TaskHandle {
             session_id,
-            #[cfg(any(test, feature = "testing"))]
             cancellation,
             join: None,
             stopped_as: None,
@@ -124,7 +121,6 @@ impl BackgroundTasks {
 
     /// Signal one task to stop. `false` when it isn't ours, which is the honest answer for a task
     /// whose process is gone: the row will be swept, not canceled.
-    #[cfg(any(test, feature = "testing"))]
     pub(crate) async fn cancel(&self, id: &str) -> bool {
         match self.inner.lock().await.get(id) {
             Some(handle) => {
@@ -137,7 +133,6 @@ impl BackgroundTasks {
 
     /// Signal every task this process is running, each left `status` for its outcome to report,
     /// returning how many were signaled, for a test that stops what a turn left running.
-    #[cfg(any(test, feature = "testing"))]
     pub async fn cancel_all_for_test(&self, status: meka_base::task::TaskStatus) -> usize {
         let mut guard = self.inner.lock().await;
         for handle in guard.values_mut() {
@@ -150,7 +145,6 @@ impl BackgroundTasks {
     /// Wait for every task this process is running, for a test that lets what a turn left run to
     /// its end. [`Self::cancel_all_for_test`] only fires the tokens, and firing a token is not the
     /// same as the task acting on it. Bound it: a task that does not answer its stop never ends.
-    #[cfg(any(test, feature = "testing"))]
     pub async fn wait_all_for_test(&self) {
         let joins = self.take_joins(|_| true).await;
         for (id, join) in joins {
@@ -164,7 +158,6 @@ impl BackgroundTasks {
     /// The join handles of the tasks `wanted` selects, leaving their entries registered: a wait
     /// that is cut short must leave [`Self::cancel_all_for_test`] something to reach, and the
     /// joined entries are removed once each join has returned.
-    #[cfg(any(test, feature = "testing"))]
     async fn take_joins(
         &self,
         wanted: impl Fn(&TaskHandle) -> bool,
@@ -191,7 +184,6 @@ impl BackgroundTasks {
     /// Wait for this session's tasks to finish, for a test that reads what they recorded. The
     /// handles stay registered while the wait runs, each task removing its own on the way out, so
     /// a stop during it still reaches them.
-    #[cfg(any(test, feature = "testing"))]
     pub async fn wait_for_session_for_test(&self, session_id: Uuid) {
         let joins = self
             .take_joins(|handle| handle.session_id == session_id)

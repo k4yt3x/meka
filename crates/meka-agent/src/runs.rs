@@ -5,11 +5,10 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use meka_base::{
-    error::Result,
+    error::{MekaError, Result},
     task::{BackgroundTask, TaskStatus},
 };
 use meka_store::Store;
-use meka_tools::session::SessionCells;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
@@ -158,18 +157,64 @@ impl std::fmt::Debug for Run {
     }
 }
 
-/// [`Runs`] as an agent built without an owner of its own has them: the slots and the handles in
-/// the session's [`meka_tools::background::BackgroundTasks`], which the hosts' `/task`, Ctrl+C and
-/// release reach, and each run spawned on a task of its own.
+/// [`Runs`] that refuse every call: a worker's, which detaches nothing, since nothing opens a turn
+/// of its own for a report between its follow-ups.
+pub struct NoRuns;
+
+#[async_trait]
+impl Runs for NoRuns {
+    async fn count(&self, _session: Uuid) -> Result<usize> {
+        Err(refused())
+    }
+
+    async fn reserve(
+        &self,
+        _task: &str,
+        _session: Uuid,
+        _stop: CancellationToken,
+        _max: usize,
+    ) -> Result<bool> {
+        Err(refused())
+    }
+
+    async fn withdraw(&self, _task: &str) {}
+
+    /// Handed no run, since every slot is refused first; one handed anyway has nothing to run it
+    /// on, and its row says so.
+    async fn detach(&self, run: Run) {
+        let task = run.task.id.clone();
+        let store = run.store.clone();
+        drop(run);
+        if let Err(error) = store
+            .background_store()
+            .stop_background_tasks(vec![task.clone()], TaskStatus::Interrupted)
+            .await
+        {
+            tracing::warn!("failed to record background task {task} as interrupted: {error}");
+        }
+    }
+}
+
+/// What [`NoRuns`] answers every call with.
+fn refused() -> MekaError {
+    MekaError::Usage("a sub-agent runs no call in the background".to_string())
+}
+
+/// [`Runs`] as a test's agent has them: the slots and the handles in the session's
+/// [`meka_tools::background::BackgroundTasks`], which the test counts, waits on and stops, and each
+/// run spawned on a task of its own.
+#[cfg(any(test, feature = "testing"))]
 pub(crate) struct RegisteredRuns(meka_tools::background::BackgroundTasks);
 
+#[cfg(any(test, feature = "testing"))]
 impl RegisteredRuns {
     /// The runs of the session `cells` belong to, in its registry of background tasks.
-    pub(crate) fn of(cells: &SessionCells) -> Self {
+    pub(crate) fn of(cells: &meka_tools::session::SessionCells) -> Self {
         Self(cells.background_tasks.clone())
     }
 }
 
+#[cfg(any(test, feature = "testing"))]
 #[async_trait]
 impl Runs for RegisteredRuns {
     async fn count(&self, session: Uuid) -> Result<usize> {

@@ -649,14 +649,17 @@ impl Setup {
             reports_sender.clone(),
             store.clone(),
         ));
-        let mut agent = agent.with_journal(journal).with_runs(runs);
+        let mut agent = agent
+            .with_journal_for_test(journal)
+            .with_runs_for_test(runs);
         if self.dies_at_the_put_back {
-            agent = agent.with_arrivals(Arc::new(DiesAtThePutBack {
+            agent = agent.with_arrivals_for_test(Arc::new(DiesAtThePutBack {
                 arrivals: Arc::clone(&arrivals),
                 armed: AtomicBool::new(true),
             }));
         } else if self.arriving {
-            agent = agent.with_arrivals(Arc::clone(&arrivals) as Arc<dyn meka_agent::Arrivals>);
+            agent = agent
+                .with_arrivals_for_test(Arc::clone(&arrivals) as Arc<dyn meka_agent::Arrivals>);
         }
         let agent = Arc::new(agent);
         let intake = Intake::open(store.clone(), row)

@@ -54,10 +54,10 @@ pub use self::{
     arrivals::{Arrivals, Arrived},
     journal::{Journal, NewSessionRow, StoreJournal},
     ledger::{TurnLedger, TurnSettlement},
-    runs::{Run, Runs},
+    runs::{NoRuns, Run, Runs},
     turn::*,
 };
-use self::{compaction::*, recovery::*, runs::RegisteredRuns};
+use self::{compaction::*, recovery::*};
 
 /// What a request went to: the profile, and the model it named where that is known.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -82,7 +82,7 @@ impl ServedBy {
 /// and tool-result message to the session store.
 ///
 /// `Agent` is held across turns *and* across providers: [`Self::set_provider`] moves a live one, so
-/// a switch keeps the conversation, the session lock and the background-task registry. `/profile`,
+/// a switch keeps the conversation, the session lock and the ports it was built with. `/profile`,
 /// `PATCH /v1/sessions/{id}` and ACP's `session/set_config_option` all land there.
 pub struct Agent {
     /// The live state of the session this agent drives, shared by handle with every tool and with
@@ -106,14 +106,12 @@ pub struct Agent {
     /// takes the tools once at its spawn, and where the process has no manager.
     mcp_subscription: Option<meka_tools::mcp_adapter::McpSubscription>,
     store: Store,
-    /// Where every write to the session's rows goes: the store itself unless the agent was built
-    /// [`Self::with_journal`].
+    /// Where every write to the session's rows goes ([`AgentPorts::journal`]).
     journal: Arc<dyn Journal>,
-    /// What tells a running turn what has arrived for its session: the store itself unless the
-    /// agent was built [`Self::with_arrivals`].
+    /// What tells a running turn what has arrived for its session ([`AgentPorts::arrivals`]).
     arrivals: Arc<dyn Arrivals>,
-    /// Who holds the slots of this session's detached calls and owns each run once it starts: the
-    /// cells' registry of background tasks unless the agent was built [`Self::with_runs`].
+    /// Who holds the slots of this session's detached calls and owns each run once it starts
+    /// ([`AgentPorts::runs`]).
     runs: Arc<dyn Runs>,
     options: AgentOptions,
     /// Last checklist state pushed to the frontend, so a `checklist_*` call that changes nothing
@@ -251,6 +249,17 @@ pub enum AgentRole {
     Worker(WorkerLineage),
 }
 
+/// What an agent is built with of the session that owns it, as its builder chooses: where it writes
+/// the session's rows, what tells its turns what has arrived, and who runs its detached calls.
+pub struct AgentPorts {
+    /// Where every write to the session's rows goes.
+    pub journal: Arc<dyn Journal>,
+    /// What tells a running turn what has arrived for its session.
+    pub arrivals: Arc<dyn Arrivals>,
+    /// Who holds the slots of the session's detached calls and owns each run once it starts.
+    pub runs: Arc<dyn Runs>,
+}
+
 impl AgentRole {
     pub(crate) fn is_worker(&self) -> bool {
         matches!(self, Self::Worker(_))
@@ -275,6 +284,7 @@ impl Agent {
         tool_registry: ToolRegistry,
         options: AgentOptions,
         role: AgentRole,
+        ports: AgentPorts,
     ) -> Self {
         // The registry's switch is the one definition of whether background is on: it is what
         // offers `background` to the model, so the ceiling refusing a call the model was told
@@ -290,7 +300,11 @@ impl Agent {
             meka_base::sandbox::held_network(&materials.core.sandbox_capability, cells.network);
         let shell_confines_reads =
             meka_base::sandbox::shell_confines_reads(&materials.core.sandbox_capability);
-        let runs = Arc::new(RegisteredRuns::of(&cells));
+        let AgentPorts {
+            journal,
+            arrivals,
+            runs,
+        } = ports;
         Self {
             cells,
             shell_network,
@@ -301,8 +315,8 @@ impl Agent {
             tool_registry,
             mcp_subscription: None,
             store: materials.store.clone(),
-            journal: Arc::new(StoreJournal::new(materials.store.clone())),
-            arrivals: Arc::new(arrivals::StoreArrivals::new(materials.store.clone())),
+            journal,
+            arrivals,
             runs,
             last_rendered_checklist: tokio::sync::RwLock::new(None),
             last_rendered_world: tokio::sync::RwLock::new(None),
@@ -336,27 +350,6 @@ impl Agent {
     /// The cells this agent drives, for a host that reads them without going through a turn.
     pub fn cells(&self) -> &SessionCells {
         &self.cells
-    }
-
-    /// This agent, writing its session's rows through `journal` instead of straight onto the
-    /// store: how the session that owns it learns which row each write wrote.
-    pub fn with_journal(mut self, journal: Arc<dyn Journal>) -> Self {
-        self.journal = journal;
-        self
-    }
-
-    /// This agent, asking `arrivals` what has arrived while its turns run instead of reading the
-    /// store: how the session that owns it comes to tell its turns.
-    pub fn with_arrivals(mut self, arrivals: Arc<dyn Arrivals>) -> Self {
-        self.arrivals = arrivals;
-        self
-    }
-
-    /// This agent, handing its detached calls to `runs` instead of its cells' registry of
-    /// background tasks: how the session that owns it comes to own their runs.
-    pub fn with_runs(mut self, runs: Arc<dyn Runs>) -> Self {
-        self.runs = runs;
-        self
     }
 
     /// Keep the registry following the MCP manager for as long as this agent lives.
@@ -572,6 +565,10 @@ impl Agent {
     /// worker a sink of its own, which tells its parent's events what a parent is shown, and an
     /// asker that puts its questions to its root, naming it, and serves it its root's files.
     ///
+    /// `ports` are the worker's session's as its builder chose them: the runtime's tree hands the
+    /// worker's own sink as its journal, its session's arrivals, and [`NoRuns`], since a worker
+    /// detaches nothing.
+    ///
     /// Doesn't call `set_mcp_manager`. MCP tool dispatch from the sub-agent's registry works
     /// without an attached manager because the adapters delegate through `Arc<ServerEntry>`
     /// directly, and the paths that do need the manager (`tool_load`, the unknown-tool
@@ -588,6 +585,7 @@ impl Agent {
         parent_options: &AgentOptions,
         sub_system_prompt: String,
         lineage: WorkerLineage,
+        ports: AgentPorts,
     ) -> Self {
         let options = AgentOptions {
             sandboxed_shell: parent_options.sandboxed_shell,
@@ -629,6 +627,7 @@ impl Agent {
             tool_registry,
             options,
             AgentRole::Worker(lineage),
+            ports,
         )
     }
 
@@ -1089,32 +1088,68 @@ pub mod testing {
             mcp_grace: std::time::Duration::from_secs(0),
             system_prompt_override: Some("test".to_string()),
         };
+        let cells = meka_tools::session::SessionCells::new(
+            SharedPermission::new(
+                meka_base::permission::Permission::Read,
+                meka_base::permission::EnabledPermissions::ALL,
+            ),
+            meka_base::workspace::SharedCwd::new(std::env::temp_dir()),
+            meka_base::workspace::SharedRoots::default(),
+            PublishedProfile::detached(&resolved),
+            events,
+            asks,
+            Arc::new(meka_base::frontend::Unattended),
+            &meka_base::paths::Directories::new(None, None),
+        );
+        let ports = AgentPorts::for_test(&materials.store, &cells);
         Agent::new(
             &meka_tools::session::SessionMaterials {
                 skills: meka_base::skills::SkillCache::disabled(),
                 memories: meka_store::memory::MemoryStore::disabled(),
                 ..materials
             },
-            meka_tools::session::SessionCells::new(
-                SharedPermission::new(
-                    meka_base::permission::Permission::Read,
-                    meka_base::permission::EnabledPermissions::ALL,
-                ),
-                meka_base::workspace::SharedCwd::new(std::env::temp_dir()),
-                meka_base::workspace::SharedRoots::default(),
-                PublishedProfile::detached(&resolved),
-                events,
-                asks,
-                Arc::new(meka_base::frontend::Unattended),
-                &meka_base::paths::Directories::new(None, None),
-            ),
+            cells,
             registry,
             options,
             AgentRole::Root,
+            ports,
         )
     }
 
+    impl AgentPorts {
+        /// The ports of a session no runtime owns, for a test's agent: each write straight onto
+        /// `store`, the arrivals read from it by the turn itself, and the detached calls run in the
+        /// registry of background tasks `cells` hold.
+        pub fn for_test(store: &Store, cells: &SessionCells) -> Self {
+            Self {
+                journal: Arc::new(StoreJournal::new(store.clone())),
+                arrivals: Arc::new(arrivals::StoreArrivals::new(store.clone())),
+                runs: Arc::new(runs::RegisteredRuns::of(cells)),
+            }
+        }
+    }
+
     impl Agent {
+        /// This agent, writing its session's rows through `journal`, for a test above that watches
+        /// or breaks the writes.
+        pub fn with_journal_for_test(mut self, journal: Arc<dyn Journal>) -> Self {
+            self.journal = journal;
+            self
+        }
+
+        /// This agent, asking `arrivals` what has arrived while its turns run, for a test above
+        /// that tells its turns.
+        pub fn with_arrivals_for_test(mut self, arrivals: Arc<dyn Arrivals>) -> Self {
+            self.arrivals = arrivals;
+            self
+        }
+
+        /// This agent, handing its detached calls to `runs`, for a test above that owns their runs.
+        pub fn with_runs_for_test(mut self, runs: Arc<dyn Runs>) -> Self {
+            self.runs = runs;
+            self
+        }
+
         /// Tell this agent's events to `events`, put its questions to `asks` and serve its files
         /// from `files`, for a test above that watches them.
         pub fn set_ports_for_test(

@@ -1353,7 +1353,7 @@ async fn a_run_that_reaches_a_closing_session_is_stopped_at_once() {
         .expect("a session");
     agent.cells().session_id.set(other);
     let (kept, mut handed) = tokio::sync::mpsc::unbounded_channel();
-    let agent = agent.with_runs(Arc::new(Kept(kept)));
+    let agent = agent.with_runs_for_test(Arc::new(Kept(kept)));
     agent
         .run_turn(
             &mut Conversation::new(),
@@ -1416,7 +1416,7 @@ async fn a_run_that_reaches_a_session_gone_is_recorded_interrupted() {
     agent.enable_background_for_test(2);
     agent.cells().session_id.set(id);
     let (sender, mut receiver) = Sink::channel();
-    let agent = agent.with_runs(Arc::new(SessionRuns::new(
+    let agent = agent.with_runs_for_test(Arc::new(SessionRuns::new(
         sender,
         store.clone(),
         WeakRuntime::gone_for_test(),

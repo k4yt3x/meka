@@ -1,13 +1,17 @@
 //! What arrives for a session while its turn runs, through one port: the interrupt that cuts a
-//! request in flight, and what a round's boundary takes. The engine is built with
-//! [`StoreArrivals`], which reads the store itself; a runtime that owns the session asks the
-//! session instead, which knows what was left for it.
+//! request in flight, and what a round's boundary takes. A runtime that owns the session builds the
+//! engine with arrivals that ask the session, which knows what was left for it; a test's agent has
+//! `StoreArrivals`, which reads the store itself.
 
 use async_trait::async_trait;
-use meka_base::{conversation::InboxClass, inbox::InboxItem, task::BackgroundTask};
+#[cfg(any(test, feature = "testing"))]
+use meka_base::conversation::InboxClass;
+use meka_base::{inbox::InboxItem, task::BackgroundTask};
+#[cfg(any(test, feature = "testing"))]
 use meka_store::Store;
 use uuid::Uuid;
 
+#[cfg(any(test, feature = "testing"))]
 use crate::INTERRUPT_POLL_INTERVAL;
 
 /// What a running turn learns has arrived for its session.
@@ -39,16 +43,19 @@ pub struct Arrived {
 }
 
 /// Arrivals read from the store by the turn itself.
+#[cfg(any(test, feature = "testing"))]
 pub(crate) struct StoreArrivals {
     store: Store,
 }
 
+#[cfg(any(test, feature = "testing"))]
 impl StoreArrivals {
     pub(crate) fn new(store: Store) -> Self {
         Self { store }
     }
 }
 
+#[cfg(any(test, feature = "testing"))]
 #[async_trait]
 impl Arrivals for StoreArrivals {
     /// Polled rather than signaled, because the store is the one place every producer writes, a

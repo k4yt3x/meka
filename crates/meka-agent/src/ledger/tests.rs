@@ -1103,7 +1103,7 @@ async fn a_turn_whose_task_dies_inside_its_prompts_save_keeps_the_one_copy_the_s
     let (agent, provider, store, session_id, _frontend) =
         agent_with_session(vec![text_round("never asked")]).await;
     let dying = Dying::on(&store, DiesIn::FirstSave);
-    let agent = agent.with_journal(dying.clone());
+    let agent = agent.with_journal_for_test(dying.clone());
     let claimed = claimed_outcome(&store, session_id).await;
     let ledger = TurnLedger::default();
     let mut conversation = Conversation::new();
@@ -1149,7 +1149,7 @@ async fn a_turn_whose_task_dies_inside_its_prompts_save_takes_back_the_prompt_th
     let (agent, _provider, store, session_id, _frontend) =
         agent_with_session(vec![text_round("never asked")]).await;
     let dying = Dying::on(&store, DiesIn::FirstSave);
-    let agent = agent.with_journal(dying.clone());
+    let agent = agent.with_journal_for_test(dying.clone());
     let ledger = TurnLedger::default();
     let (input, item) = an_inbox_turn(&store, session_id, &ledger).await;
     let mut conversation = Conversation::new();
@@ -1199,7 +1199,7 @@ async fn a_dead_turn_whose_close_had_begun_settles_to_the_ending_it_holds_counti
     let frontend = Signaling::on(began_the_reply);
     agent.cells.events = frontend.clone();
     let dying = Dying::on(&store, DiesIn::Close);
-    let agent = Arc::new(agent.with_journal(dying.clone()));
+    let agent = Arc::new(agent.with_journal_for_test(dying.clone()));
     let ledger = TurnLedger::default();
     let turn = spawn_turn(
         &agent,
@@ -1306,7 +1306,7 @@ async fn a_turn_whose_task_dies_inside_its_rows_write_is_closed_as_failed() {
     let (agent, provider, store, session_id, _frontend) =
         agent_with_session(vec![text_round("never asked")]).await;
     let dying = Dying::on(&store, DiesIn::TurnsRow);
-    let agent = agent.with_journal(dying.clone());
+    let agent = agent.with_journal_for_test(dying.clone());
     let ledger = TurnLedger::default();
     let mut conversation = Conversation::new();
     kill_inside(

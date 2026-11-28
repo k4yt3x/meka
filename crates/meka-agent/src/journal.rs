@@ -1,6 +1,7 @@
-//! The journal: every write the engine makes to its session's rows, through one port. The engine
-//! is built with [`StoreJournal`], which writes straight onto the store; a runtime that owns the
-//! session wraps it to learn which row each write wrote, and so reads back what history now says.
+//! The journal: every write the engine makes to its session's rows, through one port.
+//! [`StoreJournal`] writes straight onto the store; a runtime that owns the session builds the
+//! engine with a journal of its own that wraps it, to learn which row each write wrote and so read
+//! back what history now says.
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
@@ -111,8 +112,8 @@ pub trait Journal: Send + Sync {
     ) -> Result<TurnSweep>;
 }
 
-/// The journal every engine has unless it is built with another: each write straight onto the
-/// store.
+/// Each write straight onto the store: what a session's own journal writes through, and a test's
+/// agent's journal.
 #[derive(Clone)]
 pub struct StoreJournal {
     store: Store,

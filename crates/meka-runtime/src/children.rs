@@ -298,11 +298,12 @@ pub(super) struct WorkerPlacement {
 ///
 /// `params` supplies the *ambient* collaborators (provider, caches, store), `events`, `asks`,
 /// `files` and `children` where the worker's events, its questions, its files and its own workers
-/// go, and `spec` supplies every restriction. `params.memory_access` is deliberately not read here:
-/// the spec's copy is authoritative, because config may have changed since the spawn.
+/// go, `agent_ports` where its rows, its arrivals and its detached calls go, and `spec` supplies
+/// every restriction. `params.memory_access` is deliberately not read here: the spec's copy is
+/// authoritative, because config may have changed since the spawn.
 #[allow(
     clippy::too_many_arguments,
-    reason = "a spawn's seven, and the four its builder decides for a worker of its own"
+    reason = "a spawn's seven, and the five its builder decides for a worker of its own"
 )]
 pub(super) async fn build_worker(
     params: &ToolBuilderParams,
@@ -321,6 +322,9 @@ pub(super) async fn build_worker(
     files: Arc<dyn meka_base::frontend::Files>,
     // The port the worker's own `agent_spawn` and `agent_followup` start their workers through.
     children: Arc<dyn ChildSessions>,
+    // Where the worker writes its session's rows, what tells its turns what has arrived, and the
+    // runs that refuse its detached calls.
+    agent_ports: meka_agent::AgentPorts,
 ) -> Result<Agent> {
     let WorkerPlacement { workspace, binding } = placement;
     // The parent's live handle, not a snapshot of its level. Taking a `Permission` here is what
@@ -349,33 +353,28 @@ pub(super) async fn build_worker(
     let sub_checklist = meka_base::checklist::SharedChecklist::default();
     let sub_shared_session_id = meka_tools::session::SharedSessionId::new(Some(sub_session_id));
     // The worker's own cells: its clamped permission, the directory and roots it was handed, a
-    // session of its own, fresh gauges, and a profile seeded from its binding. A
-    // worker has no prompt gauge and no session entry watching it, and it never switches, so
-    // nothing outside needs the handle. The write fence and the shell sandbox are both built from
-    // `roots` by `register_core_tools`, so a bounded worker's boundary is what these cells say.
-    let sub_cells = meka_tools::session::SessionCells {
-        permission: sub_shared_perm.clone(),
-        cwd: workspace.cwd,
-        roots: workspace.roots,
-        read_only_roots: workspace.read_only_roots,
-        read_boundary: workspace.read_boundary,
-        network: workspace.network,
-        session_id: sub_shared_session_id,
-        project: meka_tools::session::SharedProject::new(params.cells.project.get()),
-        checklist: sub_checklist,
-        profile: meka_provider::PublishedProfile::detached(&binding),
-        context_tokens: Arc::new(std::sync::atomic::AtomicU64::new(0)),
-        context_reserved: Arc::new(std::sync::atomic::AtomicU64::new(0)),
-        context_overhead: Arc::new(std::sync::atomic::AtomicU64::new(0)),
-        background_tasks: meka_tools::background::BackgroundTasks::default(),
+    // session of its own, fresh gauges, and a profile seeded from its binding. A worker has no
+    // prompt gauge and no session entry watching it, and it never switches, so nothing outside
+    // needs the handle. The write fence and the shell sandbox are both built from `roots` by
+    // `register_core_tools`, so a bounded worker's boundary is what these cells say. Its lock slot
+    // is fresh for the same reason the id is: a lock belongs to the session that was created, and
+    // every agent creates at most its own.
+    let mut sub_cells = meka_tools::session::SessionCells::new(
+        sub_shared_perm.clone(),
+        workspace.cwd,
+        workspace.roots,
+        meka_provider::PublishedProfile::detached(&binding),
         events,
         asks,
         files,
-        // Fresh per worker for the same reason the id is: a lock belongs to the session that
-        // was created, and every agent creates at most its own.
-        session_lock: meka_store::SessionLockSlot::default(),
-        pending_compaction: meka_tools::session::PendingCompaction::default(),
-    };
+        &params.materials.core.directories,
+    );
+    sub_cells.read_only_roots = workspace.read_only_roots;
+    sub_cells.read_boundary = workspace.read_boundary;
+    sub_cells.network = workspace.network;
+    sub_cells.session_id = sub_shared_session_id;
+    sub_cells.project = meka_tools::session::SharedProject::new(params.cells.project.get());
+    sub_cells.checklist = sub_checklist;
 
     // A follow-up rebuilds the worker over a row that recorded what the provider last measured
     // for it; a spawn's row recorded nothing yet and leaves the fresh gauge alone.
@@ -509,6 +508,7 @@ pub(super) async fn build_worker(
             parent_agent_id,
             root_session_id: params.root_session.get(),
         },
+        agent_ports,
     ))
 }
 
