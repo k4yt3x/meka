@@ -1,5 +1,5 @@
 //! What arrives for a session while its turn runs, as the runtime tells it: the turn asks its
-//! session and does not read the store (`target.md` 4.6, point 4).
+//! session and does not read the store.
 //!
 //! The session's side of the engine's [`meka_agent::Arrivals`] has two halves. An interrupt is a
 //! cell the session's task alone writes, the interrupts it knows wait: a request in flight is cut

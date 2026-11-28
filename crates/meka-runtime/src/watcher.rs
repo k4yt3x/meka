@@ -1,4 +1,4 @@
-//! What waits for a session, and the schedule sweep (`target.md` 4.9).
+//! What waits for a session, and the schedule sweep.
 //!
 //! One task of the runtime learns that something waits for a session (an inbox item, a fire, a
 //! background outcome) and sends that session a wake, making it resident first when the process

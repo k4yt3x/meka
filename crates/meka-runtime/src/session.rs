@@ -1,7 +1,7 @@
 //! The session's task, the one writer of a session's state and the one code that runs a turn's
 //! life, for every origin: admit, enter busy, run the turn on a task of its own, take its result
 //! however the task ended, settle, return to idle and give the turn's slot back, then say the turn
-//! has ended (`target.md` 4.6).
+//! has ended.
 //!
 //! The session owns the conversation and lends it to the turn's task by moving it in; it comes back
 //! in the task's result. "Busy" is that one fact. The engine speaks through the session's sink,
