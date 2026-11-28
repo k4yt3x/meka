@@ -515,7 +515,6 @@ fn the_refusal_variants_map_to_their_documented_types() {
 /// A spent login is recorded as its refusal, without the upstream's words, and reads from the
 /// one value as the shell's sentence or as the API's; another failure is recorded as its
 /// sentence. Both come back from JSON as they went.
-#[cfg(feature = "serve")]
 #[test]
 fn a_spent_login_is_recorded_as_its_refusal_for_each_surface_to_word() {
     let api_wording = crate::host::http::errors::api_wording;

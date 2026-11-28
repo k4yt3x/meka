@@ -176,8 +176,6 @@ fn webhook_host_keeps_only_the_origin() {
 ///
 /// `McpAuthConfig` is not among them and needs no redaction: its secret lives in
 /// `mcp_credentials`, so every field it carries is public configuration.
-// The serve half needs the resolved token type, which exists only with the feature.
-#[cfg(feature = "serve")]
 #[test]
 fn a_secret_never_reaches_a_debug_rendering() {
     use crate::host::http::config::{ResolvedServeToken, TokenSource};

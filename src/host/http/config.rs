@@ -99,18 +99,14 @@ impl ResolvedWebhook {
             (None, None) => None,
         };
         if raw.events.is_empty() {
-            #[cfg(feature = "serve")]
             let known = crate::host::http::webhook::WebhookEvent::ALL.join(", ");
-            #[cfg(not(feature = "serve"))]
-            let known = String::from("the events a `serve` build lists");
             return Err(format!(
                 "[serve.webhooks] entry for '{url}' subscribes to no events; set `events` to one \
                  or more of: {known}"
             ));
         }
-        // Validated only when the server is built: the event names are the server's own table,
-        // and a build without `serve` parses the section so one config serves every build.
-        #[cfg(feature = "serve")]
+        // Checked here rather than where `[serve]` is parsed: the names are the webhook table's,
+        // which `meka_base`, the parser, cannot name.
         for event in &raw.events {
             if !crate::host::http::webhook::WebhookEvent::ALL.contains(&event.as_str()) {
                 // Rejected rather than warned, unlike an unknown token scope: a scope that grants
@@ -398,7 +394,6 @@ impl ResolvedServeConfig {
                     path = path.display()
                 ));
             }
-            #[cfg(feature = "serve")]
             for unknown in crate::host::http::scope::unknown_scopes(&token.scopes) {
                 advisories.push(match &token.description {
                     Some(description) => format!(
