@@ -3478,7 +3478,8 @@ impl Session {
             Outcome::Died { .. } => Err(&died),
         };
         self.settle_work(origin, ended, reason, abandoned).await;
-        // A stop on the screen may be the person leaving: no turn opens after it on its own.
+        // A stop on the screen may be the person leaving: the session opens no turn after it on
+        // its own, and what still waits is opened by a later wake, an enqueue's or the watcher's.
         let wakes = match &outcome {
             Outcome::Returned(Err(MekaError::Interrupted)) => None,
             Outcome::Returned(Ok(_) | Err(MekaError::EmptyPrompt)) => Some(WakeOn::ItemsOrOutcomes),

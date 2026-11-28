@@ -58,6 +58,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Ctrl+C and signals bound the way out past a turn, login or usage read that ignores its stop.
 - `/mcp <server>:<prompt>` is refused when the server cannot list its prompts.
 - A followup waiting when a stopped turn ends rides in one turn with what else waits.
+- After a stopped turn, `meka serve` and `meka acp` open what still waits at the next poll.
 - Words typed as the session opens a turn on what waited become a followup of that turn.
 - `/cd` is refused while a turn runs.
 - `/title` is no longer refused while a turn runs.

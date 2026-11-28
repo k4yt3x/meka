@@ -197,7 +197,8 @@ impl From<TurnStatus> for String {
 pub enum CancelReason {
     /// Somebody asked: `POST /cancel`, a stop on the screen, an ACP `session/cancel`, a Ctrl+C.
     Client,
-    /// The host was shutting down.
+    /// The host was shutting down, or the screen left the session for another: what the turn was
+    /// opened on waits for whoever serves the session next.
     ServerShutdown,
     /// The only reader of the turn's own stream fell behind and the turn was stopped for it.
     SseLag,

@@ -49,8 +49,9 @@ host crate declares `meka-runtime`, `meka-host` and `meka-base` alone, and `test
 every file in `HOSTS`, the one-shot and the CLI among them, to the same rule but as
 `HOST_LEDGER` allows. The CLI is a process of its own: its commands run on `Runtime::for_commands`,
 in which no session opens (`MekaError::OpensNoSession`), and act on the store, the installation and
-a dormant session under its lock. What lives in another process is out of its reach: a session held
-there is refused as `SessionLocked`, but for a label (its title or its pin).
+a dormant session under its lock; `meka session compact` alone runs a turn, so it opens a runtime as
+the one-shot does. What lives in another process is out of its reach: a session held there is
+refused as `SessionLocked`, but for a label (its title or its pin).
 
 Three of these owners are held as the one caller of what they call, by `SINGLE_CALLERS` in
 `tests/layering.rs`: `Agent::run_turn` is called from `crates/meka-runtime/src/session.rs` alone,

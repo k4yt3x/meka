@@ -827,7 +827,8 @@ pub(crate) fn spawn_expiry_sweeper(
         let mut ticker = tokio::time::interval(EXPIRY_SWEEP_INTERVAL);
         // A machine back from sleep owes one sweep, not one per hour missed.
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        // The startup sweep has just run; the first tick fires immediately and would repeat it.
+        // The first tick fires immediately, and the sweep at startup is the host's to ask for
+        // ([`Runtime::sweep_expired`]): one that names a session sweeps only once it holds it.
         ticker.tick().await;
         loop {
             ticker.tick().await;
