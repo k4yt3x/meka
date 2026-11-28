@@ -30,6 +30,16 @@ use meka_base::{
     task::BackgroundTask,
     turn::{TurnEnding, TurnSource, TurnUsage},
 };
+/// The line a command's output ends with when it exited with a code other than 0, which a
+/// screen stating the code beside the call leaves out of the output.
+pub(crate) use meka_tools::shell::exit_line;
+/// What drawing a call reads of the tool it names: the argument that sums the call up, the one
+/// a built-in takes as code and its language, whether a built-in is shown by a path, the
+/// arguments a change is drawn from, and the MCP server a namespaced name belongs to.
+pub(crate) use meka_tools::{
+    builtin_change_params, builtin_code_param, builtin_path_param, resolve_primary_param,
+    server_of_tool,
+};
 use tokio::sync::{Notify, mpsc};
 use uuid::Uuid;
 

@@ -59,7 +59,7 @@ pub(super) fn listing_fallback_cwd() -> PathBuf {
 
 /// One row of `session/list`, in `fallback_cwd` when the row records no directory.
 pub(super) fn session_info(
-    summary: meka_store::SessionSummary,
+    summary: crate::runtime::catalog::SessionSummary,
     fallback_cwd: &std::path::Path,
 ) -> SessionInfo {
     let cwd = summary.cwd.unwrap_or_else(|| fallback_cwd.to_path_buf());
@@ -76,7 +76,7 @@ pub(super) fn session_info(
 /// The refusal of a fork of `source`, a sub-agent's session as `terms` say, whose copy would be
 /// a sub-agent's too.
 pub(super) fn fork_of_a_sub_agent(
-    terms: &meka_store::SpawnTerms,
+    terms: &crate::runtime::catalog::SpawnTerms,
     source: uuid::Uuid,
 ) -> agent_client_protocol::Error {
     let remedy = match terms.parent {

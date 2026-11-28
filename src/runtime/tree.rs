@@ -37,6 +37,16 @@ use meka_base::{
     turn::CancelReason,
 };
 use meka_store::Store;
+/// How a host words a background task where it shows one: its label, how long it ran, the
+/// tasks a report names, the stage direction a report and a replayed one are drawn as, and the
+/// outcomes a run told at its end.
+pub(crate) use meka_tools::background::{
+    format_elapsed, render_outcomes, replayed_report_direction, report_direction, reported_tasks,
+    shown_label,
+};
+/// Whether a call to the tool named runs a worker of its own: a background task of such a tool
+/// is a sub-agent's run, counted as the sub-agent rather than as a task.
+pub(crate) use meka_tools::subagent::runs_a_worker;
 use meka_tools::{
     ToolContext,
     session::RunningGuard,

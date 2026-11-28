@@ -9,6 +9,9 @@ use meka_base::{
     paths::Directories,
 };
 use meka_mcp::{McpClientContext, McpClientManager};
+/// What a secret stored for an MCP server is: a bearer token, a client secret, or the tokens a
+/// login acquired, as a request's body or the terminal hands one to a server's doors.
+pub(crate) use meka_store::McpCredentialKind;
 use meka_store::TokenStore;
 
 use super::Patch;

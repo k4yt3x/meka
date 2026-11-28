@@ -208,7 +208,9 @@ pub(super) fn status_text(level: meka_base::permission::Permission, body: &str) 
     .to_string()
 }
 /// The `/mcp` output for `servers`, each by its name and its state, none for one that went.
-pub(super) fn mcp_list_text(servers: Vec<(String, Option<meka_mcp::ServerState>)>) -> String {
+pub(super) fn mcp_list_text(
+    servers: Vec<(String, Option<crate::runtime::doors::ServerState>)>,
+) -> String {
     if servers.is_empty() {
         return "No MCP servers.".to_string();
     }
@@ -217,7 +219,7 @@ pub(super) fn mcp_list_text(servers: Vec<(String, Option<meka_mcp::ServerState>)
         let status = match state {
             // The name travels and the reason does not: a connector's reason has carried a
             // spawn command line, which is for the terminal `meka acp` runs in.
-            Some(meka_mcp::ServerState::Failed { .. }) => {
+            Some(crate::runtime::doors::ServerState::Failed { .. }) => {
                 "failed; the reason is in the Meka log".to_string()
             }
             Some(other) => other.label().to_string(),

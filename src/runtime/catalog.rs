@@ -17,11 +17,20 @@ use meka_base::{
     permission::Permission,
     turn::{CancelReason, TurnRecord},
 };
+/// A stored session's row as a listing reads it: its id, title and directories, the profile,
+/// project and level it runs on, and when it was made and changed.
+pub(crate) use meka_store::SessionSummary;
+/// Whether a stored session was spawned, and by whom, as its row records it: what
+/// [`Catalog::spawn_terms`] answers, and what a refusal of a sub-agent's session is worded
+/// from.
+pub(crate) use meka_store::SpawnTerms;
+/// The name an image's bytes are filed under, which [`Catalog::blob`] serves them by.
+pub(crate) use meka_store::content_hash;
 pub(crate) use meka_store::{
     SessionFilter, SessionSweep,
     export::{MAX_IMPORT_SESSIONS, SessionExport, parse_session_export},
 };
-use meka_store::{SessionReach, SessionSummary, Store};
+use meka_store::{SessionReach, Store};
 use tokio::{sync::oneshot, task::AbortHandle};
 use uuid::Uuid;
 

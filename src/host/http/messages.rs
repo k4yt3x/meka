@@ -623,7 +623,7 @@ fn blob_hash(source: &meka_base::image::ImageSource) -> Option<String> {
             base64::engine::general_purpose::STANDARD
                 .decode(data.as_bytes())
                 .ok()
-                .map(|bytes| meka_store::content_hash(&bytes))
+                .map(|bytes| crate::runtime::catalog::content_hash(&bytes))
         }
     }
 }

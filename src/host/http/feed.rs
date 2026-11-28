@@ -474,7 +474,7 @@ pub(crate) fn subagent_not_running(id: Uuid, parent: Option<Uuid>) -> ProblemDet
         StatusCode::CONFLICT,
         format!(
             "{}, which is not running in this process; its feed exists while its parent runs it",
-            meka_store::SpawnTerms { parent }.describe(id)
+            crate::runtime::catalog::SpawnTerms { parent }.describe(id)
         ),
     )
     .with("session_id", id.to_string())

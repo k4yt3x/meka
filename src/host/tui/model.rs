@@ -1473,7 +1473,7 @@ impl Transcript {
             .iter()
             .filter(|task| {
                 task.status == meka_base::task::TaskStatus::Running
-                    && !meka_tools::subagent::runs_a_worker(&task.tool)
+                    && !crate::runtime::tree::runs_a_worker(&task.tool)
             })
             .count()
     }
@@ -1823,7 +1823,7 @@ pub(super) fn keep_tail(text: &mut String, keep: usize) {
 /// declared to replace one parameter's text with another's is described by the two, numbered
 /// within them, since the file around them is not recorded.
 fn change_from_input(name: &str, input: &serde_json::Value) -> Option<Change> {
-    let &[old, new] = meka_tools::builtin_change_params(name) else {
+    let &[old, new] = crate::runtime::event::builtin_change_params(name) else {
         return None;
     };
     let text = |key: &str| input.get(key)?.as_str();

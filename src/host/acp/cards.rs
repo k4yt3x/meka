@@ -162,7 +162,7 @@ impl CallIds {
 /// which a command line is not.
 pub(super) fn background_report_call(task: &meka_base::task::BackgroundTask) -> ToolCall {
     let is_command = tool_kind_for(&task.tool) == ToolKind::Execute;
-    let label = meka_tools::background::shown_label(task);
+    let label = crate::runtime::tree::shown_label(task);
     let mut content = vec![if is_command {
         console_content_block(&label)
     } else {
@@ -187,7 +187,7 @@ pub(super) fn background_report_call(task: &meka_base::task::BackgroundTask) -> 
     };
     ToolCall::new(
         format!("background/{}", task.id),
-        meka_tools::background::report_direction(std::slice::from_ref(task)),
+        crate::runtime::tree::report_direction(std::slice::from_ref(task)),
     )
     .kind(ToolKind::Other)
     .status(status)
@@ -205,12 +205,12 @@ pub(super) fn background_report_calls(
     known: &[meka_base::task::BackgroundTask],
     task_ids: &[String],
 ) -> Vec<ToolCall> {
-    let tasks = meka_tools::background::reported_tasks(known, task_ids);
+    let tasks = crate::runtime::tree::reported_tasks(known, task_ids);
     if tasks.is_empty() {
         return vec![
             ToolCall::new(
                 format!("background/{}", task_ids.join("+")),
-                meka_tools::background::replayed_report_direction(known, task_ids),
+                crate::runtime::tree::replayed_report_direction(known, task_ids),
             )
             .kind(ToolKind::Other)
             .status(ToolCallStatus::Completed),
@@ -736,7 +736,7 @@ pub(super) fn checkpoint_call(
     )>,
     cwd: &SharedCwd,
 ) -> ToolCall {
-    let display_summary = meka_tools::resolve_primary_param(name, input);
+    let display_summary = crate::runtime::event::resolve_primary_param(name, input);
     let call = ToolCall::new(id, tool_call_title(name, display_summary.as_deref()))
         .kind(tool_kind_for(name))
         .locations(tool_locations(name, input, cwd))

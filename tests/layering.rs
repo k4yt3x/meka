@@ -1393,16 +1393,11 @@ fn a_longer_name_ending_in_command_is_not_a_process_start() {
     assert!(!starts_a_process("my_command::new()"));
 }
 
-/// The hosts that have moved onto the runtime, and the shell's commands, by path: a file is a moved
-/// host's when it is `<path>.rs` or under `<path>/`. Its production code names no crate below the
-/// runtime but as [`HOST_LEDGER`] allows. Phase 4 moves the hosts onto the runtime, one at a time.
-const MOVED_HOSTS: &[&str] = &[
-    "src/host/oneshot",
-    "src/host/http",
-    "src/host/acp",
-    "src/host/tui",
-    "src/cli",
-];
+/// The hosts, what they share, and the shell's commands, by path: a file is a moved host's when it
+/// is `<path>.rs` or under `<path>/`. Its production code names no crate below the runtime but as
+/// [`HOST_LEDGER`] allows; what a host presents of those layers, it names where the runtime
+/// re-exports it, beside the door that hands it out.
+const MOVED_HOSTS: &[&str] = &["src/host", "src/render", "src/relay", "src/cli"];
 
 /// The crates below the runtime, which a moved host reaches only through it. `meka_base` is not
 /// among them: its model is every layer's.
@@ -1421,96 +1416,6 @@ const SKILL_WRITERS: &[&str] = &["write_skill", "write_skill_body", "delete_skil
 /// What a moved host may still name below the runtime, and why: `(file, what it names, why)`. An
 /// honest ledger like [`TOLERATED`]: an entry that stops being true fails the test too.
 const HOST_LEDGER: &[(&str, &str, &str)] = &[
-    (
-        "src/host/oneshot.rs",
-        "meka_tools",
-        "the background report's wording, `render_outcomes`, printed at exit, until step 7.1 \
-         moves it to the runtime",
-    ),
-    (
-        "src/host/acp/cards.rs",
-        "meka_tools",
-        "a background report's label and direction and a checkpoint call's title, read as the \
-         screen reads them; until step 7.1 gives it a home a host may name",
-    ),
-    (
-        "src/host/acp/params.rs",
-        "meka_store",
-        "`session/list`'s row of a stored session and a sub-agent's spawn terms, which a \
-         refusal names; until step 7.1 gives it a home a host may name",
-    ),
-    (
-        "src/host/acp/prompt.rs",
-        "meka_mcp",
-        "`/mcp`'s list of each server's state; until step 7.1 gives it a home a host may \
-         name",
-    ),
-    (
-        "src/host/acp/updates.rs",
-        "meka_tools",
-        "a stored call's title, read off the call alone, as the live card's is; until step 7.1 gives it a home a host may name",
-    ),
-    (
-        "src/host/http/feed.rs",
-        "meka_store",
-        "`SpawnTerms`, whose `describe` words the refusal of a sub-agent's feed nothing here \
-         runs; until step 7.1 gives it a home a host may name",
-    ),
-    (
-        "src/host/http/info.rs",
-        "meka_mcp",
-        "the MCP door answers a server's state as the client's `ServerState`, which the readiness \
-         probe reads; until step 7.1 gives it a home a host may name",
-    ),
-    (
-        "src/host/http/installation.rs",
-        "meka_mcp",
-        "the MCP door answers a server's state as the client's `ServerState`, which a server's \
-         status words through `label`; until step 7.1 gives it a home a host may name",
-    ),
-    (
-        "src/host/http/installation.rs",
-        "meka_store",
-        "`AuthCredential` and `McpCredentialKind`, the credentials a request's body hands the \
-         installation's door; until step 7.1 gives it a home a host may name",
-    ),
-    (
-        "src/host/http/messages.rs",
-        "meka_store",
-        "`content_hash`, a pure function naming an image by the hash its blob is served under; \
-         until step 7.1 gives it a home a host may name",
-    ),
-    (
-        "src/host/http/responses.rs",
-        "meka_store",
-        "`SpawnTerms`, whose `describe` words the refusal of an answer on a sub-agent's session; \
-         until step 7.1 gives it a home a host may name",
-    ),
-    (
-        "src/host/tui/commands.rs",
-        "meka_mcp",
-        "the MCP door answers a server's state as the client's `ServerState`, whose variants `/mcp` \
-         words, until step 7.1 makes the screen a crate and decides its dependencies",
-    ),
-    (
-        "src/host/tui/model.rs",
-        "meka_tools",
-        "the table of what a call changes, which drawing the call reads, and which tools run a \
-         worker, which the status row counts as sub-agents, until step 7.1 makes the screen a crate \
-         and decides its dependencies",
-    ),
-    (
-        "src/host/tui/model/rows.rs",
-        "meka_tools",
-        "a replayed report's stage direction, worded beside the report, until step 7.1 \
-         moves it to the runtime",
-    ),
-    (
-        "src/host/tui/view.rs",
-        "meka_tools",
-        "the tools' tables of a call's parameters and a command's exit line, which drawing a call \
-         reads, until step 7.1 makes the screen a crate and decides its dependencies",
-    ),
     (
         "src/cli/account.rs",
         "meka_provider",
@@ -1648,7 +1553,7 @@ fn moved_host_violations(
     violations
 }
 
-/// A host that has moved onto the runtime names nothing below it but as the ledger allows.
+/// A moved host names nothing below the runtime but as the ledger allows.
 #[test]
 fn a_moved_host_names_no_crate_below_the_runtime_but_as_the_ledger_allows() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -1676,8 +1581,8 @@ fn a_moved_host_names_no_crate_below_the_runtime_but_as_the_ledger_allows() {
 
 /// The rule over a fixture: a moved host that names the store, or a skill writer through the base
 /// by name, alias or glob, is refused, a ledger entry allows what it names, and one that no longer
-/// holds is refused. Not read: a host that has not moved or whose path only begins as a moved
-/// one's, a comment, test code, and a name that only begins as a crate's below the runtime.
+/// holds is refused. Not read: a file outside the list or whose path only begins as a listed one's,
+/// a comment, test code, and a name that only begins as a crate's below the runtime.
 #[test]
 fn a_moved_host_that_names_the_store_is_refused() {
     let file = |path: &str, source: &str| (path.to_string(), source.to_string());

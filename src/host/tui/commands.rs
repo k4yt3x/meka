@@ -258,16 +258,17 @@ pub(crate) async fn answer(command: SlashCommand, asking: Asking) -> Vec<Posted>
                 .into_iter()
                 .map(|server| McpServerRow {
                     state: match server.state {
-                        Some(meka_mcp::ServerState::Failed {
-                            needs: Some(need), ..
+                        Some(crate::runtime::doors::ServerState::Failed {
+                            needs: Some(need),
+                            ..
                         }) => {
                             format!("failed: {}", screen_sentence(&need.refusal(&server.name)))
                         }
-                        Some(meka_mcp::ServerState::Failed { error, .. }) => format!(
+                        Some(crate::runtime::doors::ServerState::Failed { error, .. }) => format!(
                             "failed: {}",
                             meka_base::text::sanitize_to_line(&error, usize::MAX)
                         ),
-                        Some(state @ meka_mcp::ServerState::Connected { .. }) => {
+                        Some(state @ crate::runtime::doors::ServerState::Connected { .. }) => {
                             match server.protocol_version {
                                 Some(version) => format!("{}, MCP {version}", state.label()),
                                 None => state.label().to_string(),
@@ -285,7 +286,7 @@ pub(crate) async fn answer(command: SlashCommand, asking: Asking) -> Vec<Posted>
         // The CLI says these at `info!` and prints nothing; here silence would be
         // indistinguishable from the command never having run.
         SlashCommand::McpReconnect { server } => match runtime.mcp().reconnect(&server).await {
-            Ok(meka_mcp::ServerState::Connected { .. }) => {
+            Ok(crate::runtime::doors::ServerState::Connected { .. }) => {
                 vec![note(format!("Connected to '{server}'"))]
             }
             Ok(state) => vec![Posted::Reply(format!(

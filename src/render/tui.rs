@@ -1609,7 +1609,7 @@ pub(crate) fn tool_summary(
 ) -> Option<String> {
     display_summary
         .map(str::to_string)
-        .or_else(|| meka_tools::resolve_primary_param(name, input))
+        .or_else(|| crate::runtime::event::resolve_primary_param(name, input))
         .map(|value| sanitize_to_line(value.trim(), usize::MAX))
         .filter(|value| !value.is_empty())
 }
@@ -1781,7 +1781,7 @@ fn back_columns(text: &str, columns: usize) -> &str {
 /// name it is known by stands out while the whole name stays on the row.
 pub(crate) fn tool_name_spans(name: &str, budget: usize) -> Vec<Span<'static>> {
     let name = cut_text(&sanitize_to_line(name, usize::MAX), budget.max(1));
-    let prefix = meka_tools::server_of_tool(&name)
+    let prefix = crate::runtime::event::server_of_tool(&name)
         .map_or(0, |server| "mcp__".len() + server.len() + "__".len());
     let (prefix, own) = name.split_at(prefix.min(name.len()));
     let mut spans = Vec::new();
@@ -2129,7 +2129,7 @@ pub(crate) fn approval_rows(
     let mut arguments = Vec::new();
     let mut omit = Vec::new();
     let mut program_first = false;
-    if let Some((key, language)) = meka_tools::builtin_code_param(name)
+    if let Some((key, language)) = crate::runtime::event::builtin_code_param(name)
         && let Some(command) = input.get(key).and_then(serde_json::Value::as_str)
     {
         arguments.extend(command_rows(command, language, width));

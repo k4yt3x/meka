@@ -347,8 +347,8 @@ pub(crate) struct ReadyResponse {
 }
 
 /// Whether a server in `state` makes the instance unready: one `required` that failed.
-pub(crate) fn blocks_turns(required: bool, state: &meka_mcp::ServerState) -> bool {
-    required && matches!(state, meka_mcp::ServerState::Failed { .. })
+pub(crate) fn blocks_turns(required: bool, state: &crate::runtime::doors::ServerState) -> bool {
+    required && matches!(state, crate::runtime::doors::ServerState::Failed { .. })
 }
 
 /// The readiness probe's answer, from whether the session database answered, whether a profile

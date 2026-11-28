@@ -975,7 +975,7 @@ impl Updates {
             } = block
             {
                 // The live card's title, read off the call alone.
-                let summary = meka_tools::resolve_primary_param(name, input);
+                let summary = crate::runtime::event::resolve_primary_param(name, input);
                 self.call_opened(id, name, input, summary.as_deref(), false, said);
             }
         }

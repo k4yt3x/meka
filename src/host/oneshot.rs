@@ -16,7 +16,6 @@ use meka_base::{
     frontend::{NoticeLevel, NoticeView},
     permission::Permission,
     sandbox::{SandboxState, WarnContext},
-    task::BackgroundTask,
     turn::{TurnStatus, TurnUsage},
 };
 use tokio::time::Instant;
@@ -459,7 +458,9 @@ impl Run {
         if !released.outcomes.is_empty() {
             // Printed rather than delivered as a turn: the answer has been given and the process
             // is on its way out, so this is for the person reading the output.
-            meka_base::streams::write_stderr(render_outcomes(&released.outcomes));
+            meka_base::streams::write_stderr(crate::runtime::tree::render_outcomes(
+                &released.outcomes,
+            ));
         }
         if stopping == 0 {
             leaving_line();
@@ -596,12 +597,6 @@ async fn told_after(after: &mut Option<Subscription>) -> Option<std::sync::Arc<E
         Some(after) => after.next().await.map(|published| published.event),
         None => std::future::pending().await,
     }
-}
-
-/// `render_outcomes` from the tools' crate, until the background report's wording moves to the
-/// runtime.
-fn render_outcomes(outcomes: &[BackgroundTask]) -> String {
-    meka_tools::background::render_outcomes(outcomes)
 }
 
 /// What the turn has told so far, folded for the answer, the report and the run's log.

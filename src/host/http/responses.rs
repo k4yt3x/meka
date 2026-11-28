@@ -330,7 +330,7 @@ pub(crate) fn subagent_has_no_prompts(session_id: Uuid, parent: Option<Uuid>) ->
     };
     let detail = format!(
         "{}{remedy}",
-        meka_store::SpawnTerms { parent }.describe(session_id)
+        crate::runtime::catalog::SpawnTerms { parent }.describe(session_id)
     );
     ProblemDetail::new(
         ErrorKind::SessionNotDrivable,

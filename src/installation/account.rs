@@ -15,7 +15,10 @@ use meka_provider::{
     DEFAULT_CHATGPT_SUBSCRIPTION_CLIENT_ID, DEFAULT_CLAUDE_SUBSCRIPTION_CLIENT_ID,
     DEFAULT_CLAUDE_SUBSCRIPTION_TOKEN_URL,
 };
-use meka_store::{AuthCredential, TokenStore};
+/// What an account authenticates with: an API key, or the tokens a browser login acquired, as
+/// a request's body or the terminal hands one to the account's doors.
+pub(crate) use meka_store::AuthCredential;
+use meka_store::TokenStore;
 
 /// Claude Code 2.1.284's `MANUAL_REDIRECT_URL`: the hosted page that shows the code the user
 /// pastes back.

@@ -29,6 +29,9 @@ use meka_base::{
     turn::{TurnEnding, TurnUsage},
     workspace::{SharedCwd, SharedRoots},
 };
+/// How long [`Runtime::shutdown`] gives the MCP client to close its servers, which a host's
+/// own bound on its way out leaves room for.
+pub(crate) use meka_mcp::SHUTDOWN_BUDGET;
 use meka_provider::ResolvedProfile;
 use meka_store::{SessionPatch, SessionSummary, Store};
 use serde::{Deserialize, Serialize};

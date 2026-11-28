@@ -260,7 +260,7 @@ impl<'a> Blocks<'a> {
                 late,
             )))),
             ContentBlock::BackgroundReport { task_ids, .. } => drawn.push(Drawn::Item(Item::note(
-                meka_tools::background::replayed_report_direction(self.stored.tasks, task_ids),
+                crate::runtime::tree::replayed_report_direction(self.stored.tasks, task_ids),
             ))),
             // Meka's own words for the turn or the model; what was typed is drawn instead.
             ContentBlock::TurnContext { .. }

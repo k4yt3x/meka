@@ -1459,8 +1459,10 @@ impl CreateAccountRequest {
     }
 
     /// The credential the body brings: the key an API-key backend presents, none otherwise.
-    pub(crate) fn credential(&self) -> Option<meka_store::AuthCredential> {
-        self.api_key.clone().map(meka_store::AuthCredential::ApiKey)
+    pub(crate) fn credential(&self) -> Option<crate::installation::account::AuthCredential> {
+        self.api_key
+            .clone()
+            .map(crate::installation::account::AuthCredential::ApiKey)
     }
 }
 
@@ -1508,8 +1510,9 @@ impl LoginRequest {
     }
 
     /// The key to store, as the credential it is; none for a login in the browser.
-    pub(crate) fn credential(self) -> Option<meka_store::AuthCredential> {
-        self.api_key.map(meka_store::AuthCredential::ApiKey)
+    pub(crate) fn credential(self) -> Option<crate::installation::account::AuthCredential> {
+        self.api_key
+            .map(crate::installation::account::AuthCredential::ApiKey)
     }
 }
 
@@ -2028,18 +2031,18 @@ impl McpServerStatus {
     pub(crate) fn new(
         detail: crate::view::McpServerDetail,
         name: &str,
-        connection: Option<&meka_mcp::ServerState>,
+        connection: Option<&crate::runtime::doors::ServerState>,
     ) -> Self {
         let error = match connection {
-            Some(meka_mcp::ServerState::Failed {
+            Some(crate::runtime::doors::ServerState::Failed {
                 needs: Some(need), ..
             }) => Some(crate::host::http::errors::api_wording(&need.refusal(name))),
-            Some(meka_mcp::ServerState::Failed { error, .. }) => Some(error.clone()),
+            Some(crate::runtime::doors::ServerState::Failed { error, .. }) => Some(error.clone()),
             _ => None,
         };
         let state = match connection {
             Some(state) => state.label(),
-            None => meka_mcp::ServerState::Disabled.label(),
+            None => crate::runtime::doors::ServerState::Disabled.label(),
         };
         Self {
             detail,
@@ -2252,13 +2255,19 @@ impl McpLoginRequest {
     /// once.
     pub(crate) fn secret(
         self,
-    ) -> Result<Option<(meka_store::McpCredentialKind, String)>, ProblemDetail> {
+    ) -> Result<Option<(crate::installation::mcp::McpCredentialKind, String)>, ProblemDetail> {
         match (self.auth_token, self.client_secret) {
             (Some(_), Some(_)) => Err(refused(
                 "`auth_token` and `client_secret` are two credentials; store one per request",
             )),
-            (Some(token), None) => Ok(Some((meka_store::McpCredentialKind::Bearer, token))),
-            (None, Some(secret)) => Ok(Some((meka_store::McpCredentialKind::ClientSecret, secret))),
+            (Some(token), None) => Ok(Some((
+                crate::installation::mcp::McpCredentialKind::Bearer,
+                token,
+            ))),
+            (None, Some(secret)) => Ok(Some((
+                crate::installation::mcp::McpCredentialKind::ClientSecret,
+                secret,
+            ))),
             (None, None) => Ok(None),
         }
     }

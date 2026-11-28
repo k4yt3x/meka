@@ -17,7 +17,11 @@ use meka_base::{
     memory::Memory,
     skills::{DeletedSkill, SavedSkill, Skill, SkillCache, SkillIndex, SkillWrite},
 };
-pub(crate) use meka_provider::{AccountIdentity, AccountUsage, UsageStats};
+/// The state of an MCP server as its client holds it: what the `Mcp` door answers of a server.
+pub(crate) use meka_mcp::ServerState;
+/// What an account's provider reports of it: who it is, its usage windows and the extra usage
+/// beyond them, and its statistics, which the `Accounts` door answers.
+pub(crate) use meka_provider::{AccountIdentity, AccountUsage, ExtraUsage, UsageStats};
 use meka_store::memory::MemoryStore;
 pub(crate) use meka_store::memory::{BodyWrite, IfExists, MemoryFilter, MemoryView, MemoryWrite};
 
