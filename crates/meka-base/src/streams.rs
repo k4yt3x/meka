@@ -1,8 +1,9 @@
-//! Raw writes to the process's standard streams, for every layer that owns a line of chrome.
+//! Raw writes to the process's standard streams, for every layer that owns a line of chrome, and
+//! what a layer asks of the terminal behind one.
 //!
-//! Only stderr lives here so far: it is the stream a failure report would go to, so a failed write
-//! has nowhere to be reported and is dropped by design. Stdout's writers stay with the renderer,
-//! whose lost-output reporting they feed.
+//! Of the writes only stderr lives here so far: it is the stream a failure report would go to, so a
+//! failed write has nowhere to be reported and is dropped by design. Stdout's writers stay with the
+//! renderer, whose lost-output reporting they feed.
 
 use std::io::{self, Write};
 
@@ -61,6 +62,27 @@ pub fn write_stderr_line(line: impl std::fmt::Display) {
     let mut out = io::stderr().lock();
     writeln!(out, "{line}").ok();
     out.flush().ok();
+}
+
+/// Whether the terminal on standard input has hung up: its other end is gone, as a pty's is once
+/// its master closes. Asked without waiting, and of the hang-up alone: input that waits to be read
+/// is no hang-up, and neither is a descriptor the system cannot judge.
+#[cfg(unix)]
+pub fn input_hung_up() -> bool {
+    let mut input = libc::pollfd {
+        fd: libc::STDIN_FILENO,
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    // SAFETY: one descriptor's entry, alive for the call, which waits for nothing.
+    let answered = unsafe { libc::poll(&raw mut input, 1, 0) };
+    answered > 0 && input.revents & libc::POLLHUP != 0
+}
+
+/// See the Unix definition: a console that goes says so with an event of its own.
+#[cfg(not(unix))]
+pub fn input_hung_up() -> bool {
+    false
 }
 
 /// Test support: what the code under test logs on this thread, read back as text.

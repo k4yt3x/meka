@@ -92,6 +92,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A screen at rest stayed behind on a full core when its terminal went away without a signal.
 - Over ACP, a prompt canceled as its turn completes answers `cancelled`, as the protocol requires.
 - An inbox item whose turn ends while the model thinks is withdrawn or retried, not lost as read.
 - A session reopened right after its release is not refused as attached by another process.

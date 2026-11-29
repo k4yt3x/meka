@@ -59,6 +59,9 @@ const LOG_RING_LINES: usize = 500;
 
 /// How often the screen redraws while something is changing.
 const FRAME_INTERVAL: Duration = Duration::from_millis(33);
+
+/// How often the screen asks whether its terminal has hung up.
+const TERMINAL_CHECK_INTERVAL: Duration = Duration::from_secs(1);
 /// How long a hint stands on the row above the composer.
 const HINT_LIFETIME: Duration = Duration::from_secs(6);
 /// How long the pointer is taken to be where the terminal last reported it. A terminal reports
@@ -4548,6 +4551,8 @@ pub(crate) async fn run_screen(
     let mut events = crossterm::event::EventStream::new();
     let mut tick = tokio::time::interval(FRAME_INTERVAL);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut terminal_check = tokio::time::interval(TERMINAL_CHECK_INTERVAL);
+    terminal_check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     while !screen.leaving {
         tokio::select! {
             event = events.next() => match event {
@@ -4596,6 +4601,12 @@ pub(crate) async fn run_screen(
                     screen.hang_up().await;
                 }
             }
+            // A terminal that goes with no signal is otherwise noticed by a write that fails, and
+            // a screen at rest writes nothing; the read that would tell answers with no bytes from
+            // then on, which the event reader takes for nothing typed and asks again at once.
+            _ = terminal_check.tick() => if meka_base::streams::input_hung_up() {
+                screen.hang_up().await;
+            },
         }
     }
     leave_terminal(terminal);

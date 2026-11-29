@@ -2739,6 +2739,27 @@ fn a_terminal_that_dies_during_an_inbox_turn_leaves_its_item_waiting() {
     assert_eq!(stamps, (None, None), "the item waits: {screens:#?}");
 }
 
+/// A screen at rest notices too: it draws nothing, so no write fails, and it is the terminal's own
+/// hang-up that tells it. It leaves as it does on the signal, instead of staying behind with its
+/// reader spinning on a terminal that answers nothing.
+#[test]
+fn a_screen_at_rest_leaves_when_its_terminal_dies_without_a_signal() {
+    let install = screen_install("read", "", "");
+    let (pid, master) = spawn_screen(&install, true);
+    let until_drawn = format!("{AWAITED}Meka v{AWAITED}{KEYS_ONLY}");
+    let screens = pump(master, &[&until_drawn], false, COLUMNS).screens;
+    // SAFETY: closing the master takes the terminal away; nothing reads it after.
+    unsafe {
+        libc::close(master);
+    }
+    let exit = reap(pid, None);
+    assert_eq!(
+        exit,
+        Some(130),
+        "the dead terminal is an interrupted leave: {screens:#?}"
+    );
+}
+
 /// A resize repaints the whole screen as one synchronized update: the clear ratatui writes at a new
 /// size lands inside it, so a terminal that honors one never shows the cleared screen, and nothing
 /// the terminal held before survives the frame after it, whatever its reflow left.
