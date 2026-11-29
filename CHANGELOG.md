@@ -111,6 +111,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The agent is refused a schedule at a level where none of its fires could run.
 - A stdio MCP server ignoring a closed stdin is terminated when Meka closes it, not left behind.
 - Over ACP, a prompt whose session is closed, or canceled after its turn ends, answers `cancelled`.
+- Retrying a detached turn whose `202` was lost replays that `202` instead of starting another.
 
 ### Security
 

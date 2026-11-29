@@ -219,17 +219,11 @@ impl Turn<'_> {
             new,
             ticket,
         } = self;
-        let turn = start(state, session_id, &handle, new).await?;
-        let record = state
-            .runtime
-            .catalog()
-            .turn(session_id, turn)
-            .await
-            .map_err(|error| {
-                ProblemDetail::internal_sanitized("failed to read the admitted turn", error)
-                    .with("session_id", session_id.to_string())
-            })?;
-        commit_accepted(ticket, &record).await;
+        let started = start_detached(state, session_id, &handle, new, ticket).await?;
+        let record = started.record.map_err(|error| {
+            ProblemDetail::internal_sanitized("failed to read the admitted turn", error)
+                .with("session_id", session_id.to_string())
+        })?;
         Ok(accepted_response(session_id, &record))
     }
 
@@ -261,15 +255,18 @@ impl Turn<'_> {
         };
         let subscription = attach(state, session_id, &handle, observer.clone()).await?;
         let held = new.held;
-        let turn = start(state, session_id, &handle, new).await?;
-        if !held {
-            match state.runtime.catalog().turn(session_id, turn).await {
-                Ok(admitted) => commit_accepted(ticket, &admitted).await,
-                Err(error) => tracing::warn!(
-                    "failed to read turn {turn}'s record, so its key is not committed: {error}"
-                ),
+        let turn = if held {
+            start(state, session_id, &handle, new).await?
+        } else {
+            let started = start_detached(state, session_id, &handle, new, ticket).await?;
+            if let Err(error) = &started.record {
+                tracing::warn!(
+                    "failed to read turn {turn}'s record, so its key is not committed: {error}",
+                    turn = started.turn
+                );
             }
-        }
+            started.turn
+        };
         let reader = Reader::new(ReaderTerms {
             session: session_id,
             reads_from: ReadFrom::Now,
@@ -319,6 +316,70 @@ async fn start(
         .await
         .map(|admitted| admitted.turn_id)
         .map_err(|error| refused(state, session_id, error))
+}
+
+/// A detached turn as its admission answered it: its id, and its record as admitted unless the
+/// record could not be read, in which case its key was not committed.
+struct DetachedStart {
+    turn: Uuid,
+    record: Result<meka_base::turn::TurnRecord, MekaError>,
+}
+
+/// Start `new`, a detached turn, on session `session_id` through `handle`, and wait for its
+/// admission. The start and the key go to a task in one step, with no await between, and the
+/// task commits the key with the turn's record: a client that hangs up once the start is sent
+/// drops only this wait, so its retry is answered the admission its turn was given.
+async fn start_detached(
+    state: &ServeState,
+    session_id: Uuid,
+    handle: &SessionHandle,
+    new: NewTurn,
+    ticket: Option<IdempotencyTicket>,
+) -> Result<DetachedStart, ProblemDetail> {
+    let admitted = handle.start(new);
+    #[cfg(any(debug_assertions, feature = "mock-provider"))]
+    mark_the_start(state.turn_hold.as_deref());
+    let (answered, answer) = oneshot::channel();
+    let answering = answer_detached(state.clone(), session_id, admitted, ticket, answered);
+    tokio::spawn(answering);
+    answer.await.unwrap_or_else(|_| {
+        Err(ProblemDetail::internal_sanitized(
+            "failed to answer the turn",
+            "its admission ended without an answer",
+        )
+        .with("session_id", session_id.to_string()))
+    })
+}
+
+/// Wait for a detached turn's admission, read its record and commit the key with it, then hand
+/// both to the request when the request is still there to take them. A turn refused at its
+/// admission ran nothing: its refusal is handed back, and the key rolls back with the ticket
+/// dropped, as it does when the record cannot be read.
+async fn answer_detached(
+    state: ServeState,
+    session_id: Uuid,
+    admitted: Pending<TurnAdmitted>,
+    ticket: Option<IdempotencyTicket>,
+    answered: oneshot::Sender<Result<DetachedStart, ProblemDetail>>,
+) {
+    let started = match admitted.await {
+        Ok(admitted) => {
+            let turn = admitted.turn_id;
+            let record = state.runtime.catalog().turn(session_id, turn).await;
+            match &record {
+                Ok(record) => commit_accepted(ticket, record).await,
+                Err(_) => drop(ticket),
+            }
+            Ok(DetachedStart { turn, record })
+        }
+        Err(error) => {
+            drop(ticket);
+            Err(refused(&state, session_id, error))
+        }
+    };
+    if answered.send(started).is_err() {
+        tracing::debug!("a detached turn was answered after its client hung up");
+    }
 }
 
 /// Wait for the turn's admission, then read `reader` to the end of the turn, gathering its answer,
@@ -707,6 +768,21 @@ pub(crate) async fn hold_before_admission(hold: Option<&std::path::Path>) {
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
     while !path.exists() && tokio::time::Instant::now() < deadline {
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+}
+
+/// A test's sight of a detached turn's start, where `MEKA_MOCK_TURN_HOLD` named a path: the path
+/// with `.started` appended is created between the start and its admission, with no await
+/// between it and the start, so a client that hangs up once it sees it hangs up on a turn already
+/// started, which no reading of the server from outside can say, since the session shows a turn
+/// only once the engine has admitted it.
+#[cfg(any(debug_assertions, feature = "mock-provider"))]
+fn mark_the_start(hold: Option<&std::path::Path>) {
+    let Some(path) = hold else {
+        return;
+    };
+    if let Err(error) = std::fs::write(path.with_extension("started"), b"") {
+        tracing::warn!("MEKA_MOCK_TURN_HOLD: failed to mark the start: {error}");
     }
 }
 

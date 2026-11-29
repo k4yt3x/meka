@@ -23910,6 +23910,88 @@ fn a_detached_stream_keeps_running_when_dropped() {
     );
 }
 
+/// Send a detached request carrying a key, `body` its encoding, hang up on it between its start
+/// and its admission, and retry it once the turn has ended: the retry is answered the 202 the
+/// client never read, and the turn ran once. The server marks the start, and the store is held
+/// over the hang-up, so the turn waits for its row between the two and nothing can be answered
+/// before the client is gone.
+fn assert_a_detached_request_hung_up_on_after_its_start_keeps_its_key(body: serde_json::Value) {
+    let harness = ServeTestHarness::spawn_with_env(
+        "",
+        "",
+        mock_simple_turn(),
+        "sk_test_token",
+        &["sessions:r", "sessions:w"],
+        turn_hold,
+    );
+    let id = create_session_id(&harness);
+    let path = format!("/v1/sessions/{id}/turns");
+    let hold = turn_hold_path(&harness.install);
+    std::fs::write(&hold, b"").expect("let the turn past the hold ahead of its start");
+    let feed = open_feed(&harness, &id, None, Duration::from_secs(30));
+
+    let store = hold_the_store(&harness);
+    let request = send_by_hand_with(
+        &harness,
+        "POST",
+        &path,
+        &[("Idempotency-Key", "lost-202")],
+        Some(&body),
+    );
+    support::wait_until("the turn is started", Duration::from_secs(10), || {
+        hold.with_extension("started").exists()
+    });
+    hang_up(request);
+    release_the_store(&store);
+    let ended = read_feed_until(feed, |text| text.contains("event: turn.finished"));
+    let finished = sse_event_data(&ended, "turn.finished").unwrap_or_else(|| panic!("{ended}"));
+    let turn_id = finished["turn_id"].as_str().expect("turn id").to_string();
+
+    let retry = harness
+        .request(reqwest::Method::POST, &path)
+        .header("Idempotency-Key", "lost-202")
+        .json(&body)
+        .send()
+        .expect("send");
+    assert_eq!(
+        retry.status(),
+        202,
+        "the retry is answered the lost 202: {}",
+        retry.text().expect("body")
+    );
+    let replayed: serde_json::Value = retry.json().expect("parse");
+    assert_eq!(replayed["id"], turn_id, "{replayed}");
+    let listed: serde_json::Value = harness
+        .request(reqwest::Method::GET, &path)
+        .send()
+        .expect("send")
+        .json()
+        .expect("parse");
+    assert_eq!(
+        listed["turns"].as_array().expect("turns").len(),
+        1,
+        "the retry started nothing: {listed}"
+    );
+}
+
+/// A detached request's key is the turn's once the turn is started, whether or not its client
+/// stays for the 202.
+#[test]
+fn a_detached_request_hung_up_on_after_its_start_keeps_its_key() {
+    assert_a_detached_request_hung_up_on_after_its_start_keeps_its_key(
+        serde_json::json!({"message": "go", "detach": true}),
+    );
+}
+
+/// A detached stream's key is the turn's once the turn is started, whether or not its client
+/// stays for the stream.
+#[test]
+fn a_detached_stream_hung_up_on_after_its_start_keeps_its_key() {
+    assert_a_detached_request_hung_up_on_after_its_start_keeps_its_key(
+        serde_json::json!({"message": "go", "stream": true, "detach": true}),
+    );
+}
+
 /// A held blocking request whose client leaves stops its turn at the next round boundary, and
 /// the row and the terminal say it was abandoned rather than stopped by someone. A feed reader
 /// is a listener, so with one attached the same turn runs to its end.

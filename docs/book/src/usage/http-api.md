@@ -1290,7 +1290,7 @@ Keys are scoped per-token **and per-session**, and expire after 24 hours. The se
 
 A held turn that was canceled is not cached, so the retry the cancellation invites can actually run. Neither is a 5xx, nor the 422 of an account that must sign in again or that was renamed or removed while in use, for the same reason. The retry re-executes the turn, and unless the turn was sent with `options.unanswered_message` set to `withdraw` it runs above the message the failed one left behind; see [Resending a failed turn](#resending-a-failed-turn).
 
-A detached request commits its key at admission, with the `202` it was answered. A replay answers that same record for the key's lifetime whatever became of the turn, canceled included, and starts nothing: the client chose not to wait, so the outcome is the turn resource's to report. A detached stream's replay is answered the record too, not a stream.
+A detached request commits its key at admission, with the `202` it is answered, whether or not its client is still there to read it, so a client that lost the `202` can retry with the key. A replay answers that same record for the key's lifetime whatever became of the turn, canceled included, and starts nothing: the client chose not to wait, so the outcome is the turn resource's to report. A detached stream's replay is answered the record too, not a stream.
 
 The cache is bounded per token by both entry count and total bytes; a response too large to keep is not cached, and its retry re-executes.
 

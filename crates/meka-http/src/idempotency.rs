@@ -55,7 +55,7 @@ impl CachedResponse {
 /// from "first request finished" so concurrent same-key requests can be rejected cleanly.
 #[derive(Debug, Clone)]
 enum Slot {
-    /// First request observed this key; the handler holds an [`IdempotencyTicket`] that will
+    /// First request observed this key; the request holds an [`IdempotencyTicket`] that will
     /// either commit (→ `Cached`) or be dropped (→ entry removed). Carries the request's body
     /// hash so a same-key-different-body racing request can be told `409 Conflict` before its
     /// turn would even start.
@@ -288,8 +288,9 @@ impl IdempotencyCache {
     }
 
     /// Remove the `Pending` slot at `key` without recording a cached envelope. Called by
-    /// `IdempotencyTicket::drop` when the handler returned without committing, typically
-    /// because of a panic or an early abort. Removing the entry lets retries proceed.
+    /// `IdempotencyTicket::drop` when the ticket's holder ended without committing: the request
+    /// was refused, its outcome is one a retry should run again, or its client hung up before its
+    /// turn was started. Removing the entry lets retries proceed.
     async fn rollback(&self, key: CacheKey) {
         let mut inner = self.inner.write().await;
         if let Some(Slot::Pending { .. }) = inner.get(&key) {
