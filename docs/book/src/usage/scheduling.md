@@ -468,8 +468,9 @@ speaks once a week would deliver a fire a minute for as long as the session stay
 At `none` nothing fires at all, gated or not. Every tool is refused at dispatch there, so the turn
 would read nothing, change nothing, and be unable to reach `schedule_cancel` to stop itself being
 woken again: tokens spent to produce an agent that can describe its predicament and do nothing
-about it. `POST /v1/schedules` refuses to create a schedule on such a session for the
-same reason; `schedule_create` needs `read` to dispatch at all, so the agent cannot reach it.
+about it. `POST /v1/schedules` and `schedule_create` both refuse to create a schedule on such a
+session for the same reason, gated or not; with approvals on, `schedule_create` is refused there
+without an approval prompt, since no answer could make the schedule fire.
 
 Both halves are load-bearing. The recorded level rarely refuses on its own, since a creation door
 already demanded it; the live level is what makes a withdrawal real. The recorded level still matters

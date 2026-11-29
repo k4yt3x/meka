@@ -4,10 +4,10 @@
 //! scheduled prompt writes to a store Meka owns, and the turn it eventually produces is permission
 //! -checked when it runs, so scheduling one grants nothing the session did not already have.
 //!
-//! The `gate` field is the exception, and is checked inside [`ScheduleCreateTool::execute`]
-//! against [`meka_base::schedule::gate_probe_is_authorized`]. A gate runs unattended, on a timer,
-//! until someone cancels it, which a tool call inside a turn is not. The bar depends on what the
-//! gate runs: a shell command needs
+//! The `gate` field is the exception, and is checked inside [`plant`], which every door that
+//! creates a schedule runs, against [`meka_base::schedule::gate_probe_is_authorized`]. A gate runs
+//! unattended, on a timer, until someone cancels it, which a tool call inside a turn is not. The
+//! bar depends on what the gate runs: a shell command needs
 //! `unrestricted` because it is unsandboxed, while a read-only tool call needs only what that tool
 //! needs. [`Tool::required_permission`] is per-tool and cannot vary by argument, so the check has
 //! to live in the body either way.
@@ -23,10 +23,10 @@ use meka_base::{
     config::ResolvedScheduleConfig,
     error::{MekaError, Result},
     permission::Permission,
-    schedule::{Gate, GatePredicate, GateProbe, Schedule, Timing},
+    schedule::{Gate, GatePredicate, GateProbe, GateRefusal, GateTools, Schedule, Timing},
 };
 use meka_provider::ToolDefinition;
-use meka_store::Store;
+use meka_store::{Store, schedule::ScheduleCreation};
 use uuid::Uuid;
 
 use super::{
@@ -41,8 +41,9 @@ pub(super) struct ScheduleContext {
 }
 
 /// What `schedule_cancel` asks of whatever holds the session: the cancel, whose withdrawn fires a
-/// session of the runtime tells in the order of its own writes. Creating and listing are the
-/// store's, which the tools call.
+/// session of the runtime tells in the order of its own writes. Creating is [`plant`]'s, which
+/// `schedule_create` and the runtime's door both call, and listing is the store's, which the tool
+/// calls.
 #[async_trait]
 pub trait Schedules: Send + Sync {
     /// Cancel the schedule of `session` whose id `prefix` begins, with the fires it had waiting:
@@ -82,6 +83,96 @@ impl Schedules for StoreSchedules {
             .cancel_schedule(session, prefix)
             .await
     }
+}
+
+/// A schedule a door asks for, its timing and its gate read by the parsers every door shares.
+#[derive(Debug, Clone)]
+pub struct NewSchedule {
+    pub session: Uuid,
+    pub prompt: String,
+    pub timing: Timing,
+    pub gate: Option<(GateProbe, GatePredicate)>,
+}
+
+/// Plant `new` on its session at `level`: the one sequence after what only its door can know, run
+/// by `schedule_create` and by the runtime's door for every host. Refused before anything is
+/// written as [`refusal_at`] refuses it, then as [`MekaError::Usage`] for a timing with no next
+/// occurrence, the one `Usage` it answers, and as [`MekaError::ScheduleLimitReached`] for a session
+/// that already holds `max_schedules`. `tools` is what a tool gate resolves against.
+pub async fn plant(
+    store: &Store,
+    level: Permission,
+    tools: Option<&dyn GateTools>,
+    max_schedules: usize,
+    new: NewSchedule,
+) -> Result<Schedule> {
+    if let Some(refusal) = refusal_at(level, new.gate.as_ref().map(|(probe, _)| probe), tools) {
+        return Err(refusal);
+    }
+    let now = store.clock().now();
+    let next_fire_at = new.timing.next_after(now).ok_or_else(|| {
+        MekaError::Usage(
+            "that time has no next occurrence; a one-shot time must be in the future".to_string(),
+        )
+    })?;
+    let schedule = Schedule {
+        id: Uuid::new_v4().to_string(),
+        session_id: new.session,
+        timing: new.timing,
+        prompt: new.prompt,
+        // The level is recorded, not re-derived: the check above proves it now, and the fire door
+        // checks it again against the session's live level before the probe runs, on whatever later
+        // day and in whatever process.
+        gate: new.gate.map(|(probe, predicate)| Gate {
+            probe,
+            predicate,
+            last_output: None,
+            permission: level,
+        }),
+        created_at: now,
+        last_fired_at: None,
+        next_fire_at,
+        attempts: 0,
+    };
+    // The cap is held where the row is written, in one transaction with the count, so two creates
+    // racing for the last slot cannot both be told yes.
+    if let ScheduleCreation::AtCapacity { existing } = store
+        .schedule_store()
+        .create_schedule(&schedule, max_schedules)
+        .await?
+    {
+        return Err(MekaError::ScheduleLimitReached { existing });
+    }
+    Ok(schedule)
+}
+
+/// What a schedule for a session at `level`, gated by `gate` when it is, is refused with before
+/// anything about it is written: [`MekaError::UnattendedWorkRefused`] at a level where no tool
+/// runs, so that nothing a fire opens could act or cancel the schedule, gated or not; then
+/// [`MekaError::GateNotAuthorized`] for a gate the level or `tools` do not let run, since a gate
+/// outlives the turn that creates it and runs with nobody watching.
+fn refusal_at(
+    level: Permission,
+    gate: Option<&GateProbe>,
+    tools: Option<&dyn GateTools>,
+) -> Option<MekaError> {
+    if !level.allows_unattended_work() {
+        return Some(MekaError::UnattendedWorkRefused {
+            level: level.to_string(),
+        });
+    }
+    let probe = gate?;
+    let refusal = meka_base::schedule::gate_probe_is_authorized(probe, level, tools).err()?;
+    let still_connecting = matches!(refusal, GateRefusal::ToolUnavailable)
+        && tools.is_some_and(|tools| tools.is_still_connecting(&probe.summary()));
+    Some(MekaError::GateNotAuthorized {
+        detail: refusal.explain(probe, level),
+        the_level_lifts_it: matches!(
+            refusal,
+            GateRefusal::ShellNeedsUnrestricted | GateRefusal::SessionBelowTool
+        ),
+        still_connecting,
+    })
 }
 
 /// Absolute local time plus a relative offset, e.g. `Wed 2026-08-12 08:57 +02:00 (in 17h 35m)`.
@@ -203,66 +294,47 @@ impl Tool for ScheduleCreateTool {
         Permission::Read
     }
 
+    /// What [`refusal_at`] answers for the schedule `input` asks for, as `execute` words it: the
+    /// level, then a gate, which the level, the arguments and this process's tools decide and no
+    /// approval lifts. Arguments that do not read are `execute`'s to refuse, as they are at any
+    /// level.
+    async fn refusal_at_level(
+        &self,
+        level: Permission,
+        input: &serde_json::Value,
+    ) -> Option<ToolOutput> {
+        let new = self.arguments(input).ok()?;
+        let probe = new.gate.as_ref().map(|(probe, _)| probe);
+        refusal_at(level, probe, self.gate_tools.as_deref())
+            .map(|refusal| ToolOutput::from_error(&worded(refusal)))
+    }
+
     async fn execute(
         &self,
         input: serde_json::Value,
         _context: crate::ToolContext,
     ) -> Result<ToolOutput> {
-        let tool_name = "schedule_create";
-        let session_id = resolve_session_id(&self.site.session_id, tool_name)?;
-        let prompt = require_str(&input, "prompt", tool_name)?;
-
-        let now = self.store.clock().now();
-        let timing = parse_timing(&input, now, tool_name)?;
-        let gate = self.parse_gate(&input, tool_name)?;
-
-        let next_fire_at = timing
-            .next_after(now)
-            .ok_or_else(|| MekaError::ToolExecution {
-                tool_name: tool_name.to_string(),
-                message: "that time has no next occurrence. A one-shot time must be in the \
-                          future."
-                    .to_string(),
-            })?;
-
-        let schedule = Schedule {
-            id: Uuid::new_v4().to_string(),
-            session_id,
-            timing,
-            prompt: prompt.to_string(),
-            gate,
-            created_at: now,
-            last_fired_at: None,
-            next_fire_at,
-            attempts: 0,
-        };
-        // The cap is held where the row is written, in one transaction with the count, so two
-        // calls racing for the last slot cannot both be told yes.
-        if let meka_store::schedule::ScheduleCreation::AtCapacity { existing } = self
-            .store
-            .schedule_store()
-            .create_schedule(&schedule, self.config.max_schedules)
-            .await?
-        {
-            return Err(MekaError::ToolExecution {
-                tool_name: tool_name.to_string(),
-                message: format!(
-                    "this session already has {existing} schedules (the limit). Cancel one with \
-                     schedule_cancel first."
-                ),
-            });
-        }
+        let new = self.arguments(&input)?;
+        let schedule = plant(
+            &self.store,
+            self.site.permission.get(),
+            self.gate_tools.as_deref(),
+            self.config.max_schedules,
+            new,
+        )
+        .await
+        .map_err(worded)?;
 
         let short_id = schedule.short_id();
         let timing = schedule.timing.describe();
-        let next_fire = next_fire_at.to_rfc3339();
+        let next_fire = schedule.next_fire_at.to_rfc3339();
         tracing::info!("schedule {short_id} ({timing}), next fire {next_fire}");
 
         let mut summary = format!(
             "Created schedule {} ({}). Next fire: {}.",
             schedule.short_id(),
             schedule.timing.describe(),
-            describe_fire_time(next_fire_at)
+            describe_fire_time(schedule.next_fire_at)
         );
         if schedule.gate.is_some() {
             summary.push_str(" Gated: it fires only when the gate says so.");
@@ -276,44 +348,67 @@ impl Tool for ScheduleCreateTool {
 }
 
 impl ScheduleCreateTool {
-    fn parse_gate(&self, input: &serde_json::Value, tool_name: &str) -> Result<Option<Gate>> {
-        let Some(raw) = optional_object(input, "gate", tool_name)? else {
-            return Ok(None);
-        };
-        let refuse = |message: String| MekaError::ToolExecution {
-            tool_name: tool_name.to_string(),
-            message,
-        };
-        let probe = GateProbe::parse_request(raw.get("check")).map_err(refuse)?;
-        let predicate = GatePredicate::parse_request(raw.get("when")).map_err(refuse)?;
+    /// The schedule `input` asks for on this session, read alike by `execute` and
+    /// `refusal_at_level`.
+    fn arguments(&self, input: &serde_json::Value) -> Result<NewSchedule> {
+        let tool_name = "schedule_create";
+        let session = resolve_session_id(&self.site.session_id, tool_name)?;
+        let prompt = require_str(input, "prompt", tool_name)?;
+        let timing = parse_timing(input, self.store.clock().now(), tool_name)?;
+        let gate = parse_gate(input, tool_name)?;
+        Ok(NewSchedule {
+            session,
+            prompt,
+            timing,
+            gate,
+        })
+    }
+}
 
-        // A gate outlives the turn that created it and runs with no supervision, which is a
-        // stronger grant than a tool call inside a turn. Checked here rather than through
-        // `required_permission` so an ungated reminder still works at read, and because the bar
-        // depends on the probe: a shell command needs `unrestricted`, a read-only tool call needs
-        // only what that tool needs.
-        let permission = self.site.permission.get();
-        if let Err(refusal) = meka_base::schedule::gate_probe_is_authorized(
-            &probe,
-            permission,
-            self.gate_tools.as_deref(),
-        ) {
-            return Err(refuse(format!(
-                "{}. Create the schedule without `gate` and check the condition inside the prompt \
-                 instead.",
-                refusal.explain(&probe, permission)
-            )));
+/// The gate `input` asks for, what it checks and when it says something happened, which [`plant`]
+/// judges at the session's level.
+fn parse_gate(
+    input: &serde_json::Value,
+    tool_name: &str,
+) -> Result<Option<(GateProbe, GatePredicate)>> {
+    let Some(raw) = optional_object(input, "gate", tool_name)? else {
+        return Ok(None);
+    };
+    let refuse = |message: String| MekaError::ToolExecution {
+        tool_name: tool_name.to_string(),
+        message,
+    };
+    let probe = GateProbe::parse_request(raw.get("check")).map_err(refuse)?;
+    let predicate = GatePredicate::parse_request(raw.get("when")).map_err(refuse)?;
+    Ok(Some((probe, predicate)))
+}
+
+/// `refusal`, one [`plant`] answers, as `schedule_create` tells the model of it: in the tool's
+/// words, each with what the model can do about it. Any other error is the call's as it is.
+fn worded(refusal: MekaError) -> MekaError {
+    let message = match refusal {
+        // The model cannot raise the level; the person it works for can.
+        MekaError::UnattendedWorkRefused { level } => format!(
+            "this session is at `{level}`, where no tool runs, so a schedule on it would never \
+             fire. Ask the user to raise the session's level if the task needs one."
+        ),
+        MekaError::GateNotAuthorized { detail, .. } => format!(
+            "{detail}. Create the schedule without `gate` and check the condition inside the \
+             prompt instead."
+        ),
+        // The one `Usage` `plant` answers.
+        MekaError::Usage(_) => {
+            "that time has no next occurrence. A one-shot time must be in the future.".to_string()
         }
-
-        Ok(Some(Gate {
-            probe,
-            predicate,
-            last_output: None,
-            // Recorded, not re-derived. The check above proves the level *now*; the row will be
-            // executed by some other process on some later day, and `prepare` re-checks both this
-            // and the live level before running anything.
-            permission,
-        }))
+        MekaError::ScheduleLimitReached { existing } => format!(
+            "this session already has {existing} schedules (the limit). Cancel one with \
+             schedule_cancel first."
+        ),
+        other => return other,
+    };
+    MekaError::ToolExecution {
+        tool_name: "schedule_create".to_string(),
+        message,
     }
 }
 

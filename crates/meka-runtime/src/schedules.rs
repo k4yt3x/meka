@@ -12,12 +12,10 @@ use async_trait::async_trait;
 use meka_base::{
     error::{MekaError, Result},
     permission::Permission,
-    schedule::{Gate, GatePredicate, GateProbe, GateRefusal, Schedule, Timing, Withheld},
+    schedule::{Schedule, Withheld},
 };
-use meka_store::{
-    SpawnTerms, Store,
-    schedule::{CanceledSchedule, ScheduleCreation},
-};
+use meka_store::{SpawnTerms, Store, schedule::CanceledSchedule};
+pub use meka_tools::schedule::NewSchedule;
 use uuid::Uuid;
 
 use super::{
@@ -29,15 +27,6 @@ use super::{
     stream::ProcessEvent,
 };
 use crate::scheduler::{SessionLookup, live_permission};
-
-/// A schedule a host asks for, its timing and its gate read by the parsers every door shares.
-#[derive(Debug, Clone)]
-pub struct NewSchedule {
-    pub session: Uuid,
-    pub prompt: String,
-    pub timing: Timing,
-    pub gate: Option<(GateProbe, GatePredicate)>,
-}
 
 /// A schedule as a listing shows it, with whether it can fire at its session's level now.
 #[derive(Debug, Clone)]
@@ -66,9 +55,10 @@ pub struct Schedules {
 impl Schedules {
     /// Plant `new` on its session, refused as `POST /v1/schedules` refuses it but for its
     /// token's scope, which is HTTP's: nowhere it could fire, a blank prompt, no such session, a
-    /// sub-agent's, a level at which no tool runs, a gate the level or this process's tools do
-    /// not let run, no next occurrence, and a session at its limit. Tells nothing: the sweep finds
-    /// it at its next poll.
+    /// sub-agent's, and then, at the level the session holds, as [`meka_tools::schedule::plant`]
+    /// refuses it for every door: a level at which no tool runs, a gate the level or this process's
+    /// tools do not let run, no next occurrence, and a session at its limit. Tells nothing: the
+    /// sweep finds it at its next poll.
     pub fn create(&self, new: NewSchedule) -> Pending<Schedule> {
         let runtime = self.runtime.clone();
         answered(async move {
@@ -93,65 +83,14 @@ impl Schedules {
                 Some(settings) => settings.level,
                 None => live_permission(SessionLookup::Read(Some(&summary)), config, id),
             };
-            if !level.allows_unattended_work() {
-                return Err(MekaError::UnattendedWorkRefused {
-                    level: level.to_string(),
-                });
-            }
-            let gate = match new.gate {
-                None => None,
-                Some((probe, predicate)) => {
-                    let tools = assembly.gate_tools.as_deref();
-                    if let Err(refusal) =
-                        meka_base::schedule::gate_probe_is_authorized(&probe, level, tools)
-                    {
-                        let still_connecting = matches!(refusal, GateRefusal::ToolUnavailable)
-                            && tools
-                                .is_some_and(|tools| tools.is_still_connecting(&probe.summary()));
-                        return Err(MekaError::GateNotAuthorized {
-                            detail: refusal.explain(&probe, level),
-                            the_level_lifts_it: matches!(
-                                refusal,
-                                GateRefusal::ShellNeedsUnrestricted | GateRefusal::SessionBelowTool
-                            ),
-                            still_connecting,
-                        });
-                    }
-                    // The level is recorded so the fire door checks it again when the probe runs.
-                    Some(Gate {
-                        probe,
-                        predicate,
-                        last_output: None,
-                        permission: level,
-                    })
-                }
-            };
-            let now = store.clock().now();
-            let next_fire_at = new.timing.next_after(now).ok_or_else(|| {
-                MekaError::Usage(
-                    "that time has no next occurrence; a one-shot time must be in the future"
-                        .to_string(),
-                )
-            })?;
-            let schedule = Schedule {
-                id: Uuid::new_v4().to_string(),
-                session_id: id,
-                timing: new.timing,
-                prompt: new.prompt,
-                gate,
-                created_at: now,
-                last_fired_at: None,
-                next_fire_at,
-                attempts: 0,
-            };
-            if let ScheduleCreation::AtCapacity { existing } = store
-                .schedule_store()
-                .create_schedule(&schedule, config.max_schedules)
-                .await?
-            {
-                return Err(MekaError::ScheduleLimitReached { existing });
-            }
-            Ok(schedule)
+            meka_tools::schedule::plant(
+                store,
+                level,
+                assembly.gate_tools.as_deref(),
+                config.max_schedules,
+                new,
+            )
+            .await
         })
     }
 

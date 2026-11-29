@@ -10074,11 +10074,10 @@ fn omitting_priority_keeps_it_rather_than_resetting_to_the_default() {
 
 /// A schedule that cannot fire is refused at the door, and one already there says so when listed.
 ///
-/// This is the only door that could plant such a schedule: `schedule_create` needs `read` to
-/// dispatch at all, so the agent cannot reach it from a session at `none`, and a token's scopes say
-/// nothing about the session's level. It was also the only reader with no way to find out -- the
-/// agent gets a `NOT FIRING` line and `meka schedule list` a `Held` column, while `GET` returned a
-/// row that looked exactly like a working one.
+/// A token's scopes say nothing about the session's level, so the door asks the level itself, as
+/// `schedule_create` does at the same step. A listing is the client's only way to tell a held
+/// schedule from a working one, as the agent's `NOT FIRING` line and the `Held` column of `meka
+/// schedule list` are theirs.
 #[test]
 fn a_schedule_that_could_never_fire_is_refused_and_an_existing_one_is_reported() {
     let config = "\n[[serve.tokens]]\ntoken = \"sk_test_full\"\n\

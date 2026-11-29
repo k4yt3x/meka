@@ -33,7 +33,7 @@ names two owners is a concept the code decides in two places.
 | Letting a session go | `Session::idle_check` for idleness; a release (`SessionHandle::release`, `SessionHandle::release_within`) otherwise | `crates/meka-runtime/src/session.rs`, `crates/meka-runtime/src/handle.rs` |
 | Operations on a stored session | `Catalog`, over the edits both of its paths call | `crates/meka-runtime/src/catalog.rs`, `crates/meka-runtime/src/edits.rs` |
 | Sessions created and deleted, as events | `ProcessStream` (`Runtime::subscribe`) | `crates/meka-runtime/src/stream.rs` |
-| Whether a schedule may be created | `Schedules::create`; the tool's own `ScheduleCreateTool` | `crates/meka-runtime/src/schedules.rs`, `crates/meka-tools/src/schedule.rs` |
+| Whether a schedule may be created | `plant`: the level, the gate at it, the next occurrence and the row with its cap, for both doors after what only each knows (`Schedules::create` for every host: scheduling enabled, the prompt, the session, a sub-agent's, the live level; `schedule_create` for the model, which words each refusal for it and says the level's and the gate's ahead of an approval) | `crates/meka-tools/src/schedule.rs`, `crates/meka-runtime/src/schedules.rs` |
 | A schedule's fire | `run_due`, the sweep the watcher runs | `crates/meka-runtime/src/scheduler.rs` |
 | Editing the installation | the doors of `installation` | `crates/meka-runtime/src/installation.rs` |
 | Applying a config edit to the running process | `Runtime::apply`, through `SharedDeps::write_installation` | `crates/meka-runtime/src/apply.rs`, `crates/meka-runtime/src/assembly.rs` |

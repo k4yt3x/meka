@@ -62,15 +62,112 @@ async fn create_requires_exactly_one_timing() {
     assert!(both.to_string().contains("exactly one"), "{both}");
 }
 
-/// The permission rule that cannot live in `required_permission`, since that is per-tool.
+/// The permission rules that cannot live in `required_permission`, since that is per-tool: a gate
+/// below `unrestricted`, and every schedule at `none`, where no tool runs.
 #[tokio::test]
-async fn a_gate_is_refused_below_write_but_the_reminder_is_not() {
-    // Every level below `unrestricted`, not just `read`. `workspace` is the one that matters:
-    // letting it pass this door is a one-call escape, since `schedule_create` with a gate runs
-    // arbitrary unconfined commands from inside the confined level within one poll interval.
-    for level in [Permission::None, Permission::Read, Permission::Workspace] {
+async fn a_gate_is_refused_below_write_and_the_reminder_only_where_no_tool_runs() {
+    // Every level below `unrestricted` that runs tools, not just `read`. `workspace` is the one
+    // that matters: letting it pass this door is a one-call escape, since `schedule_create` with a
+    // gate runs arbitrary unconfined commands from inside the confined level within one poll
+    // interval.
+    for level in [Permission::Read, Permission::Workspace] {
         refuses_a_gate_at(level).await;
     }
+
+    // At `none` no fire of either could run: both are refused for the level, as the runtime's door
+    // refuses them, and nothing is written.
+    let (mut tool, session_id, manager) = harness().await;
+    tool.site.permission = meka_base::permission::SharedPermission::new(
+        Permission::None,
+        meka_base::permission::EnabledPermissions::ALL,
+    );
+    for input in [
+        serde_json::json!({
+            "prompt": "x",
+            "every": "1h",
+            "gate": {"check": {"command": "true"}}
+        }),
+        serde_json::json!({"prompt": "x", "every": "1h"}),
+    ] {
+        let refused = tool
+            .execute(
+                input,
+                crate::ToolContext::for_test(CancellationToken::new()),
+            )
+            .await
+            .expect_err("nothing fires at none");
+        assert!(
+            refused
+                .to_string()
+                .contains("this session is at `none`, where no tool runs"),
+            "{refused}"
+        );
+    }
+    let session = session_id.get().expect("the session");
+    assert!(
+        manager
+            .schedule_store()
+            .list_schedules(session)
+            .await
+            .expect("listed")
+            .is_empty(),
+        "no row is written"
+    );
+}
+
+/// What the level decides is said ahead of an approval, in the words `execute` uses: at `none` a
+/// schedule is refused for the level, gated or not, at `read` an ungated one meets nothing, and a
+/// gate the level does not let run is refused at it.
+#[tokio::test]
+async fn the_refusal_a_level_decides_is_said_ahead_of_an_approval() {
+    let (mut tool, _session_id, _manager) = harness().await;
+    let reminder = serde_json::json!({"prompt": "x", "every": "1h"});
+    let gated = serde_json::json!({
+        "prompt": "x",
+        "every": "1h",
+        "gate": {"check": {"command": "true"}}
+    });
+
+    let said = tool
+        .refusal_at_level(Permission::None, &reminder)
+        .await
+        .expect("refused at none");
+    assert!(said.is_error);
+    tool.site.permission = meka_base::permission::SharedPermission::new(
+        Permission::None,
+        meka_base::permission::EnabledPermissions::ALL,
+    );
+    let executed = tool
+        .execute(
+            reminder.clone(),
+            crate::ToolContext::for_test(CancellationToken::new()),
+        )
+        .await
+        .expect_err("refused at none");
+    assert_eq!(
+        said.text_content(),
+        ToolOutput::from_error(&executed).text_content()
+    );
+    let gated_at_none = tool
+        .refusal_at_level(Permission::None, &gated)
+        .await
+        .expect("refused at none");
+    assert_eq!(gated_at_none.text_content(), said.text_content());
+
+    assert!(
+        tool.refusal_at_level(Permission::Read, &reminder)
+            .await
+            .is_none()
+    );
+    let gate_refused = tool
+        .refusal_at_level(Permission::Workspace, &gated)
+        .await
+        .expect("a shell gate needs `unrestricted`");
+    assert!(
+        gate_refused.text_content().contains("`unrestricted`"),
+        "{}",
+        gate_refused.text_content()
+    );
 }
 
 async fn refuses_a_gate_at(level: Permission) {
