@@ -731,6 +731,192 @@ fn the_write_fence_refuses_meka_s_own_directories_under_a_containing_root() {
     );
 }
 
+/// Under `base`, a directory `private` holding a `config.toml`, and a directory `beside` it.
+fn a_private_directory_and_one_beside_it(base: &Path) {
+    std::fs::create_dir(base.join("private")).expect("private");
+    std::fs::create_dir(base.join("beside")).expect("beside");
+    std::fs::write(base.join("private").join("config.toml"), "secret = true\n").expect("a file");
+}
+
+/// Every door that keeps Meka's own directories apart refuses `private` when it is reached through
+/// `other`, another path to the same directory, which canonicalization keeps as it is: the read
+/// fence, for a file in it, one not there yet and the directory itself; the write fence under a
+/// root that contains it; and the judge of a workspace root. The directory `beside` the other path
+/// stays in every door's reach, so what refuses is the directory and not the way there.
+fn every_door_keeps_a_private_directory_apart_through(private: &Path, other: &Path) {
+    use crate::permission::Permission;
+
+    assert_ne!(private, other);
+    assert_eq!(
+        resolve_existing_prefix(other),
+        other,
+        "the premise: canonicalization keeps the other path apart"
+    );
+    let list = vec![private.to_path_buf()];
+    let base = other.parent().expect("a directory holds it");
+    let beside = base.join("beside");
+    for path in [
+        other.join("config.toml"),
+        other.join("not-there-yet"),
+        other.to_path_buf(),
+    ] {
+        let refusal = private_read_refusal_with(Permission::Read, &path, &list, &[])
+            .unwrap_or_else(|| panic!("a read of {} is refused", path.display()));
+        assert!(refusal.contains("Meka's own directory"), "{refusal}");
+    }
+    assert!(
+        private_read_refusal_with(Permission::Read, &beside, &list, &[]).is_none(),
+        "the directory beside it is read"
+    );
+    assert!(is_masked_root(other, &list), "no workspace root at it");
+    assert!(!is_masked_root(&beside, &list), "one beside it is a root");
+    let scope = WriteScope::new(
+        crate::permission::SharedPermission::new(
+            Permission::Workspace,
+            crate::permission::EnabledPermissions::DEFAULT,
+        ),
+        SharedRoots::default(),
+        WriteLocks::default(),
+        &Directories::new(None, None),
+    );
+    let cwd = SharedCwd::new(base.to_path_buf());
+    let config = other.join("config.toml");
+    let refusal = scope
+        .admit_with_private(Permission::Workspace, &cwd, &config, &config, &list)
+        .expect_err("a write into it is refused although the root contains the path");
+    assert!(refusal.contains("Meka's own directory"), "{refusal}");
+    let notes = beside.join("notes.txt");
+    assert!(
+        scope
+            .admit_with_private(Permission::Workspace, &cwd, &notes, &notes, &list)
+            .is_ok(),
+        "a write beside it lands"
+    );
+}
+
+/// Where [`a_private_directory_is_kept_apart_through_another_mount_of_it`] tells its child the
+/// directory it mounted twice.
+#[cfg(target_os = "linux")]
+const MOUNTED_TWICE: &str = "WORKSPACE_TESTS_MOUNTED_TWICE";
+
+/// A second mount of a private directory is the directory: every door refuses it there as it does
+/// at its usual path. The mount is made in a mount namespace of the test's own, where it needs no
+/// privilege, and the doors are asked by a child inside it, since a namespace cannot be entered
+/// by a process with threads; skipped, saying so, where the system gives no such namespace.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_private_directory_is_kept_apart_through_another_mount_of_it() {
+    let in_a_namespace = || {
+        let mut unshare = std::process::Command::new("unshare");
+        unshare.args(["--user", "--map-root-user", "--mount"]);
+        unshare
+    };
+    match in_a_namespace().arg("true").output() {
+        Ok(output) if output.status.success() => {}
+        refused => {
+            eprintln!("skipping: no mount namespace of its own on this system: {refused:?}");
+            return;
+        }
+    }
+    let temp = tempfile::tempdir().expect("tempdir");
+    let base = canonical_for_test(temp.path());
+    a_private_directory_and_one_beside_it(&base);
+    std::fs::create_dir(base.join("other")).expect("other");
+
+    let child = in_a_namespace()
+        .args([
+            "sh",
+            "-c",
+            r#"mount --bind "$1" "$2" && exec "$3" --exact "$4" --ignored --nocapture"#,
+            "sh",
+        ])
+        .arg(base.join("private"))
+        .arg(base.join("other"))
+        .arg(std::env::current_exe().expect("the test binary"))
+        .arg("workspace::tests::the_doors_asked_inside_the_mount_namespace")
+        .env(MOUNTED_TWICE, &base)
+        .output()
+        .expect("the child runs");
+    let said = format!(
+        "{}{}",
+        String::from_utf8_lossy(&child.stdout),
+        String::from_utf8_lossy(&child.stderr)
+    );
+    assert!(
+        child.status.success() && said.contains("1 passed"),
+        "the doors, asked inside the namespace: {said}"
+    );
+}
+
+/// The child of [`a_private_directory_is_kept_apart_through_another_mount_of_it`]: ignored so a
+/// plain run never selects it, and doing nothing when it is selected by hand.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "re-entered by its parent test inside a mount namespace; does nothing on its own"]
+fn the_doors_asked_inside_the_mount_namespace() {
+    let Some(base) = std::env::var_os(MOUNTED_TWICE) else {
+        return;
+    };
+    let base = PathBuf::from(base);
+    every_door_keeps_a_private_directory_apart_through(&base.join("private"), &base.join("other"));
+}
+
+/// On macOS the data volume has a path of its own to each directory firmlinked into the system
+/// volume's tree, `/System/Volumes/Data/private/var/...` beside `/private/var/...`, and
+/// canonicalization keeps it as it is: every door refuses a private directory through it as it
+/// does at its usual path.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_private_directory_is_kept_apart_through_the_data_volume_s_path() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let base = canonical_for_test(temp.path());
+    a_private_directory_and_one_beside_it(&base);
+    let through_the_volume =
+        Path::new("/System/Volumes/Data").join(base.strip_prefix("/").expect("absolute"));
+    assert!(
+        through_the_volume.join("private").is_dir(),
+        "the premise: the data volume's own path reaches the temporary directory: {}",
+        through_the_volume.display()
+    );
+    every_door_keeps_a_private_directory_apart_through(
+        &base.join("private"),
+        &through_the_volume.join("private"),
+    );
+}
+
+/// On Windows a drive's administrative share is another path to everything on the drive,
+/// `\\localhost\C$\Users\...` beside `C:\Users\...`, and canonicalization keeps it as it is: every
+/// door refuses a private directory through it as it does at its usual path. Skipped, saying so,
+/// where the share is not reachable, as for a process that is not elevated.
+#[cfg(windows)]
+#[test]
+fn a_private_directory_is_kept_apart_through_the_drive_s_share() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let base = canonical_for_test(temp.path());
+    a_private_directory_and_one_beside_it(&base);
+    let mut components = base.components();
+    let Some(std::path::Component::Prefix(prefix)) = components.next() else {
+        panic!("a path on a drive: {}", base.display());
+    };
+    let std::path::Prefix::Disk(letter) = prefix.kind() else {
+        eprintln!("skipping: the temporary directory is not on a lettered drive");
+        return;
+    };
+    let through_the_share = PathBuf::from(format!(r"\\localhost\{}$\", char::from(letter)))
+        .join(components.skip(1).collect::<PathBuf>());
+    if !through_the_share.join("private").is_dir() {
+        eprintln!(
+            "skipping: the drive's share is not reachable here: {}",
+            through_the_share.display()
+        );
+        return;
+    }
+    every_door_keeps_a_private_directory_apart_through(
+        &base.join("private"),
+        &through_the_share.join("private"),
+    );
+}
+
 fn shared(path: &std::path::Path) -> SharedCwd {
     SharedCwd::new(path.to_path_buf())
 }

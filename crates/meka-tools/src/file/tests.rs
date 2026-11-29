@@ -290,6 +290,57 @@ async fn read_file_refuses_meka_s_own_directories_below_unrestricted() {
     );
 }
 
+/// `file_read` at `read` refuses Meka's own directory by the data volume's own path to it too. On
+/// macOS every directory firmlinked into the system volume's tree is also reached under
+/// `/System/Volumes/Data`, and canonicalization keeps that spelling, so a rule that knew the
+/// directory by its usual path alone read the credential store through the other.
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn read_file_refuses_meka_s_own_directories_through_the_data_volume_s_path() {
+    use meka_base::permission::{EnabledPermissions, Permission, SharedPermission};
+
+    let config_dir = tempfile::tempdir().expect("tempdir");
+    std::fs::write(
+        config_dir.path().join("config.toml"),
+        "[accounts.work]\nheaders = { Authorization = \"Bearer x\" }\n",
+    )
+    .expect("write config.toml");
+    let usual = meka_base::workspace::canonical_for_test(config_dir.path());
+    let through_the_volume = std::path::Path::new("/System/Volumes/Data")
+        .join(usual.strip_prefix("/").expect("absolute"))
+        .join("config.toml");
+    assert!(
+        through_the_volume.is_file(),
+        "the premise: the data volume's own path reaches the file: {}",
+        through_the_volume.display()
+    );
+    let directories =
+        meka_base::paths::Directories::new(Some(config_dir.path().to_path_buf()), None);
+
+    let read_only = ReadFileTool {
+        read_tracker: tracker_for_test(),
+        site: crate::session::ToolSite::for_test()
+            .with_cwd(meka_base::workspace::cwd_for_test())
+            .with_permission(SharedPermission::new(
+                Permission::Read,
+                EnabledPermissions::ALL,
+            ))
+            .with_read_boundary(meka_base::workspace::ReadBoundary::unconfined(&directories)),
+    };
+    let refused = read_only
+        .execute(
+            serde_json::json!({"path": through_the_volume.to_str().expect("path")}),
+            crate::ToolContext::for_test(CancellationToken::new()),
+        )
+        .await;
+
+    let error = refused.expect_err("read refuses the store by its other path");
+    assert!(
+        error.to_string().contains("Meka's own directory"),
+        "{error}"
+    );
+}
+
 #[tokio::test]
 async fn read_file_returns_the_whole_file() {
     let temp_dir = tempfile::tempdir().expect("failed to create temp dir");

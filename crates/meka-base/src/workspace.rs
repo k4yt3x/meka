@@ -5,8 +5,9 @@
 //! join, a cycle between the two largest modules in the tree.
 
 use std::{
+    collections::HashMap,
     path::{Path, PathBuf},
-    sync::{Arc, RwLock},
+    sync::{Arc, Mutex, RwLock},
 };
 
 use crate::{paths::Directories, permission::Permission};
@@ -279,6 +280,143 @@ fn readable_within_private(directories: &Directories) -> Vec<PathBuf> {
     private_directories_among(directories.skills_dir())
 }
 
+/// What the filesystem says a directory is, whatever path leads to it.
+#[derive(Debug, PartialEq, Eq)]
+struct DirectoryId {
+    /// The device on Unix, the volume's serial number on Windows.
+    volume: u64,
+    /// The inode on Unix, the file's index on its volume on Windows.
+    file: u64,
+}
+
+impl DirectoryId {
+    /// The identity of the directory at `path`: none for what is not a directory, is not there,
+    /// or cannot be asked.
+    #[cfg(unix)]
+    fn of(path: &Path) -> Option<Self> {
+        use std::os::unix::fs::MetadataExt;
+
+        let metadata = std::fs::metadata(path).ok()?;
+        metadata.is_dir().then(|| Self {
+            volume: metadata.dev(),
+            file: metadata.ino(),
+        })
+    }
+
+    /// See the Unix definition. The handle asks for no access, which is all the identity needs,
+    /// and carries the backup flag, without which a directory does not open.
+    #[cfg(windows)]
+    fn of(path: &Path) -> Option<Self> {
+        use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
+
+        use windows_sys::Win32::Storage::FileSystem::{
+            BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DIRECTORY, FILE_FLAG_BACKUP_SEMANTICS,
+            GetFileInformationByHandle,
+        };
+
+        let directory = std::fs::OpenOptions::new()
+            .access_mode(0)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(path)
+            .ok()?;
+        // SAFETY: the handle is open for the whole call, and the structure is the one the call
+        // fills, zeroed, which is a valid value of it.
+        let information = unsafe {
+            let mut information = std::mem::zeroed::<BY_HANDLE_FILE_INFORMATION>();
+            (GetFileInformationByHandle(directory.as_raw_handle(), &mut information) != 0)
+                .then_some(information)
+        }?;
+        (information.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY != 0).then(|| Self {
+            volume: u64::from(information.dwVolumeSerialNumber),
+            file: (u64::from(information.nFileIndexHigh) << 32)
+                | u64::from(information.nFileIndexLow),
+        })
+    }
+}
+
+/// Meka's own directories as one rule asks about them: whether a path lies in one. Every door
+/// that keeps them apart asks here: the read fence, the write fence and the judge of a workspace
+/// root.
+///
+/// A path is held by its spelling, or, where the spelling does not say so, by what the filesystem
+/// says the directories on the way to it are. One directory can have more than one path that
+/// canonicalization keeps apart: a second mount of it, the data volume's own path to a firmlinked
+/// directory on macOS (`/System/Volumes/Data/Users/...` beside `/Users/...`), a share's path on
+/// Windows. A rule that knows the directory by one spelling is open at each of the others, and
+/// which paths lead to a directory is the filesystem's to say.
+#[derive(Default)]
+struct PrivateDirectories {
+    paths: Vec<PathBuf>,
+    /// The identity of each of `paths`, in their order; none for one that is not on disk.
+    identities: Vec<Option<DirectoryId>>,
+    /// The directories judged by identity so far, each with the index of the private directory
+    /// that holds it: a walk asks about every entry of a directory, and their ancestors are the
+    /// same.
+    judged: Mutex<HashMap<PathBuf, Option<usize>>>,
+}
+
+impl PrivateDirectories {
+    /// The rule over `paths`, each as [`private_directories`] resolves it.
+    fn among(paths: Vec<PathBuf>) -> Self {
+        Self {
+            identities: paths.iter().map(|path| DirectoryId::of(path)).collect(),
+            paths,
+            judged: Mutex::default(),
+        }
+    }
+
+    /// Whether there is no private directory at all, as at `unrestricted`.
+    fn is_empty(&self) -> bool {
+        self.paths.is_empty()
+    }
+
+    /// The private directory `path` is or lies in, or none. `path` is judged as its caller
+    /// resolved it; a tail of it that does not exist is judged by the directories that do.
+    fn holding(&self, path: &Path) -> Option<&Path> {
+        if let Some(directory) = self
+            .paths
+            .iter()
+            .find(|directory| path.starts_with(directory))
+        {
+            return Some(directory);
+        }
+        if self.identities.iter().all(Option::is_none) {
+            return None;
+        }
+        let held_by = {
+            let mut judged = crate::sync::lock(&self.judged);
+            let mut walked = Vec::new();
+            let mut held_by = None;
+            for ancestor in path.ancestors() {
+                if let Some(known) = judged.get(ancestor) {
+                    held_by = *known;
+                    break;
+                }
+                // The path itself where it is a file, or a tail that is not there yet.
+                let Some(identity) = DirectoryId::of(ancestor) else {
+                    continue;
+                };
+                walked.push(ancestor);
+                held_by = self
+                    .identities
+                    .iter()
+                    .position(|private| private.as_ref() == Some(&identity));
+                if held_by.is_some() {
+                    break;
+                }
+            }
+            // Everything walked lies under where the walk stopped, so it is held as that is.
+            for directory in walked {
+                judged.insert(directory.to_path_buf(), held_by);
+            }
+            held_by
+        };
+        held_by
+            .and_then(|index| self.paths.get(index))
+            .map(PathBuf::as_path)
+    }
+}
+
 /// Whether `path`'s first component below `directory` begins with a dot: the VCS metadata and
 /// editor state skill discovery skips at the store's top level, which stay hidden with the rest
 /// of the private directory, so the readable part is exactly what discovery reads. A dot-entry
@@ -305,7 +443,7 @@ fn private_read_refusal_with(
         return None;
     }
     ReadFence {
-        private: private.to_vec(),
+        private: PrivateDirectories::among(private.to_vec()),
         readable: readable.to_vec(),
         confined: None,
         named: Vec::new(),
@@ -348,7 +486,7 @@ fn is_process_proc_entry(target: &Path) -> bool {
 /// Built once per tool call by [`ReadScope::fence`] and asked once per path, so the roots are
 /// resolved once rather than per directory entry.
 pub struct ReadFence {
-    private: Vec<PathBuf>,
+    private: PrivateDirectories,
     readable: Vec<PathBuf>,
     /// The roots a read must stay under, or `None` when reads reach everywhere.
     confined: Option<Vec<PathBuf>>,
@@ -362,14 +500,14 @@ impl ReadFence {
     pub fn at(permission: crate::permission::Permission, directories: &Directories) -> Self {
         if permission == crate::permission::Permission::Unrestricted {
             return Self {
-                private: Vec::new(),
+                private: PrivateDirectories::default(),
                 readable: Vec::new(),
                 confined: None,
                 named: Vec::new(),
             };
         }
         Self {
-            private: private_directories(directories),
+            private: PrivateDirectories::among(private_directories(directories)),
             readable: readable_within_private(directories),
             confined: None,
             named: Vec::new(),
@@ -412,11 +550,7 @@ impl ReadFence {
                 shown.display()
             ));
         }
-        if let Some(directory) = self
-            .private
-            .iter()
-            .find(|directory| judged.starts_with(directory))
-        {
+        if let Some(directory) = self.private.holding(judged) {
             return Some(format!(
                 "'{}' is inside Meka's own directory {}, which only `unrestricted` reads.",
                 shown.display(),
@@ -1068,7 +1202,10 @@ pub fn pinned_ancestors(writable: &[PathBuf], private: &[PathBuf]) -> Vec<PathBu
 /// ([`pinned_ancestors`]), so a workspace root at `$HOME` still cannot reach `~/.config/meka` and
 /// need not be refused for containing it.
 pub fn is_masked_root(path: &Path, private: &[PathBuf]) -> bool {
-    if private.iter().any(|directory| path.starts_with(directory)) {
+    if PrivateDirectories::among(private.to_vec())
+        .holding(path)
+        .is_some()
+    {
         return true;
     }
     if path.parent().is_none() {
@@ -1795,10 +1932,7 @@ impl WriteScope {
         // `$HOME` contains `~/.config/meka`, and a confined agent that can rewrite `config.toml` or
         // `meka.db` has left every boundary that file describes. The sandbox masks the same
         // directories from the shell; this is the same rule at the in-process door.
-        if let Some(directory) = private
-            .iter()
-            .find(|directory| candidate.starts_with(directory))
-        {
+        if let Some(directory) = PrivateDirectories::among(private.to_vec()).holding(&candidate) {
             return Err(format!(
                 "'{}' is inside Meka's own directory {}, which no workspace root reaches. Only \
                  `unrestricted` writes there.",

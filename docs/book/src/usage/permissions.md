@@ -179,7 +179,10 @@ after every workspace bind and `sandbox-exec` denies them last, so a confined co
 the credential store even from a workspace directory at `$HOME` that contains it, and the in-process
 `file_write` and `file_edit` refuse a target under them whatever directories the session holds. The
 in-process read tools (`file_read`, `file_search`, `file_find`, `scratchpad_load_file`) refuse
-them below `unrestricted` too, and a search from a directory above them steps around them. The one exception is Meka's own skills store, `skills/` under the config directory, which those readers reach at every level: a skill's bundled files are what its body tells the agent to read, and nothing secret lives there; a dot-entry at the store's top level (`.git` and the like, which discovery skips too) stays hidden with the rest. The same
+them below `unrestricted` too, and a search from a directory above them steps around them. The
+in-process tools know these directories by what the filesystem says they are, not by how a path
+to them is spelled, so another path to the same directory (a second mount of it, or
+`/System/Volumes/Data/...` on macOS) is refused the same way. The one exception is Meka's own skills store, `skills/` under the config directory, which those readers reach at every level: a skill's bundled files are what its body tells the agent to read, and nothing secret lives there; a dot-entry at the store's top level (`.git` and the like, which discovery skips too) stays hidden with the rest. The same
 readers refuse a process's own `/proc` directory (`/proc/<pid>`, `/proc/self`,
 `/proc/thread-self`), whose `environ`, `cmdline`, `fd` and `mem` carry what the process was given,
 Meka's own environment and an MCP server's credential included; the system-wide files beside them
