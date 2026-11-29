@@ -535,9 +535,9 @@ impl meka_base::oauth::LoginPrompt for ScreenLogin {
         let seconds = self.seconds.load(std::sync::atomic::Ordering::Relaxed);
         let (responder, receiver) = tokio::sync::oneshot::channel();
         super::frontend::send(&self.sender, UiEvent::LoginQuestion {
-            prompt: meka_base::frontend::ElicitationPrompt {
+            prompt: meka_base::ports::ElicitationPrompt {
                 server_name: self.server.clone(),
-                kind: meka_base::frontend::ElicitationKind::Form {
+                kind: meka_base::ports::ElicitationKind::Form {
                     schema: serde_json::json!({
                         "properties": {
                             "callback_url": {
@@ -559,14 +559,14 @@ impl meka_base::oauth::LoginPrompt for ScreenLogin {
             responder,
         });
         match receiver.await {
-            Ok(meka_base::frontend::ElicitationResponse::Accept { content }) => Ok(content
+            Ok(meka_base::ports::ElicitationResponse::Accept { content }) => Ok(content
                 .as_ref()
                 .and_then(|content| content.get("callback_url"))
                 .and_then(serde_json::Value::as_str)
                 .map(str::to_string)),
             Ok(
-                meka_base::frontend::ElicitationResponse::Decline
-                | meka_base::frontend::ElicitationResponse::Cancel,
+                meka_base::ports::ElicitationResponse::Decline
+                | meka_base::ports::ElicitationResponse::Cancel,
             ) => Err("the login was declined".to_string()),
             // The screen is gone; the listener alone may still be answered.
             Err(_) => Ok(None),

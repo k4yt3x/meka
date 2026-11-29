@@ -200,7 +200,7 @@ pub(super) fn editor() -> Observer {
         misses_nothing: true,
         keeps_loaded: true,
         shows_reasoning: true,
-        attends: Some(Some(meka_base::frontend::APPROVAL_TIMEOUT)),
+        attends: Some(Some(meka_base::ports::APPROVAL_TIMEOUT)),
         elicits: Some(meka_runtime::observer::ElicitationKinds {
             form: true,
             url: false,

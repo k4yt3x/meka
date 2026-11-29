@@ -22,11 +22,9 @@ use meka_base::{
         ResultDisplay, ToolResultContent,
     },
     error::MekaError,
-    frontend::{
-        ElicitationKind, ElicitationResponse, NoticeLevel, PromptedCall, ToolOutputMetadata,
-    },
     inbox::{InboxItem, InboxState},
     permission::Permission,
+    ports::{ElicitationKind, ElicitationResponse, NoticeLevel, PromptedCall, ToolOutputMetadata},
     task::BackgroundTask,
     turn::{TurnEnding, TurnSource, TurnUsage},
 };

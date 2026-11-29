@@ -26,8 +26,8 @@ use meka_base::{
         ContentBlock, Conversation, Message, Role, Stop, StopReason, ToolResultContent,
     },
     error::{MekaError, Result},
-    frontend::{EngineEvent, PermissionOutcome, PermissionRequest, PromptedCall},
     image::ImageSource,
+    ports::{EngineEvent, PermissionOutcome, PermissionRequest, PromptedCall},
     skills::SkillCache,
 };
 use meka_provider::{CompletionRequest, Provider, ResolvedProfile, StreamEvent, ToolDefinition};
@@ -758,7 +758,7 @@ impl Agent {
         );
         self.cells
             .events
-            .emit(EngineEvent::Notice(meka_base::frontend::Notice::warn(
+            .emit(EngineEvent::Notice(meka_base::ports::Notice::warn(
                 "A save failed, so the conversation goes on as the session's store holds it."
                     .to_string(),
             )))
@@ -1056,8 +1056,8 @@ pub mod testing {
                 vision: true,
                 max_output_tokens: None,
             },
-            Arc::new(meka_base::frontend::Unattended),
-            Arc::new(meka_base::frontend::Unattended),
+            Arc::new(meka_base::ports::Unattended),
+            Arc::new(meka_base::ports::Unattended),
             registry,
         )
     }
@@ -1068,8 +1068,8 @@ pub mod testing {
     pub fn build_test_agent_on(
         materials: meka_tools::session::SessionMaterials,
         resolved: ResolvedProfile,
-        events: Arc<dyn meka_base::frontend::Events>,
-        asks: Arc<dyn meka_base::frontend::Asks>,
+        events: Arc<dyn meka_base::ports::Events>,
+        asks: Arc<dyn meka_base::ports::Asks>,
         registry: meka_tools::ToolRegistry,
     ) -> Agent {
         let options = AgentOptions {
@@ -1098,7 +1098,7 @@ pub mod testing {
             PublishedProfile::detached(&resolved),
             events,
             asks,
-            Arc::new(meka_base::frontend::Unattended),
+            Arc::new(meka_base::ports::Unattended),
             &meka_base::paths::Directories::new(None, None),
         );
         let ports = AgentPorts::for_test(&materials.store, &cells);
@@ -1154,9 +1154,9 @@ pub mod testing {
         /// from `files`, for a test above that watches them.
         pub fn set_ports_for_test(
             &mut self,
-            events: Arc<dyn meka_base::frontend::Events>,
-            asks: Arc<dyn meka_base::frontend::Asks>,
-            files: Arc<dyn meka_base::frontend::Files>,
+            events: Arc<dyn meka_base::ports::Events>,
+            asks: Arc<dyn meka_base::ports::Asks>,
+            files: Arc<dyn meka_base::ports::Files>,
         ) {
             self.cells.events = events;
             self.cells.asks = asks;
@@ -1269,7 +1269,7 @@ pub mod testing {
         Arc<MockProvider>,
         Store,
         uuid::Uuid,
-        Arc<meka_base::frontend::testing::Recorder>,
+        Arc<meka_base::ports::testing::Recorder>,
     ) {
         agent_with_session_over(MockProvider::from_rounds(rounds)).await
     }
@@ -1287,11 +1287,11 @@ pub mod testing {
         Arc<MockProvider>,
         Store,
         uuid::Uuid,
-        Arc<meka_base::frontend::testing::Recorder>,
+        Arc<meka_base::ports::testing::Recorder>,
     ) {
         let provider = Arc::new(provider);
         let (mut agent, store) = agent_for_test(Arc::clone(&provider) as Arc<dyn Provider>).await;
-        let frontend = Arc::new(meka_base::frontend::testing::Recorder::new());
+        let frontend = Arc::new(meka_base::ports::testing::Recorder::new());
         agent.cells.record_for_test(&frontend);
         let session_id = store
             .create_session(None, "test-profile".to_string())

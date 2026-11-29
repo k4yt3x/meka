@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use meka_base::frontend::{Asks, EngineEvent, testing::Recorder};
+use meka_base::ports::{Asks, EngineEvent, testing::Recorder};
 
 use super::*;
 
@@ -25,7 +25,7 @@ fn caller(recorder: &Arc<Recorder>) -> Caller {
 /// A caller whose questions `asks` answers, what it says told to nobody.
 fn asked_by(asks: Arc<dyn Asks>) -> Caller {
     Caller {
-        events: Arc::new(meka_base::frontend::Unattended),
+        events: Arc::new(meka_base::ports::Unattended),
         asks,
     }
 }
@@ -294,9 +294,7 @@ async fn an_elicitation_routes_to_the_frontend_with_a_call_in_flight() {
     };
     found
         .events
-        .emit(EngineEvent::Notice(meka_base::frontend::Notice::info(
-            "probe",
-        )))
+        .emit(EngineEvent::Notice(meka_base::ports::Notice::info("probe")))
         .await;
     assert!(
         recorder
@@ -400,16 +398,16 @@ struct Reaching(uuid::Uuid);
 impl Asks for Reaching {
     async fn approve(
         &self,
-        _request: meka_base::frontend::PermissionRequest,
-    ) -> meka_base::frontend::PermissionOutcome {
-        meka_base::frontend::PermissionOutcome::Deny
+        _request: meka_base::ports::PermissionRequest,
+    ) -> meka_base::ports::PermissionOutcome {
+        meka_base::ports::PermissionOutcome::Deny
     }
 
     async fn elicit(
         &self,
-        _prompt: meka_base::frontend::ElicitationPrompt,
-    ) -> meka_base::frontend::ElicitationResponse {
-        meka_base::frontend::ElicitationResponse::Decline
+        _prompt: meka_base::ports::ElicitationPrompt,
+    ) -> meka_base::ports::ElicitationResponse {
+        meka_base::ports::ElicitationResponse::Decline
     }
 
     fn prompts_reach(&self) -> Option<uuid::Uuid> {

@@ -17,7 +17,7 @@ struct Family {
     store: Store,
     session: uuid::Uuid,
     providers: Arc<ProviderRegistry>,
-    frontend: Arc<meka_base::frontend::testing::Recorder>,
+    frontend: Arc<meka_base::ports::testing::Recorder>,
     main: Arc<MockProvider>,
     backup: Arc<MockProvider>,
 }
@@ -81,7 +81,7 @@ async fn family_over_with(
     let resolved = resolved_profile(&providers, "main".to_string())
         .await
         .expect("main resolves");
-    let frontend = Arc::new(meka_base::frontend::testing::Recorder::new());
+    let frontend = Arc::new(meka_base::ports::testing::Recorder::new());
     let agent = build_test_agent_on(
         meka_tools::session::SessionMaterials {
             providers: Arc::clone(&providers),

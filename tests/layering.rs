@@ -75,7 +75,7 @@ const RANKS: &[(&str, u32)] = &[
     // `meka-store`.
     ("store", 12),
     // `meka-base`.
-    ("frontend", 13),
+    ("ports", 13),
     ("skills", 13),
     ("instructions", 13),
     ("sandbox", 13),

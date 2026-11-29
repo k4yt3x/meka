@@ -99,7 +99,7 @@ meka-tools      6    tools           the Tool trait, the registry, the built-ins
 meka-mcp       10    mcp             the MCP client: connections, published tools, progress, auth
 meka-provider  11    provider        the Provider trait, wire types, the registry, one backend per API
 meka-store     12    store           every SQL statement, behind one connection owner
-meka-base      13    frontend        the engine's three ports, their events and questions, and Unattended
+meka-base      13    ports           the engine's three ports, their events and questions, and Unattended
                13    skills          skill discovery and loading
                13    instructions    the standing instructions file
                13    sandbox         read-only confinement for shell_execute
@@ -296,7 +296,7 @@ restating the rule. What "Who owns what" decides is not repeated here.
 | The rounds a request takes when a 2026-07-28 server answers `input_required` | `handler::Rounds` | `McpTool::call_tool_once`, `mcp::read_resource`, `mcp::get_prompt` |
 | Whether a session is this process's to serve | `takes` in `crates/meka-runtime/src/watcher.rs`: one resident here, mid-turn or not; else, for a process that serves the sessions no other holds, one with no entry here in any phase whose lock is free | the schedule sweep and the watcher, both in `crates/meka-runtime/src/watcher.rs`, for every host that serves |
 | Whether a turn opened on inbox items is a schedule's | `inbox::fired_schedules`: every item a fire | the source of a turn a session opens on its items (`crates/meka-runtime/src/session.rs`), the turn's origin (`TurnInput::inbox`), ACP's notice of a failed inbox turn (`crates/meka-acp/src/updates.rs`) |
-| Whether a fire's lateness is worth saying | `frontend::FireLateness::of`: more than a minute late, or more than one occurrence | the fire's header (`prompt::render_fire`), the `late` of `InboxAppended` and `MessageAppended`, the screen's direction |
+| Whether a fire's lateness is worth saying | `ports::FireLateness::of`: more than a minute late, or more than one occurrence | the fire's header (`prompt::render_fire`), the `late` of `InboxAppended` and `MessageAppended`, the screen's direction |
 | Whether the screen may move to another session | `what_a_switch_would_stop` in `crates/meka-tui/src/held.rs`, on the held session's status: no turn or other work running, no sub-agent at work, and no background task that no stop has reached (`RunTable::unstopped` in `crates/meka-runtime/src/tree.rs`) | `/resume`, `/fork`, ahead of every side effect |
 | Which schedule a typed id names, over the stored ids | `ScheduleStore::schedule_ids_matching`, through `ScheduleStore::resolve_schedule_id` | `Schedules` for every host (`/schedule`, `meka schedule`, HTTP), and the store's door `schedule_cancel` cancels through |
 | Whether an HTTP write outlives its client | `outlives_its_client` behind `run_writes_to_completion` in `crates/meka-http/src/http.rs`: every method that is not safe (RFC 9110), on every route `HELD_ON_THE_CONNECTION` does not name; `state::Writes` counts them for the shutdown drain | every write route but `POST /turns`, whose held turn reads its client's hang-up as the end of the client's presence |
@@ -436,7 +436,7 @@ the session; the host only words the answer.
 
 ## Frontends
 
-An engine is built with three ports (`crates/meka-base/src/frontend.rs`): `Events`, which it tells
+An engine is built with three ports (`crates/meka-base/src/ports.rs`): `Events`, which it tells
 what it does; `Asks`, which it puts approvals and elicitations to; and `Files`, a client's files. The
 runtime implements them once for every host: its `Sink` (`crates/meka-runtime/src/sink.rs`) is a
 session's `Events`, and its `Asking` (`crates/meka-runtime/src/prompt.rs`) its `Asks` and its `Files`. A

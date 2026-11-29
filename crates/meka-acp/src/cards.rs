@@ -9,7 +9,7 @@ use agent_client_protocol::v1::schema::{
 };
 use meka_base::{
     conversation::{ContentBlock as MekaContentBlock, Role, ToolResultContent},
-    frontend::ToolOutputMetadata,
+    ports::ToolOutputMetadata,
     workspace::{SharedCwd, resolve_against_cwd},
 };
 
@@ -669,7 +669,7 @@ pub(super) fn compacted_update(
 
 /// The calls a compaction's checkpoint made, from its record, as the tool calls a replay shows
 /// after the compaction, in the order the live run told them, each under the id
-/// [`meka_base::frontend::checkpoint_call_id`] gives it. What the checkpoint thought is left out: a
+/// [`meka_base::ports::checkpoint_call_id`] gives it. What the checkpoint thought is left out: a
 /// thought after the compaction reads as the reply's.
 ///
 /// A round's results are matched to its calls by place, as the record keeps them, since a
@@ -712,7 +712,7 @@ pub(super) fn checkpoint_calls(
                 continue;
             }
             calls.push(checkpoint_call(
-                meka_base::frontend::checkpoint_call_id(compaction_id, calls.len() + 1),
+                meka_base::ports::checkpoint_call_id(compaction_id, calls.len() + 1),
                 name,
                 input,
                 result,

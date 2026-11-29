@@ -327,7 +327,7 @@ impl Tool for MemoryWriteTool {
         tracing::info!("saved memory '{name}'");
         // Both sides rendered as the export writes them, so a reworded description or a moved
         // priority shows as one changed frontmatter line and a rewritten body as the body.
-        let change = meka_base::frontend::ToolOutputMetadata::Diff {
+        let change = meka_base::ports::ToolOutputMetadata::Diff {
             path: None,
             old_text: existing.as_ref().map(memory::export_memory),
             new_text: Some(memory::export_memory(&written)),
@@ -609,7 +609,7 @@ impl Tool for MemoryEditTool {
             ),
             false,
         )
-        .with_metadata(meka_base::frontend::ToolOutputMetadata::Diff {
+        .with_metadata(meka_base::ports::ToolOutputMetadata::Diff {
             path: None,
             old_text: Some(memory::export_memory(&existing)),
             new_text: Some(memory::export_memory(&written)),
@@ -1557,7 +1557,7 @@ impl Tool for MemoryDeleteTool {
         // The frontend's one chance to show what the note said: the row is gone and no history
         // table holds it.
         Ok(ToolOutput::text(text, false).with_metadata(
-            meka_base::frontend::ToolOutputMetadata::Diff {
+            meka_base::ports::ToolOutputMetadata::Diff {
                 path: None,
                 old_text: Some(memory::export_memory(&removed)),
                 new_text: None,

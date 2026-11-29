@@ -104,7 +104,7 @@ impl Run {
         let task_id = task.id;
         let session_id = task.session_id;
         let tool_name = task.tool;
-        let run = meka_base::frontend::scope_call_cancellation(
+        let run = meka_base::ports::scope_call_cancellation(
             context.cancellation.clone(),
             work.run(context),
         );

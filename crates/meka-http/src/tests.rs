@@ -311,7 +311,7 @@ impl Installation {
 fn streaming(reasoning: bool) -> Observer {
     Observer {
         reads_from: ReadFrom::Now,
-        attends: Some(Some(meka_base::frontend::APPROVAL_TIMEOUT)),
+        attends: Some(Some(meka_base::ports::APPROVAL_TIMEOUT)),
         shows_reasoning: reasoning,
         keeps_loaded: true,
         misses_nothing: true,

@@ -16,7 +16,7 @@ use std::sync::Arc;
 
 use meka_base::{
     error::{MekaError, Result},
-    frontend::{EngineEvent, Notice},
+    ports::{EngineEvent, Notice},
 };
 use meka_provider::{
     CompletionRequest, ResolvedProfile, resolved_profile, retry::fallback_cooldown,

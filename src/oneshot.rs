@@ -13,8 +13,8 @@ use meka_base::{
     config::{OutputFormat, ResolvedConfig, SessionResume},
     conversation::{ContentBlock, PromptRetention, Role, StopReason},
     error::MekaError,
-    frontend::{NoticeLevel, NoticeView},
     permission::Permission,
+    ports::{NoticeLevel, NoticeView},
     sandbox::{SandboxState, WarnContext},
     turn::{TurnStatus, TurnUsage},
 };
@@ -745,8 +745,8 @@ impl Told {
                 if self.json {
                     self.notices.push(
                         match notice.level {
-                            NoticeLevel::Warn => meka_base::frontend::Notice::warn(text),
-                            NoticeLevel::Info => meka_base::frontend::Notice::info(text),
+                            NoticeLevel::Warn => meka_base::ports::Notice::warn(text),
+                            NoticeLevel::Info => meka_base::ports::Notice::info(text),
                         }
                         .into(),
                     );
@@ -826,7 +826,7 @@ fn notice_text(notice: &Notice, json: bool) -> String {
             } else {
                 "no interactive prompt is available here"
             };
-            meka_base::frontend::Notice::elicitation_declined(server, reason).text
+            meka_base::ports::Notice::elicitation_declined(server, reason).text
         }
         _ => notice.text.clone(),
     }

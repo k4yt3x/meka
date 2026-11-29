@@ -315,7 +315,7 @@ fn a_log_line_becomes_the_row_its_level_asks_for() {
     assert_eq!(
         log_item(line(tracing::Level::WARN, "retrying")),
         Item::Notice {
-            level: meka_base::frontend::NoticeLevel::Warn,
+            level: meka_base::ports::NoticeLevel::Warn,
             text: "retrying".to_string(),
         }
     );

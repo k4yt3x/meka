@@ -1347,7 +1347,7 @@ impl Agent {
                     tool_use_id.clone()
                 } else {
                     place += 1;
-                    meka_base::frontend::checkpoint_call_id(compaction_id, place)
+                    meka_base::ports::checkpoint_call_id(compaction_id, place)
                 };
                 let output = match admitted.get(&name) {
                     // Approvals put a call above the level to the user, and a checkpoint's writes

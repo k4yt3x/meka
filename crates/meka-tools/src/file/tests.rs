@@ -37,10 +37,10 @@ impl ScriptedFiles {
     /// outside the project it has open.
     fn unservable() -> Self {
         Self {
-            read: Delegation::Failed(meka_base::frontend::FrontendError::unservable_path(
+            read: Delegation::Failed(meka_base::ports::FilesError::unservable_path(
                 "fs/read_text_file failed: Resource not found",
             )),
-            write: Delegation::Failed(meka_base::frontend::FrontendError::unservable_path(
+            write: Delegation::Failed(meka_base::ports::FilesError::unservable_path(
                 "fs/write_text_file failed: Resource not found",
             )),
             buffer: std::sync::Mutex::new(None),
@@ -54,7 +54,7 @@ impl ScriptedFiles {
     /// to the client; only `old_text` falls back to disk.
     fn transient_read_only() -> Self {
         Self {
-            read: Delegation::Failed(meka_base::frontend::FrontendError::new(
+            read: Delegation::Failed(meka_base::ports::FilesError::new(
                 "fs/read_text_file failed: Internal error",
             )),
             write: Delegation::Served(()),
@@ -66,10 +66,10 @@ impl ScriptedFiles {
     /// A client that owns the path but failed this time round.
     fn transient() -> Self {
         Self {
-            read: Delegation::Failed(meka_base::frontend::FrontendError::new(
+            read: Delegation::Failed(meka_base::ports::FilesError::new(
                 "fs/read_text_file failed: Internal error",
             )),
-            write: Delegation::Failed(meka_base::frontend::FrontendError::new(
+            write: Delegation::Failed(meka_base::ports::FilesError::new(
                 "fs/write_text_file failed: Internal error",
             )),
             buffer: std::sync::Mutex::new(None),
@@ -91,12 +91,8 @@ impl ScriptedFiles {
     /// stop, so no answer is coming: the answer to a request the turn's stop cut short.
     fn canceled(buffer: Option<&str>) -> Self {
         Self {
-            read: Delegation::Failed(meka_base::frontend::FrontendError::canceled(
-                "fs/read_text_file",
-            )),
-            write: Delegation::Failed(meka_base::frontend::FrontendError::canceled(
-                "fs/write_text_file",
-            )),
+            read: Delegation::Failed(meka_base::ports::FilesError::canceled("fs/read_text_file")),
+            write: Delegation::Failed(meka_base::ports::FilesError::canceled("fs/write_text_file")),
             buffer: std::sync::Mutex::new(buffer.map(str::to_string)),
             delegated_writes: std::sync::Mutex::new(Vec::new()),
         }
@@ -110,7 +106,7 @@ impl ScriptedFiles {
 }
 
 #[async_trait]
-impl meka_base::frontend::Files for ScriptedFiles {
+impl meka_base::ports::Files for ScriptedFiles {
     async fn read(
         &self,
         _path: &Path,
@@ -147,7 +143,7 @@ impl meka_base::frontend::Files for ScriptedFiles {
 /// Reports how many tool calls are inside the tool body at once. Every `file_edit` consults
 /// the delegate after it has taken the path lock, so a count taken here is a count taken
 /// where the lock is supposed to have serialized things. Answers `Delegation::Local`, leaving
-/// the edit to read locally exactly as [`meka_base::frontend::Unattended`] does.
+/// the edit to read locally exactly as [`meka_base::ports::Unattended`] does.
 #[derive(Default)]
 struct ConcurrencyProbe {
     inside: std::sync::atomic::AtomicUsize,
@@ -155,7 +151,7 @@ struct ConcurrencyProbe {
 }
 
 #[async_trait]
-impl meka_base::frontend::Files for ConcurrencyProbe {
+impl meka_base::ports::Files for ConcurrencyProbe {
     async fn read(
         &self,
         _path: &Path,
@@ -983,11 +979,11 @@ async fn write_file_routes_on_the_read_probe_not_the_write_error() {
     std::fs::create_dir_all(file_path.parent().expect("parent")).expect("mkdir");
 
     let frontend = Arc::new(ScriptedFiles {
-        read: Delegation::Failed(meka_base::frontend::FrontendError::unservable_path(
+        read: Delegation::Failed(meka_base::ports::FilesError::unservable_path(
             "fs/read_text_file failed: Resource not found",
         )),
         // What Zed would answer if we asked: a generic error, not `ResourceNotFound`.
-        write: Delegation::Failed(meka_base::frontend::FrontendError::new(
+        write: Delegation::Failed(meka_base::ports::FilesError::new(
             "fs/write_text_file failed: invalid path",
         )),
         buffer: std::sync::Mutex::new(None),

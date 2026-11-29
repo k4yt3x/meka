@@ -277,7 +277,7 @@ fn tool_output_from_result(
         is_error: result.is_error.unwrap_or(false),
         is_output: false,
         spill_hint: crate::SpillHint::under(scratchpad_hint),
-        frontend_metadata: None,
+        metadata: None,
         structured: result.structured_content.clone(),
     }
 }

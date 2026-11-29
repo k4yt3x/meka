@@ -314,7 +314,7 @@ impl Host {
         let capabilities = self.client.capabilities();
         let attaching = handle.attach(Observer {
             reads_from: ReadFrom::Now,
-            attends: Some(Some(meka_base::frontend::APPROVAL_TIMEOUT)),
+            attends: Some(Some(meka_base::ports::APPROVAL_TIMEOUT)),
             elicits: elicits(&capabilities),
             files: EditorFiles::attached(
                 wire.clone(),

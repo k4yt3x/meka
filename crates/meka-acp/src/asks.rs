@@ -9,7 +9,7 @@ use agent_client_protocol::v1::schema::{
     RequestPermissionRequest, ToolCallStatus, ToolCallUpdate, ToolCallUpdateFields,
     WriteTextFileRequest,
 };
-use meka_base::frontend::{ElicitationPrompt, ElicitationResponse, PermissionOutcome};
+use meka_base::ports::{ElicitationPrompt, ElicitationResponse, PermissionOutcome};
 use meka_runtime::{
     event::{Answer, ApprovalAnswer, ObserverId, Prompt, PromptId, PromptKind},
     handle::SessionHandle,
@@ -122,7 +122,7 @@ impl Relay {
             tracing::warn!(
                 "the client did not answer the approval prompt for '{tool}' within {timeout:?}; \
                  denying it",
-                timeout = meka_base::frontend::APPROVAL_TIMEOUT,
+                timeout = meka_base::ports::APPROVAL_TIMEOUT,
             );
         }
     }
@@ -243,7 +243,7 @@ impl Asking {
         let wait = prompt
             .expires_at
             .and_then(|at| (at - prompt.opened_at).to_std().ok())
-            .unwrap_or(meka_base::frontend::ELICITATION_TIMEOUT);
+            .unwrap_or(meka_base::ports::ELICITATION_TIMEOUT);
         let shown = ElicitationPrompt {
             server_name: server.clone(),
             kind: kind.clone(),
@@ -276,7 +276,7 @@ impl Asking {
     /// Say in the transcript why an elicitation from `server` was declined for the person, since
     /// the call waiting on it fails next and nothing else names the cause.
     fn declined(&self, server: &str, reason: &str) {
-        let notice = meka_base::frontend::Notice::elicitation_declined(server, reason);
+        let notice = meka_base::ports::Notice::elicitation_declined(server, reason);
         let update = notice_update(&notice, self.client.renders_notices());
         if self.wire.send(update) == Sent::Tripped {
             self.tell(Relayed::Tripped);

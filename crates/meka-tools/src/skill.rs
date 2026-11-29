@@ -459,7 +459,7 @@ impl Tool for SkillWriteTool {
             ),
             false,
         )
-        .with_metadata(meka_base::frontend::ToolOutputMetadata::Diff {
+        .with_metadata(meka_base::ports::ToolOutputMetadata::Diff {
             path: Some(skill.body_path),
             old_text: previous,
             new_text: Some(text),
@@ -663,7 +663,7 @@ impl Tool for SkillEditTool {
             format!("Edited skill '{name}': {count} occurrence(s).\n\n{snippet}"),
             false,
         )
-        .with_metadata(meka_base::frontend::ToolOutputMetadata::Diff {
+        .with_metadata(meka_base::ports::ToolOutputMetadata::Diff {
             path: Some(written.skill.body_path),
             old_text: written.previous,
             new_text: Some(written.text),
@@ -750,7 +750,7 @@ impl Tool for SkillDeleteTool {
         // The frontend's one chance to show what the skill said: the file is gone. A skill whose
         // file could not be read is reported removed with no change to draw.
         Ok(match removed.text {
-            Some(text) => output.with_metadata(meka_base::frontend::ToolOutputMetadata::Diff {
+            Some(text) => output.with_metadata(meka_base::ports::ToolOutputMetadata::Diff {
                 path: Some(removed.file),
                 old_text: Some(text),
                 new_text: None,

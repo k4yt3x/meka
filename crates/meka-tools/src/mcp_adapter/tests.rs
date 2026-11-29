@@ -33,15 +33,15 @@ fn a_call_in_the_background_names_itself_but_shows_no_progress() {
 /// person, goes to the events of the tool call that runs it.
 #[tokio::test]
 async fn a_remote_call_tells_the_events_of_the_tool_call_that_runs_it() {
-    let told = Arc::new(meka_base::frontend::testing::Recorder::new());
+    let told = Arc::new(meka_base::ports::testing::Recorder::new());
     let remote = call_context(ToolContext {
         events: told.clone(),
         ..ToolContext::for_test(tokio_util::sync::CancellationToken::new())
     });
     remote
         .events
-        .emit(meka_base::frontend::EngineEvent::Notice(
-            meka_base::frontend::Notice::info("probe"),
+        .emit(meka_base::ports::EngineEvent::Notice(
+            meka_base::ports::Notice::info("probe"),
         ))
         .await;
     assert_eq!(told.events().len(), 1, "{:?}", told.events());

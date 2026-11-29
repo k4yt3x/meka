@@ -336,7 +336,7 @@ impl TurnRecovery {
                 agent
                     .cells
                     .events
-                    .emit(EngineEvent::Notice(meka_base::frontend::Notice::warn(
+                    .emit(EngineEvent::Notice(meka_base::ports::Notice::warn(
                         "The content this turn added is back in the session; if the next turn \
                          fails the same way, rewind the session."
                             .to_string(),
@@ -367,7 +367,7 @@ impl TurnRecovery {
         agent
             .cells
             .events
-            .emit(EngineEvent::Notice(meka_base::frontend::Notice::warn(
+            .emit(EngineEvent::Notice(meka_base::ports::Notice::warn(
                 // Says what Meka did, not why the provider did what it did: on the 5xx path the
                 // provider judged nothing, and this is the turn's last guess at the cause.
                 //
@@ -438,7 +438,7 @@ impl TurnRecovery {
         agent
             .cells
             .events
-            .emit(EngineEvent::Notice(meka_base::frontend::Notice::warn(
+            .emit(EngineEvent::Notice(meka_base::ports::Notice::warn(
                 format!(
                     "The provider failed every retry; waiting {}s and re-sending unchanged before \
                      removing anything from this turn.",
@@ -603,7 +603,7 @@ impl TurnRecovery {
         nudge: String,
         open: usize,
     ) -> Result<()> {
-        let said = meka_base::frontend::Notice::checklist_nudged(
+        let said = meka_base::ports::Notice::checklist_nudged(
             open,
             self.checklist_nudges.saturating_add(1),
             super::CHECKLIST_NUDGE_LIMIT,
@@ -645,7 +645,7 @@ impl TurnRecovery {
         reply: &meka_base::conversation::RecordedMessage,
         kind: meka_base::conversation::NudgeKind,
         text: String,
-        said: Option<meka_base::frontend::Notice>,
+        said: Option<meka_base::ports::Notice>,
     ) -> Result<()> {
         let mut nudge = Message::nudge_message(kind, text.clone());
         let arrivals = agent.take_arrivals(session_id, &self.inbox_ids).await;
@@ -668,13 +668,13 @@ impl TurnRecovery {
         agent
             .cells
             .events
-            .emit(meka_base::frontend::EngineEvent::Nudged { kind, text })
+            .emit(meka_base::ports::EngineEvent::Nudged { kind, text })
             .await;
         if let Some(said) = said {
             agent
                 .cells
                 .events
-                .emit(meka_base::frontend::EngineEvent::Notice(said))
+                .emit(meka_base::ports::EngineEvent::Notice(said))
                 .await;
         }
         arrivals.announce(&agent.cells.events).await;

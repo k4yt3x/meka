@@ -17,10 +17,10 @@ use meka_base::{
     checklist::ChecklistItem,
     conversation::{ContentBlock as MekaBlock, InvocationKind, Message, Role, ToolResultContent},
     error::MekaError,
-    frontend::{NoticeLevel, PromptedCall, ToolOutputMetadata},
     image::ImageSource,
     inbox::InboxItem,
     permission::Permission,
+    ports::{NoticeLevel, PromptedCall, ToolOutputMetadata},
     task::BackgroundTask,
     turn::{CancelReason, TurnError, TurnSource, TurnStatus},
     workspace::SharedCwd,
@@ -501,7 +501,7 @@ impl Updates {
         }
     }
 
-    fn say_notice(&mut self, notice: meka_base::frontend::Notice, said: &mut Vec<Said>) {
+    fn say_notice(&mut self, notice: meka_base::ports::Notice, said: &mut Vec<Said>) {
         let update = notice_update(&notice, self.client.renders_notices());
         self.say(update, said);
     }
@@ -540,14 +540,14 @@ impl Updates {
                 TurnStatus::Succeeded => {}
                 TurnStatus::Canceled => {
                     self.say_notice(
-                        meka_base::frontend::Notice::info(format!("{what} was interrupted.")),
+                        meka_base::ports::Notice::info(format!("{what} was interrupted.")),
                         said,
                     );
                 }
                 TurnStatus::Failed => {
                     let text = failure.clone().unwrap_or_default();
                     self.say_notice(
-                        meka_base::frontend::Notice::warn(format!("{what} failed: {text}")),
+                        meka_base::ports::Notice::warn(format!("{what} failed: {text}")),
                         said,
                     );
                 }
@@ -1001,7 +1001,7 @@ impl Updates {
             && let Some(note) = meka_host::render::nudge_direction(body)
         {
             self.say_notice(
-                meka_base::frontend::Notice::stage_direction(NoticeLevel::Info, note.to_string()),
+                meka_base::ports::Notice::stage_direction(NoticeLevel::Info, note.to_string()),
                 said,
             );
         }
@@ -1084,7 +1084,7 @@ impl Updates {
                     InvocationKind::Skill => format!("/{name} {directive}").trim_end().to_string(),
                     InvocationKind::McpPrompt => {
                         self.say_notice(
-                            meka_base::frontend::Notice::stage_direction(
+                            meka_base::ports::Notice::stage_direction(
                                 NoticeLevel::Info,
                                 kind.direction(name),
                             ),
@@ -1182,20 +1182,20 @@ impl Updates {
                 None => "The inbox turn".to_string(),
             };
             self.say_notice(
-                meka_base::frontend::Notice::warn(format!("{what} failed: {text}")),
+                meka_base::ports::Notice::warn(format!("{what} failed: {text}")),
                 said,
             );
         }
         for item in &waiting.given_up {
             let reason = item.failure.as_deref().unwrap_or_default();
             self.say_notice(
-                meka_base::frontend::Notice::warn(meka_host::render::give_up_notice(item, reason)),
+                meka_base::ports::Notice::warn(meka_host::render::give_up_notice(item, reason)),
                 said,
             );
         }
         if let Some(not_before) = waiting.put_off.iter().find_map(|item| item.not_before) {
             self.say_notice(
-                meka_base::frontend::Notice::info(meka_host::render::deferral_notice(
+                meka_base::ports::Notice::info(meka_host::render::deferral_notice(
                     &waiting.put_off,
                     not_before,
                 )),
@@ -1300,7 +1300,7 @@ impl Updates {
         };
         let title = format!(
             "{}{}",
-            meka_base::frontend::approval_asker(asker),
+            meka_base::ports::approval_asker(asker),
             tool_call_title(tool_name, primary_param.as_deref()),
         );
         if !announced {
@@ -1351,7 +1351,7 @@ impl Updates {
                                 ToolCallStatus::Failed
                             })
                             .content(vec![text_content_block(
-                                meka_base::frontend::approval_answered(
+                                meka_base::ports::approval_answered(
                                     &tool,
                                     allowed,
                                     for_the_session,
@@ -1404,14 +1404,14 @@ fn unrun_update(card: String, view: Option<LiveOutputMode>) -> SessionUpdate {
 
 /// A notice of the runtime's as the old engine's builders word it. A redaction is an advisory; a
 /// form or a link nobody could show is declined in the words the editor has always been given.
-fn editor_notice(notice: &Notice) -> meka_base::frontend::Notice {
+fn editor_notice(notice: &Notice) -> meka_base::ports::Notice {
     let kind = match &notice.kind {
-        NoticeKind::StageDirection => meka_base::frontend::NoticeKind::StageDirection,
+        NoticeKind::StageDirection => meka_base::ports::NoticeKind::StageDirection,
         NoticeKind::NobodyToAsk {
             unasked: Unasked::Form { server },
             ..
         } => {
-            return meka_base::frontend::Notice::elicitation_declined(
+            return meka_base::ports::Notice::elicitation_declined(
                 server,
                 "the client does not support form elicitation",
             );
@@ -1420,16 +1420,16 @@ fn editor_notice(notice: &Notice) -> meka_base::frontend::Notice {
             unasked: Unasked::Url { server },
             ..
         } => {
-            return meka_base::frontend::Notice::elicitation_declined(
+            return meka_base::ports::Notice::elicitation_declined(
                 server,
                 "the client does not support url elicitation",
             );
         }
         NoticeKind::Advisory | NoticeKind::Redaction | NoticeKind::NobodyToAsk { .. } => {
-            meka_base::frontend::NoticeKind::Advisory
+            meka_base::ports::NoticeKind::Advisory
         }
     };
-    meka_base::frontend::Notice {
+    meka_base::ports::Notice {
         level: notice.level,
         text: notice.text.clone(),
         kind,
@@ -1516,7 +1516,7 @@ pub(crate) enum LiveOutputMode {
 }
 
 /// Whether a tool's output is relayed while it runs. Only `shell_execute` emits
-/// [`meka_base::frontend::EngineEvent::ToolCallOutputDelta`], and it is the one tool whose result
+/// [`meka_base::ports::EngineEvent::ToolCallOutputDelta`], and it is the one tool whose result
 /// can be minutes away; a live view opened for anything else would show nothing.
 fn streams_output(tool_name: &str) -> bool {
     tool_name == "shell_execute"

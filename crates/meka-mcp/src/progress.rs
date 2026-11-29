@@ -13,7 +13,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use meka_base::frontend::{EngineEvent, ProgressUpdate};
+use meka_base::ports::{EngineEvent, ProgressUpdate};
 use rmcp::model::{NumberOrString, ProgressNotificationParam, ProgressToken};
 
 use crate::handler::Caller;
@@ -147,7 +147,7 @@ impl ProgressRegistry {
     /// unambiguous; two sessions on the same server are not, and picking one would surface the
     /// prompt in the wrong editor and answer the other session's call with what this one typed.
     /// Callers whose askers name the session whose observers answer them
-    /// ([`meka_base::frontend::Asks::prompts_reach`]) are one route when they name the same one, a
+    /// ([`meka_base::ports::Asks::prompts_reach`]) are one route when they name the same one, a
     /// parent's and its sub-agent's included, since one person answers both.
     ///
     /// The route's deadline is the latest of those calls' own: whichever of them asked, the prompt

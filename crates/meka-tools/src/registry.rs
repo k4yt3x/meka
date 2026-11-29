@@ -1781,7 +1781,7 @@ impl ToolRegistry {
     /// than the host process's, for the same reason a shell gate runs there.
     ///
     /// Construction is allocation only, no I/O, so a caller may build one per evaluation. The probe
-    /// calls its tool [`meka_base::frontend::Unattended`], since nobody is watching a scheduled
+    /// calls its tool [`meka_base::ports::Unattended`], since nobody is watching a scheduled
     /// fire, on a site with empty roots.
     ///
     /// Empty roots is not the same as nowhere: `WriteScope::confined_to` at `read` still admits the

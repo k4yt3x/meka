@@ -191,14 +191,14 @@ fn every_item_keeps_its_glyph_in_the_gutter_and_its_text_at_the_edge() {
         ),
         (
             Item::Notice {
-                level: meka_base::frontend::NoticeLevel::Info,
+                level: meka_base::ports::NoticeLevel::Info,
                 text: "slow today".into(),
             },
             "• Slow today",
         ),
         (
             Item::Notice {
-                level: meka_base::frontend::NoticeLevel::Warn,
+                level: meka_base::ports::NoticeLevel::Warn,
                 text: "careful".into(),
             },
             "! Careful",
@@ -250,7 +250,7 @@ fn every_item_keeps_its_glyph_in_the_gutter_and_its_text_at_the_edge() {
     let warning = lines_at(
         &entry(
             Item::Notice {
-                level: meka_base::frontend::NoticeLevel::Warn,
+                level: meka_base::ports::NoticeLevel::Warn,
                 text: "x".into(),
             },
             false,
@@ -368,11 +368,11 @@ fn no_item_lays_out_a_row_wider_than_its_width_or_holding_a_tab() {
             ],
         },
         Item::Notice {
-            level: meka_base::frontend::NoticeLevel::Info,
+            level: meka_base::ports::NoticeLevel::Info,
             text: address.clone(),
         },
         Item::Notice {
-            level: meka_base::frontend::NoticeLevel::Warn,
+            level: meka_base::ports::NoticeLevel::Warn,
             text: format!("{token}\t!"),
         },
         Item::Error(format!("{token}\t{address}")),

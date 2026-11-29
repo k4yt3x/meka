@@ -27,8 +27,8 @@ use meka_agent::{Agent, Run, Runs, TurnCancellation};
 use meka_base::{
     conversation::{ContentBlock, Conversation, InboxClass},
     error::{MekaError, Result},
-    frontend::{Asks, EngineEvent, Events, Files, NoticeKind},
     inbox::InboxItem,
+    ports::{Asks, EngineEvent, Events, Files, NoticeKind},
     task::{BackgroundTask, Canceled, TaskStatus},
     turn::CancelReason,
 };

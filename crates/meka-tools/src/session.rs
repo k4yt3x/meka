@@ -222,12 +222,12 @@ pub struct SessionCells {
     pub background_tasks: crate::background::BackgroundTasks,
     /// Where every event of this session's turns, compactions and calls is told, its progress and
     /// live output among them.
-    pub events: Arc<dyn meka_base::frontend::Events>,
+    pub events: Arc<dyn meka_base::ports::Events>,
     /// Who this session's approvals and its MCP servers' elicitations are put to.
-    pub asks: Arc<dyn meka_base::frontend::Asks>,
+    pub asks: Arc<dyn meka_base::ports::Asks>,
     /// The files a client holds for this session, which its file tools read and write in place of
     /// the disk.
-    pub files: Arc<dyn meka_base::frontend::Files>,
+    pub files: Arc<dyn meka_base::ports::Files>,
     /// The lock on the session, when this process created or adopted it. One slot rather than a
     /// field on each holder, so `/fork` can replace it and a host can drop it after its last
     /// message rather than whenever the agent falls out of scope.
@@ -250,9 +250,9 @@ impl SessionCells {
         cwd: meka_base::workspace::SharedCwd,
         roots: meka_base::workspace::SharedRoots,
         profile: meka_provider::PublishedProfile,
-        events: Arc<dyn meka_base::frontend::Events>,
-        asks: Arc<dyn meka_base::frontend::Asks>,
-        files: Arc<dyn meka_base::frontend::Files>,
+        events: Arc<dyn meka_base::ports::Events>,
+        asks: Arc<dyn meka_base::ports::Asks>,
+        files: Arc<dyn meka_base::ports::Files>,
         directories: &meka_base::paths::Directories,
     ) -> Self {
         Self {
@@ -494,16 +494,16 @@ impl SessionCells {
             cwd,
             roots,
             meka_provider::PublishedProfile::unbound(),
-            Arc::new(meka_base::frontend::Unattended),
-            Arc::new(meka_base::frontend::Unattended),
-            Arc::new(meka_base::frontend::Unattended),
+            Arc::new(meka_base::ports::Unattended),
+            Arc::new(meka_base::ports::Unattended),
+            Arc::new(meka_base::ports::Unattended),
             &meka_base::paths::Directories::new(None, None),
         )
     }
 
     /// These cells telling `recorder` every event and putting every question to it, for a test that
     /// watches what the session says and answers what it asks.
-    pub fn record_for_test(&mut self, recorder: &Arc<meka_base::frontend::testing::Recorder>) {
+    pub fn record_for_test(&mut self, recorder: &Arc<meka_base::ports::testing::Recorder>) {
         self.events = recorder.clone();
         self.asks = recorder.clone();
     }

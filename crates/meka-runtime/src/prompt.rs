@@ -30,10 +30,10 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use meka_base::{
     error::{MekaError, Result},
-    frontend::{
+    ports::{
         APPROVAL_TIMEOUT, Asks, Delegation, ELICITATION_TIMEOUT, ElicitationKind,
-        ElicitationPrompt, ElicitationResponse, Files, FrontendError, NoticeLevel,
-        PermissionOutcome, PermissionRequest, StickyApprovals,
+        ElicitationPrompt, ElicitationResponse, Files, FilesError, NoticeLevel, PermissionOutcome,
+        PermissionRequest, StickyApprovals,
     },
 };
 use tokio::{
@@ -187,7 +187,7 @@ pub(crate) fn this_work() -> Work {
 pub(crate) async fn as_work<F: Future>(work: Work, future: F) -> F::Output {
     match work {
         Work::Turn { turn, held, stop } => within_turn(turn, held, stop, future).await,
-        Work::Run { stop } => meka_base::frontend::scope_call_cancellation(stop, future).await,
+        Work::Run { stop } => meka_base::ports::scope_call_cancellation(stop, future).await,
         Work::Elsewhere => future.await,
     }
 }
@@ -218,7 +218,7 @@ impl Work {
         }) {
             return work;
         }
-        match meka_base::frontend::current_call_cancellation() {
+        match meka_base::ports::current_call_cancellation() {
             Some(stop) => Self::Run { stop },
             None => Self::Elsewhere,
         }
@@ -253,7 +253,7 @@ enum Question {
         tool_name: String,
         input: serde_json::Value,
         primary_param: Option<String>,
-        call: Option<meka_base::frontend::PromptedCall>,
+        call: Option<meka_base::ports::PromptedCall>,
     },
     Elicitation {
         server: String,
@@ -566,7 +566,7 @@ impl Files for Asking {
         let serving = match self.unpin(&work, path) {
             Some(pinned) if self.desk.serves(pinned.observer) => pinned,
             Some(_) => {
-                return Delegation::Failed(FrontendError::new(
+                return Delegation::Failed(FilesError::new(
                     "the editor that served this file's read is no longer attached",
                 ));
             }
@@ -594,12 +594,12 @@ impl Files for Asking {
 fn delegation<T>(served: Served<T>, what: &str) -> Delegation<T> {
     match served {
         Served::Done(value) => Delegation::Served(value),
-        Served::NotMine => Delegation::Failed(FrontendError::unservable_path(format!(
+        Served::NotMine => Delegation::Failed(FilesError::unservable_path(format!(
             "the editor does not serve this file's {what}"
         ))),
-        Served::Failed { message, .. } => Delegation::Failed(FrontendError::new(message)),
+        Served::Failed { message, .. } => Delegation::Failed(FilesError::new(message)),
         Served::Stopped => {
-            Delegation::Failed(FrontendError::canceled(&format!("the editor's {what}")))
+            Delegation::Failed(FilesError::canceled(&format!("the editor's {what}")))
         }
     }
 }
@@ -1102,7 +1102,7 @@ fn nobody_to_ask(kind: PromptKind, because: Unanswerable) -> Notice {
     match kind {
         PromptKind::Approval { tool_name, .. } => Notice {
             level: NoticeLevel::Warn,
-            text: meka_base::frontend::Notice::approval_refused_without_asking(&tool_name).text,
+            text: meka_base::ports::Notice::approval_refused_without_asking(&tool_name).text,
             kind: NoticeKind::NobodyToAsk {
                 unasked: Unasked::Approval { tool: tool_name },
                 because,
@@ -1113,7 +1113,7 @@ fn nobody_to_ask(kind: PromptKind, because: Unanswerable) -> Notice {
                 Unanswerable::NobodyAttached => "nobody attached can show it",
                 Unanswerable::SessionTakesNone => "the session takes no elicitations",
             };
-            let text = meka_base::frontend::Notice::elicitation_declined(&server, reason).text;
+            let text = meka_base::ports::Notice::elicitation_declined(&server, reason).text;
             let unasked = match kind {
                 ElicitationKind::Form { .. } => Unasked::Form { server },
                 ElicitationKind::Url { .. } => Unasked::Url { server },

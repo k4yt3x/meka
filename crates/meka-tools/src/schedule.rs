@@ -484,7 +484,7 @@ impl Tool for ScheduleCancelTool {
                 for changed in canceled.withdrawn {
                     context
                         .events
-                        .emit(meka_base::frontend::EngineEvent::InboxWithdrawn {
+                        .emit(meka_base::ports::EngineEvent::InboxWithdrawn {
                             item_id: changed.item.id,
                         })
                         .await;

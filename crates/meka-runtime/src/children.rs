@@ -315,11 +315,11 @@ pub(super) async fn build_worker(
     // The call that spawns the worker: the prompt it answers, so the worker's requests bill to it.
     call: &meka_tools::ToolContext,
     // Where the worker's progress and every other event go.
-    events: Arc<dyn meka_base::frontend::Events>,
+    events: Arc<dyn meka_base::ports::Events>,
     // Who the worker's approvals and elicitations are put to.
-    asks: Arc<dyn meka_base::frontend::Asks>,
+    asks: Arc<dyn meka_base::ports::Asks>,
     // The files a client holds for the worker's session.
-    files: Arc<dyn meka_base::frontend::Files>,
+    files: Arc<dyn meka_base::ports::Files>,
     // The port the worker's own `agent_spawn` and `agent_followup` start their workers through.
     children: Arc<dyn ChildSessions>,
     // Where the worker writes its session's rows, what tells its turns what has arrived, and the

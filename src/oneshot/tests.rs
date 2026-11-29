@@ -286,7 +286,7 @@ impl meka_tools::Tool for Build {
             if self.asks == Asks::OnceTold {
                 self.told.notified().await;
             }
-            let asked = meka_base::frontend::PermissionRequest {
+            let asked = meka_base::ports::PermissionRequest {
                 tool_name: "build".to_string(),
                 primary_param: None,
                 input: serde_json::json!({}),
@@ -989,7 +989,7 @@ async fn a_compacted_session_s_prompts_are_this_run_s_whatever_its_row_says() {
     let left = within(compacting).await;
     assert!(left.is_ok(), "{left:?}");
     assert!(
-        started.elapsed() < meka_base::frontend::APPROVAL_TIMEOUT,
+        started.elapsed() < meka_base::ports::APPROVAL_TIMEOUT,
         "the approval was not left waiting: {:?}",
         started.elapsed()
     );

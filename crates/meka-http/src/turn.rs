@@ -13,8 +13,8 @@ use axum::{
 use meka_base::{
     conversation::ContentBlock,
     error::MekaError,
-    frontend::{APPROVAL_TIMEOUT, NoticeView},
     image::ImageSource,
+    ports::{APPROVAL_TIMEOUT, NoticeView},
     turn::CancelReason,
 };
 use meka_runtime::{

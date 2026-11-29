@@ -7,8 +7,8 @@ use std::{borrow::Cow, collections::HashMap};
 use meka_base::{
     checklist::ChecklistItem,
     conversation::{CompactionRecord, ContentBlock, Message, ReplyRecord, ResultDisplay, Role},
-    frontend::FireLateness,
     image::ImageSource,
+    ports::FireLateness,
     task::BackgroundTask,
     text::sanitize_stream_text,
     turn::TurnRecord,

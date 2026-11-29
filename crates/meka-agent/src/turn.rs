@@ -351,19 +351,16 @@ fn inbox_block(item: &meka_base::inbox::InboxItem, mid_turn: bool) -> ContentBlo
 fn late_fires(
     items: &[meka_base::inbox::InboxItem],
     first: usize,
-) -> Vec<meka_base::frontend::LateFire> {
+) -> Vec<meka_base::ports::LateFire> {
     items
         .iter()
         .enumerate()
         .filter_map(|(index, item)| match &item.origin {
-            meka_base::inbox::InboxOrigin::Fire(fire) => {
-                meka_base::frontend::FireLateness::of(fire).map(|lateness| {
-                    meka_base::frontend::LateFire {
-                        block: first + index,
-                        lateness,
-                    }
-                })
-            }
+            meka_base::inbox::InboxOrigin::Fire(fire) => meka_base::ports::FireLateness::of(fire)
+                .map(|lateness| meka_base::ports::LateFire {
+                    block: first + index,
+                    lateness,
+                }),
             meka_base::inbox::InboxOrigin::Sent { .. } => None,
         })
         .collect()
@@ -908,7 +905,7 @@ impl BoundaryArrivals {
     /// [`Self::blocks`] puts them there: what reported, then the items where they landed. That the
     /// items were read is announced when the provider reads them
     /// ([`EngineEvent::InboxDelivered`]).
-    pub(super) async fn announce(self, events: &Arc<dyn meka_base::frontend::Events>) {
+    pub(super) async fn announce(self, events: &Arc<dyn meka_base::ports::Events>) {
         if let Some(text) = self.report {
             events
                 .emit(EngineEvent::BackgroundReported {
@@ -2032,7 +2029,7 @@ impl Agent {
                     {
                         self.cells
                             .events
-                            .emit(EngineEvent::Notice(meka_base::frontend::Notice::warn(
+                            .emit(EngineEvent::Notice(meka_base::ports::Notice::warn(
                                 THINKING_RETRY_NOTICE.to_string(),
                             )))
                             .await;
@@ -2053,7 +2050,7 @@ impl Agent {
                             if self.role.is_root() {
                                 self.cells
                                     .events
-                                    .emit(EngineEvent::Notice(meka_base::frontend::Notice::warn(
+                                    .emit(EngineEvent::Notice(meka_base::ports::Notice::warn(
                                         switch_rejected_notice(&previous),
                                     )))
                                     .await;
@@ -2248,13 +2245,13 @@ impl Agent {
                     // Whichever bound ended it; the turn's own is the last word when both did.
                     let notice =
                         if run.recovery.checklist_nudges_this_turn >= CHECKLIST_NUDGES_PER_TURN {
-                            meka_base::frontend::Notice::checklist_left_open(
+                            meka_base::ports::Notice::checklist_left_open(
                                 open,
                                 CHECKLIST_NUDGES_PER_TURN,
                                 true,
                             )
                         } else {
-                            meka_base::frontend::Notice::checklist_left_open(
+                            meka_base::ports::Notice::checklist_left_open(
                                 open,
                                 CHECKLIST_NUDGE_LIMIT,
                                 false,
@@ -3014,7 +3011,7 @@ impl Agent {
     /// Counted here rather than by the provider, which is cached per profile and cannot tell whose
     /// session the request was. The one door for the turn's two attempt paths and both compaction
     /// requests, so a redaction during a summary reaches `/status` like one during a turn.
-    pub(super) async fn forward_notice(&self, notice: meka_base::frontend::Notice) {
+    pub(super) async fn forward_notice(&self, notice: meka_base::ports::Notice) {
         if let Some(redaction) = &notice.redaction {
             // A retried attempt rebuilds the same body and reports the same positions again. Each
             // is recorded once, and a report that adds none is neither counted nor shown: the
@@ -3282,7 +3279,7 @@ impl Agent {
             };
             self.cells
                 .events
-                .emit(EngineEvent::Notice(meka_base::frontend::Notice::info(text)))
+                .emit(EngineEvent::Notice(meka_base::ports::Notice::info(text)))
                 .await;
         }
         // A report inside a message appended whole is announced with that message; one joined

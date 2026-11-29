@@ -1846,7 +1846,7 @@ pub(super) fn body_within_budget<B: ResponsesBackend + ?Sized>(
     tools: &[ToolDefinition],
     deferred_tools: &[ToolDefinition],
     attribution: &crate::Attribution,
-) -> Result<(String, Option<meka_base::frontend::Notice>)> {
+) -> Result<(String, Option<meka_base::ports::Notice>)> {
     match backend.max_request_bytes() {
         Some(max_request_bytes) => {
             crate::budget::fit_body_to_budget(messages, max_request_bytes, None, |messages| {

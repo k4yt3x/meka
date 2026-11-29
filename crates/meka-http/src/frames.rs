@@ -9,8 +9,8 @@ use std::collections::{HashMap, HashSet};
 use meka_base::{
     conversation::{ContentBlock, Role, StopReason},
     error::{MekaError, RecordedFailure},
-    frontend::{ElicitationKind, NoticeView, ToolOutputMetadata},
     inbox::{InboxOrigin, InboxState},
+    ports::{ElicitationKind, NoticeView, ToolOutputMetadata},
     turn::{CancelReason, TurnRecord, TurnSource, TurnStatus, TurnUsage},
 };
 use meka_runtime::{
@@ -1078,7 +1078,7 @@ fn notice_view(notice: &Notice) -> NoticeView {
     let worded = match &notice.kind {
         NoticeKind::NobodyToAsk { unasked, because } => match unasked {
             Unasked::Approval { tool } => {
-                meka_base::frontend::Notice::approval_refused_without_asking_because(
+                meka_base::ports::Notice::approval_refused_without_asking_because(
                     tool,
                     match because {
                         Unanswerable::SessionTakesNone => APPROVALS_DECLARED_OFF,
@@ -1087,17 +1087,17 @@ fn notice_view(notice: &Notice) -> NoticeView {
                 )
             }
             Unasked::Form { server } | Unasked::Url { server } => {
-                meka_base::frontend::Notice::elicitation_declined(server, match because {
+                meka_base::ports::Notice::elicitation_declined(server, match because {
                     Unanswerable::SessionTakesNone => ELICITATIONS_UNDECLARED,
                     Unanswerable::NobodyAttached => NOBODY_ATTENDING,
                 })
             }
         },
         NoticeKind::Advisory | NoticeKind::StageDirection | NoticeKind::Redaction => {
-            meka_base::frontend::Notice {
+            meka_base::ports::Notice {
                 level: notice.level,
                 text: notice.text.clone(),
-                kind: meka_base::frontend::NoticeKind::Advisory,
+                kind: meka_base::ports::NoticeKind::Advisory,
                 redaction: None,
             }
         }

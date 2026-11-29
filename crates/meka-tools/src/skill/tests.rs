@@ -192,8 +192,8 @@ async fn a_write_and_a_delete_report_the_file_before_and_after() {
     let write = SkillWriteTool {
         skills: skills.clone(),
     };
-    let change = |output: &ToolOutput| match output.frontend_metadata.clone() {
-        Some(meka_base::frontend::ToolOutputMetadata::Diff {
+    let change = |output: &ToolOutput| match output.metadata.clone() {
+        Some(meka_base::ports::ToolOutputMetadata::Diff {
             path,
             old_text,
             new_text,
@@ -1000,8 +1000,8 @@ async fn skill_edit_changes_the_body_in_place() {
         "the snippet numbers the body's own first line as 1: {}",
         all.text_content()
     );
-    match all.frontend_metadata.clone() {
-        Some(meka_base::frontend::ToolOutputMetadata::Diff {
+    match all.metadata.clone() {
+        Some(meka_base::ports::ToolOutputMetadata::Diff {
             path: Some(path),
             old_text: Some(old),
             new_text: Some(new),

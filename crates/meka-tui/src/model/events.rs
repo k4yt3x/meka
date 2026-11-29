@@ -11,8 +11,8 @@ use std::{
 use meka_base::{
     checklist::ChecklistItem,
     conversation::{ContentBlock, Message, Role},
-    frontend::{FireLateness, NoticeLevel},
     inbox::{InboxItem, InboxOrigin, InboxState},
+    ports::{FireLateness, NoticeLevel},
     turn::{TurnRecord, TurnSource, TurnStatus, TurnUsage},
 };
 use meka_runtime::event::{

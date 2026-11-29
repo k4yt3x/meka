@@ -1195,7 +1195,7 @@ pub(crate) fn render_inbox_item(item: &meka_base::inbox::InboxItem, mid_turn: bo
 
 /// A schedule's fire as the model reads it: a header naming the schedule and when it fired,
 /// mid-turn that it fired while the model was working, and how late it was when that is worth
-/// saying ([`meka_base::frontend::FireLateness::of`]); then `prompt`, the schedule's words, and
+/// saying ([`meka_base::ports::FireLateness::of`]); then `prompt`, the schedule's words, and
 /// what its gate printed.
 ///
 /// The header is not decoration: without it the model reads a bare instruction as if a human
@@ -1213,7 +1213,7 @@ pub(crate) fn render_fire(fire: &meka_base::inbox::Fire, prompt: &str, mid_turn:
         ""
     };
     let mut rendered = format!("[Schedule {short_id} fired {fired}{working}]");
-    if let Some(late) = meka_base::frontend::FireLateness::of(fire) {
+    if let Some(late) = meka_base::ports::FireLateness::of(fire) {
         rendered.push_str(&format!(
             "\n[Late by {}; this fire replaces {} missed occurrence(s)]",
             meka_base::schedule::format_late(late.late_by),

@@ -271,7 +271,7 @@ const FIRE_DIRECTION_PROMPT_COLUMNS: usize = 40;
 pub fn fire_direction(
     schedule_id: &str,
     prompt: &str,
-    late: Option<meka_base::frontend::FireLateness>,
+    late: Option<meka_base::ports::FireLateness>,
 ) -> String {
     let short_id = schedule_id
         .get(..meka_base::text::ID_PREFIX)

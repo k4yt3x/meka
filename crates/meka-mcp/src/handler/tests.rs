@@ -308,17 +308,17 @@ fn far_deadline() -> tokio::time::Instant {
 /// A caller whose questions `asks` answers, what it says told to nobody.
 fn asked_by(asks: &Arc<impl Asks + 'static>) -> Caller {
     Caller {
-        events: Arc::new(meka_base::frontend::Unattended),
+        events: Arc::new(meka_base::ports::Unattended),
         asks: asks.clone(),
     }
 }
 
 /// An asker that keeps the last prompt it was shown and accepts it.
 #[derive(Default)]
-struct Capturing(std::sync::Mutex<Option<meka_base::frontend::ElicitationPrompt>>);
+struct Capturing(std::sync::Mutex<Option<meka_base::ports::ElicitationPrompt>>);
 
 impl Capturing {
-    fn shown(&self) -> meka_base::frontend::ElicitationPrompt {
+    fn shown(&self) -> meka_base::ports::ElicitationPrompt {
         meka_base::sync::lock(&self.0)
             .take()
             .expect("a prompt was put to the frontend")
@@ -329,12 +329,12 @@ impl Capturing {
 impl Asks for Capturing {
     async fn approve(
         &self,
-        _request: meka_base::frontend::PermissionRequest,
-    ) -> meka_base::frontend::PermissionOutcome {
-        meka_base::frontend::PermissionOutcome::Allow
+        _request: meka_base::ports::PermissionRequest,
+    ) -> meka_base::ports::PermissionOutcome {
+        meka_base::ports::PermissionOutcome::Allow
     }
 
-    async fn elicit(&self, prompt: meka_base::frontend::ElicitationPrompt) -> ElicitationResponse {
+    async fn elicit(&self, prompt: meka_base::ports::ElicitationPrompt) -> ElicitationResponse {
         *meka_base::sync::lock(&self.0) = Some(prompt);
         ElicitationResponse::Accept { content: None }
     }
@@ -350,9 +350,9 @@ async fn an_elicitation_is_bounded_by_the_frontends_own_patience() {
     impl Asks for Impatient {
         async fn approve(
             &self,
-            _request: meka_base::frontend::PermissionRequest,
-        ) -> meka_base::frontend::PermissionOutcome {
-            meka_base::frontend::PermissionOutcome::Allow
+            _request: meka_base::ports::PermissionRequest,
+        ) -> meka_base::ports::PermissionOutcome {
+            meka_base::ports::PermissionOutcome::Allow
         }
 
         fn elicitation_timeout(&self) -> std::time::Duration {
@@ -361,7 +361,7 @@ async fn an_elicitation_is_bounded_by_the_frontends_own_patience() {
 
         async fn elicit(
             &self,
-            _prompt: meka_base::frontend::ElicitationPrompt,
+            _prompt: meka_base::ports::ElicitationPrompt,
         ) -> ElicitationResponse {
             tokio::time::sleep(std::time::Duration::from_secs(5)).await;
             ElicitationResponse::Accept { content: None }
@@ -408,7 +408,7 @@ async fn an_elicitation_never_outlives_the_call_that_asked() {
 /// a URL one as the URL to open; neither as the placeholder an unknown kind gets.
 #[tokio::test]
 async fn an_elicitation_reaches_the_frontend_as_the_kind_it_is() {
-    use meka_base::frontend::ElicitationKind;
+    use meka_base::ports::ElicitationKind;
 
     let frontend = Arc::new(Capturing::default());
     let form: ElicitRequestParams = serde_json::from_value(serde_json::json!({
@@ -482,13 +482,13 @@ async fn a_url_elicitation_that_names_no_web_url_is_declined_unasked() {
     #[derive(Default)]
     struct Recording {
         asked: std::sync::atomic::AtomicBool,
-        notices: std::sync::Mutex<Vec<meka_base::frontend::Notice>>,
+        notices: std::sync::Mutex<Vec<meka_base::ports::Notice>>,
     }
 
     #[async_trait::async_trait]
     impl Events for Recording {
-        async fn emit(&self, event: meka_base::frontend::EngineEvent) {
-            if let meka_base::frontend::EngineEvent::Notice(notice) = event {
+        async fn emit(&self, event: meka_base::ports::EngineEvent) {
+            if let meka_base::ports::EngineEvent::Notice(notice) = event {
                 meka_base::sync::lock(&self.notices).push(notice);
             }
         }
@@ -502,14 +502,14 @@ async fn a_url_elicitation_that_names_no_web_url_is_declined_unasked() {
     impl Asks for Recording {
         async fn approve(
             &self,
-            _request: meka_base::frontend::PermissionRequest,
-        ) -> meka_base::frontend::PermissionOutcome {
-            meka_base::frontend::PermissionOutcome::Allow
+            _request: meka_base::ports::PermissionRequest,
+        ) -> meka_base::ports::PermissionOutcome {
+            meka_base::ports::PermissionOutcome::Allow
         }
 
         async fn elicit(
             &self,
-            _prompt: meka_base::frontend::ElicitationPrompt,
+            _prompt: meka_base::ports::ElicitationPrompt,
         ) -> ElicitationResponse {
             self.asked.store(true, std::sync::atomic::Ordering::Relaxed);
             ElicitationResponse::Accept { content: None }
@@ -544,7 +544,7 @@ async fn a_url_elicitation_that_names_no_web_url_is_declined_unasked() {
         assert!(
             matches!(
                 notices.as_slice(),
-                [notice] if notice.level == meka_base::frontend::NoticeLevel::Warn
+                [notice] if notice.level == meka_base::ports::NoticeLevel::Warn
                     && notice.text.contains("'srv'")
             ),
             "{url}: {notices:?}"
@@ -562,14 +562,14 @@ async fn a_url_acceptance_carries_no_content_to_the_server() {
     impl Asks for Filling {
         async fn approve(
             &self,
-            _request: meka_base::frontend::PermissionRequest,
-        ) -> meka_base::frontend::PermissionOutcome {
-            meka_base::frontend::PermissionOutcome::Allow
+            _request: meka_base::ports::PermissionRequest,
+        ) -> meka_base::ports::PermissionOutcome {
+            meka_base::ports::PermissionOutcome::Allow
         }
 
         async fn elicit(
             &self,
-            _prompt: meka_base::frontend::ElicitationPrompt,
+            _prompt: meka_base::ports::ElicitationPrompt,
         ) -> ElicitationResponse {
             ElicitationResponse::Accept {
                 content: Some(serde_json::json!({"name": "Ada"})),

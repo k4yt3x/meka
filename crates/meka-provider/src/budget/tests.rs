@@ -67,7 +67,7 @@ fn image_message() -> Message {
 fn fit_to_image_count(
     messages: &[Message],
     max_images: usize,
-) -> (Vec<Message>, Option<meka_base::frontend::Notice>) {
+) -> (Vec<Message>, Option<meka_base::ports::Notice>) {
     let mut sent = Vec::new();
     let (_, notice) = fit_body_to_budget(messages, 1 << 20, Some(max_images), |messages| {
         sent = messages.to_vec();

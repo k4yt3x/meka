@@ -2110,7 +2110,7 @@ impl Opening {
             permission: SharedPermission::new(level, self.assembly.config.enabled_permissions)
                 .with_approvals(approvals),
             events: sink.clone(),
-            asks: Arc::clone(&asking) as Arc<dyn meka_base::frontend::Asks>,
+            asks: Arc::clone(&asking) as Arc<dyn meka_base::ports::Asks>,
             files: asking,
             cwd: SharedCwd::new(directory),
             roots: SharedRoots::new(roots),

@@ -191,9 +191,9 @@ impl meka_base::schedule::GateTools for GateToolset {
             session_id,
             tool_call_id: None,
             prompt_id: None,
-            events: std::sync::Arc::new(meka_base::frontend::Unattended),
-            asks: std::sync::Arc::new(meka_base::frontend::Unattended),
-            files: std::sync::Arc::new(meka_base::frontend::Unattended),
+            events: std::sync::Arc::new(meka_base::ports::Unattended),
+            asks: std::sync::Arc::new(meka_base::ports::Unattended),
+            files: std::sync::Arc::new(meka_base::ports::Unattended),
             cancellation: cancellation.clone(),
             task_id: None,
         };

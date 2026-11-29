@@ -95,7 +95,7 @@ pub trait Asks: Send + Sync {
 /// attached with.
 ///
 /// The file tools route on the answer by one rule: a read that fails as
-/// [`FrontendError::is_unservable_path`] leaves the disk as the only route, and the disk is read;
+/// [`FilesError::is_unservable_path`] leaves the disk as the only route, and the disk is read;
 /// any other failure, and any failed write, means the client may hold the file, and the operation
 /// fails rather than routing around it. Which paths a client serves differs between editors, so
 /// Meka models none of them: it asks per path and believes the answer.
@@ -271,7 +271,7 @@ pub enum Delegation<T> {
     Served(T),
     /// The frontend was asked and failed; the [`DelegateFailure`] says whether the local
     /// filesystem may stand in.
-    Failed(FrontendError),
+    Failed(FilesError),
     /// The frontend has no file delegate, so the local filesystem is the only route.
     Local,
 }
@@ -281,12 +281,12 @@ pub enum Delegation<T> {
 /// `ToolOutput` text without depending on the transport crate, plus the [`DelegateFailure`] the
 /// routing rule needs.
 #[derive(Debug, Clone)]
-pub struct FrontendError {
+pub struct FilesError {
     message: String,
     failure: DelegateFailure,
 }
 
-impl FrontendError {
+impl FilesError {
     /// Construct a [`DelegateFailure::Transient`] error -- the conservative default, since it is
     /// the classification that never routes around the frontend.
     pub fn new(message: impl Into<String>) -> Self {
@@ -328,13 +328,13 @@ impl FrontendError {
     }
 }
 
-impl std::fmt::Display for FrontendError {
+impl std::fmt::Display for FilesError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&self.message)
     }
 }
 
-impl std::error::Error for FrontendError {}
+impl std::error::Error for FilesError {}
 
 /// How late a scheduled fire was, when that is worth saying: news as it happens, so it rides the
 /// event that announces the fire and is written nowhere a replay would read it back.
@@ -601,13 +601,13 @@ pub enum EngineEvent {
     /// advertised `session.notices`, and otherwise as an `AgentMessageChunk` with a `[Meka] ` or
     /// `[Meka warn] ` prefix so the editor's transcript records the side-effect; the HTTP and
     /// one-shot JSON surfaces carry it as a [`NoticeView`]. [`Unattended`] drops it.
-    Notice(crate::frontend::Notice),
+    Notice(crate::ports::Notice),
     /// Incremental progress from an in-flight MCP tool (`notifications/progress`). Routed
     /// per-session via the caller the MCP call registered with its progress token. See
     /// `meka_mcp::progress::ProgressRegistry`. The screen shows it under the running call's row;
     /// HTTP streams it as a `tool_call.progress` SSE event; ACP logs it at `info!`, having no
     /// protocol primitive for it; the one-shot and [`Unattended`] drop it.
-    McpProgress(crate::frontend::ProgressUpdate),
+    McpProgress(crate::ports::ProgressUpdate),
     /// A compaction began: the checkpoint turn or the summarizer is about to run, which can take
     /// a while, and the event that next names `id` says how it ended. Emitted for every
     /// compaction whatever triggered it, including the automatic ones that fire mid-turn without

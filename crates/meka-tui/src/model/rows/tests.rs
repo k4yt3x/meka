@@ -800,7 +800,7 @@ async fn a_replayed_edit_derives_its_change_from_the_call_through_the_runtime() 
 
 #[tokio::test]
 async fn a_resumed_call_reads_as_the_live_one_through_the_runtime() {
-    use meka_base::frontend::ToolOutputMetadata;
+    use meka_base::ports::ToolOutputMetadata;
     let calls: Vec<(&str, serde_json::Value, bool, Option<ToolOutputMetadata>)> = vec![
         (
             "file_edit",

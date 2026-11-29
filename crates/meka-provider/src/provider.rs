@@ -63,7 +63,7 @@ pub(crate) use meka_base::conversation::{Stop, StopReason};
 use meka_base::{
     config::{Backend, ThinkingMode},
     conversation::{ContentBlock, Message, OpaqueReasoning, Role},
-    frontend::Notice,
+    ports::Notice,
     stats::TokenUsage,
 };
 use meka_store::AuthCredential;

@@ -1711,7 +1711,7 @@ pub(super) fn build_body_within_budget<F>(
     messages: &[Message],
     max_request_bytes: usize,
     build: F,
-) -> Result<(String, Option<meka_base::frontend::Notice>)>
+) -> Result<(String, Option<meka_base::ports::Notice>)>
 where
     F: FnMut(&[Message]) -> Result<String>,
 {

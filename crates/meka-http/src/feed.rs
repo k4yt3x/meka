@@ -14,7 +14,7 @@ use axum::{
     },
 };
 use futures::{Stream, StreamExt as _};
-use meka_base::{error::MekaError, frontend::APPROVAL_TIMEOUT};
+use meka_base::{error::MekaError, ports::APPROVAL_TIMEOUT};
 use meka_runtime::{
     catalog::Listed,
     event::{Event, EventId, Published, ReadFrom},

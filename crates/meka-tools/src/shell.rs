@@ -976,7 +976,7 @@ const DRAIN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 ///
 /// `None` when no live view is open on the call, in which case the output is only collected.
 struct OutputRelay {
-    events: Arc<dyn meka_base::frontend::Events>,
+    events: Arc<dyn meka_base::ports::Events>,
     tool_call_id: String,
     stdout_pending: std::sync::Mutex<Vec<u8>>,
     stderr_pending: std::sync::Mutex<Vec<u8>>,
@@ -996,7 +996,7 @@ impl OutputRelay {
 
     async fn send(&self, chunk: String) {
         self.events
-            .emit(meka_base::frontend::EngineEvent::ToolCallOutputDelta {
+            .emit(meka_base::ports::EngineEvent::ToolCallOutputDelta {
                 id: self.tool_call_id.clone(),
                 chunk,
             })
@@ -1101,7 +1101,7 @@ fn command_exit_metadata(
     status: &std::process::ExitStatus,
     reason: Option<&str>,
     closing: Option<String>,
-) -> meka_base::frontend::ToolOutputMetadata {
+) -> meka_base::ports::ToolOutputMetadata {
     #[cfg(unix)]
     let signal = {
         use std::os::unix::process::ExitStatusExt;
@@ -1109,7 +1109,7 @@ fn command_exit_metadata(
     };
     #[cfg(not(unix))]
     let signal = None;
-    meka_base::frontend::ToolOutputMetadata::CommandExit {
+    meka_base::ports::ToolOutputMetadata::CommandExit {
         exit_code: status.code(),
         signal,
         reason: reason.map(str::to_string),
@@ -1144,8 +1144,8 @@ fn signal_name(number: i32) -> String {
 fn killed_exit_metadata(
     reason: &str,
     closing: Option<String>,
-) -> meka_base::frontend::ToolOutputMetadata {
-    meka_base::frontend::ToolOutputMetadata::CommandExit {
+) -> meka_base::ports::ToolOutputMetadata {
+    meka_base::ports::ToolOutputMetadata::CommandExit {
         exit_code: None,
         #[cfg(unix)]
         signal: Some("SIGKILL".to_string()),

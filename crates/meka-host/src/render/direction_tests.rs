@@ -19,7 +19,7 @@ fn a_fires_direction_counts_the_occurrence_it_delivers() {
         fire_direction(
             &late.schedule_id,
             "remind me to stretch",
-            meka_base::frontend::FireLateness::of(&late)
+            meka_base::ports::FireLateness::of(&late)
         ),
         "Schedule 1a2b3c4d fired 2h late, replacing 3 missed occurrences: remind me to \
              stretch"
@@ -29,7 +29,7 @@ fn a_fires_direction_counts_the_occurrence_it_delivers() {
         fire_direction(
             &on_time.schedule_id,
             "remind me to stretch",
-            meka_base::frontend::FireLateness::of(&on_time)
+            meka_base::ports::FireLateness::of(&on_time)
         ),
         "Schedule 1a2b3c4d fired: remind me to stretch"
     );
@@ -39,7 +39,7 @@ fn a_fires_direction_counts_the_occurrence_it_delivers() {
 /// tick could explain, and says how late and how many occurrences otherwise.
 #[test]
 fn a_fire_direction_quotes_the_prompt_and_the_material_lateness() {
-    let late = |late_by, coalesced| Some(meka_base::frontend::FireLateness { late_by, coalesced });
+    let late = |late_by, coalesced| Some(meka_base::ports::FireLateness { late_by, coalesced });
     assert_eq!(
         fire_direction(
             "1a2b3c4d-0000-4000-8000-000000000000",

@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use futures::FutureExt;
-use meka_base::{clock::Clock, frontend::NoticeLevel};
+use meka_base::{clock::Clock, ports::NoticeLevel};
 
 use super::*;
 

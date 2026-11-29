@@ -13,9 +13,9 @@ use base64::Engine;
 use meka_base::{
     conversation::ToolResultContent,
     error::{MekaError, Result},
-    frontend::Delegation,
     image::{ImageHandling, ImageSource, classify_extension, prepare_image_payload},
     permission::Permission,
+    ports::Delegation,
 };
 use meka_provider::ToolDefinition;
 use tokio::io::AsyncReadExt;
@@ -910,7 +910,7 @@ async fn read_local_text(canonical: &Path, tool_name: &str, path: &str) -> Resul
 /// rather than from what was planned, or that case reports nothing while being the one where the
 /// client holds a buffer the write has just diverged from.
 async fn apply_write(
-    files: &Arc<dyn meka_base::frontend::Files>,
+    files: &Arc<dyn meka_base::ports::Files>,
     route: FileRoute,
     target: &Path,
     path: &str,
@@ -1092,7 +1092,7 @@ impl Tool for ReadFileTool {
                     is_error: false,
                     is_output: false,
                     spill_hint: crate::SpillHint::default(),
-                    frontend_metadata: None,
+                    metadata: None,
                     structured: None,
                 });
             }
@@ -1605,7 +1605,7 @@ impl Tool for EditFileTool {
             ),
             false,
         )
-        .with_metadata(meka_base::frontend::ToolOutputMetadata::Diff {
+        .with_metadata(meka_base::ports::ToolOutputMetadata::Diff {
             path: Some(canonical.clone()),
             old_text: Some(content),
             new_text: Some(new_content),
@@ -1858,7 +1858,7 @@ impl Tool for WriteFileTool {
             ),
             false,
         )
-        .with_metadata(meka_base::frontend::ToolOutputMetadata::Diff {
+        .with_metadata(meka_base::ports::ToolOutputMetadata::Diff {
             path: Some(target),
             old_text,
             new_text: Some(content.to_string()),

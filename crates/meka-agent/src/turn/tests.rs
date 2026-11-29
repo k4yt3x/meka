@@ -230,7 +230,7 @@ async fn a_fire_lands_after_the_rounds_tool_results_and_is_delivered_on_the_next
     let registry =
         meka_tools::ToolRegistry::for_test(vec![Arc::clone(&tool) as Arc<dyn meka_tools::Tool>]);
     let mut agent = build_test_agent(Arc::clone(&provider) as Arc<dyn Provider>, registry, &store);
-    let frontend = Arc::new(meka_base::frontend::testing::Recorder::new());
+    let frontend = Arc::new(meka_base::ports::testing::Recorder::new());
     agent.cells.record_for_test(&frontend);
     let mut messages = Conversation::new();
     agent
@@ -322,9 +322,9 @@ async fn a_fire_lands_after_the_rounds_tool_results_and_is_delivered_on_the_next
                 event,
                 EngineEvent::InboxAppended { blocks, late }
                     if matches!(blocks.as_slice(), [ContentBlock::Scheduled { .. }])
-                        && late.as_slice() == [meka_base::frontend::LateFire {
+                        && late.as_slice() == [meka_base::ports::LateFire {
                             block: 0,
-                            lateness: meka_base::frontend::FireLateness {
+                            lateness: meka_base::ports::FireLateness {
                                 late_by: chrono::Duration::minutes(30),
                                 coalesced: 2,
                             },
@@ -1611,8 +1611,8 @@ async fn a_listing_staged_while_a_turn_waits_out_the_grace_is_in_its_opening() {
             ..meka_tools::session::SessionMaterials::for_test(store.clone())
         },
         resolved,
-        Arc::new(meka_base::frontend::Unattended),
-        Arc::new(meka_base::frontend::Unattended),
+        Arc::new(meka_base::ports::Unattended),
+        Arc::new(meka_base::ports::Unattended),
         registry.clone(),
     );
     agent.options.mcp_grace = GRACE;
@@ -2511,7 +2511,7 @@ async fn an_interrupted_reply_is_recorded_whole_and_the_next_request_holds_no_un
     );
 }
 
-fn notices(frontend: &meka_base::frontend::testing::Recorder) -> Vec<String> {
+fn notices(frontend: &meka_base::ports::testing::Recorder) -> Vec<String> {
     frontend
         .events()
         .iter()
@@ -4780,7 +4780,7 @@ async fn a_withdrawal_that_cannot_be_saved_leaves_the_prompt_where_it_was() {
     ]]));
     let (mut agent, store) =
         agent_at_for_test(Arc::clone(&provider) as Arc<dyn Provider>, &path).await;
-    let frontend = Arc::new(meka_base::frontend::testing::Recorder::new());
+    let frontend = Arc::new(meka_base::ports::testing::Recorder::new());
     agent.cells.record_for_test(&frontend);
     let session_id = store
         .create_session(None, "test-profile".to_string())
@@ -5463,11 +5463,11 @@ async fn a_withdrawn_prompt_gives_its_announcement_back_to_the_next_turn() {
 #[tokio::test]
 async fn a_withdrawal_is_announced_once_and_a_kept_prompt_not_at_all() {
     let (agent, frontend) = agent_recording_for_test(unreachable_provider(2)).await;
-    let announced = |frontend: &meka_base::frontend::testing::Recorder| {
+    let announced = |frontend: &meka_base::ports::testing::Recorder| {
         frontend
             .events()
             .iter()
-            .filter(|event| matches!(event, meka_base::frontend::EngineEvent::PromptWithdrawn))
+            .filter(|event| matches!(event, meka_base::ports::EngineEvent::PromptWithdrawn))
             .count()
     };
     let mut messages = Conversation::new();
@@ -5645,8 +5645,8 @@ async fn a_fire_that_got_as_far_as_a_tool_call_keeps_everything() {
 /// [`agent_for_test`] with a frontend that records what the turn emitted.
 async fn agent_recording_for_test(
     provider: Arc<dyn Provider>,
-) -> (Agent, Arc<meka_base::frontend::testing::Recorder>) {
-    let frontend = Arc::new(meka_base::frontend::testing::Recorder::new());
+) -> (Agent, Arc<meka_base::ports::testing::Recorder>) {
+    let frontend = Arc::new(meka_base::ports::testing::Recorder::new());
     let (mut agent, _store) =
         agent_with_registry_for_test(provider, meka_tools::ToolRegistry::for_test(Vec::new()))
             .await;
@@ -6338,8 +6338,8 @@ async fn agent_on_a_capped_profile(
             ..meka_tools::session::SessionMaterials::for_test(store.clone())
         },
         resolved,
-        Arc::new(meka_base::frontend::Unattended),
-        Arc::new(meka_base::frontend::Unattended),
+        Arc::new(meka_base::ports::Unattended),
+        Arc::new(meka_base::ports::Unattended),
         meka_tools::ToolRegistry::for_test(Vec::new()),
     );
     agent.options.auto_compact = auto_compact;
@@ -7459,7 +7459,7 @@ async fn a_rejected_thinking_signature_is_answered_by_the_conversation_without_i
         ],
     ]));
     let (mut agent, store) = agent_for_test(provider.clone()).await;
-    let frontend = Arc::new(meka_base::frontend::testing::Recorder::new());
+    let frontend = Arc::new(meka_base::ports::testing::Recorder::new());
     agent.cells.record_for_test(&frontend);
     let mut messages = Conversation::new();
     for prompt in ["first", "second"] {
@@ -7559,7 +7559,7 @@ async fn ask(
 }
 
 /// Whether `frontend` was told how to go on after a switch from `previous`.
-fn told_to_switch_back(frontend: &meka_base::frontend::testing::Recorder, previous: &str) -> bool {
+fn told_to_switch_back(frontend: &meka_base::ports::testing::Recorder, previous: &str) -> bool {
     notices(frontend).contains(&switch_rejected_notice(previous))
 }
 
@@ -7791,7 +7791,7 @@ async fn a_reply_from_a_profile_no_longer_configured_is_no_switch() {
         rejected(),
         text_round("without the image"),
     ]));
-    let frontend = Arc::new(meka_base::frontend::testing::Recorder::new());
+    let frontend = Arc::new(meka_base::ports::testing::Recorder::new());
     let renamed = crate::testing::build_test_agent_on(
         meka_tools::session::SessionMaterials {
             providers: Arc::new(meka_provider::ProviderRegistry::for_test(
@@ -7844,7 +7844,7 @@ async fn a_rejection_right_after_a_resume_under_another_profile_is_not_degraded(
     drop(agent);
 
     let provider = Arc::new(MockProvider::from_rounds(vec![rejected(), rejected()]));
-    let frontend = Arc::new(meka_base::frontend::testing::Recorder::new());
+    let frontend = Arc::new(meka_base::ports::testing::Recorder::new());
     let resumed = crate::testing::build_test_agent_on(
         meka_tools::session::SessionMaterials::for_test(store.clone()),
         meka_provider::ResolvedProfile {
@@ -9550,7 +9550,7 @@ async fn a_background_outcome_lands_at_the_next_round_boundary_of_a_running_turn
     registry.enable_background_for_test();
     let mut agent = build_test_agent(Arc::clone(&provider) as Arc<dyn Provider>, registry, &store);
     agent.enable_background_for_test(2);
-    let frontend = Arc::new(meka_base::frontend::testing::Recorder::new());
+    let frontend = Arc::new(meka_base::ports::testing::Recorder::new());
     agent.cells.record_for_test(&frontend);
 
     let mut messages = Conversation::new();
@@ -9627,7 +9627,7 @@ async fn a_background_outcome_lands_at_the_next_round_boundary_of_a_running_turn
         .events()
         .into_iter()
         .filter_map(|event| match event {
-            meka_base::frontend::EngineEvent::BackgroundReported { tasks, text } => {
+            meka_base::ports::EngineEvent::BackgroundReported { tasks, text } => {
                 Some((tasks.len(), text))
             }
             _ => None,
@@ -9738,7 +9738,7 @@ async fn a_message_appended_whole_is_announced_with_its_fires_lateness() {
         provider_fields: None,
     };
     agent.announce_arrived(arrived, &arrivals).await;
-    let late: Vec<Vec<meka_base::frontend::LateFire>> = frontend
+    let late: Vec<Vec<meka_base::ports::LateFire>> = frontend
         .events()
         .into_iter()
         .filter_map(|event| match event {
@@ -9746,9 +9746,9 @@ async fn a_message_appended_whole_is_announced_with_its_fires_lateness() {
             _ => None,
         })
         .collect();
-    assert_eq!(late, [vec![meka_base::frontend::LateFire {
+    assert_eq!(late, [vec![meka_base::ports::LateFire {
         block: 1,
-        lateness: meka_base::frontend::FireLateness {
+        lateness: meka_base::ports::FireLateness {
             late_by: chrono::Duration::minutes(30),
             coalesced: 2,
         },
@@ -9801,9 +9801,9 @@ async fn arrivals_are_announced_in_the_order_their_blocks_are_stored() {
             _ => "other",
         })
         .collect();
-    let frontend = Arc::new(meka_base::frontend::testing::Recorder::new());
+    let frontend = Arc::new(meka_base::ports::testing::Recorder::new());
     arrivals
-        .announce(&(frontend.clone() as Arc<dyn meka_base::frontend::Events>))
+        .announce(&(frontend.clone() as Arc<dyn meka_base::ports::Events>))
         .await;
     let announced: Vec<&str> = frontend
         .events()
@@ -10744,7 +10744,7 @@ async fn execution_context_tracks_the_profile_and_host_without_unavailable_task_
 
 // ---- The checklist's hold on the turn ----
 
-fn checklist_notices(frontend: &meka_base::frontend::testing::Recorder) -> Vec<String> {
+fn checklist_notices(frontend: &meka_base::ports::testing::Recorder) -> Vec<String> {
     frontend
         .events()
         .iter()
@@ -10839,7 +10839,7 @@ async fn a_reply_that_leaves_an_item_open_is_nudged_until_the_item_is_disposed_o
     ]));
     let (mut agent, store) = agent_for_test(provider).await;
     register_checklist_tools(&agent, &store);
-    let frontend = Arc::new(meka_base::frontend::testing::Recorder::new());
+    let frontend = Arc::new(meka_base::ports::testing::Recorder::new());
     agent.cells.record_for_test(&frontend);
     let mut messages = Conversation::new();
 
@@ -10892,7 +10892,7 @@ async fn the_cap_ends_a_turn_that_answers_the_nudge_three_times_without_a_tool()
     ]));
     let (mut agent, store) = agent_for_test(provider).await;
     register_checklist_tools(&agent, &store);
-    let frontend = Arc::new(meka_base::frontend::testing::Recorder::new());
+    let frontend = Arc::new(meka_base::ports::testing::Recorder::new());
     agent.cells.record_for_test(&frontend);
     let mut messages = Conversation::new();
 
@@ -10950,7 +10950,7 @@ async fn a_deferred_item_does_not_hold_the_turn() {
     ]));
     let (mut agent, store) = agent_for_test(provider).await;
     register_checklist_tools(&agent, &store);
-    let frontend = Arc::new(meka_base::frontend::testing::Recorder::new());
+    let frontend = Arc::new(meka_base::ports::testing::Recorder::new());
     agent.cells.record_for_test(&frontend);
     let mut messages = Conversation::new();
 
@@ -11005,7 +11005,7 @@ async fn an_item_deferred_on_a_task_waits_for_its_report_not_its_exit() {
         .expect("a session");
     agent.cells.session_id.set(session_id);
     register_checklist_tools(&agent, &store);
-    let frontend = Arc::new(meka_base::frontend::testing::Recorder::new());
+    let frontend = Arc::new(meka_base::ports::testing::Recorder::new());
     agent.cells.record_for_test(&frontend);
     let task_id = "1a2b3c4d-0000-4000-8000-000000000000";
     store
@@ -11121,7 +11121,7 @@ async fn an_outcome_turn_is_nudged_for_the_item_deferred_on_its_task() {
         .expect("a session");
     agent.cells.session_id.set(session_id);
     register_checklist_tools(&agent, &store);
-    let frontend = Arc::new(meka_base::frontend::testing::Recorder::new());
+    let frontend = Arc::new(meka_base::ports::testing::Recorder::new());
     agent.cells.record_for_test(&frontend);
     let task_id = "1a2b3c4d-0000-4000-8000-000000000000";
     store
@@ -11322,12 +11322,7 @@ async fn claim_task(store: &Store, task_id: &str) -> meka_base::task::Background
 /// recorded for it.
 async fn checklist_agent_with_session(
     rounds: Vec<Vec<MockEvent>>,
-) -> (
-    Agent,
-    Store,
-    Uuid,
-    Arc<meka_base::frontend::testing::Recorder>,
-) {
+) -> (Agent, Store, Uuid, Arc<meka_base::ports::testing::Recorder>) {
     let provider = Arc::new(MockProvider::from_rounds(rounds));
     let (mut agent, store) = agent_for_test(provider).await;
     let session_id = store
@@ -11336,7 +11331,7 @@ async fn checklist_agent_with_session(
         .expect("a session");
     agent.cells.session_id.set(session_id);
     register_checklist_tools(&agent, &store);
-    let frontend = Arc::new(meka_base::frontend::testing::Recorder::new());
+    let frontend = Arc::new(meka_base::ports::testing::Recorder::new());
     agent.cells.record_for_test(&frontend);
     (agent, store, session_id, frontend)
 }
@@ -12000,7 +11995,7 @@ async fn a_token_limit_stop_is_not_nudged() {
     ]));
     let (mut agent, store) = agent_for_test(provider).await;
     register_checklist_tools(&agent, &store);
-    let frontend = Arc::new(meka_base::frontend::testing::Recorder::new());
+    let frontend = Arc::new(meka_base::ports::testing::Recorder::new());
     agent.cells.record_for_test(&frontend);
     let mut messages = Conversation::new();
 
@@ -12040,7 +12035,7 @@ async fn a_turn_reads_the_checklist_back_from_the_conversation_it_starts_on() {
     ]));
     let (mut agent, store) = agent_for_test(provider).await;
     register_checklist_tools(&agent, &store);
-    let frontend = Arc::new(meka_base::frontend::testing::Recorder::new());
+    let frontend = Arc::new(meka_base::ports::testing::Recorder::new());
     agent.cells.record_for_test(&frontend);
     // The log of an earlier process: an item added, the turn ended; the cell knows nothing.
     let mut messages = Conversation::from_events(vec![
@@ -12361,7 +12356,7 @@ async fn a_turn_refused_for_a_required_mcp_server_writes_no_row_and_says_nothing
     )
     .await
     .expect("prepare");
-    let frontend = Arc::new(meka_base::frontend::testing::Recorder::new());
+    let frontend = Arc::new(meka_base::ports::testing::Recorder::new());
     let agent = crate::testing::build_test_agent_on(
         meka_tools::session::SessionMaterials {
             mcp_manager: Some(Arc::downgrade(&manager)),
@@ -12472,7 +12467,7 @@ async fn a_prompt_carrying_an_image_on_a_profile_that_reads_none_is_refused_befo
     ]));
     let (mut agent, _store) =
         agent_for_test(Arc::clone(&provider) as Arc<dyn meka_provider::Provider>).await;
-    let frontend = Arc::new(meka_base::frontend::testing::Recorder::new());
+    let frontend = Arc::new(meka_base::ports::testing::Recorder::new());
     agent.cells.record_for_test(&frontend);
     agent.set_provider(text_only_profile(provider.clone(), false));
     let refused_as = |refused: &MekaError| {
@@ -12517,7 +12512,7 @@ async fn an_image_sent_among_a_prompts_parts_is_refused_on_a_profile_that_reads_
     ]));
     let (mut agent, _store) =
         agent_for_test(Arc::clone(&provider) as Arc<dyn meka_provider::Provider>).await;
-    let frontend = Arc::new(meka_base::frontend::testing::Recorder::new());
+    let frontend = Arc::new(meka_base::ports::testing::Recorder::new());
     agent.cells.record_for_test(&frontend);
     agent.set_provider(text_only_profile(provider.clone(), false));
     let input = crate::TurnInput::sent(

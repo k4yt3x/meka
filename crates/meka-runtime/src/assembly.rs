@@ -412,9 +412,9 @@ pub(crate) struct SessionSpec {
     /// which profile the agent runs on: see `meka_provider::resolve_session_profile`.
     pub(crate) session_id: Option<uuid::Uuid>,
     pub(crate) permission: SharedPermission,
-    pub(crate) events: Arc<dyn meka_base::frontend::Events>,
-    pub(crate) asks: Arc<dyn meka_base::frontend::Asks>,
-    pub(crate) files: Arc<dyn meka_base::frontend::Files>,
+    pub(crate) events: Arc<dyn meka_base::ports::Events>,
+    pub(crate) asks: Arc<dyn meka_base::ports::Asks>,
+    pub(crate) files: Arc<dyn meka_base::ports::Files>,
     pub(crate) cwd: meka_base::workspace::SharedCwd,
     pub(crate) roots: meka_base::workspace::SharedRoots,
     /// What the session reads beyond its workspace: each `--additional-readable-directory` on a

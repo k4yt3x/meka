@@ -3,7 +3,7 @@
 
 use std::{sync::Arc, time::Duration};
 
-use meka_base::frontend::ElicitationKind;
+use meka_base::ports::ElicitationKind;
 
 use super::{
     event::{Event, ObserverId, Published, ReadFrom, Reader, Snapshot},

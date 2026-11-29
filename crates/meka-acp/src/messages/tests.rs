@@ -5,27 +5,24 @@ use super::*;
 /// `notice` at its level's severity for a client that renders one, else its `[Meka]` line.
 #[test]
 fn a_stage_direction_is_a_paragraph_of_its_own_and_an_advisory_a_notice_where_rendered() {
-    let update = |notice: &meka_base::frontend::Notice, renders_notices: bool| {
+    let update = |notice: &meka_base::ports::Notice, renders_notices: bool| {
         serde_json::to_value(crate::messages::notice_update(notice, renders_notices))
             .expect("serializes")
     };
-    let nudged = update(
-        &meka_base::frontend::Notice::checklist_nudged(1, 1, 3),
-        true,
-    );
+    let nudged = update(&meka_base::ports::Notice::checklist_nudged(1, 1, 3), true);
     assert_eq!(nudged["sessionUpdate"], "agent_message_chunk", "{nudged}");
     assert_eq!(
         nudged["content"]["text"],
         "\n\n(Checklist: 1 open item, continuing, nudge 1 of 3)\n\n"
     );
     let chunk = update(
-        &meka_base::frontend::Notice::info("context is filling up"),
+        &meka_base::ports::Notice::info("context is filling up"),
         false,
     );
     assert_eq!(chunk["sessionUpdate"], "agent_message_chunk", "{chunk}");
     assert_eq!(chunk["content"]["text"], "[Meka] context is filling up");
     let warned = update(
-        &meka_base::frontend::Notice::warn("the provider retried"),
+        &meka_base::ports::Notice::warn("the provider retried"),
         false,
     );
     assert_eq!(
@@ -33,7 +30,7 @@ fn a_stage_direction_is_a_paragraph_of_its_own_and_an_advisory_a_notice_where_re
         "[Meka warn] the provider retried"
     );
     let notice = update(
-        &meka_base::frontend::Notice::info("context is filling up"),
+        &meka_base::ports::Notice::info("context is filling up"),
         true,
     );
     assert_eq!(notice["sessionUpdate"], "notice", "{notice}");
@@ -41,7 +38,7 @@ fn a_stage_direction_is_a_paragraph_of_its_own_and_an_advisory_a_notice_where_re
     assert_eq!(notice["title"], "context is filling up");
     assert_eq!(notice.get("description"), None, "{notice}");
     let warning = update(
-        &meka_base::frontend::Notice::warn("the provider retried"),
+        &meka_base::ports::Notice::warn("the provider retried"),
         true,
     );
     assert_eq!(warning["severity"], "warning", "{warning}");

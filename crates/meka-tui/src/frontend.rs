@@ -61,8 +61,8 @@ pub(crate) enum UiEvent {
     Posted(Posted),
     /// The screen's MCP login asks for a pasted callback, as a form in the composer's place.
     LoginQuestion {
-        prompt: meka_base::frontend::ElicitationPrompt,
-        responder: tokio::sync::oneshot::Sender<meka_base::frontend::ElicitationResponse>,
+        prompt: meka_base::ports::ElicitationPrompt,
+        responder: tokio::sync::oneshot::Sender<meka_base::ports::ElicitationResponse>,
     },
     /// The session refused a change to this level: the level Shift+Tab asked for is asked no
     /// longer, so the next press steps from the level the session holds.

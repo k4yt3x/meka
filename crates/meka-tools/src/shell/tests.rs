@@ -57,9 +57,9 @@ impl ChunkRecorder {
 }
 
 #[async_trait]
-impl meka_base::frontend::Events for ChunkRecorder {
-    async fn emit(&self, event: meka_base::frontend::EngineEvent) {
-        if let meka_base::frontend::EngineEvent::ToolCallOutputDelta { chunk, .. } = event
+impl meka_base::ports::Events for ChunkRecorder {
+    async fn emit(&self, event: meka_base::ports::EngineEvent) {
+        if let meka_base::ports::EngineEvent::ToolCallOutputDelta { chunk, .. } = event
             && let Ok(mut chunks) = self.chunks.lock()
         {
             chunks.push(chunk);
@@ -73,7 +73,7 @@ impl meka_base::frontend::Events for ChunkRecorder {
 
 /// A relay into `recorder`, tagged as one tool call.
 fn relay_into(recorder: &Arc<ChunkRecorder>) -> Option<OutputRelay> {
-    let events: Arc<dyn meka_base::frontend::Events> = recorder.clone();
+    let events: Arc<dyn meka_base::ports::Events> = recorder.clone();
     Some(OutputRelay {
         events,
         tool_call_id: "call_1".to_string(),
@@ -163,7 +163,7 @@ fn signal_naming_is_consistent_between_a_real_kill_and_a_timeout() {
         "unknown signals stay unambiguous"
     );
 
-    let meka_base::frontend::ToolOutputMetadata::CommandExit {
+    let meka_base::ports::ToolOutputMetadata::CommandExit {
         exit_code, signal, ..
     } = killed_exit_metadata("stopped", None)
     else {
@@ -196,12 +196,12 @@ async fn a_command_a_signal_ended_carries_the_line_its_text_ends_on() {
         .expect("tool runs");
     assert!(result.is_error, "a command a signal ended failed");
     let text = result.text_content();
-    let Some(meka_base::frontend::ToolOutputMetadata::CommandExit {
+    let Some(meka_base::ports::ToolOutputMetadata::CommandExit {
         exit_code,
         signal,
         reason,
         closing,
-    }) = result.frontend_metadata
+    }) = result.metadata
     else {
         panic!("expected CommandExit metadata");
     };
@@ -231,17 +231,14 @@ async fn execute_command_reports_its_exit_code_as_metadata() {
         .expect("tool runs");
     assert!(result.is_error, "a non-zero exit is a failed call");
     let text = result.text_content();
-    let Some(meka_base::frontend::ToolOutputMetadata::CommandExit {
+    let Some(meka_base::ports::ToolOutputMetadata::CommandExit {
         exit_code,
         signal,
         reason,
         closing,
-    }) = result.frontend_metadata
+    }) = result.metadata
     else {
-        panic!(
-            "expected CommandExit metadata; got {:?}",
-            result.frontend_metadata
-        );
+        panic!("expected CommandExit metadata; got {:?}", result.metadata);
     };
     assert_eq!(exit_code, Some(42));
     assert_eq!(signal, None, "a clean exit carries no signal");
@@ -522,12 +519,12 @@ async fn a_command_that_prints_past_the_bound_is_stopped_and_its_output_kept() {
         !text.contains("NEVER-REACHED"),
         "the command was stopped rather than run to its end"
     );
-    let Some(meka_base::frontend::ToolOutputMetadata::CommandExit {
+    let Some(meka_base::ports::ToolOutputMetadata::CommandExit {
         exit_code,
         signal,
         reason,
         ..
-    }) = result.frontend_metadata
+    }) = result.metadata
     else {
         panic!("expected CommandExit metadata");
     };
@@ -563,12 +560,12 @@ async fn a_command_whose_drains_reach_the_bound_after_it_exits_is_not_reported_c
         text.starts_with(&format!("{}\nprinted before the cut\n", output_cut_note())),
         "the cut leads and the output follows: {text}"
     );
-    let Some(meka_base::frontend::ToolOutputMetadata::CommandExit {
+    let Some(meka_base::ports::ToolOutputMetadata::CommandExit {
         exit_code,
         signal,
         reason,
         ..
-    }) = result.frontend_metadata
+    }) = result.metadata
     else {
         panic!("expected CommandExit metadata");
     };
@@ -685,15 +682,12 @@ async fn a_pipe_held_open_by_a_grandchild_does_not_lose_the_output_already_read(
         text.contains("kept the output pipe open"),
         "and the result says the drain stopped early: {text}"
     );
-    let Some(meka_base::frontend::ToolOutputMetadata::CommandExit {
+    let Some(meka_base::ports::ToolOutputMetadata::CommandExit {
         closing: Some(closing),
         ..
-    }) = result.frontend_metadata
+    }) = result.metadata
     else {
-        panic!(
-            "the note is carried beside the exit: {:?}",
-            result.frontend_metadata
-        );
+        panic!("the note is carried beside the exit: {:?}", result.metadata);
     };
     assert!(
         closing.contains("kept the output pipe open") && text.ends_with(&closing),

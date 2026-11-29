@@ -11,7 +11,7 @@ use meka_base::{
     checklist::ChecklistItem,
     config::{PromptPadding, TurnEndFact},
     conversation::{Change, ContentBlock, InboxClass, ResultDisplay, Role, ToolResultContent},
-    frontend::NoticeLevel,
+    ports::NoticeLevel,
     text::sanitize_stream_text,
     turn::{TurnRecord, TurnStatus},
 };
@@ -188,7 +188,7 @@ impl Item {
     /// ends the turn short, and a dim note is missed where the warning color is not.
     pub(crate) fn interrupted() -> Self {
         Item::Notice {
-            level: meka_base::frontend::NoticeLevel::Warn,
+            level: meka_base::ports::NoticeLevel::Warn,
             text: "Interrupted".to_string(),
         }
     }
@@ -1390,7 +1390,7 @@ impl Transcript {
         index: usize,
         content: &[ToolResultContent],
         is_error: bool,
-        metadata: Option<&meka_base::frontend::ToolOutputMetadata>,
+        metadata: Option<&meka_base::ports::ToolOutputMetadata>,
         display: &Option<ResultDisplay>,
     ) {
         if let Some(entry) = self.tail.get_mut(index) {
@@ -1408,7 +1408,7 @@ impl Transcript {
                     .any(|part| matches!(part, ToolResultContent::LargeOutput { .. }))
             {
                 let (reason, closing) = match &metadata {
-                    Some(meka_base::frontend::ToolOutputMetadata::CommandExit {
+                    Some(meka_base::ports::ToolOutputMetadata::CommandExit {
                         reason,
                         closing,
                         ..

@@ -13,10 +13,10 @@ use std::{
 use meka_agent::testing::{call, tool_round};
 use meka_base::{
     conversation::{ContentBlock, ToolResultContent},
-    frontend::{
+    permission::Permission,
+    ports::{
         ElicitationKind, ElicitationPrompt, ElicitationResponse, PermissionRequest, PromptedCall,
     },
-    permission::Permission,
     turn::{CancelReason, TurnStatus},
 };
 use meka_provider::mock::{MockEvent, text_round};
@@ -244,11 +244,11 @@ impl meka_tools::Tool for Detaches {
 
 /// Ask approval through `asks` from a run detached under `stop`, saying what it was answered.
 fn run_detached(
-    asks: Arc<dyn meka_base::frontend::Asks>,
+    asks: Arc<dyn meka_base::ports::Asks>,
     stop: CancellationToken,
     said: Said,
 ) -> tokio::task::JoinHandle<()> {
-    tokio::spawn(meka_base::frontend::scope_call_cancellation(
+    tokio::spawn(meka_base::ports::scope_call_cancellation(
         stop.clone(),
         async move {
             let outcome = asks.approve(approval_request(stop)).await;
@@ -294,7 +294,7 @@ impl meka_tools::Tool for Patience {
         };
         say("turn", context.asks.elicitation_timeout());
         let asks = Arc::clone(&context.asks);
-        let run = tokio::spawn(meka_base::frontend::scope_call_cancellation(
+        let run = tokio::spawn(meka_base::ports::scope_call_cancellation(
             CancellationToken::new(),
             async move { asks.elicitation_timeout() },
         ));
@@ -2199,7 +2199,7 @@ async fn the_start_step_of_a_call_that_detaches_asks_as_the_turns() {
         turn,
         true,
         CancellationToken::new(),
-        meka_base::frontend::scope_call_cancellation(CancellationToken::new(), async {
+        meka_base::ports::scope_call_cancellation(CancellationToken::new(), async {
             Work::of_this_task()
         }),
     )
@@ -2290,7 +2290,7 @@ async fn a_stop_during_the_file_services_read_answers_it_canceled() {
 async fn a_detached_runs_write_fails_once_the_editor_that_served_its_read_left() {
     let path = PathBuf::from("/workspace/notes.txt");
     let editor = Arc::new(Editor::holding(&path, "buffer text"));
-    let run = tokio::spawn(meka_base::frontend::scope_call_cancellation(
+    let run = tokio::spawn(meka_base::ports::scope_call_cancellation(
         CancellationToken::new(),
         {
             let editor = Arc::clone(&editor);

@@ -27,9 +27,9 @@ use meka_agent::{Journal, NewSessionRow, StoreJournal};
 use meka_base::{
     conversation::{ContentBlock, Event as LogEvent, Message, Role},
     error::{MekaError, Result},
-    frontend::EngineEvent,
     fs::FileLock,
     permission::Permission,
+    ports::EngineEvent,
     task::BackgroundTask,
     turn::{TurnEnding, TurnSource},
 };
@@ -291,7 +291,7 @@ impl Sink {
 }
 
 #[async_trait]
-impl meka_base::frontend::Events for Sink {
+impl meka_base::ports::Events for Sink {
     async fn emit(&self, event: EngineEvent) {
         self.send(|drafts| drafts.translate(event, tokio::time::Instant::now()))
             .await;
@@ -852,10 +852,8 @@ impl Drafts {
                 let kind = match notice.redaction {
                     Some(_) => NoticeKind::Redaction,
                     None => match notice.kind {
-                        meka_base::frontend::NoticeKind::Advisory => NoticeKind::Advisory,
-                        meka_base::frontend::NoticeKind::StageDirection => {
-                            NoticeKind::StageDirection
-                        }
+                        meka_base::ports::NoticeKind::Advisory => NoticeKind::Advisory,
+                        meka_base::ports::NoticeKind::StageDirection => NoticeKind::StageDirection,
                     },
                 };
                 out.push(Report::event(Event::Notice(Notice {

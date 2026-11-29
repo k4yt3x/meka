@@ -1,7 +1,7 @@
 //! The errors between Meka and the editor, each way: what a `MekaError` answers a request with
 //! on this wire, and what an editor's refusal of an `fs/*` request means to the file tools.
 
-use meka_base::{error::MekaError, frontend::FrontendError};
+use meka_base::{error::MekaError, ports::FilesError};
 
 /// An internal error (`-32603`) whose data is `message`.
 pub(super) fn internal_error(message: impl ToString) -> agent_client_protocol::Error {
@@ -146,15 +146,12 @@ pub(super) fn build_failure_error(
 /// which is exactly why Meka asks per path instead of modeling any editor's rule. Every other
 /// code (transport, timeout, an internal error inside the client) leaves open the possibility that
 /// the client owns the file and holds unsaved changes for it, so it must not route around it.
-pub(super) fn classify_fs_error(
-    method: &str,
-    error: &agent_client_protocol::Error,
-) -> FrontendError {
+pub(super) fn classify_fs_error(method: &str, error: &agent_client_protocol::Error) -> FilesError {
     let message = format!("{method} failed: {error}");
     if error.code == agent_client_protocol::ErrorCode::RESOURCE_NOT_FOUND {
-        FrontendError::unservable_path(message)
+        FilesError::unservable_path(message)
     } else {
-        FrontendError::new(message)
+        FilesError::new(message)
     }
 }
 

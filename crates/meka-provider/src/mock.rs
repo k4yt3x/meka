@@ -64,7 +64,7 @@ pub enum MockEvent {
     },
     /// Caps an in-flight thinking block. `opaque` carries whichever wire shape the script is
     /// standing in for: a Claude signature, or a Responses reasoning item's sealed content. The
-    /// agent treats it as pass-through (see [`meka_base::frontend::EngineEvent::ThinkingBlock`]),
+    /// agent treats it as pass-through (see [`meka_base::ports::EngineEvent::ThinkingBlock`]),
     /// so a script sets it to check that the turn it records can be replayed. Defaulted so existing
     /// scripts keep loading.
     ThinkingComplete {
@@ -518,7 +518,7 @@ impl Provider for MockProvider {
                 // No channel on the non-streaming path: advisories ride on the return, as the real
                 // providers' do, and the agent forwards them from there.
                 MockEvent::Notice { message } => {
-                    notices.push(meka_base::frontend::Notice::info(message))
+                    notices.push(meka_base::ports::Notice::info(message))
                 }
                 MockEvent::Redaction {
                     images,
@@ -760,9 +760,7 @@ impl Provider for MockProvider {
                 }
                 MockEvent::Notice { message } => {
                     if event_sender
-                        .send(StreamEvent::Notice(meka_base::frontend::Notice::info(
-                            message,
-                        )))
+                        .send(StreamEvent::Notice(meka_base::ports::Notice::info(message)))
                         .await
                         .is_err()
                     {
@@ -878,7 +876,7 @@ impl ScriptedStream {
     fn stream_event_of(&mut self, event: MockEvent) -> Option<StreamEvent> {
         Some(match event {
             MockEvent::Notice { message } => {
-                StreamEvent::Notice(meka_base::frontend::Notice::info(message))
+                StreamEvent::Notice(meka_base::ports::Notice::info(message))
             }
             MockEvent::Redaction {
                 images,
@@ -979,8 +977,8 @@ fn redaction_notice(
     images: u64,
     bytes: u64,
     positions: Vec<meka_base::image::RedactedImage>,
-) -> meka_base::frontend::Notice {
-    meka_base::frontend::Notice::info(format!("Redacted {images} old image(s)")).reporting(
+) -> meka_base::ports::Notice {
+    meka_base::ports::Notice::info(format!("Redacted {images} old image(s)")).reporting(
         meka_base::stats::Redaction {
             images,
             bytes,

@@ -632,7 +632,7 @@ pub(crate) enum ReadStamp {
         mtime: Option<std::time::SystemTime>,
         len: u64,
     },
-    /// Served by the frontend's hosted filesystem (see [`meka_base::frontend::Files`]), which is
+    /// Served by the frontend's hosted filesystem (see [`meka_base::ports::Files`]), which is
     /// the editor's document and not the bytes on disk.
     ///
     /// Fingerprints what was served, because that is the only thing the disk cannot answer for. An
@@ -729,7 +729,7 @@ pub struct ToolOutput {
     /// Tool-specific structured side-channel for frontends that know how to render it (e.g. ACP's
     /// `diff` content block). Tools that don't produce extra structure leave this as `None`; the
     /// regular `content` text remains the source of truth for the model.
-    pub frontend_metadata: Option<meka_base::frontend::ToolOutputMetadata>,
+    pub metadata: Option<meka_base::ports::ToolOutputMetadata>,
     /// The machine-readable half of the result, for callers that compute on it rather than read
     /// it.
     ///
@@ -761,7 +761,7 @@ impl ToolOutput {
             content: vec![ToolResultContent::Text { text: content }],
             is_error,
             spill_hint: SpillHint::default(),
-            frontend_metadata: None,
+            metadata: None,
             structured: None,
             is_output: false,
         }
@@ -778,11 +778,8 @@ impl ToolOutput {
     /// successful `file_edit`. Chains after any other builder so the call site reads as
     /// `ToolOutput::text(...).with_metadata(diff)`.
     #[must_use]
-    pub(crate) fn with_metadata(
-        mut self,
-        metadata: meka_base::frontend::ToolOutputMetadata,
-    ) -> Self {
-        self.frontend_metadata = Some(metadata);
+    pub(crate) fn with_metadata(mut self, metadata: meka_base::ports::ToolOutputMetadata) -> Self {
+        self.metadata = Some(metadata);
         self
     }
 
@@ -817,12 +814,12 @@ pub struct ToolContext {
     /// work to the same prompt.
     pub prompt_id: Option<uuid::Uuid>,
     /// Where this call's progress and live output are told.
-    pub events: Arc<dyn meka_base::frontend::Events>,
+    pub events: Arc<dyn meka_base::ports::Events>,
     /// Who this call's questions are put to: an MCP server's elicitations.
-    pub asks: Arc<dyn meka_base::frontend::Asks>,
+    pub asks: Arc<dyn meka_base::ports::Asks>,
     /// The files a client holds for the session, which a file tool reads and writes in place of
     /// the disk.
-    pub files: Arc<dyn meka_base::frontend::Files>,
+    pub files: Arc<dyn meka_base::ports::Files>,
     /// Canceled when this call, or the turn carrying it, is stopped.
     pub cancellation: CancellationToken,
     /// The background task this call runs as, when it was detached with `background: true`, so
@@ -849,9 +846,9 @@ impl ToolContext {
             session_id: None,
             tool_call_id: None,
             prompt_id: None,
-            events: Arc::new(meka_base::frontend::Unattended),
-            asks: Arc::new(meka_base::frontend::Unattended),
-            files: Arc::new(meka_base::frontend::Unattended),
+            events: Arc::new(meka_base::ports::Unattended),
+            asks: Arc::new(meka_base::ports::Unattended),
+            files: Arc::new(meka_base::ports::Unattended),
             cancellation,
             task_id: None,
         }

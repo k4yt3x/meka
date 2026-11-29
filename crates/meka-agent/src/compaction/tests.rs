@@ -484,7 +484,7 @@ async fn a_compaction_records_its_checkpoint_and_its_summary_as_announced() {
         calls: Arc::new(std::sync::Mutex::new(Vec::new())),
     })]);
     let (mut agent, store) = agent_with_registry_and_checkpoint(provider, registry).await;
-    let frontend = Arc::new(meka_base::frontend::testing::Recorder::new());
+    let frontend = Arc::new(meka_base::ports::testing::Recorder::new());
     agent.cells.record_for_test(&frontend);
     let mut messages = conversation();
     agent.cells().session_id.set(
@@ -3432,7 +3432,7 @@ async fn a_checkpoint_reports_each_memory_it_wrote_or_edited_once() {
 /// level, so every checkpoint write is a question.
 #[tokio::test]
 async fn approvals_are_honored_inside_the_checkpoint() {
-    use meka_base::frontend::{PermissionOutcome, testing::Recorder};
+    use meka_base::ports::{PermissionOutcome, testing::Recorder};
 
     let provider = Arc::new(MockProvider::from_rounds(vec![
         vec![
@@ -3548,7 +3548,7 @@ async fn the_checkpoint_reads_the_permission_at_each_call() {
 /// as that call's result.
 #[tokio::test]
 async fn a_checkpoint_call_the_level_alone_refuses_is_not_asked_about() {
-    use meka_base::frontend::{PermissionOutcome, testing::Recorder};
+    use meka_base::ports::{PermissionOutcome, testing::Recorder};
 
     struct RefusedAtLevel;
 
@@ -3656,7 +3656,7 @@ async fn a_checkpoint_tells_each_call_as_it_finishes() {
         calls: Arc::new(std::sync::Mutex::new(Vec::new())),
     })]);
     let (mut agent, store) = agent_with_registry_and_checkpoint(provider, registry).await;
-    let frontend = Arc::new(meka_base::frontend::testing::Recorder::new());
+    let frontend = Arc::new(meka_base::ports::testing::Recorder::new());
     agent.cells.record_for_test(&frontend);
     let mut messages = conversation();
     agent.cells().session_id.set(
@@ -3687,7 +3687,7 @@ async fn a_checkpoint_tells_each_call_as_it_finishes() {
         .iter()
         .position(|event| {
             matches!(event, EngineEvent::CheckpointCallCompleted { id, name, is_error, .. }
-                if *id == meka_base::frontend::checkpoint_call_id(&compaction, 1)
+                if *id == meka_base::ports::checkpoint_call_id(&compaction, 1)
                     && name == "memory_write"
                     && !is_error)
         })

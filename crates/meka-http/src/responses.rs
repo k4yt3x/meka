@@ -8,7 +8,7 @@ use axum::{
 };
 use meka_base::{
     error::MekaError,
-    frontend::{APPROVAL_TIMEOUT, ElicitationResponse},
+    ports::{APPROVAL_TIMEOUT, ElicitationResponse},
 };
 use meka_runtime::{
     event::{Answer, ApprovalAnswer, Event, PromptKind},
@@ -91,7 +91,7 @@ pub(crate) async fn respond(
                 .map(|open| match &open.kind {
                     PromptKind::Approval { .. } => PendingKind::Permission,
                     PromptKind::Elicitation { kind, .. } => PendingKind::Elicitation {
-                        form: matches!(kind, meka_base::frontend::ElicitationKind::Form { .. }),
+                        form: matches!(kind, meka_base::ports::ElicitationKind::Form { .. }),
                     },
                 }),
             _ => None,

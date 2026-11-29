@@ -693,10 +693,10 @@ pub(crate) fn entry_lines(
         Item::Notice { level, text } => {
             let text = &draw::screen_voice(text);
             match level {
-                meka_base::frontend::NoticeLevel::Info => {
+                meka_base::ports::NoticeLevel::Info => {
                     draw::glyph_text_rows(ACT_GLYPH, gray(), text, gray(), width)
                 }
-                meka_base::frontend::NoticeLevel::Warn => {
+                meka_base::ports::NoticeLevel::Warn => {
                     let yellow = Style::default().fg(Color::Yellow);
                     draw::glyph_text_rows(WARNING_GLYPH, yellow, text, yellow, width)
                 }

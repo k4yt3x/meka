@@ -11,8 +11,8 @@ use std::sync::Arc;
 
 use meka_base::{
     error::{MekaError, Result},
-    frontend::{Asks, ElicitationResponse, Events},
     permission::Permission,
+    ports::{Asks, ElicitationResponse, Events},
 };
 use rmcp::{
     ClientLifecycleMode, ErrorData as McpError, Peer, RoleClient,
@@ -312,7 +312,7 @@ pub(super) async fn elicit(
     request: ElicitRequestParams,
     call_deadline: Option<tokio::time::Instant>,
 ) -> ElicitResult {
-    use meka_base::frontend::{ElicitationKind, ElicitationPrompt};
+    use meka_base::ports::{ElicitationKind, ElicitationPrompt};
 
     let (kind, message) = match &request {
         ElicitRequestParams::FormElicitationParams {
@@ -328,8 +328,8 @@ pub(super) async fn elicit(
             let Some(url) = browser_url(url) else {
                 caller
                     .events
-                    .emit(meka_base::frontend::EngineEvent::Notice(
-                        meka_base::frontend::Notice::elicitation_declined(
+                    .emit(meka_base::ports::EngineEvent::Notice(
+                        meka_base::ports::Notice::elicitation_declined(
                             server,
                             "its URL is not an http or https URL",
                         ),

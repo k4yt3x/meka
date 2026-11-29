@@ -12,9 +12,9 @@ use futures::FutureExt;
 use meka_agent::testing::{call, tool_round};
 use meka_base::{
     conversation::{ContentBlock, Conversation, PromptRetention},
-    frontend::{PermissionOutcome, PermissionRequest, testing::Recorder},
     inbox::InboxState,
     permission::Permission,
+    ports::{PermissionOutcome, PermissionRequest, testing::Recorder},
     turn::{CancelReason, TurnSource, TurnStatus},
 };
 use meka_provider::mock::{MockEvent, MockProvider, text_round};
@@ -4277,7 +4277,7 @@ async fn a_sub_agent_whose_call_goes_closes_the_prompt_held_for_it_before_its_st
         kind: crate::event::PromptKind::Elicitation {
             server: "bridge".to_string(),
             message: "Sign in".to_string(),
-            kind: meka_base::frontend::ElicitationKind::Url {
+            kind: meka_base::ports::ElicitationKind::Url {
                 url: "https://example.com".to_string(),
             },
         },
@@ -9148,7 +9148,7 @@ async fn a_sub_agent_s_composing_and_output_are_not_its_parent_s() {
 async fn a_sub_agent_s_advisory_notice_reaches_its_parent() {
     let (events, own, parent) = child_events(None);
     events
-        .emit(EngineEvent::Notice(meka_base::frontend::Notice::info(
+        .emit(EngineEvent::Notice(meka_base::ports::Notice::info(
             "redacted 2 images",
         )))
         .await;
@@ -9158,7 +9158,7 @@ async fn a_sub_agent_s_advisory_notice_reaches_its_parent() {
         panic!("the notice alone: {shown:?}");
     };
     assert_eq!(notice.text, "redacted 2 images");
-    assert_eq!(notice.level, meka_base::frontend::NoticeLevel::Info);
+    assert_eq!(notice.level, meka_base::ports::NoticeLevel::Info);
 }
 
 /// A stage direction is about the sub-agent's own turn: its checklist nudge, shown in the parent's
@@ -9168,12 +9168,12 @@ async fn a_sub_agent_s_stage_direction_stays_its_own() {
     let (events, own, parent) = child_events(Some("spawn-1"));
     events
         .emit(EngineEvent::Notice(
-            meka_base::frontend::Notice::checklist_nudged(1, 1, 3),
+            meka_base::ports::Notice::checklist_nudged(1, 1, 3),
         ))
         .await;
     events
         .emit(EngineEvent::Notice(
-            meka_base::frontend::Notice::checklist_left_open(1, 3, false),
+            meka_base::ports::Notice::checklist_left_open(1, 3, false),
         ))
         .await;
     assert_eq!(own.events().len(), 2);

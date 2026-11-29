@@ -1099,9 +1099,9 @@ impl BuiltinTools {
             meka_base::workspace::SharedCwd::new(PathBuf::from(".")),
             meka_base::workspace::SharedRoots::default(),
             meka_provider::PublishedProfile::unbound(),
-            Arc::new(meka_base::frontend::Unattended),
-            Arc::new(meka_base::frontend::Unattended),
-            Arc::new(meka_base::frontend::Unattended),
+            Arc::new(meka_base::ports::Unattended),
+            Arc::new(meka_base::ports::Unattended),
+            Arc::new(meka_base::ports::Unattended),
             &config.directories,
         );
         let unopened = Arc::new(Unopened);

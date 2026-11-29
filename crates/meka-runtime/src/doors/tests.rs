@@ -2738,9 +2738,9 @@ async fn each_port_a_listing_is_built_over_refuses_as_no_session_opens() {
         meka_base::workspace::cwd_for_test(),
         meka_base::workspace::roots_for_test(),
         meka_provider::PublishedProfile::unbound(),
-        Arc::new(meka_base::frontend::Unattended),
-        Arc::new(meka_base::frontend::Unattended),
-        Arc::new(meka_base::frontend::Unattended),
+        Arc::new(meka_base::ports::Unattended),
+        Arc::new(meka_base::ports::Unattended),
+        Arc::new(meka_base::ports::Unattended),
         &Directories::new(None, None),
     );
     let terms = || meka_tools::subagent::ChildTerms {

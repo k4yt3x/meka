@@ -22,9 +22,9 @@ use meka_base::{
         CompactionTrigger, Conversation, InboxClass, NudgeKind, OpaqueReasoning, PromptRetention,
         ReplyCut, ReplyRecord,
     },
-    frontend::{Events, NoticeLevel, ProgressUpdate, ToolOutputMetadata},
     image::ImageSource,
     inbox::{InboxOrigin, InboxState},
+    ports::{Events, NoticeLevel, ProgressUpdate, ToolOutputMetadata},
     task::{BackgroundTask, TaskStatus},
     turn::TurnStatus,
 };
@@ -895,7 +895,7 @@ async fn a_schedules_fire_is_published_as_history_reads_it_back() {
             matches!(event, Event::Inbox(change)
             if change.item.id == fired.item_id
                 && matches!(&change.item.origin, InboxOrigin::Fire(fire)
-                    if meka_base::frontend::FireLateness::of(fire).is_some()))
+                    if meka_base::ports::FireLateness::of(fire).is_some()))
         })
         .expect("the fire's item is told, and how late it ran with it");
     let carried = published
@@ -2757,14 +2757,14 @@ async fn what_says_something_of_the_session_is_published_as_it_is() {
             used: 5,
             window: 100,
         },
-        EngineEvent::Notice(meka_base::frontend::Notice::info("hello")),
-        EngineEvent::Notice(meka_base::frontend::Notice {
+        EngineEvent::Notice(meka_base::ports::Notice::info("hello")),
+        EngineEvent::Notice(meka_base::ports::Notice {
             redaction: Some(meka_base::stats::Redaction {
                 images: 1,
                 bytes: 10,
                 positions: Vec::new(),
             }),
-            ..meka_base::frontend::Notice::warn("an image was left out")
+            ..meka_base::ports::Notice::warn("an image was left out")
         }),
     ])
     .await;
@@ -3075,7 +3075,7 @@ async fn every_variant_of_the_engines_events_becomes_what_it_stands_for() {
             "Context",
         ]),
         (
-            EngineEvent::Notice(meka_base::frontend::Notice::info("hello")),
+            EngineEvent::Notice(meka_base::ports::Notice::info("hello")),
             vec!["Notice"],
         ),
         (

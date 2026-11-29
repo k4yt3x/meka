@@ -422,7 +422,7 @@ async fn cancel_announces_the_waiting_fire_it_withdraws() {
         panic!("the fire is queued");
     };
 
-    let frontend = Arc::new(meka_base::frontend::testing::Recorder::new());
+    let frontend = Arc::new(meka_base::ports::testing::Recorder::new());
     let cancel = ScheduleCancelTool {
         schedules: Arc::new(StoreSchedules::new(manager.clone())),
         context: ScheduleContext {
@@ -443,7 +443,7 @@ async fn cancel_announces_the_waiting_fire_it_withdraws() {
         .events()
         .into_iter()
         .filter_map(|event| match event {
-            meka_base::frontend::EngineEvent::InboxWithdrawn { item_id } => Some(item_id),
+            meka_base::ports::EngineEvent::InboxWithdrawn { item_id } => Some(item_id),
             _ => None,
         })
         .collect();

@@ -435,7 +435,7 @@ async fn a_detached_call_that_cannot_start_is_refused_before_approval_is_asked()
     // Deliberately no `enable_background`: the ceiling is zero, as on a default installation.
     let (mut agent, _store) =
         agent_with_registry_for_test(Arc::new(MockProvider::from_rounds(vec![])), registry).await;
-    let frontend = Arc::new(meka_base::frontend::testing::Recorder::new());
+    let frontend = Arc::new(meka_base::ports::testing::Recorder::new());
     agent.cells.record_for_test(&frontend);
     // Above the level (`read`) with the switch on, so the call would be asked about.
     agent.cells.permission.set_approvals(true);
@@ -494,7 +494,7 @@ async fn a_failed_call_carries_no_change() {
             _context: meka_tools::ToolContext,
         ) -> meka_base::error::Result<meka_tools::ToolOutput> {
             Ok(meka_tools::ToolOutput {
-                frontend_metadata: Some(meka_base::frontend::ToolOutputMetadata::Diff {
+                metadata: Some(meka_base::ports::ToolOutputMetadata::Diff {
                     path: None,
                     old_text: Some("before".to_string()),
                     new_text: Some("after".to_string()),
@@ -507,14 +507,10 @@ async fn a_failed_call_carries_no_change() {
     let context = || meka_tools::ToolContext::for_test(CancellationToken::new());
     let failed = Agent::run_tool(&Fixture { fails: true }, &serde_json::json!({}), context()).await;
     assert!(failed.is_error);
-    assert!(
-        failed.frontend_metadata.is_none(),
-        "{:?}",
-        failed.frontend_metadata
-    );
+    assert!(failed.metadata.is_none(), "{:?}", failed.metadata);
     let succeeded =
         Agent::run_tool(&Fixture { fails: false }, &serde_json::json!({}), context()).await;
-    assert!(succeeded.frontend_metadata.is_some());
+    assert!(succeeded.metadata.is_some());
 
     struct Exited;
 
@@ -539,7 +535,7 @@ async fn a_failed_call_carries_no_change() {
             _context: meka_tools::ToolContext,
         ) -> meka_base::error::Result<meka_tools::ToolOutput> {
             Ok(meka_tools::ToolOutput {
-                frontend_metadata: Some(meka_base::frontend::ToolOutputMetadata::CommandExit {
+                metadata: Some(meka_base::ports::ToolOutputMetadata::CommandExit {
                     exit_code: Some(7),
                     signal: None,
                     reason: None,
@@ -553,14 +549,14 @@ async fn a_failed_call_carries_no_change() {
     let exited = Agent::run_tool(&Exited, &serde_json::json!({}), context()).await;
     assert!(
         matches!(
-            exited.frontend_metadata,
-            Some(meka_base::frontend::ToolOutputMetadata::CommandExit {
+            exited.metadata,
+            Some(meka_base::ports::ToolOutputMetadata::CommandExit {
                 exit_code: Some(7),
                 ..
             })
         ),
         "{:?}",
-        exited.frontend_metadata
+        exited.metadata
     );
 }
 
@@ -584,7 +580,7 @@ async fn a_call_the_level_alone_refuses_is_not_asked_about() {
         )]);
     let (mut agent, _store) =
         agent_with_registry_for_test(Arc::new(MockProvider::from_rounds(vec![])), registry).await;
-    let frontend = Arc::new(meka_base::frontend::testing::Recorder::new());
+    let frontend = Arc::new(meka_base::ports::testing::Recorder::new());
     agent.cells.record_for_test(&frontend);
     // `read` with the switch on: the tool requires `unrestricted`, so this call is asked about
     // unless something ahead of the prompt has the answer.
@@ -849,7 +845,7 @@ async fn a_result_records_what_a_screen_draws_of_it() {
     struct Reporting {
         name: &'static str,
         fails: bool,
-        metadata: meka_base::frontend::ToolOutputMetadata,
+        metadata: meka_base::ports::ToolOutputMetadata,
     }
 
     #[async_trait::async_trait]
@@ -873,7 +869,7 @@ async fn a_result_records_what_a_screen_draws_of_it() {
             _context: meka_tools::ToolContext,
         ) -> meka_base::error::Result<meka_tools::ToolOutput> {
             Ok(meka_tools::ToolOutput {
-                frontend_metadata: Some(self.metadata.clone()),
+                metadata: Some(self.metadata.clone()),
                 ..meka_tools::ToolOutput::text("out".to_string(), self.fails)
             })
         }
@@ -889,7 +885,7 @@ async fn a_result_records_what_a_screen_draws_of_it() {
         .register_for_test(Arc::new(Reporting {
             name: "exits",
             fails: true,
-            metadata: meka_base::frontend::ToolOutputMetadata::CommandExit {
+            metadata: meka_base::ports::ToolOutputMetadata::CommandExit {
                 exit_code: Some(3),
                 signal: None,
                 reason: None,
@@ -902,7 +898,7 @@ async fn a_result_records_what_a_screen_draws_of_it() {
         .register_for_test(Arc::new(Reporting {
             name: "changes",
             fails: false,
-            metadata: meka_base::frontend::ToolOutputMetadata::Diff {
+            metadata: meka_base::ports::ToolOutputMetadata::Diff {
                 path: None,
                 old_text: Some("a\n".to_string()),
                 new_text: Some("b\n".to_string()),
@@ -1006,7 +1002,7 @@ async fn an_unchanged_checklist_is_not_re_announced_and_an_emptied_one_is() {
     )
     .await;
     register_checklist_tools(&agent, &store);
-    let frontend = Arc::new(meka_base::frontend::testing::Recorder::new());
+    let frontend = Arc::new(meka_base::ports::testing::Recorder::new());
     agent.cells.record_for_test(&frontend);
 
     let call = |name: &str, input: serde_json::Value| Message {
@@ -1097,7 +1093,7 @@ async fn agent_making_calls(
 ) -> (
     Agent,
     meka_store::Store,
-    Arc<meka_base::frontend::testing::Recorder>,
+    Arc<meka_base::ports::testing::Recorder>,
 ) {
     use meka_provider::mock::{MockEvent, MockProvider, MockStopReason};
 
@@ -1128,7 +1124,7 @@ async fn agent_making_calls(
         registry,
     )
     .await;
-    let frontend = Arc::new(meka_base::frontend::testing::Recorder::new());
+    let frontend = Arc::new(meka_base::ports::testing::Recorder::new());
     agent.cells.record_for_test(&frontend);
     let session_id = store
         .create_session(None, "test-profile".to_string())
@@ -1458,7 +1454,7 @@ async fn a_detached_call_names_the_sub_agent_its_start_step_drives() {
         Some(worker),
         "linked before the answer"
     );
-    let Some(metadata) = &output.frontend_metadata else {
+    let Some(metadata) = &output.metadata else {
         panic!("the answer records the start: {body}");
     };
     assert_eq!(

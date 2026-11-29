@@ -13,9 +13,9 @@ use meka_base::{
         CompactionRecord, CompactionSource, CompactionTrigger, ContentBlock, FailedCompaction,
         InboxClass, Message, NudgeKind, ToolResultContent,
     },
-    frontend::{APPROVAL_TIMEOUT, ElicitationResponse, NoticeLevel},
     inbox::{Fire, InboxItem},
     permission::Permission,
+    ports::{APPROVAL_TIMEOUT, ElicitationResponse, NoticeLevel},
     task::{BackgroundTask, TaskStatus},
     turn::{TurnEnding, TurnSource},
 };
@@ -1827,7 +1827,7 @@ fn a_prompt_nobody_could_answer_names_this_host_s_remedy() {
     };
     assert_eq!(
         said(approval(), Unanswerable::SessionTakesNone),
-        meka_base::frontend::Notice::approval_refused_without_asking_because(
+        meka_base::ports::Notice::approval_refused_without_asking_because(
             "file_write",
             APPROVALS_DECLARED_OFF
         )
@@ -1835,7 +1835,7 @@ fn a_prompt_nobody_could_answer_names_this_host_s_remedy() {
     );
     assert_eq!(
         said(approval(), Unanswerable::NobodyAttached),
-        meka_base::frontend::Notice::approval_refused_without_asking_because(
+        meka_base::ports::Notice::approval_refused_without_asking_because(
             "file_write",
             NOBODY_ATTENDING
         )
@@ -1846,11 +1846,11 @@ fn a_prompt_nobody_could_answer_names_this_host_s_remedy() {
     };
     assert_eq!(
         said(form(), Unanswerable::SessionTakesNone),
-        meka_base::frontend::Notice::elicitation_declined("exa", ELICITATIONS_UNDECLARED).text
+        meka_base::ports::Notice::elicitation_declined("exa", ELICITATIONS_UNDECLARED).text
     );
     assert_eq!(
         said(form(), Unanswerable::NobodyAttached),
-        meka_base::frontend::Notice::elicitation_declined("exa", NOBODY_ATTENDING).text
+        meka_base::ports::Notice::elicitation_declined("exa", NOBODY_ATTENDING).text
     );
     let advisory = one(Event::Notice(Notice {
         level: NoticeLevel::Info,

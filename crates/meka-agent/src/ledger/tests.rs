@@ -7,9 +7,9 @@ use std::sync::Arc;
 use meka_base::{
     conversation::{ContentBlock, Conversation, Event, InboxClass, Message, PromptRetention},
     error::{MekaError, Result},
-    frontend::{EngineEvent, Events, testing::Recorder},
     inbox::InboxState,
     permission::Permission,
+    ports::{EngineEvent, Events, testing::Recorder},
     turn::{CancelReason, TurnEnding, TurnSource, TurnStatus},
 };
 use meka_provider::{

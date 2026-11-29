@@ -3,7 +3,7 @@
 //! serialization.
 
 use axum::response::sse::Event;
-use meka_base::frontend::ProgressUpdate;
+use meka_base::ports::ProgressUpdate;
 use serde::Serialize;
 
 /// One SSE event emitted on the wire. Its `id` rises per session, which is what makes

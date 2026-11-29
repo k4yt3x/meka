@@ -12,7 +12,7 @@ use meka_base::{
 
 /// The update that says a notice: a `notice` for an advisory when the client renders one, else an
 /// assistant-message chunk. The chunk's `[Meka]` prefix (`[Meka warn]` for a
-/// [`meka_base::frontend::NoticeLevel::Warn`]) tells a person reading the transcript the line is
+/// [`meka_base::ports::NoticeLevel::Warn`]) tells a person reading the transcript the line is
 /// Meka's; a client that wants the severity advertises `session.notices` and reads it typed. A
 /// stage direction is a chunk whatever the client renders: it annotates a place in the reply, and
 /// a notice has no place.
@@ -20,28 +20,28 @@ use meka_base::{
 /// Shorter than the label a model reads ahead of Meka's notes, since a person looking at their own
 /// editor needs no gloss on the product's name.
 pub(super) fn notice_update(
-    notice: &meka_base::frontend::Notice,
+    notice: &meka_base::ports::Notice,
     client_renders_notices: bool,
 ) -> SessionUpdate {
     // A stage direction lands between the reply it annotates and the reply that follows, in one
     // agent message the editor builds from chunks, so it has to bring its own paragraph breaks or
     // the two replies read as one sentence with a note in the middle.
     let text = match notice.kind {
-        meka_base::frontend::NoticeKind::StageDirection => format!("\n\n({})\n\n", notice.text),
-        meka_base::frontend::NoticeKind::Advisory if client_renders_notices => {
+        meka_base::ports::NoticeKind::StageDirection => format!("\n\n({})\n\n", notice.text),
+        meka_base::ports::NoticeKind::Advisory if client_renders_notices => {
             let severity = match notice.level {
-                meka_base::frontend::NoticeLevel::Info => NoticeSeverity::Info,
-                meka_base::frontend::NoticeLevel::Warn => NoticeSeverity::Warning,
+                meka_base::ports::NoticeLevel::Info => NoticeSeverity::Info,
+                meka_base::ports::NoticeLevel::Warn => NoticeSeverity::Warning,
             };
             return SessionUpdate::Notice(agent_client_protocol::v1::schema::Notice::new(
                 severity,
                 notice.text.clone(),
             ));
         }
-        meka_base::frontend::NoticeKind::Advisory => {
+        meka_base::ports::NoticeKind::Advisory => {
             let prefix = match notice.level {
-                meka_base::frontend::NoticeLevel::Info => "[Meka]",
-                meka_base::frontend::NoticeLevel::Warn => "[Meka warn]",
+                meka_base::ports::NoticeLevel::Info => "[Meka]",
+                meka_base::ports::NoticeLevel::Warn => "[Meka warn]",
             };
             format!("{prefix} {}", notice.text)
         }

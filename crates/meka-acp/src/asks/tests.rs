@@ -310,17 +310,17 @@ impl meka_tools::Tool for Elicit {
         context: meka_tools::ToolContext,
     ) -> Result<meka_tools::ToolOutput> {
         let kind = if self.url {
-            meka_base::frontend::ElicitationKind::Url {
+            meka_base::ports::ElicitationKind::Url {
                 url: "https://example.com/login".to_string(),
             }
         } else {
-            meka_base::frontend::ElicitationKind::Form {
+            meka_base::ports::ElicitationKind::Form {
                 schema: self.schema.clone(),
             }
         };
         let answered = context
             .asks
-            .elicit(meka_base::frontend::ElicitationPrompt {
+            .elicit(meka_base::ports::ElicitationPrompt {
                 server_name: "docs".to_string(),
                 kind,
                 message: "Which name?".to_string(),
@@ -973,7 +973,7 @@ impl meka_tools::Tool for AskFirst {
     ) -> Result<meka_tools::ToolOutput> {
         let outcome = context
             .asks
-            .approve(meka_base::frontend::PermissionRequest {
+            .approve(meka_base::ports::PermissionRequest {
                 tool_name: "build".to_string(),
                 primary_param: None,
                 input: serde_json::json!({}),

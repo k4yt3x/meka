@@ -32,7 +32,7 @@ pub(super) struct ResolvedCall<'a> {
 /// until its result is settled; see [`Agent::announce_completions`].
 pub(super) struct PendingCompletion {
     pub(super) name: String,
-    pub(super) metadata: Option<meka_base::frontend::ToolOutputMetadata>,
+    pub(super) metadata: Option<meka_base::ports::ToolOutputMetadata>,
 }
 
 /// Which door a resolved call comes through; see [`Agent::run_admitted_call`].
@@ -61,8 +61,8 @@ impl Agent {
         name: &str,
         output: &meka_tools::ToolOutput,
     ) -> Option<meka_base::conversation::ResultDisplay> {
-        let mut display = match output.frontend_metadata.clone() {
-            Some(metadata @ meka_base::frontend::ToolOutputMetadata::Diff { .. }) => {
+        let mut display = match output.metadata.clone() {
+            Some(metadata @ meka_base::ports::ToolOutputMetadata::Diff { .. }) => {
                 match tokio::task::spawn_blocking(move || metadata.display()).await {
                     Ok(display) => display,
                     Err(error) => {
@@ -193,7 +193,7 @@ impl Agent {
             let display = self.result_display(&name, &output).await;
             pending.push(PendingCompletion {
                 name,
-                metadata: output.frontend_metadata,
+                metadata: output.metadata,
             });
             results.push(ContentBlock::ToolResult {
                 tool_use_id: id,
@@ -652,7 +652,7 @@ impl Agent {
 
         // Published for the frontend as well as passed to the tool: a delegated `fs/*` or
         // elicitation must race the token the work runs under, not the session's current turn.
-        // See `meka_base::frontend::scope_call_cancellation`.
+        // See `meka_base::ports::scope_call_cancellation`.
         let context = |cancellation: CancellationToken| meka_tools::ToolContext {
             session_id: Some(session_id),
             tool_call_id: Some(tool_call_id.to_string()),
@@ -665,7 +665,7 @@ impl Agent {
         };
         let begun = async {
             use std::ops::ControlFlow;
-            let started = meka_base::frontend::scope_call_cancellation(
+            let started = meka_base::ports::scope_call_cancellation(
                 turn_cancellation.clone(),
                 detachable.start(input.clone(), &context(turn_cancellation.clone())),
             )
@@ -677,7 +677,7 @@ impl Agent {
                 // Stopped while it started, by a start step that did not wait on the stop: the
                 // run sees it at once and settles what the start began, as it would inline.
                 Ok(meka_tools::Started::Running(running)) => ControlFlow::Break(
-                    meka_base::frontend::scope_call_cancellation(
+                    meka_base::ports::scope_call_cancellation(
                         turn_cancellation.clone(),
                         running.run(context(turn_cancellation.clone())),
                     )
@@ -750,7 +750,7 @@ impl Agent {
             notice.push_str(" Use `task_cancel` to stop it.");
         }
         meka_tools::ToolOutput {
-            frontend_metadata: Some(meka_base::frontend::ToolOutputMetadata::BackgroundStarted {
+            metadata: Some(meka_base::ports::ToolOutputMetadata::BackgroundStarted {
                 task: task.id,
                 subagent,
             }),
@@ -798,10 +798,8 @@ impl Agent {
                 // A failed call changed nothing, whatever it reports, and every frontend's
                 // completion event is built from what leaves here. How a command ended is a fact
                 // about the failure itself and stays.
-                frontend_metadata: match output.frontend_metadata {
-                    Some(meka_base::frontend::ToolOutputMetadata::Diff { .. })
-                        if output.is_error =>
-                    {
+                metadata: match output.metadata {
+                    Some(meka_base::ports::ToolOutputMetadata::Diff { .. }) if output.is_error => {
                         None
                     }
                     metadata => metadata,

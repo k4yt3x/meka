@@ -128,7 +128,7 @@ use crate::{
         crate::inbox::InboxResponse,
         meka_runtime::view::InboxItemView,
         meka_runtime::view::InboxListResponse,
-        meka_base::frontend::NoticeView,
+        meka_base::ports::NoticeView,
         crate::responses::ResponseBody,
         crate::responses::ResponseOutcome,
         crate::messages::HistoryResponse,

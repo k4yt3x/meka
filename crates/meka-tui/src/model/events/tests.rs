@@ -1500,7 +1500,7 @@ async fn a_failed_inbox_turn_says_what_it_gave_up_on_after_its_end_through_the_r
     let drawn = whole(&screen.new);
     let said = drawn.last().expect("something drawn");
     assert!(
-        matches!(&said.0, Item::Notice { level: meka_base::frontend::NoticeLevel::Warn, text } if text.starts_with("Gave up on a message: ")),
+        matches!(&said.0, Item::Notice { level: meka_base::ports::NoticeLevel::Warn, text } if text.starts_with("Gave up on a message: ")),
         "{drawn:#?}"
     );
     let lines = said_lines(&screen.new);
@@ -1631,7 +1631,7 @@ fn context() -> ContentBlock {
 
 fn notice(kind: meka_runtime::event::NoticeKind) -> Event {
     Event::Notice(meka_runtime::event::Notice {
-        level: meka_base::frontend::NoticeLevel::Info,
+        level: meka_base::ports::NoticeLevel::Info,
         text: "Said behind it".to_string(),
         kind,
     })
@@ -2279,7 +2279,7 @@ fn a_refusal_is_said_again_for_the_next_run_of_items_it_put_off() {
 fn a_place_is_taken_only_by_the_notice_its_row_waits_for() {
     use meka_base::conversation::{NudgeKind, Role};
     let advisory = Event::Notice(meka_runtime::event::Notice {
-        level: meka_base::frontend::NoticeLevel::Info,
+        level: meka_base::ports::NoticeLevel::Info,
         text: "An advisory".to_string(),
         kind: meka_runtime::event::NoticeKind::Advisory,
     });
@@ -2696,7 +2696,7 @@ fn answered(
     content: Vec<ToolResultContent>,
     is_error: bool,
     display: Option<ResultDisplay>,
-    metadata: Option<meka_base::frontend::ToolOutputMetadata>,
+    metadata: Option<meka_base::ports::ToolOutputMetadata>,
 ) -> Event {
     Event::Part(PartEvent::Completed {
         part,
@@ -2852,7 +2852,7 @@ fn fire_told(
 }
 
 /// A notice as the session tells the engine's `notice`, as a `kind`.
-fn told(notice: meka_base::frontend::Notice, kind: meka_runtime::event::NoticeKind) -> Event {
+fn told(notice: meka_base::ports::Notice, kind: meka_runtime::event::NoticeKind) -> Event {
     Event::Notice(meka_runtime::event::Notice {
         level: notice.level,
         text: notice.text,
@@ -3018,7 +3018,7 @@ fn a_large_output_s_row_is_led_by_why_meka_ended_the_command() {
             }],
             true,
             None,
-            Some(meka_base::frontend::ToolOutputMetadata::CommandExit {
+            Some(meka_base::ports::ToolOutputMetadata::CommandExit {
                 exit_code: None,
                 signal: None,
                 reason: Some("Command timed out after 1500ms".into()),
@@ -3182,25 +3182,25 @@ fn a_notice_lands_in_its_register() {
     let mut transcript = transcript();
     took(&mut transcript, &[
         told(
-            meka_base::frontend::Notice::warn("the provider retried"),
+            meka_base::ports::Notice::warn("the provider retried"),
             NoticeKind::Advisory,
         ),
         told(
-            meka_base::frontend::Notice::checklist_nudged(2, 1, 3),
+            meka_base::ports::Notice::checklist_nudged(2, 1, 3),
             NoticeKind::StageDirection,
         ),
     ]);
     let shown = items(&transcript);
     assert!(
         matches!(shown[0], Item::Notice {
-            level: meka_base::frontend::NoticeLevel::Warn,
+            level: meka_base::ports::NoticeLevel::Warn,
             ..
         }),
         "{shown:?}"
     );
     assert!(
         matches!(shown[1], Item::Notice {
-            level: meka_base::frontend::NoticeLevel::Info,
+            level: meka_base::ports::NoticeLevel::Info,
             ..
         }),
         "{shown:?}"
@@ -3491,12 +3491,12 @@ fn a_reset_keeps_what_the_log_does_not_say() {
             text: "[Checklist: items are still open.]".into(),
         }]),
         told(
-            meka_base::frontend::Notice::checklist_nudged(2, 1, 3),
+            meka_base::ports::Notice::checklist_nudged(2, 1, 3),
             meka_runtime::event::NoticeKind::StageDirection,
         ),
         ends(meka_base::turn::TurnStatus::Succeeded),
         told(
-            meka_base::frontend::Notice::checklist_left_open(2, 3, false),
+            meka_base::ports::Notice::checklist_left_open(2, 3, false),
             meka_runtime::event::NoticeKind::StageDirection,
         ),
     ]);
@@ -3552,7 +3552,7 @@ fn only_a_checklist_nudge_s_direction_is_the_log_s() {
         said(1, Role::User, vec![context(), words("work")]),
         nudge(2, NudgeKind::Checklist, "[Checklist]"),
         told(
-            meka_base::frontend::Notice::checklist_nudged(2, 1, 3),
+            meka_base::ports::Notice::checklist_nudged(2, 1, 3),
             meka_runtime::event::NoticeKind::StageDirection,
         ),
     ]);
@@ -3569,7 +3569,7 @@ fn only_a_checklist_nudge_s_direction_is_the_log_s() {
             text: "[Answer]".into(),
         }])),
         told(
-            meka_base::frontend::Notice::checklist_left_open(1, 3, false),
+            meka_base::ports::Notice::checklist_left_open(1, 3, false),
             meka_runtime::event::NoticeKind::StageDirection,
         ),
     ]);
@@ -3874,7 +3874,7 @@ fn a_reset_lets_go_of_what_a_turn_said_and_keeps_what_was_said_between_turns() {
     });
     transcript.take(&opened());
     transcript.push(Item::Notice {
-        level: meka_base::frontend::NoticeLevel::Warn,
+        level: meka_base::ports::NoticeLevel::Warn,
         text: "Interrupted".into(),
     });
     transcript.push(Item::Log {
@@ -4341,7 +4341,7 @@ fn a_compaction_is_a_row_in_the_words_its_boundary_replays() {
 /// left, because the log records with each result what the screen draws.
 #[test]
 fn a_resumed_call_reads_as_the_live_one() {
-    use meka_base::{conversation::Role, frontend::ToolOutputMetadata};
+    use meka_base::{conversation::Role, ports::ToolOutputMetadata};
     let calls: Vec<(&str, serde_json::Value, bool, Option<ToolOutputMetadata>)> = vec![
         (
             "file_edit",

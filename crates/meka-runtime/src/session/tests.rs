@@ -22,10 +22,10 @@ use meka_base::{
     clock::Clock,
     conversation::{ContentBlock, Conversation, Event as LogEvent, Message, PromptRetention},
     error::{MekaError, Result},
-    frontend::{Asks, Files},
     fs::FileLock,
     image::ImageSource,
     permission::{EnabledPermissions, Permission, SharedPermission},
+    ports::{Asks, Files},
     turn::{CancelReason, TurnEnding, TurnSource, TurnStatus},
 };
 use meka_provider::{
@@ -518,8 +518,8 @@ impl Setup {
                     vision: true,
                     max_output_tokens: None,
                 },
-                Arc::new(meka_base::frontend::Unattended),
-                Arc::new(meka_base::frontend::Unattended),
+                Arc::new(meka_base::ports::Unattended),
+                Arc::new(meka_base::ports::Unattended),
                 registry,
             ),
             None => build_test_agent(provider.clone(), registry, &store),
@@ -762,15 +762,12 @@ impl meka_agent::Arrivals for DiesAtThePutBack {
 struct DiesAtSessionStarted(Arc<Sink>);
 
 #[async_trait]
-impl meka_base::frontend::Events for DiesAtSessionStarted {
-    async fn emit(&self, event: meka_base::frontend::EngineEvent) {
-        if matches!(
-            event,
-            meka_base::frontend::EngineEvent::SessionStarted { .. }
-        ) {
+impl meka_base::ports::Events for DiesAtSessionStarted {
+    async fn emit(&self, event: meka_base::ports::EngineEvent) {
+        if matches!(event, meka_base::ports::EngineEvent::SessionStarted { .. }) {
             die();
         }
-        meka_base::frontend::Events::emit(&*self.0, event).await;
+        meka_base::ports::Events::emit(&*self.0, event).await;
     }
 
     fn may_retry_silently(&self) -> bool {
@@ -788,10 +785,10 @@ struct HeldAfterTurnStarted {
 }
 
 #[async_trait]
-impl meka_base::frontend::Events for HeldAfterTurnStarted {
-    async fn emit(&self, event: meka_base::frontend::EngineEvent) {
-        let started = matches!(event, meka_base::frontend::EngineEvent::TurnStarted { .. });
-        meka_base::frontend::Events::emit(&*self.sink, event).await;
+impl meka_base::ports::Events for HeldAfterTurnStarted {
+    async fn emit(&self, event: meka_base::ports::EngineEvent) {
+        let started = matches!(event, meka_base::ports::EngineEvent::TurnStarted { .. });
+        meka_base::ports::Events::emit(&*self.sink, event).await;
         if started && !self.held.swap(true, Ordering::SeqCst) {
             self.reached.notify_one();
             self.open.notified().await;
@@ -7962,7 +7959,7 @@ async fn withdrawn_during_a_take_back(setup: Setup, fill: bool) -> (Uuid, Vec<Ar
     if fill {
         let notice = || {
             Report::Event(Box::new(Event::Notice(crate::event::Notice {
-                level: meka_base::frontend::NoticeLevel::Info,
+                level: meka_base::ports::NoticeLevel::Info,
                 text: "filler".to_string(),
                 kind: crate::event::NoticeKind::Advisory,
             })))

@@ -580,7 +580,7 @@ pub(crate) fn build_image_tool_output(
         is_error: false,
         is_output: false,
         spill_hint: crate::SpillHint::default(),
-        frontend_metadata: None,
+        metadata: None,
         structured: None,
     }
 }

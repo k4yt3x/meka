@@ -13,7 +13,7 @@ use futures::StreamExt;
 use meka_base::{
     config::PromptPadding,
     conversation::InboxClass,
-    frontend::{ElicitationKind, ElicitationPrompt, ElicitationResponse},
+    ports::{ElicitationKind, ElicitationPrompt, ElicitationResponse},
 };
 use meka_host::{
     render::{
@@ -497,7 +497,7 @@ const APPROVAL_CHOICES: [(&str, Option<char>, ApprovalDecision); 4] = [
 /// asks when one does. The asker leads and the tool's name has what is left of the width, so a
 /// narrow panel cuts the name before it.
 fn approval_title(request: &ApprovalRequest, width: usize) -> Line<'static> {
-    let asker = meka_base::frontend::approval_asker(request.subagent_id);
+    let asker = meka_base::ports::approval_asker(request.subagent_id);
     let mut title = draw::tool_row(
         &request.tool_name,
         Vec::new(),
@@ -2002,7 +2002,7 @@ impl<'held> Screen<'held> {
     }
 
     fn decide(&mut self, request: ApprovalRequest, decision: ApprovalDecision) {
-        self.push(Item::note(meka_base::frontend::approval_answered(
+        self.push(Item::note(meka_base::ports::approval_answered(
             &one_line(&request.tool_name, 64),
             decision.allows(),
             matches!(
@@ -4268,7 +4268,7 @@ fn log_item(line: meka_host::relay::LogLine) -> Item {
     match line.level {
         tracing::Level::ERROR => Item::Error(line.message),
         tracing::Level::WARN => Item::Notice {
-            level: meka_base::frontend::NoticeLevel::Warn,
+            level: meka_base::ports::NoticeLevel::Warn,
             text: line.message,
         },
         _ => Item::Log {

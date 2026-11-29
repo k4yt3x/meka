@@ -865,7 +865,7 @@ async fn a_call_whose_response_stream_was_cut_is_not_sent_again() {
         .call(
             None,
             &call_context(
-                Arc::new(meka_base::frontend::Unattended),
+                Arc::new(meka_base::ports::Unattended),
                 Arc::new(Accepting(serde_json::json!({}))),
             ),
         )
@@ -1614,8 +1614,8 @@ async fn a_call_to_a_server_still_connecting_is_refused_in_its_own_words() {
         session_id: None,
         tool_call_id: None,
         live_call_id: None,
-        events: Arc::new(meka_base::frontend::Unattended),
-        asks: Arc::new(meka_base::frontend::Unattended),
+        events: Arc::new(meka_base::ports::Unattended),
+        asks: Arc::new(meka_base::ports::Unattended),
         cancellation: tokio_util::sync::CancellationToken::new(),
     };
     let error = tool
@@ -2041,19 +2041,19 @@ struct Accepting(serde_json::Value);
 
 #[cfg(unix)]
 #[async_trait::async_trait]
-impl meka_base::frontend::Asks for Accepting {
+impl meka_base::ports::Asks for Accepting {
     async fn approve(
         &self,
-        _request: meka_base::frontend::PermissionRequest,
-    ) -> meka_base::frontend::PermissionOutcome {
-        meka_base::frontend::PermissionOutcome::Allow
+        _request: meka_base::ports::PermissionRequest,
+    ) -> meka_base::ports::PermissionOutcome {
+        meka_base::ports::PermissionOutcome::Allow
     }
 
     async fn elicit(
         &self,
-        _prompt: meka_base::frontend::ElicitationPrompt,
-    ) -> meka_base::frontend::ElicitationResponse {
-        meka_base::frontend::ElicitationResponse::Accept {
+        _prompt: meka_base::ports::ElicitationPrompt,
+    ) -> meka_base::ports::ElicitationResponse {
+        meka_base::ports::ElicitationResponse::Accept {
             content: Some(self.0.clone()),
         }
     }
@@ -2061,8 +2061,8 @@ impl meka_base::frontend::Asks for Accepting {
 
 #[cfg(unix)]
 fn call_context(
-    events: Arc<dyn meka_base::frontend::Events>,
-    asks: Arc<dyn meka_base::frontend::Asks>,
+    events: Arc<dyn meka_base::ports::Events>,
+    asks: Arc<dyn meka_base::ports::Asks>,
 ) -> CallContext {
     CallContext {
         session_id: None,
@@ -2214,14 +2214,14 @@ async fn a_call_whose_answer_was_lost_is_not_sent_again() {
     }))
     .await;
     stub.connect().await;
-    let asks: Arc<dyn meka_base::frontend::Asks> = Arc::new(Accepting(serde_json::json!({})));
+    let asks: Arc<dyn meka_base::ports::Asks> = Arc::new(Accepting(serde_json::json!({})));
 
     let error = stub
         .tool("send")
         .await
         .call(
             None,
-            &call_context(Arc::new(meka_base::frontend::Unattended), Arc::clone(&asks)),
+            &call_context(Arc::new(meka_base::ports::Unattended), Arc::clone(&asks)),
         )
         .await
         .expect_err("the server exited without answering");
@@ -2246,7 +2246,7 @@ async fn a_call_whose_answer_was_lost_is_not_sent_again() {
         .await
         .call(
             None,
-            &call_context(Arc::new(meka_base::frontend::Unattended), asks),
+            &call_context(Arc::new(meka_base::ports::Unattended), asks),
         )
         .await
         .expect("the next call runs on the mended connection");
@@ -2267,18 +2267,18 @@ struct AnswersOnceClosed(Arc<ServerEntry>);
 
 #[cfg(unix)]
 #[async_trait::async_trait]
-impl meka_base::frontend::Asks for AnswersOnceClosed {
+impl meka_base::ports::Asks for AnswersOnceClosed {
     async fn approve(
         &self,
-        _request: meka_base::frontend::PermissionRequest,
-    ) -> meka_base::frontend::PermissionOutcome {
-        meka_base::frontend::PermissionOutcome::Allow
+        _request: meka_base::ports::PermissionRequest,
+    ) -> meka_base::ports::PermissionOutcome {
+        meka_base::ports::PermissionOutcome::Allow
     }
 
     async fn elicit(
         &self,
-        _prompt: meka_base::frontend::ElicitationPrompt,
-    ) -> meka_base::frontend::ElicitationResponse {
+        _prompt: meka_base::ports::ElicitationPrompt,
+    ) -> meka_base::ports::ElicitationResponse {
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
         while !self.0.needs_reconnect().await {
             assert!(
@@ -2287,7 +2287,7 @@ impl meka_base::frontend::Asks for AnswersOnceClosed {
             );
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
-        meka_base::frontend::ElicitationResponse::Accept {
+        meka_base::ports::ElicitationResponse::Accept {
             content: Some(serde_json::json!({})),
         }
     }
@@ -2313,7 +2313,7 @@ async fn a_call_the_server_asked_about_is_not_started_over() {
         .call(
             None,
             &call_context(
-                Arc::new(meka_base::frontend::Unattended),
+                Arc::new(meka_base::ports::Unattended),
                 Arc::new(AnswersOnceClosed(Arc::clone(&stub.entry))),
             ),
         )
@@ -2357,7 +2357,7 @@ async fn a_call_that_was_never_sent_is_made_on_a_fresh_connection() {
         .call(
             None,
             &call_context(
-                Arc::new(meka_base::frontend::Unattended),
+                Arc::new(meka_base::ports::Unattended),
                 Arc::new(Accepting(serde_json::json!({}))),
             ),
         )
@@ -2558,18 +2558,18 @@ struct Absent;
 
 #[cfg(unix)]
 #[async_trait::async_trait]
-impl meka_base::frontend::Asks for Absent {
+impl meka_base::ports::Asks for Absent {
     async fn approve(
         &self,
-        _request: meka_base::frontend::PermissionRequest,
-    ) -> meka_base::frontend::PermissionOutcome {
-        meka_base::frontend::PermissionOutcome::Allow
+        _request: meka_base::ports::PermissionRequest,
+    ) -> meka_base::ports::PermissionOutcome {
+        meka_base::ports::PermissionOutcome::Allow
     }
 
     async fn elicit(
         &self,
-        _prompt: meka_base::frontend::ElicitationPrompt,
-    ) -> meka_base::frontend::ElicitationResponse {
+        _prompt: meka_base::ports::ElicitationPrompt,
+    ) -> meka_base::ports::ElicitationResponse {
         std::future::pending().await
     }
 }
@@ -2595,7 +2595,7 @@ async fn an_interrupt_during_a_form_ends_the_call_at_once() {
                 session_id: None,
                 tool_call_id: Some("tu-1".to_string()),
                 live_call_id: Some("tu-1".to_string()),
-                events: Arc::new(meka_base::frontend::Unattended),
+                events: Arc::new(meka_base::ports::Unattended),
                 asks: Arc::new(Absent),
                 cancellation,
             };
@@ -2637,7 +2637,7 @@ async fn a_call_past_its_deadline_fails_and_is_not_an_interrupt() {
         session_id: None,
         tool_call_id: Some("tu-1".to_string()),
         live_call_id: Some("tu-1".to_string()),
-        events: Arc::new(meka_base::frontend::Unattended),
+        events: Arc::new(meka_base::ports::Unattended),
         asks: Arc::new(Absent),
         cancellation: CancellationToken::new(),
     };
@@ -2881,7 +2881,7 @@ async fn an_input_required_answer_is_fulfilled_through_the_call_s_frontend() {
     let result = tool
         .call(
             None,
-            &call_context(Arc::new(meka_base::frontend::Unattended), accepting),
+            &call_context(Arc::new(meka_base::ports::Unattended), accepting),
         )
         .await
         .expect("the call completes on the second round");
@@ -2892,12 +2892,12 @@ async fn an_input_required_answer_is_fulfilled_through_the_call_s_frontend() {
     );
     assert_eq!(stub.sent("tools/call"), 2);
 
-    let declining = Arc::new(meka_base::frontend::testing::Recorder::new());
+    let declining = Arc::new(meka_base::ports::testing::Recorder::new());
     let text = text_of(
         &tool
             .call(
                 None,
-                &call_context(Arc::new(meka_base::frontend::Unattended), declining),
+                &call_context(Arc::new(meka_base::ports::Unattended), declining),
             )
             .await
             .expect("a decline is an answer too"),
@@ -2923,7 +2923,7 @@ async fn a_server_that_never_stops_asking_is_cut_off_at_the_round_cap() {
         std::time::Duration::from_secs(30),
         tool.call(
             None,
-            &call_context(Arc::new(meka_base::frontend::Unattended), accepting),
+            &call_context(Arc::new(meka_base::ports::Unattended), accepting),
         ),
     )
     .await
@@ -2949,7 +2949,7 @@ async fn a_progress_notification_reaches_the_call_s_frontend() {
     .await;
     stub.connect().await;
     let tool = stub.tool("search").await;
-    let recorder = Arc::new(meka_base::frontend::testing::Recorder::new());
+    let recorder = Arc::new(meka_base::ports::testing::Recorder::new());
     tool.call(None, &call_context(recorder.clone(), recorder.clone()))
         .await
         .expect("the call completes");
@@ -2959,7 +2959,7 @@ async fn a_progress_notification_reaches_the_call_s_frontend() {
             .iter()
             .any(|event| matches!(
                 event,
-                meka_base::frontend::EngineEvent::McpProgress(update)
+                meka_base::ports::EngineEvent::McpProgress(update)
                     if update.message.as_deref() == Some("halfway")
                         && update.tool_use_id == "tu-1"
             )))
@@ -2983,7 +2983,7 @@ async fn a_call_with_no_live_view_shows_no_progress() {
     .await;
     stub.connect().await;
     let tool = stub.tool("search").await;
-    let recorder = Arc::new(meka_base::frontend::testing::Recorder::new());
+    let recorder = Arc::new(meka_base::ports::testing::Recorder::new());
     let context = CallContext {
         live_call_id: None,
         ..call_context(recorder.clone(), recorder.clone())
@@ -3001,7 +3001,7 @@ async fn a_call_with_no_live_view_shows_no_progress() {
         !recorder
             .events()
             .iter()
-            .any(|event| matches!(event, meka_base::frontend::EngineEvent::McpProgress(_))),
+            .any(|event| matches!(event, meka_base::ports::EngineEvent::McpProgress(_))),
         "{:?}",
         recorder.events()
     );

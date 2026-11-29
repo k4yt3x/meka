@@ -2,7 +2,7 @@
 //! the answer read back.
 
 use agent_client_protocol::v1::schema::RequestPermissionOutcome;
-use meka_base::frontend::PermissionOutcome;
+use meka_base::ports::PermissionOutcome;
 
 /// Every argument of a call awaiting approval, as a fenced block for the prompt's content.
 ///

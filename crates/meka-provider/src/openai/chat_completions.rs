@@ -90,7 +90,7 @@ impl OpenAiChatCompletionsProvider {
         messages: &[Message],
         tools: &[ToolDefinition],
         stream: bool,
-    ) -> Result<(String, Option<meka_base::frontend::Notice>)> {
+    ) -> Result<(String, Option<meka_base::ports::Notice>)> {
         match self.max_request_bytes {
             Some(max_request_bytes) => {
                 crate::budget::fit_body_to_budget(messages, max_request_bytes, None, |messages| {
