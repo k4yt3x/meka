@@ -389,7 +389,9 @@ and the word shapes beside it (`TaskWords`, `ScheduleWords`, `RewindWords`), whi
 ### Mid-turn
 
 Whatever host a request arrives through, the session's task decides what it takes while a turn holds
-the session; the host only words the answer.
+the session; the host only words the answer. The screen alone refuses two of its own acts while a
+turn runs, a switch of session and an invocation (`Screen::is_refused_now`), since either would
+hold the words typed meanwhile from the turn.
 
 - **What waits for idle is refused.** A change of the profile, the project or the working directory
   is refused while a turn runs (`check_change`), and so are a compaction, a rewind, a fork, an

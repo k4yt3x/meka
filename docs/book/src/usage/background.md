@@ -146,7 +146,7 @@ On the screen, `/task` is a picker of the session's tasks. Words that are none o
 In an editor over [ACP](./acp.md#slash-commands), `/task` takes the same words and answers in the
 conversation, with no model call: the listing as `meka task list` prints it without its `Session`
 column, one task as `meka task show` prints it, and a cancel in a line. Other words after `/task`
-go to the model as typed, and all of it is refused while a turn runs.
+go to the model as typed. `/task` answers while a turn runs too.
 
 Under `meka serve` the turn that delivers an outcome is on the session's
 [event feed](./http-api.md#the-session-feed), opening with a `turn.started` whose `source` is

@@ -91,6 +91,10 @@ pub(super) struct Host {
     /// it.
     #[cfg(test)]
     ends_ahead_of_admissions: AtomicBool,
+    /// A test has every reader take a turn's end before a compaction's answer that is an error,
+    /// and is told each time one holds such an answer.
+    #[cfg(test)]
+    ends_ahead_of_compaction_errors: std::sync::Mutex<Option<Arc<tokio::sync::Notify>>>,
 }
 
 /// A point a test holds a reader or a delete at: it says it has reached it, and waits to be let
@@ -226,6 +230,8 @@ impl Host {
             held_at_forgetting: std::sync::Mutex::default(),
             #[cfg(test)]
             ends_ahead_of_admissions: AtomicBool::new(false),
+            #[cfg(test)]
+            ends_ahead_of_compaction_errors: std::sync::Mutex::default(),
         })
     }
 
@@ -233,6 +239,15 @@ impl Host {
     #[cfg(test)]
     pub(super) fn read_ends_ahead_of_admissions_for_test(&self) {
         self.ends_ahead_of_admissions.store(true, Ordering::SeqCst);
+    }
+
+    /// Have every reader take a turn's end before a compaction's answer that is an error, from now
+    /// on: what this answers is told each time a reader holds one.
+    #[cfg(test)]
+    pub(super) fn read_ends_ahead_of_compaction_errors_for_test(&self) -> Arc<tokio::sync::Notify> {
+        let held = Arc::new(tokio::sync::Notify::new());
+        *meka_base::sync::lock(&self.ends_ahead_of_compaction_errors) = Some(Arc::clone(&held));
+        held
     }
 
     /// Hold no reader from now on.
@@ -1117,6 +1132,34 @@ impl Reader {
         subscription
     }
 
+    /// Where a test has the reader take a turn's end before a compaction's answer that is an error,
+    /// which `error` says it is.
+    #[cfg(test)]
+    async fn end_ahead_of_compaction_error_for_test<'a>(
+        &mut self,
+        error: bool,
+        mut subscription: Option<&'a mut Subscription>,
+    ) -> Option<&'a mut Subscription> {
+        let held = meka_base::sync::lock(&self.host.ends_ahead_of_compaction_errors).clone();
+        if error
+            && let Some(held) = held
+            && let Some(subscription) = subscription.as_deref_mut()
+        {
+            held.notify_one();
+            while let Some(published) = subscription.next().await {
+                let ended = matches!(
+                    &*published.event,
+                    Event::Turn(meka_runtime::event::TurnEvent::Ended(_))
+                );
+                self.taken(&published).await;
+                if ended {
+                    break;
+                }
+            }
+        }
+        subscription
+    }
+
     /// What a job's command answered: a prompt waits for its turn's end; a change is answered
     /// once what was published ahead of its answer has been said, with what it pushes.
     async fn arrived(&mut self, arrived: Arrived, subscription: Option<&mut Subscription>) {
@@ -1181,17 +1224,29 @@ impl Reader {
             // answered as its turn's end answers, and one refused before it began with the refusal.
             Arrived::Compacted(compaction) => {
                 let Compaction { answer, responder } = *compaction;
+                #[cfg(test)]
+                let subscription = self
+                    .end_ahead_of_compaction_error_for_test(answer.is_err(), subscription)
+                    .await;
                 if let Some(subscription) = subscription {
                     self.drain(subscription).await;
                 }
                 let relay = self.host.serving.relay_provider_errors;
-                let answered = match (self.compactions_ended.pop_front(), answer) {
-                    (Some(ended), _) => ended,
-                    (None, Err(error)) => Err(acp_error_for(&error, relay)),
-                    (None, Ok(_)) => {
-                        tracing::debug!("session {}'s compaction ended unseen", self.id);
-                        Ok(PromptResponse::new(StopReason::EndTurn).usage(nothing_spent()))
+                let answered = match answer {
+                    // Refused while a turn runs or the session closes, before anything began, so an
+                    // end waiting here is another compaction's: one that began answers with its
+                    // outcome or its task's death, never these.
+                    Err(error @ (MekaError::TurnInFlight { .. } | MekaError::SessionClosed)) => {
+                        Err(acp_error_for(&error, relay))
                     }
+                    answer => match (self.compactions_ended.pop_front(), answer) {
+                        (Some(ended), _) => ended,
+                        (None, Err(error)) => Err(acp_error_for(&error, relay)),
+                        (None, Ok(_)) => {
+                            tracing::debug!("session {}'s compaction ended unseen", self.id);
+                            Ok(PromptResponse::new(StopReason::EndTurn).usage(nothing_spent()))
+                        }
+                    },
                 };
                 self.answered(responder.respond_with_result(answered));
             }

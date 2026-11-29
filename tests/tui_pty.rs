@@ -4038,11 +4038,11 @@ fn words_sent_during_a_switch_run_on_the_session_moved_to() {
     assert_eq!(run.exit, Some(0), "{rows:#?}");
 }
 
-/// A command the host answers is refused while a turn runs, in a panel naming the command, and
-/// does not run once the turn ends either: a `/compact` that ran after the turn it was typed
-/// during would act on a conversation the user had not seen yet.
+/// `/compact` typed while a turn runs is refused, in a panel naming the command, and does not run
+/// once the turn ends either: a `/compact` that ran after the turn it was typed during would act on
+/// a conversation the user had not seen yet.
 #[test]
-fn a_host_command_typed_during_a_turn_is_refused() {
+fn a_compact_typed_during_a_turn_is_refused() {
     let install = screen_install("read", "", "");
     let compact = format!("{INTO_THE_TURN}/compact");
     let screens = run_screen(&install, SLOW_ANSWER, &["hi", &compact, "\x1b", "/exit"]);
@@ -4061,6 +4061,56 @@ fn a_host_command_typed_during_a_turn_is_refused() {
     assert!(
         !rows.iter().any(|row| row.contains("Context compacted")),
         "nothing was compacted once the turn ended: {rows:#?}"
+    );
+}
+
+/// `/status` typed while a turn runs is answered in its panel, the session serving it beside the
+/// turn, and `/rewind` typed then is refused in a panel naming the command, as every command that
+/// waits for the session to be idle is; the turn goes on to its end.
+#[test]
+fn a_status_typed_during_a_turn_is_answered_and_a_rewind_refused() {
+    let install = screen_install("unrestricted", "", "");
+    install.write_script(serde_json::json!([
+        [
+            {"type": "tool_use_start", "id": "w1", "name": "shell_execute"},
+            {"type": "tool_use_end", "input": {"command": waits_a_minute_for("released")}},
+            {"type": "message_end", "stop_reason": "tool_use"},
+        ],
+        [
+            {"type": "text", "text": "done at last"},
+            {"type": "message_end", "stop_reason": "end_turn"},
+        ],
+    ]));
+    let screens = drive(&install, &[
+        "hi",
+        &format!("{AWAITED}shell_execute{AWAITED}/status"),
+        &format!("{AWAITED}Profile:{AWAITED}\x1b"),
+        &format!("{INTO_THE_TURN}/rewind"),
+        &format!("{AWAITED}Esc to close{AWAITED}\x1b"),
+        &format!("{INTO_THE_TURN}!touch released"),
+        &format!("{AWAITED}done at last{AWAITED}/exit"),
+    ]);
+    let shown = screens
+        .get(2)
+        .unwrap_or_else(|| panic!("the status was never shown: {screens:#?}"));
+    assert!(
+        shown.iter().any(|row| row.starts_with("  Profile:"))
+            && shown.last().map(String::as_str) == Some("  Esc to close"),
+        "the status report is a panel: {shown:#?}"
+    );
+    let refused = screens
+        .get(4)
+        .unwrap_or_else(|| panic!("the rewind was never answered: {screens:#?}"));
+    assert!(
+        refused
+            .iter()
+            .any(|row| row == "  `/rewind` cannot run while a turn is running"),
+        "the refusal names the command: {refused:#?}"
+    );
+    let rows = final_screen(&screens);
+    assert!(
+        rows.iter().any(|row| row == "  done at last"),
+        "the turn ended on its own: {rows:#?}"
     );
 }
 

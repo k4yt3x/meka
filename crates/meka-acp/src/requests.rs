@@ -33,7 +33,6 @@ use meka_host::{
 use meka_runtime::{
     catalog::{ContextView, Page, SessionCursor, SessionFilter},
     edits::{Compact, Fork, RewindTo},
-    event::SessionState,
     handle::{NewTurn, Pending, SessionStatus, SettingChange, TurnInput, TurnOrigin, Undelivered},
     process::{NewSession, WriteRow},
     tree::TaskFilter,
@@ -644,9 +643,9 @@ fn reads_images(host: &Host, session: &Session) -> bool {
     })
 }
 
-/// A local command, `command`, answered with what it renders and a turn's end that spent nothing;
-/// refused while a turn holds the session, as a prompt is, and with the runtime's refusal of what
-/// its words name.
+/// A local command, `command`, answered with what it renders and a turn's end that spent nothing, a
+/// turn running or not; refused only with the runtime's refusal of what it asks, which alone
+/// decides what waits for the session to be idle.
 fn local(
     host: &Arc<Host>,
     session: &Session,
@@ -655,7 +654,12 @@ fn local(
     cx: &ConnectionTo<Client>,
 ) -> Result<(), agent_client_protocol::Error> {
     let relay = host.serving.relay_provider_errors;
-    let status = session.handle.status();
+    // The session as it stands, which these three read: sent now, so it is served ahead of what the
+    // editor sends after it.
+    let status = match command.name {
+        "export" | "status" | "usage" => Some(session.handle.status()),
+        _ => None,
+    };
     let context = match (command.name, session.handle.id()) {
         ("status", Some(id)) => Some(host.runtime.catalog().context(id)),
         _ => None,
@@ -663,16 +667,6 @@ fn local(
     let host = Arc::clone(host);
     let session = session.clone();
     cx.spawn(async move {
-        let status = match status.await {
-            Ok(status) => status,
-            Err(error) => return responder.respond_with_error(start_refused(&error, relay)),
-        };
-        if matches!(status.state, SessionState::Busy(_)) {
-            return responder.respond_with_error(start_refused(
-                &MekaError::TurnInFlight { doing: "prompt" },
-                relay,
-            ));
-        }
         let within = session.handle.id();
         let refused = |error: MekaError| acp_error_for(&error, relay);
         let answer = match command.words {
@@ -696,13 +690,18 @@ fn local(
                 });
                 return Ok(());
             }
-            None => match command.name {
-                "export" => exported(&host, &status, within, relay).await,
-                "status" => Ok(LocalAnswer::Fenced(
-                    status_shown(&host, &status, context).await,
-                )),
-                "usage" => Ok(LocalAnswer::Fenced(usage_shown(&host, &status).await)),
-                _ => Ok(LocalAnswer::Fenced(mcp_shown(&host).await)),
+            None => match status {
+                Some(status) => match status.await {
+                    Ok(status) => match command.name {
+                        "export" => exported(&host, &status, within, relay).await,
+                        "status" => Ok(LocalAnswer::Fenced(
+                            status_shown(&host, &status, context).await,
+                        )),
+                        _ => Ok(LocalAnswer::Fenced(usage_shown(&host, &status).await)),
+                    },
+                    Err(error) => Err(refused(error)),
+                },
+                None => Ok(LocalAnswer::Fenced(mcp_shown(&host).await)),
             },
         };
         match answer {

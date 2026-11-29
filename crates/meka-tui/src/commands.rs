@@ -1,10 +1,9 @@
 //! The slash commands: parsed on the screen, answered by whichever side holds what they need.
 //!
 //! The commands that open a turn or act on the session as a whole are asked of the holder of the
-//! session, which answers them off the screen's task, and are refused while the screen is busy.
-//! The rest the screen answers itself, its listings and the cancels included, which is what lets
-//! them run while a turn does. What a command has to show goes to a panel; what it did is one row
-//! on the transcript.
+//! session, which answers them off the screen's task, the runtime refusing what waits for the
+//! session to be idle. The rest the screen answers itself, its listings and the cancels included.
+//! What a command has to show goes to a panel; what it did is one row on the transcript.
 //!
 //! **One owner, checked by the compiler.** [`SlashCommand::answered_by`] is exhaustive, so a new
 //! variant fails to compile until it has said which side owns it.
@@ -685,10 +684,11 @@ pub(crate) enum SlashCommand {
     RewindInvalid(String),
 }
 
-/// Who answers a slash command: the screen, when it has everything to hand, or the host loop,
-/// when the command needs the live `Agent`, the conversation, or the session id `/fork` moves.
-/// A command the host answers is refused while the host is busy, so the screen's side is also
-/// what can run during a turn.
+/// Who answers a slash command: the screen, when it has everything to hand, or the host loop, when
+/// the command needs the live `Agent`, the conversation, or the session id `/fork` moves. A command
+/// the host answers is asked of the runtime while a turn runs, which serves it or refuses what
+/// waits for the session to be idle; the screen refuses it only while it waits on something of its
+/// own, and a change of session or an invocation while a turn runs as well.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Answerer {
     Screen,

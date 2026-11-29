@@ -528,7 +528,12 @@ struct Waits {
 
 impl Waits {
     fn is_busy(&self) -> bool {
-        self.done > 0 || self.ours.is_some() || self.flight.is_some()
+        self.is_owed() || self.ours.is_some() || self.flight.is_some()
+    }
+
+    /// Whether the holder owes the screen a [`Posted::Done`].
+    fn is_owed(&self) -> bool {
+        self.done > 0
     }
 
     /// The screen asked the holder something that posts a `Done`.
@@ -1243,7 +1248,14 @@ impl<'held> Screen<'held> {
     }
 
     fn is_busy(&self) -> bool {
-        self.waits.is_busy()
+        self.waits.is_busy() || self.waits_on_its_own()
+    }
+
+    /// Whether the screen waits on something of its own that a command the holder answers would
+    /// cross: an answer the holder owes it, a switch's and a render's among them, or a whole read
+    /// that is not the opening one.
+    fn waits_on_its_own(&self) -> bool {
+        self.waits.is_owed()
             || self
                 .reading
                 .as_ref()
@@ -2649,19 +2661,35 @@ impl<'held> Screen<'held> {
     /// A slash command line, typed or picked. Not echoed as a prompt: a command is not something
     /// said to the agent, and what it shows or does is its own record. The door every command line
     /// passes but an invocation typed with an image, which `submit` routes after the same busy
-    /// check, so the rule for a busy screen is asked here: a command the holder answers would wait
-    /// on the turn, and a wait that ran a `/rewind` after the turn it was typed during is a
-    /// surprise, so it is refused instead.
+    /// check, so the rule for a busy screen is asked here ([`Self::is_refused_now`]): a command the
+    /// holder answers is asked of the session while a turn runs, since the session answers it at
+    /// once or refuses what waits for it to be idle, and is refused here only while the screen
+    /// waits on something of its own.
     async fn run_command_line(&mut self, line: String) {
         match parse_slash_command(&line) {
             Some(command) => match command.answered_by() {
                 Answerer::Screen => self.answer_locally(command).await,
-                Answerer::Host if self.is_busy() => {
+                Answerer::Host if self.is_refused_now(&command) => {
                     self.reply(SlashCommand::busy_refusal(&line));
                 }
                 Answerer::Host => self.ask_command(command, line),
             },
             None => self.reply(unknown_command_message(&line)),
+        }
+    }
+
+    /// Whether `command`, one the holder answers, is refused as it is typed: while the screen waits
+    /// on something of its own the command would cross, and a change of session or an invocation
+    /// while a turn runs as well, since the holder refuses either only once it has looked (a switch
+    /// at the session's state, an invocation at its start once rendered) and the words typed
+    /// meanwhile would wait for it rather than reach the turn.
+    fn is_refused_now(&self, command: &SlashCommand) -> bool {
+        match command {
+            SlashCommand::Resume(Some(_))
+            | SlashCommand::Fork
+            | SlashCommand::SkillInvoke { .. }
+            | SlashCommand::McpPrompt { .. } => self.is_busy(),
+            _ => self.waits_on_its_own(),
         }
     }
 

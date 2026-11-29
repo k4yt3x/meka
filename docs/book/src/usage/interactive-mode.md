@@ -354,10 +354,11 @@ listings and pickers (`/skill`, `/memory`, `/schedule`, `/task`, `/session`, `/h
 settings (`/permission`, `/approvals`, `/title`, `/pin`), `/task cancel` and `/schedule cancel`, and `/exit`.
 A change of level, approvals, title or pin takes effect once the session has served it, a moment after the
 key, and is refused when the session's row cannot record it.
-A command that needs the agent's turn to be over (`/compact`, `/rewind`, `/resume <id>`,
-`/remove`, `/fork`, `/export`, `/import`, `/cd`, `/status`, `/usage`, every `/mcp` verb and prompt,
-`/skill <name>`, `/profile <name>`, `/project open <name>` and `/project close`) is refused while a
-turn runs, in a panel naming it: stop the turn with Esc first, or wait for it to end.
+`/status`, `/usage`, `/import`, `/remove`, `/mcp` and its verbs work while a turn runs too. A
+command that needs the agent's turn to be over (`/compact`, `/rewind`, `/export`, `/cd`,
+`/profile <name>`, `/project open <name>` and `/project close`), and one that leaves the session or
+opens a turn of its own (`/resume <id>`, `/fork`, `/skill <name>` and an MCP prompt), is refused
+while a turn runs, in a panel naming it: stop the turn with Esc first, or wait for it to end.
 `/resume` and `/fork` are refused as well while the session
 still runs a background task or a sub-agent, which reports to the session it started in; the panel
 says how to stop them. What a command *does* (set a level, change directory,

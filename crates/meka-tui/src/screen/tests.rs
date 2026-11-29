@@ -1131,6 +1131,54 @@ async fn a_command_the_holder_answers_keeps_the_screen_busy_until_its_done() {
     assert!(!screen.is_busy());
 }
 
+/// While a turn runs, a command the holder answers is asked of the session, which refuses what
+/// waits for it to be idle, and a change of session or an invocation is refused as it is typed;
+/// while the holder owes the screen an answer, every one of them is.
+#[tokio::test]
+async fn a_turn_in_flight_refuses_a_switch_and_an_invocation_as_typed_and_nothing_else() {
+    let (_root, mut held, snapshot, sandbox, _receiver, sender) = held_for_test().await;
+    let logs = meka_host::relay::RELAY.attach_screen(8);
+    let mut screen = screen_for_test(
+        &mut held,
+        snapshot,
+        sandbox,
+        receiver_for_test(),
+        sender,
+        logs,
+    );
+    let command = |line: &str| {
+        let command = parse_slash_command(line).expect("a command");
+        assert_eq!(command.answered_by(), Answerer::Host, "{line}");
+        command
+    };
+    let asked = [
+        "/status",
+        "/usage",
+        "/mcp",
+        "/rewind",
+        "/compact",
+        "/export",
+        "/remove other",
+        "/cd /",
+        "/profile other",
+    ];
+    let held_back = ["/resume other", "/fork", "/skill demo", "/mcp stub:greet"];
+    for line in asked.iter().chain(&held_back) {
+        assert!(!screen.is_refused_now(&command(line)), "idle: {line}");
+    }
+    screen.waits.started(Uuid::new_v4());
+    for line in asked {
+        assert!(!screen.is_refused_now(&command(line)), "mid-turn: {line}");
+    }
+    for line in held_back {
+        assert!(screen.is_refused_now(&command(line)), "mid-turn: {line}");
+    }
+    screen.waits.asked();
+    for line in asked.iter().chain(&held_back) {
+        assert!(screen.is_refused_now(&command(line)), "owed a Done: {line}");
+    }
+}
+
 /// `/task cancel` of a task that has finished says it had already finished, and not that it is
 /// canceling it.
 #[tokio::test]

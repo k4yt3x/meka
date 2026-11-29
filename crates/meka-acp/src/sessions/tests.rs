@@ -533,6 +533,278 @@ async fn an_inbox_turn_refused_before_it_starts_is_said_once_read() {
     .await;
 }
 
+/// A local command sent while a turn the session opened itself runs goes to its own door: `/task`
+/// and `/status` are answered with what they show and a turn's end that spent nothing, and
+/// `/rewind` is refused in the runtime's words; the turn goes on to its end.
+#[tokio::test(start_paused = true)]
+async fn a_local_command_sent_while_the_session_s_own_turn_runs_goes_to_its_door() {
+    let fixture = Fixture::new(Vec::new()).await;
+    let host = Host::new(fixture.runtime.clone(), serving());
+    let gate = tokio_util::sync::CancellationToken::new();
+    fixture.scripts.give(vec![vec![
+        MockEvent::Text {
+            text: "working on it".to_string(),
+        },
+        MockEvent::Hold { gate: gate.clone() },
+        MockEvent::MessageEnd {
+            stop_reason: MockStopReason::EndTurn,
+        },
+    ]]);
+    with_editor(Arc::clone(&host), async |mut editor| {
+        let created = within(
+            editor
+                .connection
+                .send_request(NewSessionRequest::new(fixture.work()))
+                .block_task(),
+        )
+        .await
+        .expect("created");
+        let session = created.session_id;
+        let id = Uuid::parse_str(session.0.as_ref()).expect("an id");
+        let open = host.resident(id).expect("open");
+        let mut watching = within(open.handle.attach(meka_runtime::observer::Observer {
+            misses_nothing: true,
+            ..meka_runtime::observer::Observer::default()
+        }))
+        .await
+        .expect("attached");
+        within(open.handle.enqueue(meka_runtime::handle::NewInboxItem {
+            class: meka_base::conversation::InboxClass::Followup,
+            source: Some("test".to_string()),
+            body: "read me".to_string(),
+            key: None,
+        }))
+        .await
+        .expect("enqueued");
+        // The turn the session opened on the item holds at its gate once its words have come.
+        within(async {
+            loop {
+                let notification = editor.updates.recv().await.expect("the editor is told");
+                if let SessionUpdate::AgentMessageChunk(chunk) = notification.update
+                    && let ContentBlock::Text(text) = chunk.content
+                    && text.text == "working on it"
+                {
+                    break;
+                }
+            }
+        })
+        .await;
+        assert!(
+            matches!(
+                open.handle.live().state,
+                meka_runtime::event::SessionState::Busy(meka_runtime::event::Work::Turn {
+                    source: meka_base::turn::TurnSource::Inbox,
+                    ..
+                })
+            ),
+            "the premise: the session's own turn runs"
+        );
+        let sent = async |words: &str| {
+            within(
+                editor
+                    .connection
+                    .send_request(prompt(&session, words))
+                    .block_task(),
+            )
+            .await
+        };
+
+        let listed = sent("/task").await.expect("the tasks are listed");
+        assert_eq!(listed.stop_reason, StopReason::EndTurn);
+        assert_eq!(listed.usage.map(|usage| usage.total_tokens), Some(0));
+        assert_eq!(replies(&mut editor.updates), [
+            meka_host::render::task::no_tasks()
+        ]);
+        let shown = sent("/status").await.expect("the status is shown");
+        assert_eq!(shown.stop_reason, StopReason::EndTurn);
+        let said = replies(&mut editor.updates);
+        assert!(
+            said.iter().any(|said| said.contains("Session status")),
+            "{said:?}"
+        );
+        let refused = sent("/rewind")
+            .await
+            .expect_err("the rewind waits for idle");
+        assert_eq!(
+            refused.code,
+            agent_client_protocol::ErrorCode::INVALID_PARAMS
+        );
+        assert_eq!(
+            refused.data,
+            Some(serde_json::json!(
+                "cannot rewind the conversation while a turn is in flight; cancel it first"
+            ))
+        );
+        gate.cancel();
+        within(async {
+            while let Some(published) = watching.next().await {
+                if matches!(
+                    &*published.event,
+                    Event::Turn(meka_runtime::event::TurnEvent::Ended(_))
+                ) {
+                    break;
+                }
+            }
+        })
+        .await;
+    })
+    .await;
+}
+
+/// A compaction refused before it began takes no compaction's end, and one that began takes its
+/// own: a second `/compact`, refused while the first runs and taken by the reader once the first's
+/// end has been read, is answered with the runtime's refusal, and the first with its own end, which
+/// spent what its rounds did.
+#[tokio::test(start_paused = true)]
+async fn a_compact_refused_while_one_runs_takes_none_of_its_end() {
+    let fixture = Fixture::new(Vec::new()).await;
+    let host = Host::new(fixture.runtime.clone(), serving());
+    let gate = tokio_util::sync::CancellationToken::new();
+    fixture.scripts.give(vec![
+        text_round("one"),
+        vec![
+            MockEvent::Hold { gate: gate.clone() },
+            MockEvent::Text {
+                text: "Nothing to keep.".to_string(),
+            },
+            MockEvent::MessageEnd {
+                stop_reason: MockStopReason::EndTurn,
+            },
+        ],
+        vec![
+            MockEvent::Usage { input_tokens: 1234 },
+            MockEvent::Text {
+                text: "a summary".to_string(),
+            },
+            MockEvent::MessageEnd {
+                stop_reason: MockStopReason::EndTurn,
+            },
+        ],
+    ]);
+    with_editor(Arc::clone(&host), async |editor| {
+        let created = within(
+            editor
+                .connection
+                .send_request(NewSessionRequest::new(fixture.work()))
+                .block_task(),
+        )
+        .await
+        .expect("created");
+        let session = created.session_id;
+        within(
+            editor
+                .connection
+                .send_request(prompt(&session, "first"))
+                .block_task(),
+        )
+        .await
+        .expect("the first turn ran");
+        let id = Uuid::parse_str(session.0.as_ref()).expect("an id");
+        let mut watching = within(host.resident(id).expect("open").handle.attach(
+            meka_runtime::observer::Observer {
+                misses_nothing: true,
+                ..meka_runtime::observer::Observer::default()
+            },
+        ))
+        .await
+        .expect("attached");
+        let held = host.read_ends_ahead_of_compaction_errors_for_test();
+        let running = editor.connection.send_request(prompt(&session, "/compact"));
+        within(async {
+            while let Some(published) = watching.next().await {
+                if let Event::Turn(meka_runtime::event::TurnEvent::Started(opening)) =
+                    &*published.event
+                    && opening.source == meka_base::turn::TurnSource::Compaction
+                {
+                    break;
+                }
+            }
+        })
+        .await;
+        let second = editor.connection.send_request(prompt(&session, "/compact"));
+        // The reader holds the second's refusal, and reads the first's end before it.
+        within(held.notified()).await;
+        gate.cancel();
+        let refused = within(second.block_task())
+            .await
+            .expect_err("the second is refused");
+        assert_eq!(
+            refused.data,
+            Some(serde_json::json!(
+                "cannot compact the conversation while a turn is in flight; cancel it first"
+            ))
+        );
+        let compacted = within(running.block_task())
+            .await
+            .expect("the first is answered");
+        assert_eq!(compacted.stop_reason, StopReason::EndTurn);
+        assert_eq!(compacted.usage.map(|usage| usage.input_tokens), Some(1234));
+    })
+    .await;
+}
+
+/// A compaction that began and failed takes its own end, though its answer is an error as a
+/// refusal's is, and leaves none for the next: the first `/compact`, whose checkpoint and summary
+/// both fail, is answered with its failure, and the second with its own end, which spent what its
+/// rounds did.
+#[tokio::test(start_paused = true)]
+async fn a_compaction_that_failed_once_it_began_takes_its_own_end() {
+    let fixture = Fixture::new(Vec::new()).await;
+    let host = Host::new(fixture.runtime.clone(), serving());
+    let broke = |message: &str| {
+        vec![MockEvent::Fail {
+            message: message.to_string(),
+        }]
+    };
+    fixture.scripts.give(vec![
+        text_round("one"),
+        broke("the checkpoint broke"),
+        broke("the summary broke"),
+        text_round("Nothing to keep."),
+        vec![
+            MockEvent::Usage { input_tokens: 99 },
+            MockEvent::Text {
+                text: "a summary".to_string(),
+            },
+            MockEvent::MessageEnd {
+                stop_reason: MockStopReason::EndTurn,
+            },
+        ],
+    ]);
+    with_editor(Arc::clone(&host), async |editor| {
+        let created = within(
+            editor
+                .connection
+                .send_request(NewSessionRequest::new(fixture.work()))
+                .block_task(),
+        )
+        .await
+        .expect("created");
+        let session = created.session_id;
+        let sent = async |words: &str| {
+            within(
+                editor
+                    .connection
+                    .send_request(prompt(&session, words))
+                    .block_task(),
+            )
+            .await
+        };
+        sent("first").await.expect("the first turn ran");
+        let failed = sent("/compact")
+            .await
+            .expect_err("the first compaction failed");
+        assert_eq!(
+            failed.code,
+            agent_client_protocol::ErrorCode::INTERNAL_ERROR
+        );
+        let compacted = sent("/compact").await.expect("the second compaction ran");
+        assert_eq!(compacted.stop_reason, StopReason::EndTurn);
+        assert_eq!(compacted.usage.map(|usage| usage.input_tokens), Some(99));
+    })
+    .await;
+}
+
 /// A turn's end read ahead of the admission of the prompt that started it is kept for that
 /// prompt, which is answered with it once the admission arrives.
 #[tokio::test(start_paused = true)]

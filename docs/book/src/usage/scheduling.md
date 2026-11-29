@@ -526,7 +526,7 @@ In an editor over [ACP](./acp.md#slash-commands), `/schedule`, `/schedule show <
 `/schedule cancel <id>` answer in the conversation with no model call, inside that session as on
 the screen: the listing as `meka schedule list` prints it without its `Session` column, one schedule
 as `meka schedule show` prints it, and a cancel in a line. Other words after `/schedule` go to the
-model as typed, and all three are refused while a turn runs.
+model as typed. All three answer while a turn runs too.
 
 ## Configuration
 

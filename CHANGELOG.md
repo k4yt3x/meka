@@ -77,6 +77,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `meka skill` and `meka memory` refusals match the hosts': no `invalid request:`, no skill path.
 - `meka schedule list --format json` gives `withheld` at each session's level, as `show` does.
 - On the screen, `/task` and `/schedule` take `show` or `cancel` and one id; other words list.
+- Over ACP, `/status`, `/usage`, `/mcp`, `/task` and `/schedule` are answered while a turn runs.
+- Over ACP, `/compact`, `/rewind` and `/export` during a turn are refused naming what they ask.
+- On the screen, `/status`, `/usage`, `/import`, `/remove` and the `/mcp` verbs work during a turn.
 
 ### Removed
 

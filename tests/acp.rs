@@ -11093,10 +11093,12 @@ vision = false
     );
 }
 
-/// A prompt, and a local command, sent while a turn holds the session are refused in the words an
-/// editor has always been given, and the turn goes on to its end.
+/// A prompt sent while a turn holds the session is refused in the words an editor has always been
+/// given, and a local command sent then goes to its own door: one that waits for the session to be
+/// idle is refused in the runtime's words for what it asked, an export writing nothing, and the
+/// rest are answered as a turn's end that spent nothing. The turn goes on to its end.
 #[test]
-fn a_prompt_or_a_local_command_while_a_turn_runs_is_refused_in_today_s_words() {
+fn a_prompt_while_a_turn_runs_is_refused_and_a_local_command_goes_to_its_door() {
     let script = serde_json::json!([
         [
             { "type": "tool_use_start", "id": "call_hold", "name": "shell_execute" },
@@ -11122,23 +11124,41 @@ fn a_prompt_or_a_local_command_while_a_turn_runs_is_refused_in_today_s_words() {
             .any(|line| is_update_of(line, &session_id, "tool_call")),
         "the turn never reached its call: {started:#?}"
     );
-    for words in [
-        "another prompt",
-        "/status",
-        "/task cancel all",
-        "/schedule",
-        "/compact",
-        "/rewind",
-        "/export",
+    for (words, refused) in [
+        ("another prompt", Some("prompt")),
+        ("/status", None),
+        ("/usage", None),
+        ("/mcp", None),
+        ("/task cancel all", None),
+        ("/schedule", None),
+        ("/compact", Some("compact the conversation")),
+        ("/rewind", Some("rewind the conversation")),
+        ("/export", Some("export the session")),
     ] {
-        let refused_id = harness.prompt(&session_id, words);
-        let refused = harness.await_response(refused_id);
-        assert_invalid_params(&refused, words);
-        assert_eq!(
-            refused["error"]["data"], "cannot prompt while a turn is in flight; cancel it first",
-            "{words}: {refused}"
-        );
+        let sent = harness.prompt(&session_id, words);
+        let response = harness.await_response(sent);
+        match refused {
+            Some(doing) => {
+                assert_invalid_params(&response, words);
+                assert_eq!(
+                    response["error"]["data"],
+                    format!("cannot {doing} while a turn is in flight; cancel it first"),
+                    "{words}: {response}"
+                );
+            }
+            None => assert_eq!(
+                response["result"]["stopReason"], "end_turn",
+                "{words}: {response}"
+            ),
+        }
     }
+    assert!(
+        !harness
+            .work_dir()
+            .join(format!("session-{session_id}.md"))
+            .exists(),
+        "the export refused wrote nothing"
+    );
     std::fs::write(harness.work_dir().join("released"), "").expect("release the call");
     let response = harness.await_response(id);
     assert_eq!(response["result"]["stopReason"], "end_turn", "{response}");
