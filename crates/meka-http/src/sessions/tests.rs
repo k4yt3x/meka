@@ -126,15 +126,3 @@ fn a_configuration_refusal_reaches_the_caller_instead_of_becoming_a_500() {
     let sanitized = opaque.detail.unwrap_or_default();
     assert!(!sanitized.contains("token in it"), "{sanitized}");
 }
-
-/// `meka session import` stores `capabilities_json` verbatim from a user-supplied archive, so
-/// a hand-written or third-party one can be missing a flag. An absent flag has to mean parking:
-/// silently refusing every gated call in an imported session is a worse failure than a
-/// stall the operator can see.
-#[test]
-fn capabilities_json_missing_a_flag_defaults_to_supporting_prompts() {
-    let partial: SessionCapabilities =
-        serde_json::from_str(r#"{"supports_reasoning_stream":true}"#).expect("deserialize");
-    assert!(partial.supports_reasoning_stream);
-    assert!(partial.supports_permission_prompts);
-}

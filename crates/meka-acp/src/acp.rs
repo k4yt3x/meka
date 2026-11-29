@@ -77,15 +77,10 @@ use uuid::Uuid;
 
 use self::updates::{HostStop, Updates};
 
-/// How long a session the editor leaves alone stays resident: a day is long past the point where
-/// an editor still means to use it, and its next request opens it again.
-const IDLE_RELEASE: Duration = Duration::from_secs(24 * 60 * 60);
 /// How long the way out waits for a turn to reach its end, and a held turn runs on with nobody
 /// attached: long enough for a turn to record what it said, short enough that an editor closing
 /// its pipe is not kept waiting.
 const GRACE: Duration = Duration::from_secs(2);
-/// How long an inbox item is tried again for after a turn on it failed, from its enqueue.
-const INBOX_RETRY_CEILING: Duration = Duration::from_secs(60 * 60);
 
 /// What the host reads of the configuration before the runtime takes it.
 pub struct Serving {
@@ -118,10 +113,10 @@ pub fn setup(config: ResolvedConfig) -> (RuntimeSetup, Serving) {
         meka_base::clock::Clock::system(),
         Serves::Held,
         RuntimeSettings {
-            idle_release: Some(IDLE_RELEASE),
+            idle_release: Some(meka_runtime::process::DEFAULT_IDLE_TIMEOUT),
             delete_when_idle: false,
             max_concurrent_turns: None,
-            inbox_retry_ceiling: INBOX_RETRY_CEILING,
+            inbox_retry_ceiling: meka_runtime::process::DEFAULT_INBOX_RETRY_CEILING,
             reattach_grace: GRACE,
             shutdown_grace: GRACE,
             replay_events: 0,

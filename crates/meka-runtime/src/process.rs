@@ -181,13 +181,16 @@ pub struct RuntimeSettings {
     pub default_directory: Option<PathBuf>,
 }
 
-/// How long a resident session may sit idle before the host releases it, when
-/// `[serve].idle_timeout` is unset; `meka acp` lets a session go after the same silence.
+/// How long a resident session may sit idle before its host releases it: `[serve].idle_timeout`
+/// when unset, and how long `meka acp`, which has no such key, lets a session sit. A day is long
+/// past the point where a client still means to use a session it left alone, and its next request
+/// opens it again.
 pub const DEFAULT_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
 
-/// `[serve].inbox_retry_ceiling` when unset: how long an item is retried for before it is given
-/// up on, from when it was enqueued. Long enough to ride out a provider blip; short enough that an
-/// outage is reported to whoever is waiting rather than left to look like silence.
+/// How long an item is retried for before it is given up on, from when it was enqueued:
+/// `[serve].inbox_retry_ceiling` when unset, and how long the screen and `meka acp`, which have no
+/// such key, retry one. Long enough to ride out a provider blip; short enough that an outage is
+/// reported to whoever is waiting rather than left to look like silence.
 pub const DEFAULT_INBOX_RETRY_CEILING: std::time::Duration =
     std::time::Duration::from_secs(60 * 60);
 
@@ -901,16 +904,24 @@ impl Runtime {
     }
 
     /// The handle of session `id` and what its task shows, read in one step under the registry's
-    /// lock, when it is resident here and not leaving: what the runtime reads of a session for
-    /// itself, which is not activity, so a reader that polls does not keep it loaded. Never opens
-    /// one.
+    /// lock, when it is resident here and not leaving: a read, which is not activity, so a reader
+    /// that polls does not keep it loaded. Never opens one, and never hands out a sub-agent's,
+    /// which only its parent drives.
     pub fn lookup(&self, id: Uuid) -> Option<(SessionHandle, Live)> {
+        self.lookup_in(id, Tree::Roots)
+    }
+
+    /// [`Self::lookup`] of a session of `tree`: what the runtime reads of a session for itself, a
+    /// sub-agent's included when `tree` holds the sub-agents' sessions too, as a listing, the
+    /// gauge, the turn in flight and the watcher read it.
+    pub(crate) fn lookup_in(&self, id: Uuid, tree: Tree) -> Option<(SessionHandle, Live)> {
         let mut residents = self.process.registry.lock();
         residents.index_written();
         residents
             .by_id
             .get(&id)
             .filter(|resident| resident.serves())
+            .filter(|resident| tree == Tree::WithChildren || resident.parent.is_none())
             .map(|resident| (resident.handle.clone(), resident.handle.live()))
     }
 
@@ -2437,8 +2448,9 @@ async fn discard(store: &Store, id: Uuid) {
 
 // What a session's row says of its answers.
 
-/// What a session's row holds of its answers, `capabilities_json`, in the shape `meka serve`
-/// writes and reads it: the same names and the same defaults, so the two read one column alike.
+/// What a session's row holds of its answers, `capabilities_json`, read only through
+/// [`recorded_answers`] and the opening's `stored_answers`: named as the HTTP API's `capabilities`
+/// are, field for field, with the defaults a client that declares none is given.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(default)]
 struct StoredAnswers {
@@ -2481,20 +2493,32 @@ impl From<&ClientAnswers> for StoredAnswers {
     }
 }
 
+/// Who answers the prompts of the session `row` is, as its row records them: the defaults of a
+/// client that declared nothing where there is no row, or it records none or what cannot be read.
+/// The one read of the record a host makes; only the opening of a session on a record that cannot
+/// be read warns of it (`stored_answers`), so a record shown again and again is not warned of each
+/// time.
+pub fn recorded_answers(row: Option<&SessionSummary>) -> ClientAnswers {
+    read_answers(row.and_then(|row| row.capabilities_json.as_deref()))
+        .unwrap_or_else(|_| StoredAnswers::default().into())
+}
+
 /// The answers a session's row records, or the defaults for one that records none or what cannot
 /// be read, which is warned about.
 fn stored_answers(stored: Option<&str>, session: Uuid) -> ClientAnswers {
-    let Some(stored) = stored else {
-        return StoredAnswers::default().into();
-    };
-    match serde_json::from_str::<StoredAnswers>(stored) {
-        Ok(stored) => stored.into(),
-        Err(error) => {
-            tracing::warn!(
-                "failed to parse the capabilities of session {session}; using the defaults: {error}"
-            );
-            StoredAnswers::default().into()
-        }
+    read_answers(stored).unwrap_or_else(|error| {
+        tracing::warn!(
+            "failed to parse the capabilities of session {session}; using the defaults: {error}"
+        );
+        StoredAnswers::default().into()
+    })
+}
+
+/// The answers `stored` holds, the defaults for none, or why it cannot be read.
+fn read_answers(stored: Option<&str>) -> serde_json::Result<ClientAnswers> {
+    match stored {
+        Some(stored) => serde_json::from_str::<StoredAnswers>(stored).map(ClientAnswers::from),
+        None => Ok(StoredAnswers::default().into()),
     }
 }
 

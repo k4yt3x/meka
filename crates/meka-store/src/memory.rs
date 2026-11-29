@@ -1899,8 +1899,14 @@ impl MemoryStore {
                         statement.query_map(rusqlite::params![request.name], |row| row.get(0))?;
                     rows.collect::<rusqlite::Result<_>>()?
                 };
+                // A project the store lacks is refused ahead of its tier, which the write would
+                // otherwise create.
                 if admitting.is_some()
-                    && let Some(refusal) = unknown_project(&transaction, &request)?
+                    && let Some(project) = request
+                        .project
+                        .as_deref()
+                        .filter(|project| !project.is_empty())
+                    && let Some(refusal) = super::projects::unknown_project(&transaction, project)?
                 {
                     return Ok(Upserted::Declined(refusal));
                 }
@@ -2053,13 +2059,14 @@ impl MemoryStore {
             .call(move |connection| -> rusqlite::Result<_> {
                 let transaction = connection
                     .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-                let projects = super::projects::names_in(&transaction)?;
                 let inline_bytes_before = inline_bytes_in_force(&transaction, &now, "")?;
                 for entry in &entries {
-                    if !entry.project.is_empty() && !projects.contains(&entry.project) {
+                    if !entry.project.is_empty()
+                        && let Some(refusal) =
+                            super::projects::unknown_project(&transaction, &entry.project)?
+                    {
                         return Ok(Guarded::Refused(format!(
-                            "{}; add it with `meka project add {}` first",
-                            meka_base::text::unknown_name("project", &entry.project, &projects),
+                            "{refusal}; add it with `meka project add {}` first",
                             entry.project
                         )));
                     }
@@ -2741,29 +2748,6 @@ fn resolve_write_tier(
             "'{name}' is a memory of other projects; choose another name"
         )),
     }
-}
-
-/// The project a write for [`MemoryStore::put`] names, when the store does not have it: asked
-/// inside the write's transaction and ahead of its tier, which would otherwise create the tier.
-fn unknown_project(
-    connection: &rusqlite::Connection,
-    request: &WriteRequest,
-) -> rusqlite::Result<Option<MekaError>> {
-    let Some(project) = request
-        .project
-        .as_deref()
-        .filter(|project| !project.is_empty())
-    else {
-        return Ok(None);
-    };
-    let known = super::projects::names_in(connection)?;
-    if known.iter().any(|existing| existing == project) {
-        return Ok(None);
-    }
-    Ok(Some(MekaError::UnknownProject {
-        name: project.to_string(),
-        known,
-    }))
 }
 
 /// Under [`IfExists::Refuse`], the refusal of a write that would not create its memory, asked of

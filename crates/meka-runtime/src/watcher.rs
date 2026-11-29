@@ -314,7 +314,7 @@ impl Watching {
             if runtime.is_leaving() {
                 return Reached::Neither;
             }
-            if let Some((handle, _)) = runtime.lookup(session) {
+            if let Some((handle, _)) = runtime.lookup_in(session, Tree::WithChildren) {
                 waiting.tell(&handle);
                 return Reached::Handed;
             }
@@ -542,7 +542,7 @@ fn takes(runtime: &WeakRuntime, store: &Store, serves: Serves, session: Uuid) ->
     if runtime.is_leaving() {
         return false;
     }
-    if runtime.lookup(session).is_some() {
+    if runtime.lookup_in(session, Tree::WithChildren).is_some() {
         return true;
     }
     serves == Serves::Unheld && !runtime.is_registered(session) && lock_is_free(store, session)
@@ -555,7 +555,7 @@ struct LiveLevels(WeakRuntime);
 #[async_trait::async_trait]
 impl ResidentPermissions for LiveLevels {
     async fn live_permission_of(&self, session: Uuid) -> Option<Permission> {
-        let (_, live) = self.0.upgrade()?.lookup(session)?;
+        let (_, live) = self.0.upgrade()?.lookup_in(session, Tree::WithChildren)?;
         live.settings.map(|settings| settings.level)
     }
 }

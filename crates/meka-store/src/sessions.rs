@@ -715,10 +715,9 @@ pub struct SessionSummary {
     /// The project the session is on, which decides the memory tier its writes land in and the
     /// tiers it sees; empty for a session on none.
     pub project: String,
-    /// Per-session capability flags, as a serialized
-    /// `meka_http::sessions::SessionCapabilities`. Deliberately not enumerated
-    /// here: the flag set has grown twice, and each restatement went stale silently. NULL for
-    /// every session the HTTP API did not create.
+    /// Who answers the session's prompts, as the runtime records them and reads them back
+    /// (`meka_runtime::process::recorded_answers`), whose shape alone names the flags; NULL where
+    /// nothing recorded them.
     pub capabilities_json: Option<String>,
     /// Workspace roots beyond `cwd`, from an ACP client's `additionalDirectories`. Empty whenever
     /// a session carries no extra roots, which is every non-ACP session.

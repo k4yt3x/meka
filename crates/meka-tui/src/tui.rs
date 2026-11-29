@@ -31,7 +31,7 @@ pub(crate) mod panel;
 pub(crate) mod screen;
 pub(crate) mod view;
 
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use std::{path::PathBuf, sync::Arc};
 
 use meka_base::{
     config::ResolvedConfig,
@@ -53,11 +53,6 @@ use self::{
 
 /// Lines `tracing` can queue for the screen before the oldest falls through to stderr.
 const LOG_QUEUE_LINES: usize = 512;
-
-/// How long the session the screen holds tries an inbox item again, from its enqueue, before it
-/// gives it up: long enough to ride out a provider blip, short enough that an outage is said rather
-/// than left to look like silence.
-const INBOX_RETRY_CEILING: Duration = Duration::from_secs(60 * 60);
 
 /// What the screen is launched with, read off the configuration before the runtime takes it, the
 /// revision the binary was built from, and the queue that holds what is logged until the screen
@@ -161,7 +156,7 @@ pub fn setup(
             idle_release: None,
             delete_when_idle: false,
             max_concurrent_turns: None,
-            inbox_retry_ceiling: INBOX_RETRY_CEILING,
+            inbox_retry_ceiling: meka_runtime::process::DEFAULT_INBOX_RETRY_CEILING,
             // The screen is attached for as long as it holds its session.
             reattach_grace: BACKGROUND_EXIT_GRACE,
             shutdown_grace: BACKGROUND_EXIT_GRACE,

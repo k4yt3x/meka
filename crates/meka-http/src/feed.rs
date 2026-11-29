@@ -30,7 +30,7 @@ use crate::{
     errors::{ErrorKind, ProblemDetail},
     frames::{Out, Reader, ReaderTerms, RecordDue, ServerFeed},
     scope,
-    sessions::{SessionCapabilities, agent_build_problem, capabilities_from_row},
+    sessions::{SessionCapabilities, agent_build_problem},
     sse::{SseEvent, SseEventType},
     state::ServeState,
 };
@@ -212,7 +212,7 @@ pub(crate) async fn capabilities(state: &ServeState, listed: &Listed) -> Session
             return SessionCapabilities::default();
         };
         let Some(parent) = current.parent_id else {
-            return capabilities_from_row(current.capabilities_json.as_deref());
+            return meka_runtime::process::recorded_answers(Some(&current)).into();
         };
         row = match state.runtime.catalog().show(parent).await {
             Ok(parent) => parent.record.row,

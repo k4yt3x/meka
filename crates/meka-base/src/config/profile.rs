@@ -636,9 +636,10 @@ pub fn resolve_device_id(
 ///
 /// The one predicate for "is this a configured profile", asked by every door that takes a profile
 /// name: `--profile` and `default_profile` selection, a resume repin, `/profile` and its HTTP and
-/// ACP twins, `meka profile use`, and the registry resolving the profile a session's row records.
-/// Refuses rather than falling back to the default, because a session names the profile it runs
-/// on and quietly running it elsewhere bills another account and loses the reasoning replay.
+/// ACP twins, `meka profile use`, an installation edit of a profile, an import's `--profile`, and
+/// the registry resolving the profile a session's row records. Refuses rather than falling back to
+/// the default, because a session names the profile it runs on and quietly running it elsewhere
+/// bills another account and loses the reasoning replay.
 ///
 /// Unconditional on the name, including the empty one a store carried forward from before this
 /// column existed: that row is the migration's to explain, and a branch here would be this reader

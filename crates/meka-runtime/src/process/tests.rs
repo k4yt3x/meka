@@ -884,9 +884,9 @@ async fn observing_a_session_that_is_not_open_here_is_refused_as_not_loaded() {
         .expect("an open session is watched");
 }
 
-/// The answers a session is created with are stored in `capabilities_json` exactly as `meka serve`
-/// stores its capabilities, field for field and default for default, and read back both ways: what
-/// HTTP writes is what the runtime reads, and what the runtime writes is what HTTP reads.
+/// The answers a session is created with are stored in `capabilities_json` under the names of the
+/// HTTP API's capabilities, field for field and default for default, and read back as they were
+/// written.
 #[tokio::test(start_paused = true)]
 async fn a_session_s_answers_are_stored_as_the_http_api_stores_its_capabilities() {
     const STORED: &str = "{\"supports_reasoning_stream\":true,\"supports_permission_prompts\":\
@@ -927,6 +927,68 @@ async fn a_session_s_answers_are_stored_as_the_http_api_stores_its_capabilities(
         .expect("the row reads")
         .expect("the row");
     assert_eq!(row.capabilities_json.as_deref(), Some(STORED));
+}
+
+/// `meka session import` stores `capabilities_json` verbatim from a user-supplied archive, so a
+/// hand-written or third-party one can be missing a flag. An absent flag has to mean parking:
+/// silently refusing every gated call in an imported session is a worse failure than a stall the
+/// operator can see.
+#[tokio::test(start_paused = true)]
+async fn capabilities_json_missing_a_flag_defaults_to_supporting_prompts() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let store = runtime.store_for_test();
+    let id = stored(&install, &runtime).await;
+    store
+        .run_sql_for_test(&format!(
+            "UPDATE sessions SET capabilities_json = '{{\"supports_reasoning_stream\":true}}' \
+             WHERE id = '{id}'"
+        ))
+        .await;
+    let partial = recorded_answers(Some(&row(&store, id).await));
+    assert!(partial.shows_reasoning);
+    assert!(partial.approvals);
+}
+
+/// A row whose answers cannot be read is read as a client's that declared nothing, and warned of
+/// where a session opens on it, not where its record is read.
+#[tokio::test(start_paused = true)]
+async fn answers_that_cannot_be_read_are_warned_of_where_a_session_opens_alone() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let store = runtime.store_for_test();
+    let id = stored(&install, &runtime).await;
+    store
+        .run_sql_for_test(&format!(
+            "UPDATE sessions SET capabilities_json = 'not json' WHERE id = '{id}'"
+        ))
+        .await;
+    let declared_nothing = ClientAnswers {
+        approvals: true,
+        ..ClientAnswers::default()
+    };
+    let (logged, _guard) = logged();
+
+    assert_eq!(
+        recorded_answers(Some(&row(&store, id).await)),
+        declared_nothing
+    );
+    assert!(
+        !text(&logged).contains("failed to parse the capabilities"),
+        "{}",
+        text(&logged)
+    );
+    let parts = within(opened(&runtime, id, OpenOptions::default()))
+        .await
+        .expect("opens");
+    assert_eq!(parts.answers, declared_nothing);
+    assert!(
+        text(&logged).contains(&format!("failed to parse the capabilities of session {id}")),
+        "{}",
+        text(&logged)
+    );
 }
 
 /// A session asked for while it leaves is not handed the one leaving: it is succeeded by one that

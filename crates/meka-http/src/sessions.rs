@@ -540,7 +540,7 @@ pub(crate) async fn busy_or_held(
 /// thinking deltas). See the HTTP API docs § "Capabilities".
 ///
 /// Stored with the session, so a session opened again keeps what its client declared.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, utoipa::ToSchema)]
+#[derive(Debug, Clone, Copy, Serialize, utoipa::ToSchema)]
 #[serde(default)]
 pub(crate) struct SessionCapabilities {
     /// When `true`, the SSE stream includes `thinking.delta` events for extended-thinking
@@ -577,13 +577,21 @@ pub(crate) struct SessionCapabilities {
     pub(crate) supports_elicitation: bool,
 }
 
+/// The capabilities of a client that declared none, as the runtime reads a session with no record
+/// of them: what the schema states as each field's default.
 impl Default for SessionCapabilities {
     fn default() -> Self {
+        meka_runtime::process::recorded_answers(None).into()
+    }
+}
+
+impl From<ClientAnswers> for SessionCapabilities {
+    fn from(answers: ClientAnswers) -> Self {
         Self {
-            supports_reasoning_stream: false,
-            supports_permission_prompts: true,
-            answers_prompts_on_return: false,
-            supports_elicitation: false,
+            supports_reasoning_stream: answers.shows_reasoning,
+            supports_permission_prompts: answers.approvals,
+            answers_prompts_on_return: answers.on_return,
+            supports_elicitation: answers.elicitations,
         }
     }
 }
@@ -700,14 +708,6 @@ impl From<CapabilitiesBody> for SessionCapabilities {
             supports_elicitation: body.supports_elicitation,
         }
     }
-}
-
-/// Decode the persisted `capabilities_json` column back into a `SessionCapabilities`. NULL or
-/// invalid JSON yields the defaults. Read for every record a session is answered with, the
-/// stored declaration being the one a record shows.
-pub(crate) fn capabilities_from_row(json: Option<&str>) -> SessionCapabilities {
-    json.and_then(|raw| serde_json::from_str::<SessionCapabilities>(raw).ok())
-        .unwrap_or_default()
 }
 
 /// A session as this server answers for it: the row every host prints, under the facts only the

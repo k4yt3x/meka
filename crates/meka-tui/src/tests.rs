@@ -11,13 +11,3 @@ fn the_send_classes_spell_the_inbox_classes() {
         meka_base::conversation::InboxClass::ALL.len()
     );
 }
-
-/// The screen's session tries an inbox item again for as long as the runtime's default: what
-/// `meka serve` gives an item when `[serve].inbox_retry_ceiling` is unset.
-#[test]
-fn the_screen_retries_an_inbox_item_as_long_as_every_host_does() {
-    assert_eq!(
-        INBOX_RETRY_CEILING,
-        meka_runtime::process::DEFAULT_INBOX_RETRY_CEILING
-    );
-}

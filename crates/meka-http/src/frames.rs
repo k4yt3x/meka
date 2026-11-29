@@ -34,7 +34,7 @@ use crate::{
     errors::{ErrorKind, ProblemDetail, api_wording, log_failure, status_of},
     feed::Gap,
     messages::{message_body, recorded_history_item, tool_result_views},
-    sessions::{SessionResponse, capabilities_from_row},
+    sessions::SessionResponse,
     sse::{ChangeView, ContextCompacted, ProgressView, SseEvent, SseEventType},
     turn::{TurnResponse, UsageView},
     webhook::WebhookEvent,
@@ -108,7 +108,7 @@ pub(crate) fn session_response(
     }
     Some(SessionResponse {
         session,
-        capabilities: capabilities_from_row(row.capabilities_json.as_deref()),
+        capabilities: meka_runtime::process::recorded_answers(Some(row)).into(),
         turn_in_flight: turn_in_flight.unwrap_or(at_work),
         inbox_pending: held.and(listed.inbox_pending),
         requests_pending: held.map(|live| u64::try_from(live.prompts_open).unwrap_or(u64::MAX)),

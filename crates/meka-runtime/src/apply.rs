@@ -457,7 +457,7 @@ impl Runtime {
                 default,
             } => {
                 self.through_the_file(edited, async |file| {
-                    require_profile(file, &name)?;
+                    meka_base::config::require_profile(&name, &file.profiles)?;
                     self.refuse_under_the_started_profile(None, default)?;
                     profile::edit_profile(&name, &changes, default, &directories)
                 })
@@ -468,7 +468,7 @@ impl Runtime {
                 let mut taking = Vec::new();
                 let served = self
                     .through_the_file(edited, async |file| {
-                        require_profile(file, &name)?;
+                        meka_base::config::require_profile(&name, &file.profiles)?;
                         self.refuse_under_the_started_profile(Some(&name), false)?;
                         moved = profile::rename_profile(&name, &to, &store, &directories).await?;
                         // The sessions here take the rename as it is written, whether or not the
@@ -487,7 +487,7 @@ impl Runtime {
             }
             InstallationEdit::RemoveProfile { name } => {
                 self.through_the_file(edited, async |file| {
-                    require_profile(file, &name)?;
+                    meka_base::config::require_profile(&name, &file.profiles)?;
                     self.refuse_under_the_started_profile(Some(&name), false)?;
                     profile::remove_profile(&name, &store, &directories).await
                 })
@@ -758,17 +758,6 @@ fn unknown_account(file: &ConfigFile, name: &str, orphaned: Vec<String>) -> Meka
         known: file.accounts.keys().cloned().collect(),
         orphaned,
     }
-}
-
-/// Refused unless `file` configures the profile `name`.
-fn require_profile(file: &ConfigFile, name: &str) -> Result<()> {
-    if file.profiles.contains_key(name) {
-        return Ok(());
-    }
-    Err(MekaError::ProfileNotConfigured {
-        name: name.to_string(),
-        known: file.profiles.keys().cloned().collect(),
-    })
 }
 
 /// Refused unless `file` has an entry for the MCP server `name`.

@@ -3539,6 +3539,40 @@ async fn a_sub_agent_s_handle_is_never_handed_out_as_resident() {
     until_ended(&mut events).await;
 }
 
+/// A lookup never hands out a sub-agent's handle, while it hands out its root's; the runtime's own
+/// read of the tree reaches the sub-agent at work.
+#[tokio::test(start_paused = true)]
+async fn a_lookup_never_hands_out_a_sub_agent_s_handle() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let (root, root_id) = a_root(&install, &scripts, &runtime, vec![
+        tool_round(vec![spawning("s1", "look around", false)]),
+        text_round("done"),
+    ])
+    .await;
+    let gate = tokio_util::sync::CancellationToken::new();
+    let child_script = scripts.give_child(vec![held_until(&gate)]);
+    let mut events = watch(&root).await;
+    within(root.start(says("delegate")))
+        .await
+        .expect("admitted");
+    let child = started_child(&mut events).await;
+    requests_reach(&child_script, 1).await;
+
+    assert!(runtime.lookup(root_id).is_some());
+    assert!(
+        runtime.lookup(child).is_none(),
+        "a sub-agent's handle is its parent's to drive"
+    );
+    let (handle, _) = runtime
+        .lookup_in(child, Tree::WithChildren)
+        .expect("at work here");
+    assert_eq!(handle.id(), Some(child));
+    gate.cancel();
+    until_ended(&mut events).await;
+}
+
 /// A follow-up retires what an earlier holder of the sub-agent left: a turn row left open is
 /// closed as failed before the follow-up's turn opens.
 #[tokio::test(start_paused = true)]
@@ -3968,7 +4002,9 @@ async fn a_sub_agent_is_told_of_the_prompt_its_root_holds_for_it() {
     let early = runtime.observe(child, Observer::default());
     turn.open.notify_one();
     let mut early = within(early).await.expect("attached");
-    let (handle, _) = runtime.lookup(child).expect("at work here");
+    let (handle, _) = runtime
+        .lookup_in(child, Tree::WithChildren)
+        .expect("at work here");
     handle.mirror(PromptEvent::Closed {
         id: crate::event::PromptId(Uuid::new_v4()),
         outcome: PromptOutcome::Canceled,
@@ -4282,7 +4318,9 @@ async fn a_sub_agent_whose_call_goes_closes_the_prompt_held_for_it_before_its_st
             },
         },
     };
-    let (handle, _) = runtime.lookup(child).expect("at work here");
+    let (handle, _) = runtime
+        .lookup_in(child, Tree::WithChildren)
+        .expect("at work here");
     handle.mirror(PromptEvent::Opened(elicitation.clone()));
     loop {
         if let Event::Prompt(PromptEvent::Opened(opened)) = &*next(&mut early).await.event

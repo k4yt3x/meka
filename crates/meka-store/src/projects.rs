@@ -57,7 +57,7 @@ impl<T> Decided<T> {
 }
 
 /// The names in `connection`'s `projects` table, sorted.
-pub(super) fn names_in(connection: &rusqlite::Connection) -> rusqlite::Result<Vec<String>> {
+fn names_in(connection: &rusqlite::Connection) -> rusqlite::Result<Vec<String>> {
     let mut statement = connection.prepare("SELECT name FROM projects ORDER BY name ASC")?;
     let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
     rows.collect()
@@ -92,12 +92,21 @@ fn records_in(
     rows.collect()
 }
 
-/// The refusal for `name` when no project has it.
-fn unknown(name: &str, known: Vec<String>) -> MekaError {
-    MekaError::UnknownProject {
+/// The refusal of `name` when no project in `connection` has it, naming the ones that do; none when
+/// one has it. The one question of whether a project exists, asked inside a writer's own
+/// transaction where it has one, so the answer holds for what it writes.
+pub(super) fn unknown_project(
+    connection: &rusqlite::Connection,
+    name: &str,
+) -> rusqlite::Result<Option<MekaError>> {
+    let known = names_in(connection)?;
+    if known.iter().any(|existing| existing == name) {
+        return Ok(None);
+    }
+    Ok(Some(MekaError::UnknownProject {
         name: name.to_string(),
         known,
-    }
+    }))
 }
 
 /// The existing name `name` would collide with, exact or under case folding, if any. Names are
@@ -177,11 +186,16 @@ impl Store {
     /// Refuse `name` unless a project has it, naming the ones that do exist. Asked by every door
     /// that takes a project name from outside before any row records it.
     pub async fn require_project(&self, name: &str) -> Result<()> {
-        let known = self.project_names().await?;
-        if known.iter().any(|existing| existing == name) {
-            return Ok(());
+        let name = name.to_string();
+        let refusal = self
+            .connection
+            .call(move |connection| unknown_project(connection, &name))
+            .await
+            .map_err(|error| MekaError::Database(format!("failed to list projects: {error}")))?;
+        match refusal {
+            Some(refusal) => Err(refusal),
+            None => Ok(()),
         }
-        Err(unknown(name, known))
     }
 
     /// Rename a project, moving every session and memory on it, and answer the row under its new
@@ -197,9 +211,8 @@ impl Store {
             .call(move |connection| -> rusqlite::Result<_> {
                 let transaction = connection
                     .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-                let known = names_in(&transaction)?;
-                if !known.contains(&name) {
-                    return Ok(Decided::Refused(unknown(&name, known)));
+                if let Some(refusal) = unknown_project(&transaction, &name)? {
+                    return Ok(Decided::Refused(refusal));
                 }
                 if let Some(by) = name_taken_by(&transaction, &new_name, Some(&name))? {
                     return Ok(Decided::Refused(taken(&new_name, &by)));
@@ -244,9 +257,8 @@ impl Store {
             .call(move |connection| -> rusqlite::Result<_> {
                 let transaction = connection
                     .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-                let known = names_in(&transaction)?;
-                if !known.contains(&name) {
-                    return Ok(Decided::Refused(unknown(&name, known)));
+                if let Some(refusal) = unknown_project(&transaction, &name)? {
+                    return Ok(Decided::Refused(refusal));
                 }
                 let memories: i64 = transaction.query_row(
                     "SELECT COUNT(*) FROM memories WHERE project = ?1",

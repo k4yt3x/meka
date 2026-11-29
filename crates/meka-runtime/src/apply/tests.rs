@@ -757,7 +757,9 @@ async fn with_a_sub_agent_at_work(
         .find(|row| row.id != root_id)
         .expect("the sub-agent's row")
         .id;
-    let (child, _) = runtime.lookup(child).expect("at work here");
+    let (child, _) = runtime
+        .lookup_in(child, crate::process::Tree::WithChildren)
+        .expect("at work here");
     (root, gate, child)
 }
 

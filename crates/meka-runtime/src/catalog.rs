@@ -407,7 +407,10 @@ impl Catalog {
     /// included, when it is resident here, read without a command; from `row` itself otherwise,
     /// and while its opening has not ended. Asks the store nothing more.
     fn listed(&self, row: SessionSummary) -> Listed {
-        let live = self.runtime.lookup(row.id).map(|(_, live)| live);
+        let live = self
+            .runtime
+            .lookup_in(row.id, Tree::WithChildren)
+            .map(|(_, live)| live);
         let settings = match live.as_ref().and_then(|live| live.settings.clone()) {
             Some(settings) => settings,
             None => settings_of(&row, &self.assembly().config),
@@ -437,7 +440,7 @@ impl Catalog {
     /// resident here and open; for a dormant one, or one still opening, only the window of the
     /// profile its row names, since nothing here measured what its context holds.
     async fn gauge(&self, id: Uuid) -> Result<ContextGauge> {
-        if let Some((_, live)) = self.runtime.lookup(id)
+        if let Some((_, live)) = self.runtime.lookup_in(id, Tree::WithChildren)
             && live.settings.is_some()
         {
             return Ok(live.gauge);
@@ -458,7 +461,7 @@ impl Catalog {
 
     /// Turn `turn` as the record of the turn in flight on session `id`, when its task shows it.
     fn in_flight(&self, id: Uuid, turn: Uuid) -> Option<TurnRecord> {
-        let (_, live) = self.runtime.lookup(id)?;
+        let (_, live) = self.runtime.lookup_in(id, Tree::WithChildren)?;
         let opening = live.turn.filter(|opening| opening.turn_id == turn)?;
         Some(TurnRecord {
             id: opening.turn_id,
