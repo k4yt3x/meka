@@ -93,6 +93,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A session takes a new turn as soon as the end of its last one is announced.
 - A `PATCH` whose write to the store fails is refused instead of changing the session.
 
+### Security
+
+- RUSTSEC-2026-0594: nonce reuse in encrypted cookies (`cookie` 0.18.3); Meka uses none.
+
 ## [0.96.2] - 2026-11-22
 
 ### Security
