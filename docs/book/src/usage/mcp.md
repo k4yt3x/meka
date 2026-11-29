@@ -152,8 +152,8 @@ In addition to tools, Meka exposes MCP resources and prompts through several bui
 | `mcp_resource_read` | Read a resource by `server` + `uri`; text inline, binary base64-encoded. |
 | `mcp_prompt_list` | List prompts from one or every configured server, including their declared arguments. |
 | `mcp_prompt_get` | Render a prompt by `server` + `name` with optional `arguments`; returns `<role>: <text>` lines. |
-| `mcp_resource_subscribe` | Subscribe to `resources/updated` notifications for a specific URI. Refused when the server will not watch it; otherwise the subscription outlives a reconnect. |
-| `mcp_resource_unsubscribe` | Cancel a prior subscription. |
+| `mcp_resource_subscribe` | Subscribe the session to `resources/updated` notifications for a specific URI. Refused when the server will not watch it; otherwise the subscription outlives a reconnect and the session's release, and lasts until the session unsubscribes or is deleted. A sub-agent is a session of its own. |
+| `mcp_resource_unsubscribe` | Cancel the session's own subscription. The server is asked to stop only once no session holds one to the URI; a session that holds none is refused. |
 | `mcp_resource_updates_list` | List the latest recorded update per resource in the shared, bounded MCP context log; it resets when the host restarts. |
 
 ## Startup concurrency

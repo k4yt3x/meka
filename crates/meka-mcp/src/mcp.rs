@@ -412,7 +412,7 @@ fn build_entry(
         state: RwLock::new(initial_state),
         reconnect_lock: Mutex::new(()),
         renewal_tried_at: std::sync::Mutex::new(None),
-        removed: CancellationToken::new(),
+        removed: Removal::default(),
         tool_call_timeout: basis.tool_call_timeout,
         directories: basis.directories.clone(),
         refused,
@@ -534,9 +534,14 @@ pub trait ServerToolsObserver: Send + Sync {
 ///   [`ServerEntry::adopt_connection`].
 /// - `Pending` → `Failed` on connect error or connect-timeout.
 /// - `Connected` → `Connected` (with a new `service` Arc) on reconnect.
+/// - Any state → `Closed` when the manager takes the entry out, and `Connected` → `Closed` when it
+///   shuts down.
 #[derive(Clone)]
 pub enum ServerState {
+    /// The configuration says so: the entry is never connected.
     Disabled,
+    /// Taken out of service by the manager, for the reason it carries; nothing connects it again.
+    Closed(CloseReason),
     Pending,
     Connected {
         service: Arc<McpRunningService>,
@@ -617,25 +622,52 @@ impl CredentialNeed {
     }
 }
 
+/// Why the manager took a server's entry out of service. Recorded on the entry where it stops, so a
+/// request that still holds the entry is told what happened rather than a state the configuration
+/// does not have.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CloseReason {
+    /// The server was removed from the configuration.
+    Removed,
+    /// A change to what its connection is made from restarted the server, and a new entry serves
+    /// its name.
+    Replaced,
+    /// The process is shutting down.
+    ShuttingDown,
+}
+
+impl CloseReason {
+    /// What a request that finds the entry closed is told, after the server's name.
+    pub(crate) const fn sentence(self) -> &'static str {
+        match self {
+            Self::Removed => "was removed from the configuration",
+            Self::Replaced => "was restarted; make the call again",
+            Self::ShuttingDown => "is shutting down",
+        }
+    }
+}
+
 impl ServerState {
     /// Why this server can't serve a tool call right now, or `None` when it can.
     ///
-    /// Deliberately terse and free of instructions: it states the condition and leaves the agent
-    /// to decide what to do. "Still connecting" and "failed" are kept distinct because they call
-    /// for opposite behavior, and collapsing them produces an agent that either gives up too
-    /// early or retries forever.
+    /// Deliberately terse: it states the condition, with the remedy only where there is exactly
+    /// one (a restarted server's call made again), and leaves the agent to decide the rest. "Still
+    /// connecting" and "failed" are kept distinct because they call for opposite behavior, and
+    /// collapsing them produces an agent that either gives up too early or retries forever.
     pub fn unavailable_reason(&self) -> Option<String> {
         match self {
             ServerState::Connected { .. } => None,
             ServerState::Pending => Some("is still connecting".to_string()),
             ServerState::Failed { error, .. } => Some(format!("is unavailable: {error}")),
             ServerState::Disabled => Some("is disabled in config".to_string()),
+            ServerState::Closed(reason) => Some(reason.sentence().to_string()),
         }
     }
 
     pub fn label(&self) -> &'static str {
         match self {
             ServerState::Disabled => "disabled",
+            ServerState::Closed(_) => "closed",
             ServerState::Pending => "pending",
             ServerState::Connected { .. } => "connected",
             ServerState::Failed { .. } => "failed",
@@ -777,10 +809,10 @@ pub struct ServerEntry {
     /// When a renewal after a rejection as unauthorized was last tried; see
     /// [`Self::renew_rejected`].
     pub(crate) renewal_tried_at: std::sync::Mutex<Option<std::time::Instant>>,
-    /// Cancelled when the manager takes the entry out, so a connect or a retry in flight on it
-    /// ends at once rather than at its bound, child and all; a shutdown ends every entry's through
+    /// Fired when the manager takes the entry out, so a connect or a retry in flight on it ends at
+    /// once rather than at its bound, child and all; a shutdown ends every entry's through
     /// `connects` instead.
-    pub(crate) removed: CancellationToken,
+    pub(crate) removed: Removal,
     /// Cap on one call to this server's tools: `ResolvedConfig::mcp_tool_timeout`, carried here
     /// because the adapter that makes the call holds the entry and nothing of the process.
     pub(crate) tool_call_timeout: std::time::Duration,
@@ -837,6 +869,40 @@ pub struct ServerEntry {
     pub(crate) legacy_era: std::sync::atomic::AtomicBool,
     /// The manager's [`Connects`], which every connect of this entry counts itself in and ends on.
     pub(crate) connects: Arc<Connects>,
+}
+
+/// The manager's taking of one entry out: why, and the token that ends what runs on it.
+#[derive(Default)]
+pub(crate) struct Removal {
+    /// Set before `token` fires, so whatever sees it fired can say why: the entry's state is
+    /// written after, under a lock a connect landing meanwhile holds.
+    reason: OnceLock<CloseReason>,
+    token: CancellationToken,
+}
+
+impl Removal {
+    /// Record `reason` and end what runs on the entry.
+    fn take_out(&self, reason: CloseReason) {
+        if let Err(again) = self.reason.set(reason) {
+            tracing::debug!("an MCP entry taken out already was taken out again ({again:?})");
+        }
+        self.token.cancel();
+    }
+
+    /// Whether the entry has been taken out.
+    pub(crate) fn is_cancelled(&self) -> bool {
+        self.token.is_cancelled()
+    }
+
+    /// Resolves once the entry has been taken out.
+    pub(crate) fn cancelled(&self) -> tokio_util::sync::WaitForCancellationFuture<'_> {
+        self.token.cancelled()
+    }
+
+    /// Why the entry was taken out, once it has been.
+    fn reason(&self) -> Option<CloseReason> {
+        self.reason.get().copied()
+    }
 }
 
 /// One entry's two configurations, replaced together.
@@ -1147,24 +1213,27 @@ impl ServerEntry {
         }
     }
 
-    /// The refusal a connect ended by a shutdown answers with.
-    pub(crate) fn shutdown_refusal(&self) -> MekaError {
+    /// The refusal for a request that finds this entry closed for `reason`, in the words its
+    /// state gives it, so one closing reads one way at every door that meets it.
+    fn closed_refusal(&self, reason: CloseReason) -> MekaError {
         MekaError::McpConnection {
             server_name: self.server_name.clone(),
-            message: "is shutting down".to_string(),
+            message: reason.sentence().to_string(),
         }
+    }
+
+    /// The refusal a connect ended by a shutdown answers with.
+    pub(crate) fn shutdown_refusal(&self) -> MekaError {
+        self.closed_refusal(CloseReason::ShuttingDown)
     }
 
     /// The refusal for a connection that landed after this entry was taken out or the stop fired:
     /// nothing holds the entry to adopt it.
     pub(crate) fn ended_refusal(&self) -> MekaError {
-        if self.removed.is_cancelled() {
-            return MekaError::McpConnection {
-                server_name: self.server_name.clone(),
-                message: "was removed".to_string(),
-            };
+        match self.removed.reason() {
+            Some(reason) => self.closed_refusal(reason),
+            None => self.shutdown_refusal(),
         }
-        self.shutdown_refusal()
     }
 
     /// The protocol version this entry's connection speaks, when it has one: the server's answer
@@ -1767,7 +1836,7 @@ impl McpClientManager {
         for (name, entry) in self.entries() {
             let state = entry.state().await;
             match state {
-                ServerState::Connected { .. } | ServerState::Disabled => {}
+                ServerState::Connected { .. } | ServerState::Disabled | ServerState::Closed(_) => {}
                 other => out.push(NotConnected {
                     name: name.clone(),
                     // Settled when the entry was made, so `None` is unreachable; read as optional,
@@ -1940,6 +2009,12 @@ impl McpClientManager {
     /// out of `config.toml`: its connection is closed, once the requests still on it end, and every
     /// session's registry drops its tools. An unknown name is refused naming the configured ones.
     pub async fn remove_server(&self, name: &str) -> Result<()> {
+        self.take_out(name, CloseReason::Removed).await
+    }
+
+    /// Take server `name` out for `reason`: its entry is left `Closed`, so a call still holding it
+    /// is told why rather than handed a service that is closing.
+    async fn take_out(&self, name: &str, reason: CloseReason) -> Result<()> {
         let entry = {
             let mut servers = meka_base::sync::write(&self.servers);
             let Some(entry) = servers.remove(name) else {
@@ -1953,12 +2028,10 @@ impl McpClientManager {
         };
         // A connect or a retry in flight on the entry ends here, with the child a stdio connect was
         // spawning, rather than at its bound on an entry nothing holds.
-        entry.removed.cancel();
-        // Left `Disabled`, as a shutdown leaves it, so a call still holding the entry is refused
-        // rather than handed a service that is closing.
+        entry.removed.take_out(reason);
         let service = {
             let mut state = entry.state.write().await;
-            let service = match std::mem::replace(&mut *state, ServerState::Disabled) {
+            let service = match std::mem::replace(&mut *state, ServerState::Closed(reason)) {
                 ServerState::Connected { service } => Some(service),
                 _ => None,
             };
@@ -1986,7 +2059,14 @@ impl McpClientManager {
             deferred: Vec::new(),
         };
         self.tell_observers(name, &gone).await;
-        tracing::info!("removed MCP server '{name}' from the running manager");
+        match reason {
+            CloseReason::Replaced => {
+                tracing::info!("took MCP server '{name}' out of the running manager to restart it");
+            }
+            CloseReason::Removed | CloseReason::ShuttingDown => {
+                tracing::info!("removed MCP server '{name}' from the running manager");
+            }
+        }
         Ok(())
     }
 
@@ -1998,7 +2078,7 @@ impl McpClientManager {
         config: &McpServerConfig,
         credential_generation: u64,
     ) -> Result<Arc<ServerEntry>> {
-        self.remove_server(&config.name).await?;
+        self.take_out(&config.name, CloseReason::Replaced).await?;
         self.add_server(config, credential_generation)
     }
 
@@ -2215,6 +2295,7 @@ impl McpClientManager {
                     message: format!("is disabled in config; run `meka mcp enable {server_name}`"),
                 });
             }
+            ServerState::Closed(reason) => return Err(entry.closed_refusal(reason)),
             ServerState::Connected { service } => {
                 // Let go of first: held across its own replacement, the connection would count as
                 // one a request still holds, and be dropped afterwards rather than closed.
@@ -2348,8 +2429,8 @@ impl McpClientManager {
     ///
     /// The service is taken out from under each entry's `state` lock rather than by owning the
     /// entry, so a `ServerEntry` clone held by an in-flight call doesn't block teardown either. The
-    /// entry is left `Disabled` so a tool call arriving during teardown is refused rather than
-    /// handed a service that is closing.
+    /// entry is left `Closed` so a tool call arriving during teardown is refused, told the process
+    /// is shutting down, rather than handed a service that is closing.
     ///
     /// The connects in flight are ended first, and waited for: a connect runs on a blocking thread
     /// the process would otherwise abandon at exit with the child it was spawning still alive. A
@@ -2369,11 +2450,12 @@ impl McpClientManager {
 
         let mut services = Vec::new();
         for (server_name, entry) in self.entries() {
-            // Only Connected entries have a service to close; Pending / Failed / Disabled entries
-            // are tear-down no-ops. Taken under the write lock so a concurrent reconnect can't
-            // hand this loop a service it is about to replace.
+            // Only Connected entries have a service to close; Pending / Failed / Disabled / Closed
+            // entries are tear-down no-ops. Taken under the write lock so a concurrent reconnect
+            // can't hand this loop a service it is about to replace.
             let mut state = entry.state.write().await;
-            let taken = std::mem::replace(&mut *state, ServerState::Disabled);
+            let taken =
+                std::mem::replace(&mut *state, ServerState::Closed(CloseReason::ShuttingDown));
             let ServerState::Connected { service } = taken else {
                 *state = taken;
                 continue;
@@ -2708,7 +2790,7 @@ pub mod testing {
             state: RwLock::new(ServerState::Pending),
             reconnect_lock: Mutex::new(()),
             renewal_tried_at: std::sync::Mutex::new(None),
-            removed: CancellationToken::new(),
+            removed: Removal::default(),
             tool_call_timeout: meka_base::config::DEFAULT_MCP_TOOL_TIMEOUT,
             directories: meka_base::paths::Directories::new(None, None),
             refused: None,
@@ -2782,6 +2864,12 @@ pub mod testing {
         /// The URIs this entry is subscribed to, for a test above.
         pub fn subscribed_uris_for_test(&self) -> Vec<String> {
             self.subscriptions.uris()
+        }
+
+        /// Hold `uri` for `session` without asking the server, for a test above whose entry
+        /// never connects.
+        pub fn hold_for_test(&self, session: uuid::Uuid, uri: &str) {
+            self.subscriptions.hold(uri, session);
         }
     }
 
@@ -2923,6 +3011,18 @@ pub mod testing {
             log.lines()
                 .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
                 .filter_map(|request| request["method"].as_str().map(str::to_string))
+                .collect()
+        }
+
+        /// The parameters of each request of `method` the stub has been sent so far, in order.
+        pub fn sent_params(&self, method: &str) -> Vec<serde_json::Value> {
+            let Ok(log) = std::fs::read_to_string(&self.log) else {
+                return Vec::new();
+            };
+            log.lines()
+                .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+                .filter(|request| request["method"] == method)
+                .map(|request| request["params"].clone())
                 .collect()
         }
 

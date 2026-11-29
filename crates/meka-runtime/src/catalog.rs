@@ -35,7 +35,7 @@ use tokio::{sync::oneshot, task::AbortHandle};
 use uuid::Uuid;
 
 use super::{
-    assembly::{Assembly, refuse_a_spawned_session},
+    assembly::{Assembly, refuse_a_spawned_session, release_what_the_deleted_held},
     edits::{self, Compact, Compacted, Fork, RewindTo, Rewound, Transcript},
     event::{
         InboxChange, ProfileFit, RowPosition, SessionRecord, SessionSettings, SessionState,
@@ -737,6 +737,7 @@ impl Catalog {
                 if !store.delete_session_unless_attached(id).await? {
                     return Err(MekaError::SessionNotFound(id));
                 }
+                catalog.let_go_of_what_the_deleted_held().await;
                 for id in removed {
                     catalog
                         .runtime
@@ -772,7 +773,11 @@ impl Catalog {
     /// once any went. Told nothing on the process stream: the sweep answers no ids.
     pub fn delete_all(&self) -> Pending<SessionSweep> {
         let catalog = self.clone();
-        answered(async move { catalog.store().delete_all_sessions().await })
+        answered(async move {
+            let swept = catalog.store().delete_all_sessions().await;
+            catalog.let_go_of_what_the_deleted_held().await;
+            swept
+        })
     }
 
     /// Delete every root session no turn has touched within `window`, neither pinned nor holding a
@@ -780,7 +785,18 @@ impl Catalog {
     /// is.
     pub fn delete_unused_for(&self, window: Duration) -> Pending<SessionSweep> {
         let catalog = self.clone();
-        answered(async move { catalog.store().delete_expired_sessions(window).await })
+        answered(async move {
+            let swept = catalog.store().delete_expired_sessions(window).await;
+            catalog.let_go_of_what_the_deleted_held().await;
+            swept
+        })
+    }
+
+    /// [`release_what_the_deleted_held`] on this process's MCP client: after each deletion the
+    /// catalog makes, a sweep's whether or not it finished, since one that failed partway may have
+    /// deleted some.
+    async fn let_go_of_what_the_deleted_held(&self) {
+        release_what_the_deleted_held(self.store(), self.assembly().mcp_manager.as_deref()).await;
     }
 
     /// Leave `item` for session `id`, answered with it as the store has it: by the session's own

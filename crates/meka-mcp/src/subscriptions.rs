@@ -9,8 +9,15 @@
 //! subscribed set lives here, per entry, and is applied to whichever connection the entry holds:
 //! as the per-URI requests on a legacy one, as the stream's filter on a modern one, and again on
 //! every connection the entry adopts after the first.
+//!
+//! Each URI in the set has its holders, the sessions that subscribed to it: the process has one
+//! connection per server, and one session's unsubscribe must not end what another still watches.
 
-use std::{collections::BTreeSet, sync::Arc, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+    time::Duration,
+};
 
 use meka_base::error::{MekaError, Result};
 use rmcp::{
@@ -20,8 +27,9 @@ use rmcp::{
     service::{Subscription, SubscriptionEnd},
 };
 use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
 
-use super::{ServerEntry, bounded, handler};
+use super::{McpClientManager, ServerEntry, bounded, handler};
 
 /// How long the pump waits before opening another stream in place of one that ended while its
 /// connection lives. Doubled after each stream that ended within [`REOPEN_MAX_BACKOFF`] of
@@ -49,7 +57,9 @@ fn next_backoff(backoff: Duration) -> Duration {
 /// One server entry's subscribed set, and the pump draining its stream while one is open.
 #[derive(Default)]
 pub(crate) struct Subscriptions {
-    uris: std::sync::Mutex<BTreeSet<String>>,
+    /// Each URI subscribed to, with the sessions holding it. A URI is in the map only while it has
+    /// a holder, so the keys are the set the server is asked to watch.
+    holders: std::sync::Mutex<BTreeMap<String, BTreeSet<Uuid>>>,
     /// Held across a re-issue, so two tools changing the set at once open their streams in turn
     /// and the pump installed last drains a stream opened for the set as it stood by then.
     pump: tokio::sync::Mutex<Option<Pump>>,
@@ -60,19 +70,90 @@ struct Pump {
     stop: CancellationToken,
 }
 
+/// What taking one session off one URI's holders left.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Released {
+    /// The session was not among them, and nothing changed.
+    NotHeld,
+    /// Another session holds it still, so the server goes on watching it.
+    StillHeld,
+    /// It was the last holder: the URI has left the set, and the server is to be told.
+    Ended,
+}
+
 impl Subscriptions {
-    /// The URIs the model asked for, in one order.
+    /// The URIs some session holds, in one order.
     pub(crate) fn uris(&self) -> Vec<String> {
-        meka_base::sync::lock(&self.uris).iter().cloned().collect()
+        meka_base::sync::lock(&self.holders)
+            .keys()
+            .cloned()
+            .collect()
     }
 
-    fn insert(&self, uri: &str) {
-        meka_base::sync::lock(&self.uris).insert(uri.to_string());
+    /// Every session that holds a URI here.
+    fn sessions(&self) -> BTreeSet<Uuid> {
+        meka_base::sync::lock(&self.holders)
+            .values()
+            .flatten()
+            .copied()
+            .collect()
     }
 
-    fn remove(&self, uri: &str) {
-        meka_base::sync::lock(&self.uris).remove(uri);
+    /// Add `session` to `uri`'s holders.
+    pub(crate) fn hold(&self, uri: &str, session: Uuid) {
+        meka_base::sync::lock(&self.holders)
+            .entry(uri.to_string())
+            .or_default()
+            .insert(session);
     }
+
+    /// Take `session` off `uri`'s holders.
+    fn release(&self, uri: &str, session: Uuid) -> Released {
+        let mut holders = meka_base::sync::lock(&self.holders);
+        let Some(holding) = holders.get_mut(uri) else {
+            return Released::NotHeld;
+        };
+        if !holding.remove(&session) {
+            return Released::NotHeld;
+        }
+        if !holding.is_empty() {
+            return Released::StillHeld;
+        }
+        holders.remove(uri);
+        Released::Ended
+    }
+
+    /// Take `session` off every URI it holds, answered with the URIs that leaves with no holder.
+    fn release_session(&self, session: Uuid) -> Vec<String> {
+        let mut holders = meka_base::sync::lock(&self.holders);
+        let mut ended = Vec::new();
+        holders.retain(|uri, holding| {
+            if holding.remove(&session) && holding.is_empty() {
+                ended.push(uri.clone());
+                return false;
+            }
+            true
+        });
+        ended
+    }
+}
+
+/// What ending one session's subscription to a URI came to.
+#[must_use = "a URI no session holds is watched by its server until the ending is told"]
+pub enum Unsubscribed {
+    /// The session held no subscription to the URI, and nothing changed.
+    NotHeld,
+    /// Another session holds the URI still, so the server goes on watching it.
+    StillHeld,
+    /// The session was the URI's last holder: the URI has left the set, and the server is told
+    /// through the ending.
+    Ended(Ending),
+}
+
+/// A URI no session holds now, which its server watches until [`Ending::tell`] tells it.
+pub struct Ending {
+    entry: Arc<ServerEntry>,
+    uri: String,
 }
 
 /// Whether the entry's connection is of the era whose notifications ride a listen stream.
@@ -83,17 +164,18 @@ async fn is_modern(entry: &ServerEntry) -> bool {
         .is_some_and(|version| !version.has_initialize())
 }
 
-/// Ask `entry`'s server for updates to `uri` from now on.
+/// Ask `entry`'s server for updates to `uri` from now on, held by `session`.
 ///
 /// Succeeds only when the server will send them: a legacy server's rejection is its error, a modern
-/// server's is the acknowledgment leaving the URI out. The set keeps neither, so a URI the server
-/// will not watch is not asked for again on every later connection.
+/// server's is the acknowledgment leaving the URI out. Either takes `session`'s hold back, so a URI
+/// the server will not watch is not asked for again on every later connection.
 pub async fn subscribe(
     entry: &Arc<ServerEntry>,
+    session: Uuid,
     uri: String,
     cancellation: &CancellationToken,
 ) -> Result<()> {
-    entry.subscriptions.insert(&uri);
+    entry.subscriptions.hold(&uri, session);
     let outcome = if is_modern(entry).await {
         reopen_stream(entry, cancellation, Mending::Reconnect)
             .await
@@ -111,31 +193,98 @@ pub async fn subscribe(
         legacy_subscribe(entry, &uri, cancellation, Mending::Reconnect).await
     };
     if outcome.is_err() {
-        entry.subscriptions.remove(&uri);
+        // Another session's hold stays: the server accepted it when that session asked.
+        entry.subscriptions.release(&uri, session);
     }
     outcome
 }
 
-/// Stop asking for updates to `uri`.
-pub async fn unsubscribe(
-    entry: &Arc<ServerEntry>,
-    uri: String,
-    cancellation: &CancellationToken,
-) -> Result<()> {
-    entry.subscriptions.remove(&uri);
-    if is_modern(entry).await {
-        reopen_stream(entry, cancellation, Mending::Reconnect)
-            .await
-            .map(|_accepted| ())
-    } else {
-        legacy_unsubscribe(entry, &uri, cancellation).await
+/// End `session`'s subscription to `uri` on `entry`'s server, at once. The server is to be told
+/// only when no other session holds the URI, which the answer's [`Ending`] does; a session that
+/// holds nothing changes nothing.
+pub fn unsubscribe(entry: &Arc<ServerEntry>, session: Uuid, uri: &str) -> Unsubscribed {
+    match entry.subscriptions.release(uri, session) {
+        Released::NotHeld => Unsubscribed::NotHeld,
+        Released::StillHeld => Unsubscribed::StillHeld,
+        Released::Ended => Unsubscribed::Ended(Ending {
+            entry: Arc::clone(entry),
+            uri: uri.to_string(),
+        }),
+    }
+}
+
+impl Ending {
+    /// Ask the server to stop sending updates to the URI: a modern one by a stream for the set as
+    /// it now stands, a legacy one by `resources/unsubscribe`.
+    pub async fn tell(self, cancellation: &CancellationToken) -> Result<()> {
+        if is_modern(&self.entry).await {
+            reopen_stream(&self.entry, cancellation, Mending::Reconnect).await?;
+            return Ok(());
+        }
+        legacy_unsubscribe(&self.entry, &self.uri, cancellation, Mending::Reconnect).await
+    }
+}
+
+impl McpClientManager {
+    /// Every session that holds a resource subscription on one of this manager's servers.
+    pub fn subscription_holders(&self) -> BTreeSet<Uuid> {
+        self.entries()
+            .into_iter()
+            .flat_map(|(_, entry)| entry.subscriptions.sessions())
+            .collect()
+    }
+
+    /// Take `session` off every resource subscription it holds, as a deleted session's go, at
+    /// once. Each server whose URIs that leaves with no holder is told in the background, so the
+    /// deletion waits on no server; what a server fails to take is logged.
+    pub fn release_subscriptions_of(&self, session: Uuid) {
+        for (_, entry) in self.entries() {
+            let ended = entry.subscriptions.release_session(session);
+            if !ended.is_empty() {
+                tokio::spawn(stop_watching(entry, ended));
+            }
+        }
+    }
+}
+
+/// Tell `entry`'s server it is to watch `ended` no longer: a modern server by a stream for the set
+/// as it now stands, a legacy one by an unsubscribe per URI. Only on the connection the entry
+/// holds, since a closed one is no reason to make another: the next connection is asked for the
+/// set without them.
+async fn stop_watching(entry: Arc<ServerEntry>, ended: Vec<String>) {
+    let server_name = entry.server_name.as_str();
+    if entry.require_connected().await.is_err() {
+        tracing::debug!(
+            "MCP server '{server_name}' is not connected; its next connection is asked for the \
+             subscriptions as they now stand"
+        );
+        return;
+    }
+    let cancellation = CancellationToken::new();
+    if is_modern(&entry).await {
+        if let Err(error) = reopen_stream(&entry, &cancellation, Mending::Never).await {
+            tracing::warn!(
+                "failed to stop MCP server '{server_name}' watching {ended:?}, which no session \
+                 holds now: {error}"
+            );
+        }
+        return;
+    }
+    for uri in ended {
+        if let Err(error) = legacy_unsubscribe(&entry, &uri, &cancellation, Mending::Never).await {
+            tracing::warn!(
+                "failed to unsubscribe from '{uri}' on MCP server '{server_name}', which no \
+                 session holds now: {error}"
+            );
+        }
     }
 }
 
 /// Whether a request that meets a connection a fresh one would mend asks for one: a closed
 /// transport, or a rejection as unauthorized under `headers_helper`. The carry-over onto a
-/// connection just adopted never does. The fresh connection would carry the set over again, and a
-/// server that rejects it on every connection would be reconnected to without end.
+/// connection just adopted never does, nor does telling a server what a deleted session held: the
+/// fresh connection would carry the set over again, and a server that rejects it on every
+/// connection would be reconnected to without end.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Mending {
     Reconnect,
@@ -514,18 +663,24 @@ async fn legacy_unsubscribe(
     entry: &Arc<ServerEntry>,
     uri: &str,
     cancellation: &CancellationToken,
+    mending: Mending,
 ) -> Result<()> {
     bounded(entry, "resources/unsubscribe", cancellation, async {
-        entry
-            .on_a_connection(cancellation, |peer| async move {
-                peer.unsubscribe(UnsubscribeRequestParams::new(uri.to_string()))
-                    .await
-            })
-            .await?
-            .map_err(|error| MekaError::McpConnection {
-                server_name: entry.server_name.clone(),
-                message: format!("failed to unsubscribe from '{uri}': {error}"),
-            })
+        let unsubscribe = |peer: rmcp::Peer<rmcp::RoleClient>| async move {
+            peer.unsubscribe(UnsubscribeRequestParams::new(uri.to_string()))
+                .await
+        };
+        let unsubscribed = match mending {
+            Mending::Reconnect => entry.on_a_connection(cancellation, unsubscribe).await?,
+            Mending::Never => {
+                let connection = entry.live_connection().await?;
+                unsubscribe(connection.peer.clone()).await
+            }
+        };
+        unsubscribed.map_err(|error| MekaError::McpConnection {
+            server_name: entry.server_name.clone(),
+            message: format!("failed to unsubscribe from '{uri}': {error}"),
+        })
     })
     .await
 }

@@ -693,6 +693,30 @@ pub(crate) async fn claim_session(store: &Store, session_id: uuid::Uuid) {
     }
 }
 
+/// Let go of the MCP resource subscriptions every session the store no longer has held, so a
+/// server stops watching what only a deleted session asked for. Asked after each deletion this
+/// process makes, whichever door it came through, and asked of the store rather than told the ids,
+/// since a sweep deletes sessions it does not name. A session let go for idleness keeps its row,
+/// and with it its subscriptions, for its next opening.
+pub(crate) async fn release_what_the_deleted_held(
+    store: &Store,
+    manager: Option<&meka_mcp::McpClientManager>,
+) {
+    let Some(manager) = manager else {
+        return;
+    };
+    for session in manager.subscription_holders() {
+        match store.session_exists(session).await {
+            Ok(true) => {}
+            Ok(false) => manager.release_subscriptions_of(session),
+            Err(error) => tracing::warn!(
+                "failed to read whether session {session} still exists; its MCP subscriptions \
+                 stay: {error}"
+            ),
+        }
+    }
+}
+
 /// Delete the sessions `[session].retention` has expired, sparing any another process holds.
 ///
 /// Opt-in only, and never by size. Conversation history is not reproducible, and a byte budget is
@@ -770,10 +794,17 @@ impl RetentionWindows {
 }
 
 /// What a crash left half copied, then both retention sweeps, in the order that leaves the second
-/// the least to read: a session gone whole has no turns to date.
-pub(crate) async fn sweep_expired(windows: RetentionWindows, store: &Store) -> Result<()> {
+/// the least to read: a session gone whole has no turns to date. What the sessions deleted held on
+/// `manager`'s servers goes with them, whether or not the sweep finished.
+pub(crate) async fn sweep_expired(
+    windows: RetentionWindows,
+    store: &Store,
+    manager: Option<&meka_mcp::McpClientManager>,
+) -> Result<()> {
     sweep_unfinished_copies(store).await;
-    sweep_expired_sessions(windows.sessions, store).await?;
+    let swept = sweep_expired_sessions(windows.sessions, store).await;
+    release_what_the_deleted_held(store, manager).await;
+    swept?;
     sweep_expired_turns(windows.turns, store).await?;
     sweep_expired_recall(windows, store).await
 }
@@ -824,6 +855,7 @@ pub(crate) const EXPIRY_SWEEP_INTERVAL: std::time::Duration = std::time::Duratio
 pub(crate) fn spawn_expiry_sweeper(
     windows: RetentionWindows,
     store: Store,
+    manager: Option<std::sync::Weak<meka_mcp::McpClientManager>>,
 ) -> tokio::task::JoinHandle<()> {
     if windows.is_unset() {
         return tokio::spawn(async {});
@@ -838,7 +870,9 @@ pub(crate) fn spawn_expiry_sweeper(
         loop {
             ticker.tick().await;
             // Unguarded, one panicking sweep ends retention for the life of the process, silently.
-            let sweep = std::panic::AssertUnwindSafe(sweep_expired(windows, &store));
+            let manager = manager.as_ref().and_then(std::sync::Weak::upgrade);
+            let sweep =
+                std::panic::AssertUnwindSafe(sweep_expired(windows, &store, manager.as_deref()));
             match futures::FutureExt::catch_unwind(sweep).await {
                 Ok(Ok(())) => {}
                 Ok(Err(error)) => tracing::warn!("retention sweep failed: {error}"),

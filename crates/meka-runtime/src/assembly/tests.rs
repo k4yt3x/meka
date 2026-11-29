@@ -184,7 +184,7 @@ async fn recall_is_swept_by_the_shorter_window() {
     }
     let day = std::time::Duration::from_secs(86_400);
 
-    sweep_expired(RetentionWindows::default(), &store)
+    sweep_expired(RetentionWindows::default(), &store, None)
         .await
         .expect("sweep");
     assert_eq!(recall.recent(0).expect("read").len(), 2);
@@ -195,6 +195,7 @@ async fn recall_is_swept_by_the_shorter_window() {
             turns: Some(7 * day),
         },
         &store,
+        None,
     )
     .await
     .expect("sweep");
@@ -270,7 +271,7 @@ async fn the_hourly_sweeper_takes_what_aged_since_startup() {
         .expect("boundary");
     assert_eq!(store.load_events(session).await.expect("load").len(), 2);
 
-    let unset = spawn_expiry_sweeper(RetentionWindows::default(), store.clone());
+    let unset = spawn_expiry_sweeper(RetentionWindows::default(), store.clone(), None);
     unset
         .await
         .expect("a sweeper with no window finishes at once");
@@ -281,6 +282,7 @@ async fn the_hourly_sweeper_takes_what_aged_since_startup() {
             turns: Some(std::time::Duration::from_secs(30 * 86_400)),
         },
         store.clone(),
+        None,
     );
     // Polled once before the clock moves, so the task takes its immediate first tick now and
     // the advance below is what fires the hourly one. Advanced first, the interval is created

@@ -1300,7 +1300,7 @@ async fn a_stream_the_server_ends_is_opened_again_while_the_connection_lives() {
 async fn the_subscription_tools_reach_the_server_the_model_named() {
     use meka_base::conversation::ToolResultContent;
 
-    use crate::{Tool, ToolContext};
+    use crate::Tool;
 
     fn text_of(output: &crate::ToolOutput) -> String {
         output
@@ -1329,11 +1329,9 @@ async fn the_subscription_tools_reach_the_server_the_model_named() {
         manager: Arc::clone(&stub.manager),
         tool_scope: Arc::clone(&scope),
     };
+    let session = uuid::Uuid::new_v4();
     let output = subscribe
-        .execute(
-            arguments.clone(),
-            ToolContext::for_test(CancellationToken::new()),
-        )
+        .execute(arguments.clone(), in_session(session))
         .await
         .expect("subscribed");
     assert!(
@@ -1348,7 +1346,7 @@ async fn the_subscription_tools_reach_the_server_the_model_named() {
         tool_scope: Arc::clone(&scope),
     };
     let output = unsubscribe
-        .execute(arguments, ToolContext::for_test(CancellationToken::new()))
+        .execute(arguments, in_session(session))
         .await
         .expect("unsubscribed");
     assert!(
@@ -1365,4 +1363,109 @@ async fn the_subscription_tools_reach_the_server_the_model_named() {
         "one stream at connect and one per change: {:?}",
         stub.logged_methods()
     );
+}
+
+/// A call made in `session`, with nobody attending.
+#[cfg(unix)]
+fn in_session(session: uuid::Uuid) -> ToolContext {
+    ToolContext {
+        session_id: Some(session),
+        ..ToolContext::for_test(CancellationToken::new())
+    }
+}
+
+/// An unsubscribe from a session that holds no subscription to the resource is refused naming
+/// it, and the session that holds it keeps it: one session cannot end another's.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_unsubscribe_from_a_session_that_holds_nothing_is_refused_naming_the_resource() {
+    use crate::Tool;
+
+    let stub = StubServer::prepare(serde_json::json!({
+        "tools": [], "resources": ["file:///a"]
+    }))
+    .await;
+    stub.connect().await;
+    let scope = Arc::new(crate::ToolScope::new(
+        Vec::<String>::new(),
+        Vec::<String>::new(),
+    ));
+    let arguments = serde_json::json!({"server": "stub", "uri": "file:///a"});
+    let holder = uuid::Uuid::new_v4();
+    crate::mcp_resources::SubscribeMcpResourceTool {
+        manager: Arc::clone(&stub.manager),
+        tool_scope: Arc::clone(&scope),
+    }
+    .execute(arguments.clone(), in_session(holder))
+    .await
+    .expect("subscribed");
+
+    let refused = crate::mcp_resources::UnsubscribeMcpResourceTool {
+        manager: Arc::clone(&stub.manager),
+        tool_scope: Arc::clone(&scope),
+    }
+    .execute(arguments, in_session(uuid::Uuid::new_v4()))
+    .await
+    .expect_err("refused");
+    assert_eq!(
+        refused.to_string(),
+        "tool execution error: mcp_resource_unsubscribe: this session holds no subscription to \
+         'file:///a' on server 'stub'"
+    );
+    assert_eq!(stub.entry.subscribed_uris_for_test(), vec!["file:///a"]);
+    assert_eq!(
+        stub.manager.subscription_holders(),
+        std::collections::BTreeSet::from([holder])
+    );
+}
+
+/// A call through an adapter that still holds a server's entry once the server is taken out, as a
+/// call in the round in flight or a detached one does, is told what took it out: a removal from the
+/// configuration, a restart under a new entry, Meka shutting down. "Disabled in config" would name
+/// a setting the configuration does not have.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_call_on_a_server_taken_out_is_told_what_took_it_out() {
+    for (ending, told) in [
+        ("removal", "was removed from the configuration"),
+        ("restart", "was restarted; make the call again"),
+        ("shutdown", "is shutting down"),
+    ] {
+        let stub = StubServer::prepare(serde_json::json!({"tools": ["search"]})).await;
+        stub.connect().await;
+        let adapter = stub
+            .registry
+            .get("mcp__stub__search")
+            .expect("the server's tool");
+        match ending {
+            "removal" => stub.manager.remove_server("stub").await.expect("removed"),
+            "restart" => {
+                let config = McpServerConfig::clone(&stub.entry.configured());
+                stub.manager
+                    .replace_server(&config, stub.entry.credential_generation)
+                    .await
+                    .expect("restarted");
+            }
+            _ => {
+                stub.manager
+                    .shutdown_within(meka_mcp::SHUTDOWN_BUDGET)
+                    .await
+            }
+        }
+        let refused = adapter
+            .execute(
+                serde_json::json!({}),
+                ToolContext::for_test(CancellationToken::new()),
+            )
+            .await
+            .expect_err("refused");
+        assert_eq!(
+            refused.to_string(),
+            format!("MCP connection error: stub: {told}"),
+            "{ending}"
+        );
+        stub.manager
+            .shutdown_within(meka_mcp::SHUTDOWN_BUDGET)
+            .await;
+    }
 }

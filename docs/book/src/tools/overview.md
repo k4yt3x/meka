@@ -103,7 +103,7 @@ Meka also exposes seven built-in **MCP meta-tools** for browsing server-side res
 | `mcp_prompt_list` | Read | List server-defined prompts |
 | `mcp_prompt_get` | Read | Render a server prompt with arguments |
 | `mcp_resource_subscribe` | Read | Receive change notifications for a resource |
-| `mcp_resource_unsubscribe` | Read | Stop receiving change notifications |
+| `mcp_resource_unsubscribe` | Read | End the session's own subscription to a resource |
 | `mcp_resource_updates_list` | Read | Inspect the latest recorded resource updates |
 
 ## Deferred tools

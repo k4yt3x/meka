@@ -45,12 +45,49 @@ fn the_reopen_backoff_doubles_to_its_bound_and_starts_over_after_a_long_lived_st
 #[test]
 fn the_set_is_ordered_and_deduplicated() {
     let subscriptions = Subscriptions::default();
-    subscriptions.insert("file:///b");
-    subscriptions.insert("file:///a");
-    subscriptions.insert("file:///b");
+    let session = Uuid::new_v4();
+    subscriptions.hold("file:///b", session);
+    subscriptions.hold("file:///a", session);
+    subscriptions.hold("file:///b", session);
     assert_eq!(subscriptions.uris(), vec!["file:///a", "file:///b"]);
-    subscriptions.remove("file:///a");
+    assert_eq!(subscriptions.release("file:///a", session), Released::Ended);
     assert_eq!(subscriptions.uris(), vec!["file:///b"]);
+}
+
+/// A URI stays in the set for as long as one session holds it: a holder's release leaves it to
+/// the others, a session that holds nothing releases nothing, and the last holder's release, or
+/// the whole of a session's, takes it out.
+#[test]
+fn a_uri_stays_until_its_last_holder_lets_go() {
+    let subscriptions = Subscriptions::default();
+    let (first, second, stranger) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    subscriptions.hold("file:///a", first);
+    subscriptions.hold("file:///a", second);
+    subscriptions.hold("file:///b", first);
+
+    assert_eq!(
+        subscriptions.release("file:///a", stranger),
+        Released::NotHeld
+    );
+    assert_eq!(subscriptions.release("file:///c", first), Released::NotHeld);
+    assert_eq!(
+        subscriptions.release("file:///a", first),
+        Released::StillHeld
+    );
+    assert_eq!(subscriptions.uris(), vec!["file:///a", "file:///b"]);
+    assert_eq!(
+        subscriptions.release("file:///a", first),
+        Released::NotHeld,
+        "a hold is let go once"
+    );
+
+    subscriptions.hold("file:///a", first);
+    assert_eq!(subscriptions.release_session(first), vec!["file:///b"]);
+    assert_eq!(subscriptions.uris(), vec!["file:///a"]);
+    assert_eq!(subscriptions.sessions(), BTreeSet::from([second]));
+    assert_eq!(subscriptions.release("file:///a", second), Released::Ended);
+    assert!(subscriptions.uris().is_empty());
+    assert!(subscriptions.sessions().is_empty());
 }
 
 /// The server's own end of a stream is its prerogative and reads as such; a stream cut

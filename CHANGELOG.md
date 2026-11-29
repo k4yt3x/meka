@@ -118,6 +118,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A sub-agent's `image_render` can show a scratchpad entry its parent lent it.
 - Stopping a call that waits for another call's write to the same file ends it at once.
 - `task_list`, `task_cancel` and the `[Background]` index show a label without control characters.
+- **Breaking:** `mcp_resource_unsubscribe` ends only the calling session's own subscription.
+- Deleting a session ends its MCP resource subscriptions; releasing it keeps them.
+- A call on an MCP server removed, restarted or shutting down says which, not "disabled in config".
 
 ### Security
 

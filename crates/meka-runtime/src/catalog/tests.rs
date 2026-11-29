@@ -3413,6 +3413,130 @@ async fn a_delete_of_a_sub_agent_s_session_takes_it_and_leaves_its_parent() {
     assert!(store.session_exists(parent).await.expect("reads"), "kept");
 }
 
+/// A session's MCP resource subscriptions outlive its release, since it comes back, and go when
+/// it is deleted, through every door that deletes one: a resident session's delete, a dormant
+/// one's with the sub-agent in its tree, and the sweep of every session. Kept, they would have
+/// the server watch for nobody, and nothing could end them.
+#[tokio::test(start_paused = true)]
+async fn a_session_s_resource_subscriptions_outlive_its_release_and_go_with_its_deletion() {
+    let install = Install::with(
+        "\n[[mcp.servers]]\nname = \"srv\"\ntransport = \"stdio\"\ncommand = \"true\"\ndisabled = \
+         true\n",
+    );
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let store = runtime.store_for_test();
+    let manager = runtime.assembly().mcp_manager.clone().expect("a client");
+    let entry = manager.server_entry("srv").expect("the server's entry");
+    let holds = |id: Uuid| manager.subscription_holders().contains(&id);
+
+    let resident = stored(&install, &runtime).await;
+    let handle = runtime.session(resident);
+    within(handle.status()).await.expect("resident");
+    entry.hold_for_test(resident, "file:///a");
+    within(handle.release(Undelivered::Stay))
+        .await
+        .expect("released");
+    assert!(holds(resident), "a release keeps what the session holds");
+    within(runtime.session(resident).status())
+        .await
+        .expect("resident again");
+    within(runtime.catalog().delete(resident))
+        .await
+        .expect("deleted");
+    assert!(!holds(resident), "a resident session's delete");
+
+    let dormant = stored(&install, &runtime).await;
+    let child = child_of(&install, &store, dormant).await;
+    entry.hold_for_test(dormant, "file:///a");
+    entry.hold_for_test(child, "file:///b");
+    within(runtime.catalog().delete(dormant))
+        .await
+        .expect("deleted");
+    assert!(!holds(dormant), "a dormant session's delete");
+    assert!(!holds(child), "the sub-agent deleted with it");
+
+    let swept = stored(&install, &runtime).await;
+    entry.hold_for_test(swept, "file:///a");
+    within(runtime.catalog().delete_all()).await.expect("swept");
+    assert!(!holds(swept), "the sweep of every session");
+    assert!(
+        entry.subscribed_uris_for_test().is_empty(),
+        "nothing is left for the server to watch"
+    );
+}
+
+/// The deletions no one asks for by id let go of what their sessions held too: a session the
+/// process deletes when it lets it go for idleness, the retention sweep, and the sweep of what no
+/// turn has touched within a window.
+#[tokio::test(start_paused = true)]
+async fn the_deletions_of_idle_and_expired_sessions_let_go_of_their_resource_subscriptions() {
+    let install = Install::with(
+        "\n[session]\nretention = \"1d\"\n\n[[mcp.servers]]\nname = \"srv\"\ntransport = \
+         \"stdio\"\ncommand = \"true\"\ndisabled = true\n",
+    );
+    let scripts = Scripts::new();
+    let runtime = install
+        .runtime_with(&scripts, crate::process::RuntimeSettings {
+            delete_when_idle: true,
+            ..idle_after_a_minute()
+        })
+        .await;
+    let store = runtime.store_for_test();
+    let manager = runtime.assembly().mcp_manager.clone().expect("a client");
+    let entry = manager.server_entry("srv").expect("the server's entry");
+    let holds = |id: Uuid| manager.subscription_holders().contains(&id);
+    let expire = async |id: Uuid| {
+        store
+            .run_sql_for_test(&format!(
+                "UPDATE sessions SET updated_at = '2029-12-01T00:00:00+00:00' WHERE id = '{id}'"
+            ))
+            .await;
+    };
+
+    let handle = within(runtime.create(install.session()))
+        .await
+        .expect("created");
+    let idle = handle.id().expect("its row is written");
+    entry.hold_for_test(idle, "file:///a");
+    let watching = within(handle.attach(Observer::default()))
+        .await
+        .expect("attached");
+    wait(61).await;
+    assert!(
+        matches!(*last_told(watching).await, Event::Closed),
+        "closed"
+    );
+    assert!(!store.session_exists(idle).await.expect("reads"), "deleted");
+    assert!(!holds(idle), "deleted for its idleness");
+
+    let expired = stored(&install, &runtime).await;
+    entry.hold_for_test(expired, "file:///a");
+    expire(expired).await;
+    within(runtime.sweep_expired()).await.expect("swept");
+    assert!(
+        !store.session_exists(expired).await.expect("reads"),
+        "deleted"
+    );
+    assert!(!holds(expired), "the retention sweep");
+
+    let unused = stored(&install, &runtime).await;
+    entry.hold_for_test(unused, "file:///a");
+    expire(unused).await;
+    within(
+        runtime
+            .catalog()
+            .delete_unused_for(Duration::from_secs(86_400)),
+    )
+    .await
+    .expect("swept");
+    assert!(
+        !store.session_exists(unused).await.expect("reads"),
+        "deleted"
+    );
+    assert!(!holds(unused), "the sweep of what no turn touched");
+}
+
 /// An item left for a dormant session where the process opens turns is told, then opens the
 /// session and its turn at once: no sweep comes between.
 #[tokio::test(start_paused = true)]

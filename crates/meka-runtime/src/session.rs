@@ -50,7 +50,7 @@ use uuid::Uuid;
 
 use super::{
     arrivals::{PutBack, SessionArrivals, Take},
-    assembly::refuse_a_spawned_session,
+    assembly::{refuse_a_spawned_session, release_what_the_deleted_held},
     edits::{self, Compact, Compacted, Fork, RewindTo, Rewound, Transcript},
     event::{
         Answer as PromptAnswer, Asked, ChildEvent, CompactionEvent, Event, EventId, HighWaterMark,
@@ -3099,6 +3099,13 @@ impl Session {
             Some(id) if deleting => Some(delete_tree(&self.store, id, &self.tee).await),
             _ => None,
         };
+        if deletes || deleting {
+            release_what_the_deleted_held(
+                &self.store,
+                self.agent.tool_registry().mcp_manager().as_deref(),
+            )
+            .await;
+        }
         // Given up last, and taken out of the engine's own slot, where a session created at its
         // first turn keeps it too: whatever still holds the engine does not hold the session.
         drop(meka_base::sync::lock(&self.agent.cells().session_lock).take());

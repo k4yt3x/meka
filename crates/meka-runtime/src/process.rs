@@ -462,6 +462,7 @@ impl Runtime {
         let sweeper = spawn_expiry_sweeper(
             RetentionWindows::from_config(&assembly.config),
             assembly.store.clone(),
+            assembly.mcp_manager.as_ref().map(Arc::downgrade),
         );
         let opened_store = assembly.store.clone();
         let runtime = Self::over(Parts {
@@ -800,7 +801,13 @@ impl Runtime {
         let (answer, pending) = answer_later();
         let windows = RetentionWindows::from_config(&self.process.assembly.config);
         let store = self.process.assembly.store.clone();
-        tokio::spawn(async move { reply(answer, sweep_expired(windows, &store).await) });
+        let manager = self.process.assembly.mcp_manager.clone();
+        tokio::spawn(async move {
+            reply(
+                answer,
+                sweep_expired(windows, &store, manager.as_deref()).await,
+            );
+        });
         pending
     }
 

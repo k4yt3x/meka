@@ -750,14 +750,16 @@ impl Tool for SubscribeMcpResourceTool {
 
 #[async_trait]
 impl crate::Detachable for SubscribeMcpResourceTool {
-    /// The server and the resource; the run asks the server to subscribe.
+    /// The server, the resource and the session that holds the subscription; the run asks the
+    /// server to subscribe.
     async fn start(
         &self,
         input: serde_json::Value,
-        _context: &crate::ToolContext,
+        context: &crate::ToolContext,
     ) -> Result<crate::Started> {
         let server = require_str(&input, "server", "mcp_resource_subscribe")?;
         let uri = require_str(&input, "uri", "mcp_resource_subscribe")?;
+        let session = holding_session(context, "mcp_resource_subscribe")?;
         let entry = visible_server_entry(
             "mcp_resource_subscribe",
             &self.manager,
@@ -765,7 +767,7 @@ impl crate::Detachable for SubscribeMcpResourceTool {
             &server,
         )?;
         Ok(crate::Started::running(None, move |context| async move {
-            meka_mcp::subscriptions::subscribe(&entry, uri.clone(), &context.cancellation)
+            meka_mcp::subscriptions::subscribe(&entry, session, uri.clone(), &context.cancellation)
                 .await
                 .map_err(|error| MekaError::ToolExecution {
                     tool_name: "mcp_resource_subscribe".to_string(),
@@ -789,7 +791,7 @@ impl Tool for UnsubscribeMcpResourceTool {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition {
             name: "mcp_resource_unsubscribe".to_string(),
-            description: "Cancel a prior subscription to an MCP resource.".to_string(),
+            description: "Cancel this session's subscription to an MCP resource.".to_string(),
             parameters: serde_json::json!({
                 "type": "object",
                 "properties": {
@@ -821,33 +823,58 @@ impl Tool for UnsubscribeMcpResourceTool {
 
 #[async_trait]
 impl crate::Detachable for UnsubscribeMcpResourceTool {
-    /// The server and the resource; the run asks the server to unsubscribe.
+    /// The server, the resource and the session that holds the subscription, whose hold ends
+    /// here; the run asks the server to unsubscribe when no session holds the resource now.
     async fn start(
         &self,
         input: serde_json::Value,
-        _context: &crate::ToolContext,
+        context: &crate::ToolContext,
     ) -> Result<crate::Started> {
         let server = require_str(&input, "server", "mcp_resource_unsubscribe")?;
         let uri = require_str(&input, "uri", "mcp_resource_unsubscribe")?;
+        let session = holding_session(context, "mcp_resource_unsubscribe")?;
         let entry = visible_server_entry(
             "mcp_resource_unsubscribe",
             &self.manager,
             &self.tool_scope,
             &server,
         )?;
-        Ok(crate::Started::running(None, move |context| async move {
-            meka_mcp::subscriptions::unsubscribe(&entry, uri.clone(), &context.cancellation)
-                .await
-                .map_err(|error| MekaError::ToolExecution {
+        let ending = match meka_mcp::subscriptions::unsubscribe(&entry, session, &uri) {
+            meka_mcp::subscriptions::Unsubscribed::NotHeld => {
+                return Err(MekaError::ToolExecution {
                     tool_name: "mcp_resource_unsubscribe".to_string(),
-                    message: format!("unsubscribe failed: {error}"),
+                    message: format!(
+                        "this session holds no subscription to '{uri}' on server '{server}'"
+                    ),
+                });
+            }
+            meka_mcp::subscriptions::Unsubscribed::StillHeld => None,
+            meka_mcp::subscriptions::Unsubscribed::Ended(ending) => Some(ending),
+        };
+        Ok(crate::Started::running(None, move |context| async move {
+            if let Some(ending) = ending {
+                ending.tell(&context.cancellation).await.map_err(|error| {
+                    MekaError::ToolExecution {
+                        tool_name: "mcp_resource_unsubscribe".to_string(),
+                        message: format!("unsubscribe failed: {error}"),
+                    }
                 })?;
+            }
             Ok(ToolOutput::text(
                 format!("unsubscribed from '{uri}' on server '{server}'"),
                 false,
             ))
         }))
     }
+}
+
+/// The session a subscription is held by: the call's own, a sub-agent's being its own. One
+/// session's unsubscribe ends only its own hold, so a call outside any session has none to make.
+fn holding_session(context: &crate::ToolContext, tool_name: &str) -> Result<uuid::Uuid> {
+    context.session_id.ok_or_else(|| MekaError::ToolExecution {
+        tool_name: tool_name.to_string(),
+        message: "no active session".to_string(),
+    })
 }
 
 pub(crate) struct ListMcpResourceUpdatesTool {

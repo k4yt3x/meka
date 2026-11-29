@@ -1336,9 +1336,14 @@ async fn carrying_subscriptions_over_never_reconnects() {
         "legacy_only": true,
     }))
     .await;
-    subscriptions::subscribe(&entry, "file:///a".to_string(), &CancellationToken::new())
-        .await
-        .expect("subscribed");
+    subscriptions::subscribe(
+        &entry,
+        uuid::Uuid::new_v4(),
+        "file:///a".to_string(),
+        &CancellationToken::new(),
+    )
+    .await
+    .expect("subscribed");
     std::fs::write(
         &state,
         serde_json::json!({
@@ -1652,7 +1657,7 @@ fn silent_stdio_entry(name: &str) -> Arc<ServerEntry> {
         state: RwLock::new(ServerState::Pending),
         reconnect_lock: Mutex::new(()),
         renewal_tried_at: std::sync::Mutex::new(None),
-        removed: CancellationToken::new(),
+        removed: Removal::default(),
         tool_call_timeout: meka_base::config::DEFAULT_MCP_TOOL_TIMEOUT,
         directories: meka_base::paths::Directories::new(None, None),
         refused: None,
@@ -2450,17 +2455,23 @@ async fn a_removal_ends_a_connect_in_flight_and_its_child() {
         "the child outlived the removal"
     );
     assert!(
-        matches!(stub.entry.state().await, ServerState::Disabled),
+        matches!(
+            stub.entry.state().await,
+            ServerState::Closed(CloseReason::Removed)
+        ),
         "the entry is left as a removal leaves it"
     );
 }
 
 /// A listing that a removal or a shutdown leaves unanswered records nothing against the
-/// server: the entry stays as the removal or the shutdown left it.
+/// server: the entry stays as the removal or the shutdown left it, closed for its reason.
 #[cfg(unix)]
 #[tokio::test]
 async fn a_listing_cut_short_by_a_removal_or_a_shutdown_records_nothing() {
-    for ending in ["removal", "shutdown"] {
+    for (ending, reason) in [
+        ("removal", CloseReason::Removed),
+        ("shutdown", CloseReason::ShuttingDown),
+    ] {
         let stub = StubServer::prepare(serde_json::json!({
             "tools": ["search"], "list_delay_ms": 60_000
         }))
@@ -2492,7 +2503,7 @@ async fn a_listing_cut_short_by_a_removal_or_a_shutdown_records_nothing() {
             .expect("the listing ends with its connection")
             .expect("the connect task");
         assert!(
-            matches!(stub.entry.state().await, ServerState::Disabled),
+            matches!(stub.entry.state().await, ServerState::Closed(closed) if closed == reason),
             "{ending}: {}",
             stub.entry.state().await.label()
         );
@@ -2705,13 +2716,19 @@ async fn a_modern_subscription_is_the_stream_s_filter() {
     .await;
     stub.connect().await;
     let cancellation = CancellationToken::new();
+    let session = uuid::Uuid::new_v4();
 
-    subscriptions::subscribe(&stub.entry, "file:///a".to_string(), &cancellation)
+    subscriptions::subscribe(&stub.entry, session, "file:///a".to_string(), &cancellation)
         .await
         .expect("a URI the server offers is accepted");
-    let refused = subscriptions::subscribe(&stub.entry, "file:///nope".to_string(), &cancellation)
-        .await
-        .expect_err("a URI the server does not offer is refused");
+    let refused = subscriptions::subscribe(
+        &stub.entry,
+        session,
+        "file:///nope".to_string(),
+        &cancellation,
+    )
+    .await
+    .expect_err("a URI the server does not offer is refused");
     assert!(
         refused
             .to_string()
@@ -2736,7 +2753,7 @@ async fn a_modern_subscription_is_the_stream_s_filter() {
         stub.logged_methods()
     );
 
-    subscriptions::unsubscribe(&stub.entry, "file:///a".to_string(), &cancellation)
+    let_go(&stub.entry, session, "file:///a")
         .await
         .expect("unsubscribed");
     assert!(stub.entry.subscriptions.uris().is_empty());
@@ -2775,6 +2792,7 @@ async fn a_modern_subscription_reconnects_a_closed_transport() {
 
     subscriptions::subscribe(
         &stub.entry,
+        uuid::Uuid::new_v4(),
         "file:///a".to_string(),
         &CancellationToken::new(),
     )
@@ -2794,8 +2812,10 @@ async fn a_legacy_subscription_is_made_again_on_the_next_connection() {
     let stub = StubServer::prepare(state.clone()).await;
     stub.connect().await;
     assert_eq!(stub.version().await, "2025-11-25");
+    let session = uuid::Uuid::new_v4();
     subscriptions::subscribe(
         &stub.entry,
+        session,
         "file:///a".to_string(),
         &CancellationToken::new(),
     )
@@ -2845,13 +2865,9 @@ async fn a_legacy_subscription_is_made_again_on_the_next_connection() {
         "the update never reached the ledger on the new connection"
     );
 
-    subscriptions::unsubscribe(
-        &stub.entry,
-        "file:///a".to_string(),
-        &CancellationToken::new(),
-    )
-    .await
-    .expect("unsubscribed");
+    let_go(&stub.entry, session, "file:///a")
+        .await
+        .expect("unsubscribed");
     assert_eq!(
         stub.sent("resources/unsubscribe"),
         1,
@@ -2859,6 +2875,217 @@ async fn a_legacy_subscription_is_made_again_on_the_next_connection() {
         stub.logged_methods()
     );
     assert!(stub.entry.subscriptions.uris().is_empty());
+}
+
+/// What one session's unsubscribe came to, made as the tool makes it.
+#[cfg(unix)]
+#[derive(Debug, PartialEq, Eq)]
+enum LetGo {
+    NotHeld,
+    StillHeld,
+    Ended,
+}
+
+/// `session`'s unsubscribe from `uri` as the tool makes it: the hold ended, and the server told
+/// when that was the last one.
+#[cfg(unix)]
+async fn let_go(entry: &Arc<ServerEntry>, session: uuid::Uuid, uri: &str) -> Result<LetGo> {
+    match subscriptions::unsubscribe(entry, session, uri) {
+        subscriptions::Unsubscribed::NotHeld => Ok(LetGo::NotHeld),
+        subscriptions::Unsubscribed::StillHeld => Ok(LetGo::StillHeld),
+        subscriptions::Unsubscribed::Ended(ending) => ending
+            .tell(&CancellationToken::new())
+            .await
+            .map(|()| LetGo::Ended),
+    }
+}
+
+/// The stub of `era`, connected, with `resources` offered, and its connection's own stream, which
+/// a modern one opens beside its adoption, already sent: a count of streams taken after this one
+/// moves only with what the test asks.
+#[cfg(unix)]
+async fn a_settled_stub(legacy: bool, resources: &[&str]) -> (StubServer, serde_json::Value) {
+    let state = serde_json::json!({
+        "tools": [], "resources": resources, "legacy_only": legacy
+    });
+    let stub = StubServer::prepare(state.clone()).await;
+    stub.connect().await;
+    if !legacy {
+        assert!(
+            eventually(std::time::Duration::from_secs(10), async || stub
+                .sent("subscriptions/listen")
+                == 1)
+            .await,
+            "the connection's own stream was never opened: {:?}",
+            stub.logged_methods()
+        );
+    }
+    (stub, state)
+}
+
+/// The URIs the stream asked for last names: the filter the server holds now.
+#[cfg(unix)]
+fn last_stream_filter(stub: &StubServer) -> Vec<String> {
+    stub.sent_params("subscriptions/listen")
+        .last()
+        .and_then(|params| params["notifications"]["resourceSubscriptions"].as_array())
+        .map(|uris| {
+            uris.iter()
+                .filter_map(|uri| uri.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// A URI two sessions subscribed to stands until both have let go: the first one's unsubscribe
+/// asks nothing of the server, whose stream or legacy subscription goes on delivering, and the
+/// last one's ends it there. One connection serves every session, so one session letting go must
+/// not end what another still watches.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_subscription_two_sessions_hold_stands_until_the_last_lets_go() {
+    for legacy in [false, true] {
+        let era = if legacy { "legacy" } else { "modern" };
+        let (stub, state) = a_settled_stub(legacy, &["file:///a"]).await;
+        let cancellation = CancellationToken::new();
+        let (first, second) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
+        for session in [first, second] {
+            subscriptions::subscribe(&stub.entry, session, "file:///a".to_string(), &cancellation)
+                .await
+                .expect("subscribed");
+        }
+        let streams = stub.sent("subscriptions/listen");
+
+        let released = let_go(&stub.entry, first, "file:///a")
+            .await
+            .expect("the first lets go");
+        assert_eq!(released, LetGo::StillHeld, "{era}");
+        assert_eq!(stub.entry.subscriptions.uris(), vec!["file:///a"], "{era}");
+        assert_eq!(stub.sent("resources/unsubscribe"), 0, "{era}");
+        assert_eq!(
+            stub.sent("subscriptions/listen"),
+            streams,
+            "{era}: the stream stands as it was"
+        );
+        if !legacy {
+            assert_eq!(last_stream_filter(&stub), vec!["file:///a"], "{era}");
+        }
+        let mut notifying = state;
+        notifying["notify"] = serde_json::json!({"seq": 1, "resources_updated": ["file:///a"]});
+        stub.write_state(notifying);
+        assert!(
+            eventually(std::time::Duration::from_secs(10), async || stub
+                .context
+                .resource_updates
+                .snapshot()
+                .iter()
+                .any(|(server, uri, _)| server == "stub" && uri == "file:///a"))
+            .await,
+            "{era}: the server stopped sending updates the other session holds: {:?}",
+            stub.logged_methods()
+        );
+
+        let released = let_go(&stub.entry, second, "file:///a")
+            .await
+            .expect("the last lets go");
+        assert_eq!(released, LetGo::Ended, "{era}");
+        assert!(stub.entry.subscriptions.uris().is_empty(), "{era}");
+        if legacy {
+            assert_eq!(stub.sent("resources/unsubscribe"), 1, "{era}");
+        } else {
+            assert_eq!(stub.sent("subscriptions/listen"), streams + 1, "{era}");
+            assert!(last_stream_filter(&stub).is_empty(), "{era}");
+        }
+    }
+}
+
+/// An unsubscribe from a session that holds no subscription to the URI ends nothing: the session
+/// that holds it keeps it, and the server is asked nothing.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_unsubscribe_from_a_session_that_holds_nothing_ends_nothing() {
+    for legacy in [false, true] {
+        let era = if legacy { "legacy" } else { "modern" };
+        let (stub, _state) = a_settled_stub(legacy, &["file:///a"]).await;
+        let cancellation = CancellationToken::new();
+        let holder = uuid::Uuid::new_v4();
+        subscriptions::subscribe(&stub.entry, holder, "file:///a".to_string(), &cancellation)
+            .await
+            .expect("subscribed");
+        let streams = stub.sent("subscriptions/listen");
+
+        let stranger = uuid::Uuid::new_v4();
+        let refused = let_go(&stub.entry, stranger, "file:///a")
+            .await
+            .expect("answered");
+        assert_eq!(refused, LetGo::NotHeld, "{era}");
+        assert_eq!(stub.entry.subscriptions.uris(), vec!["file:///a"], "{era}");
+        assert_eq!(stub.sent("resources/unsubscribe"), 0, "{era}");
+        assert_eq!(stub.sent("subscriptions/listen"), streams, "{era}");
+        assert_eq!(
+            let_go(&stub.entry, holder, "file:///a")
+                .await
+                .expect("the holder lets go"),
+            LetGo::Ended,
+            "{era}"
+        );
+    }
+}
+
+/// A session's subscriptions go when it is let go of for good, as a deleted session's are: a URI
+/// it alone held leaves the set and the server is told, and one another session holds stays.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_released_session_s_subscriptions_go_and_the_server_stops_watching_what_it_alone_held() {
+    for legacy in [false, true] {
+        let era = if legacy { "legacy" } else { "modern" };
+        let (stub, _state) = a_settled_stub(legacy, &["file:///a", "file:///b"]).await;
+        let cancellation = CancellationToken::new();
+        let (deleted, kept) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
+        for (session, uri) in [
+            (deleted, "file:///a"),
+            (deleted, "file:///b"),
+            (kept, "file:///b"),
+        ] {
+            subscriptions::subscribe(&stub.entry, session, uri.to_string(), &cancellation)
+                .await
+                .expect("subscribed");
+        }
+        let streams = stub.sent("subscriptions/listen");
+
+        stub.manager.release_subscriptions_of(deleted);
+        assert_eq!(stub.entry.subscriptions.uris(), vec!["file:///b"], "{era}");
+        assert_eq!(
+            stub.manager.subscription_holders(),
+            std::collections::BTreeSet::from([kept]),
+            "{era}"
+        );
+        if legacy {
+            assert!(
+                eventually(std::time::Duration::from_secs(10), async || stub
+                    .sent("resources/unsubscribe")
+                    == 1)
+                .await,
+                "{era}: the server was never told: {:?}",
+                stub.logged_methods()
+            );
+            assert_eq!(
+                stub.sent_params("resources/unsubscribe")[0]["uri"],
+                "file:///a",
+                "{era}"
+            );
+        } else {
+            assert!(
+                eventually(std::time::Duration::from_secs(10), async || stub
+                    .sent("subscriptions/listen")
+                    == streams + 1)
+                .await,
+                "{era}: the server was never told: {:?}",
+                stub.logged_methods()
+            );
+            assert_eq!(last_stream_filter(&stub), vec!["file:///b"], "{era}");
+        }
+    }
 }
 
 /// A modern server asks for input in its answer rather than with a request of its own, and the
@@ -3094,6 +3321,43 @@ async fn a_server_still_held_after_its_calls_were_ended_is_gone_when_the_shutdow
         "the server outlived the shutdown"
     );
     drop(held);
+}
+
+/// A connection that lands once its server has been taken out, as a reconnect's can, is refused in
+/// the words a call on the closed entry reads: the removal or the restart that took it out, each
+/// in its own words.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_connection_landing_after_its_server_was_taken_out_is_refused_saying_why() {
+    for (ending, told) in [
+        ("removal", "was removed from the configuration"),
+        ("restart", "was restarted; make the call again"),
+    ] {
+        let stub = StubServer::prepare(serde_json::json!({"tools": ["search"]})).await;
+        let service = connector::connect_server(&stub.entry)
+            .await
+            .expect("the connect itself succeeds");
+        if ending == "removal" {
+            stub.manager.remove_server("stub").await.expect("removed");
+        } else {
+            let config = McpServerConfig::clone(&stub.entry.configured());
+            stub.manager
+                .replace_server(&config, stub.entry.credential_generation)
+                .await
+                .expect("restarted");
+        }
+        let refused = stub
+            .entry
+            .adopt_connection(service)
+            .await
+            .expect_err("refused once taken out");
+        assert_eq!(
+            refused.to_string(),
+            format!("MCP connection error: stub: {told}"),
+            "{ending}"
+        );
+        stub.manager.shutdown_within(SHUTDOWN_BUDGET).await;
+    }
 }
 
 /// A connection to a stdio server that ignores its stdin closing, landing once the shutdown has
