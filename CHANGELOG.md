@@ -83,6 +83,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Over ACP, `/status`, `/usage`, `/mcp`, `/task` and `/schedule` are answered while a turn runs.
 - Over ACP, `/compact`, `/rewind` and `/export` during a turn are refused naming what they ask.
 - On the screen, `/status`, `/usage`, `/import`, `/remove` and the `/mcp` verbs work during a turn.
+- On the screen, a fork whose copy cannot be opened leaves no copy behind.
 
 ### Removed
 

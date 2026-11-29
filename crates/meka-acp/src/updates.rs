@@ -479,6 +479,11 @@ impl Updates {
         })
     }
 
+    /// Whether the session's profile reads images, as its record last said.
+    pub(crate) fn reads_images(&self) -> bool {
+        self.record.profile.reads_images
+    }
+
     /// The gauge as a session's opening seeds it, from `used` against `window`.
     pub(crate) fn seed(used: Option<u64>, window: Option<u64>) -> Option<Said> {
         usage(used.unwrap_or(0), window).map(|update| Said::Update(Box::new(update)))

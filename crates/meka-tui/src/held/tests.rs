@@ -935,10 +935,10 @@ async fn a_turn_the_session_left_opened_during_a_switch_leaves_its_items_waiting
     );
 }
 
-/// `/fork` whose copy is made and whose open is then refused stays on the original and keeps the
-/// copy, naming it.
+/// `/fork` whose copy is made and whose open is then refused, here because the copy's row names a
+/// profile the configuration lost, says why and stays on the original, and leaves no copy.
 #[tokio::test(start_paused = true)]
-async fn a_fork_whose_copy_cannot_be_opened_stays_and_names_the_copy() {
+async fn a_fork_whose_copy_cannot_be_opened_stays_on_the_original_and_leaves_no_copy() {
     let fixture = Fixture::new(Vec::new(), true).await;
     let first = fixture.stored().await;
     let (mut held, mut screen) = fixture.hold(Some(first)).await;
@@ -953,22 +953,29 @@ async fn a_fork_whose_copy_cannot_be_opened_stays_and_names_the_copy() {
         .map(|id| id.parse().expect("an id"))
         .find(|id| *id != first)
         .expect("the copy");
-    // Held as another process holds it.
-    let _lock = store.lock_session(copy).expect("locked");
+    within(store.update_session(copy, meka_store::SessionPatch {
+        profile: Some("gone".to_string()),
+        ..meka_store::SessionPatch::default()
+    }))
+    .await
+    .expect("moved");
     go_on.send(()).expect("the fork is held");
     assert!(screen.switch_ended().await.is_none());
     let reply = format!(
-        "reply: {}\nStaying in the original. The copy exists: {copy}",
-        MekaError::SessionLocked(copy)
+        "reply: {}\nStaying in the original",
+        MekaError::ProfileNotConfigured {
+            name: "gone".to_string(),
+            known: vec!["mock".to_string()],
+        }
     );
     assert!(screen.seen.contains(&reply), "{:#?}", screen.seen);
     assert!(!held.switch_ended(None));
     assert_eq!(held.session().id(), Some(first));
-    assert!(
+    assert_eq!(
         within(store.all_session_ids())
             .await
-            .expect("the sessions read")
-            .contains(&copy.to_string())
+            .expect("the sessions read"),
+        [first.to_string()]
     );
 }
 

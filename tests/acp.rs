@@ -9742,6 +9742,37 @@ fn acp_session_fork_refuses_a_source_another_process_holds() {
     );
 }
 
+/// `session/fork` whose copy cannot be opened answers why and leaves no copy under an id the
+/// editor was never told: here the source's row names a profile this configuration lacks.
+#[test]
+fn acp_session_fork_whose_copy_cannot_be_opened_leaves_no_copy() {
+    let mut harness = AcpTestHarness::spawn(ACP_INVALID_PARAMS_CONFIG, None);
+    let source_id = harness.new_session();
+    let connection = rusqlite::Connection::open(harness.database()).expect("open the store");
+    let moved = connection
+        .execute("UPDATE sessions SET profile = 'retired' WHERE id = ?1", [
+            &source_id,
+        ])
+        .expect("repin the session");
+    assert_eq!(moved, 1, "the repin matched no row");
+    drop(connection);
+
+    let refused = harness.request(
+        "session/fork",
+        serde_json::json!({
+            "sessionId": source_id,
+            "cwd": harness.config_dir(),
+            "mcpServers": [],
+        }),
+    );
+    assert_invalid_params(&refused, "session/fork whose copy cannot be opened");
+    assert_eq!(
+        refused["error"]["data"], "no profile named 'retired' (configured: mock)",
+        "{refused}"
+    );
+    assert_eq!(sessions_listed(&mut harness), Some(1), "no copy is left");
+}
+
 /// How many sessions `session/list` answers with.
 fn sessions_listed(harness: &mut AcpTestHarness) -> Option<usize> {
     let listed = harness.request("session/list", serde_json::json!({}));

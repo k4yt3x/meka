@@ -421,10 +421,10 @@ pub(crate) async fn fork(
                 .fork_and_open(id, fork, OpenOptions::default())
                 .await
         }
-        Some(_) => catalog.fork(id, fork).await.map(|copy| (copy, Ok(()))),
+        Some(_) => catalog.fork(id, fork).await.map(Ok),
     };
-    let (copy, opened) = match forked {
-        Ok(forked) => forked,
+    let opened = match forked {
+        Ok(opened) => opened,
         Err(error @ MekaError::TurnInFlight { .. }) => {
             return Err(busy_or_held(&state, id, error, || {
                 ProblemDetail::for_error(&MekaError::SessionLocked(id), false)
@@ -433,26 +433,14 @@ pub(crate) async fn fork(
         }
         Err(error) => return Err(edit_refused(id, "failed to fork session", error)),
     };
+    // A copy that could not be opened is the runtime's to take back, and was told to nobody: the
+    // refusal names the source.
+    let copy = opened
+        .map_err(|error| agent_build_problem(id, "failed to open the forked session", error))?;
     let copy = copy.id().ok_or_else(|| {
         ProblemDetail::internal_sanitized("failed to fork session", "the copy has no row")
     })?;
-    let answered = async {
-        opened.map_err(|error| {
-            agent_build_problem(copy, "failed to open the forked session", error)
-        })?;
-        shown(&state, copy).await
-    }
-    .await;
-    let response = match answered {
-        Ok(response) => response,
-        Err(problem) => {
-            // Not left under an id the caller was never told.
-            if let Err(failed) = catalog.delete(copy).await {
-                tracing::warn!("failed to roll back fork {copy} after it was refused: {failed}");
-            }
-            return Err(problem);
-        }
-    };
+    let response = shown(&state, copy).await?;
     tracing::info!(
         "session forked: source={id} id={copy} token={token}",
         token = principal.token_id,

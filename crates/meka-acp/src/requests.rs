@@ -320,26 +320,26 @@ fn fork(
                 Ok(None) => {}
                 Err(error) => return responder.respond_with_error(acp_error_for(&error, false)),
             }
-            let copied = catalog
-                .fork(source, Fork {
-                    at_turn: None,
-                    unless_changed: None,
-                    directory: Some(cwd.clone()),
-                    // Always given: per the spec an omitted or empty list activates no roots, an
-                    // override to none rather than a request to inherit.
-                    roots: Some(roots.clone()),
-                    token_id: None,
-                })
-                .await;
-            let copy = match copied {
-                Ok(record) => record.id(),
-                Err(error) => return responder.respond_with_error(acp_error_for(&error, relay)),
+            let fork = Fork {
+                at_turn: None,
+                unless_changed: None,
+                directory: Some(cwd.clone()),
+                // Always given: per the spec an omitted or empty list activates no roots, an
+                // override to none rather than a request to inherit.
+                roots: Some(roots.clone()),
+                token_id: None,
+            };
+            let reopen = host.opened_with(cwd, roots);
+            let copy = match catalog.fork_and_open(source, fork, reopen.clone()).await {
+                Ok(Ok(record)) => record.id(),
+                Ok(Err(error)) | Err(error) => {
+                    return responder.respond_with_error(acp_error_for(&error, relay));
+                }
             };
             let Some(copy) = copy else {
                 return responder.respond_with_error(no_id());
             };
             tracing::info!("session/fork: {source} forked into {copy}");
-            let reopen = host.opened_with(cwd, roots);
             let handle = host.runtime.session_with(copy, reopen.clone());
             host.open(copy, handle, reopen, Opening::Fork(responder), &connection);
             Ok(())
@@ -588,9 +588,10 @@ async fn prompt(
         Ok(session) => session,
         Err(error) => return responder.respond_with_error(error),
     };
-    // Asked of the profile the session holds as the prompt arrives; one still opening has none
-    // yet, and the engine's admission answers for it.
-    if has_images && !reads_images(host, &session) {
+    // Asked of the record the session's reader holds, every host's one answer to whether its
+    // profile reads images; one still opening has none yet, and the engine's admission answers
+    // for it.
+    if has_images && session.reads_images() == Some(false) {
         return responder.respond_with_error(images_refused());
     }
     let index = host.skill_index().await;
@@ -629,18 +630,6 @@ async fn prompt(
         responder,
     });
     Ok(())
-}
-
-/// Whether the profile `session` holds reads images: yes when it holds none yet or the profile is
-/// not configured, the engine's admission refusing then.
-fn reads_images(host: &Host, session: &Session) -> bool {
-    session.handle.live().settings.is_none_or(|settings| {
-        !host
-            .runtime
-            .installation()
-            .profile_settings(&settings.profile)
-            .is_ok_and(|profile| !profile.vision)
-    })
 }
 
 /// A local command, `command`, answered with what it renders and a turn's end that spent nothing, a

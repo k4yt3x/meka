@@ -12,8 +12,10 @@ use agent_client_protocol::{
         ConnectionTo,
         schema::{
             CancelNotification, ClientCapabilities, CloseSessionRequest, ContentBlock,
-            DeleteSessionRequest, InitializeRequest, LoadSessionRequest, NewSessionRequest,
-            PromptRequest, SessionId, SessionNotification, SessionUpdate, StopReason, TextContent,
+            DeleteSessionRequest, ImageContent, InitializeRequest, LoadSessionRequest,
+            NewSessionRequest, PromptRequest, SessionConfigValueId, SessionId, SessionNotification,
+            SessionUpdate, SetSessionConfigOptionRequest, SetSessionModeRequest, StopReason,
+            TextContent,
         },
     },
 };
@@ -832,6 +834,134 @@ async fn a_turn_s_end_read_ahead_of_its_admission_answers_the_prompt() {
         .expect("answered");
         assert_eq!(answered.stop_reason, StopReason::EndTurn);
         assert!(replies(&mut editor.updates).contains(&"answered".to_string()));
+    })
+    .await;
+}
+
+/// A real 1x1 PNG, which a prompt's image is decoded from ahead of the door that asks whether the
+/// session reads one.
+const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+
+/// A prompt for `session` that is one image.
+fn image_prompt(session: &SessionId) -> PromptRequest {
+    PromptRequest::new(session.clone(), vec![ContentBlock::Image(
+        ImageContent::new(PNG, "image/png"),
+    )])
+}
+
+/// An image for a session whose record says its profile reads none is refused at the door, in
+/// the words of the image refusal: here the record was told once the configuration lost the
+/// profile, which the configuration has nothing to say of.
+#[tokio::test(start_paused = true)]
+async fn an_image_for_a_session_whose_record_reads_none_is_refused_at_the_door() {
+    let fixture = Fixture::new(Vec::new()).await;
+    let host = Host::new(fixture.runtime.clone(), serving());
+    fixture.scripts.give(Vec::new());
+    with_editor(Arc::clone(&host), async |editor| {
+        let created = within(
+            editor
+                .connection
+                .send_request(NewSessionRequest::new(fixture.work()))
+                .block_task(),
+        )
+        .await
+        .expect("created");
+        let session = created.session_id;
+        within(
+            editor
+                .connection
+                .send_request(SetSessionConfigOptionRequest::new(
+                    session.clone(),
+                    super::super::options::PROFILE_CONFIG_ID,
+                    SessionConfigValueId::new("other"),
+                ))
+                .block_task(),
+        )
+        .await
+        .expect("on 'other'");
+        within(
+            fixture
+                .runtime
+                .apply(meka_runtime::apply::InstallationEdit::RemoveProfile {
+                    name: "other".to_string(),
+                }),
+        )
+        .await
+        .expect("'other' removed");
+        // A change of the session's own tells its record again, read before the change answers.
+        within(
+            editor
+                .connection
+                .send_request(SetSessionModeRequest::new(session.clone(), "workspace"))
+                .block_task(),
+        )
+        .await
+        .expect("the level set");
+
+        let refused = within(
+            editor
+                .connection
+                .send_request(image_prompt(&session))
+                .block_task(),
+        )
+        .await
+        .expect_err("refused");
+        let door = super::super::prompt::images_refused();
+        assert_eq!(refused.code, door.code);
+        assert_eq!(refused.data, door.data);
+    })
+    .await;
+}
+
+/// An image for a session still opening, whose reader holds no record yet, goes past the door to
+/// the engine, whose admission answers it in its own words.
+#[tokio::test(start_paused = true)]
+async fn an_image_for_a_session_still_opening_goes_to_the_engine() {
+    let fixture = Fixture::new(Vec::new()).await;
+    let host = Host::new(fixture.runtime.clone(), serving());
+    with_editor(Arc::clone(&host), async |editor| {
+        let session = closed_session(&fixture, &editor, Vec::new()).await;
+        within(
+            fixture
+                .runtime
+                .apply(meka_runtime::apply::InstallationEdit::EditProfile {
+                    name: "mock".to_string(),
+                    changes: meka_runtime::installation::profile::ProfileChanges {
+                        vision: meka_runtime::installation::Patch::Set(false),
+                        ..Default::default()
+                    },
+                    default: false,
+                }),
+        )
+        .await
+        .expect("'mock' reads no images");
+        let id = Uuid::parse_str(session.0.as_ref()).expect("an id");
+        // Stalled ahead of the reader's attach, so the reader holds no snapshot until it is let go.
+        let go_on = fixture
+            .runtime
+            .session_with(id, OpenOptions::default())
+            .stall_for_test();
+        let loading = editor
+            .connection
+            .send_request(LoadSessionRequest::new(session.clone(), fixture.work()));
+        let prompting = editor.connection.send_request(image_prompt(&session));
+        // Past the door: nothing can run until the session is let go.
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert!(
+            host.resident(id)
+                .is_some_and(|open| open.reads_images().is_none()),
+            "the premise: the reader holds no record"
+        );
+        go_on.send(()).expect("the session is stalled");
+        within(loading.block_task()).await.expect("loaded");
+        let refused = within(prompting.block_task()).await.expect_err("refused");
+        assert_eq!(
+            refused.data,
+            Some(serde_json::json!(
+                "configuration error: profile 'mock' does not read images and this session holds \
+                 1 image; switch to a profile with vision"
+            ))
+        );
     })
     .await;
 }

@@ -811,6 +811,7 @@ async fn moved_to(
     asked: &Asked,
 ) -> std::result::Result<Moved, Option<String>> {
     let command = to.command();
+    let options = asked.opening.options(&asked.launch_directory);
     let (id, forked) = match to {
         SwitchTo::Resume(prefix) => {
             let id = runtime
@@ -824,12 +825,13 @@ async fn moved_to(
             (id, false)
         }
         SwitchTo::Fork => {
-            if held.id().is_none() {
+            let Some(source) = held.id() else {
                 return Err(Some("No active session to fork".to_string()));
-            }
+            };
             what_a_switch_would_stop(held, command).await?;
-            let copy = held
-                .fork(Fork::default())
+            let opened = runtime
+                .catalog()
+                .fork_and_open(source, Fork::default(), options.clone())
                 .await
                 .map_err(|error| match error {
                     // A turn the session opened since it was asked is the busy refusal.
@@ -838,6 +840,8 @@ async fn moved_to(
                     }
                     error => Some(format!("Failed to fork session: {error}")),
                 })?;
+            // A copy that cannot be opened is the runtime's to take back: the refusal names none.
+            let copy = opened.map_err(|error| Some(format!("{error}\nStaying in the original")))?;
             let id = copy.id().ok_or_else(|| {
                 Some(format!(
                     "Failed to fork session: {}",
@@ -847,7 +851,7 @@ async fn moved_to(
             (id, true)
         }
     };
-    let session = runtime.session_with(id, asked.opening.options(&asked.launch_directory));
+    let session = runtime.session_with(id, options);
     match attach(&session).await {
         Ok((subscription, snapshot)) => Ok(Moved {
             session,
@@ -860,8 +864,7 @@ async fn moved_to(
                     .then(|| session_row("Resuming session", id)),
             },
         }),
-        // The copy stays, as a copy whose lock could not be taken does: it is named so it can be
-        // found.
+        // The copy opened, so it stays whatever the attach says: it is named so it can be found.
         Err(error) if forked => Err(Some(format!(
             "{error}\nStaying in the original. The copy exists: {id}"
         ))),

@@ -623,6 +623,15 @@ impl Session {
     pub(super) fn failure(&self) -> Option<MekaError> {
         self.phase.failed.get().cloned()
     }
+
+    /// Whether the session's profile reads images, as the record its reader holds says: none until
+    /// the reader holds the snapshot.
+    pub(super) fn reads_images(&self) -> Option<bool> {
+        meka_base::sync::lock(&self.translator)
+            .updates
+            .as_ref()
+            .map(Updates::reads_images)
+    }
 }
 
 /// Answer `job`, which no reader took, with what its command is answered: the refusal of a session
@@ -739,7 +748,7 @@ impl Reader {
                 self.say_opening(opening, &snapshot).await;
                 self.read(&mut subscription, told).await;
             }
-            Err(error) => self.never_opened(opening, error).await,
+            Err(error) => self.never_opened(opening, error),
         }
         self.wind_down().await;
         drop(self.ends);
@@ -780,9 +789,9 @@ impl Reader {
         Ok((subscription, told, snapshot))
     }
 
-    /// The session's opening refused: said to the request that asked for it, a fork's copy that
-    /// cannot be opened deleted first, and the session forgotten.
-    async fn never_opened(&mut self, opening: Opening, error: MekaError) {
+    /// The session's opening refused: said to the request that asked for it, and the session
+    /// forgotten.
+    fn never_opened(&mut self, opening: Opening, error: MekaError) {
         let refused = acp_error_for(&error, self.host.serving.relay_provider_errors);
         if self.session.phase.failed.set(error).is_err() {
             tracing::debug!("session {} was refused twice as it opened", self.id);
@@ -792,21 +801,7 @@ impl Reader {
             Opening::New(responder) => responder.respond_with_error(refused),
             Opening::Load(responder) => responder.respond_with_error(refused),
             Opening::Resume(responder) => responder.respond_with_error(refused),
-            Opening::Fork(responder) => {
-                // An entire transcript under an id the editor was never told, which an editor that
-                // retries would multiply.
-                match self.host.runtime.catalog().delete(self.id).await {
-                    Ok(()) => tracing::info!(
-                        "session/fork: discarded unusable session {id}",
-                        id = self.id
-                    ),
-                    Err(error) => tracing::warn!(
-                        "session/fork: failed to discard unusable session {id}: {error}",
-                        id = self.id
-                    ),
-                }
-                responder.respond_with_error(refused)
-            }
+            Opening::Fork(responder) => responder.respond_with_error(refused),
             Opening::Again => Ok(()),
         };
         self.answered(answered);

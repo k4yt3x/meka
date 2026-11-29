@@ -4041,9 +4041,121 @@ async fn a_fork_s_copy_opened_for_its_caller_is_open_when_it_is_told_created() {
         Some(true),
         "told created before it was open"
     );
-    let (record, opened) = within(forked).await.expect("forked");
+    let record = within(forked)
+        .await
+        .expect("forked")
+        .expect("the copy opened");
     assert_eq!(record.id(), Some(copy));
-    opened.expect("the copy opened");
+}
+
+/// A fork whose copy cannot be opened, here because the row it copies names a profile the
+/// configuration lost, is answered with the opening's refusal, and the copy is taken back: no row
+/// of it is left and it is told created to nobody, whether the source is resident here or dormant,
+/// and the source is as it was.
+#[tokio::test(start_paused = true)]
+async fn a_fork_whose_copy_cannot_be_opened_leaves_no_copy_and_tells_none() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let store = runtime.store_for_test();
+    let id = with_turns(&install, &runtime, &scripts, &["one"], vec![]).await;
+    for resident in [true, false] {
+        if resident {
+            within(runtime.session(id).status())
+                .await
+                .expect("resident");
+        }
+        lose_its_profile(&store, id).await;
+        let mut process = runtime.subscribe(ReadFrom::Now);
+
+        let refused = within(runtime.catalog().fork_and_open(
+            id,
+            Fork::default(),
+            OpenOptions::default(),
+        ))
+        .await
+        .expect("the copy is made");
+        assert!(
+            matches!(&refused, Err(MekaError::ProfileNotConfigured { name, .. }) if name == "gone"),
+            "resident: {resident}: {refused:?}"
+        );
+        let ids = within(store.all_session_ids())
+            .await
+            .expect("the sessions read");
+        assert_eq!(ids, [id.to_string()], "resident: {resident}");
+        while let Some(Some(published)) = process.next().now_or_never() {
+            assert!(
+                !matches!(
+                    &*published.event,
+                    ProcessEvent::SessionCreated(_) | ProcessEvent::SessionDeleted { .. }
+                ),
+                "resident: {resident}: {:?}",
+                published.event
+            );
+        }
+        assert_eq!(messages(&store, id).await, 2, "resident: {resident}");
+        if resident {
+            assert!(
+                runtime.lookup(id).is_some(),
+                "the source stays resident: it was not let go for the fork"
+            );
+            let handle = runtime.session(id);
+            within(handle.release(Undelivered::Stay))
+                .await
+                .expect("released");
+            within(handle.closed()).await;
+        }
+    }
+}
+
+/// A fork's copy that cannot be opened because another process holds it cannot be taken back
+/// either: it stays, and is told created as a row that stays is.
+#[tokio::test(start_paused = true)]
+async fn a_fork_s_copy_another_process_holds_stays_and_is_told_created() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let store = runtime.store_for_test();
+    let id = with_turns(&install, &runtime, &scripts, &["one"], vec![]).await;
+    let handle = runtime.session(id);
+    within(handle.status()).await.expect("resident");
+    let mut process = runtime.subscribe(ReadFrom::Now);
+    let (copied, go_on) = handle.hold_the_next_flight_for_test();
+
+    let forked = runtime
+        .catalog()
+        .fork_and_open(id, Fork::default(), OpenOptions::default());
+    within(copied).await.expect("the copy is made");
+    let copy: Uuid = within(store.all_session_ids())
+        .await
+        .expect("the sessions read")
+        .iter()
+        .map(|copy| copy.parse().expect("an id"))
+        .find(|copy| *copy != id)
+        .expect("the copy");
+    // Held as another process holds it.
+    let _lock = store.lock_session(copy).expect("locked");
+    go_on.send(()).expect("the fork is held");
+    let refused = within(forked).await.expect("the copy is made");
+
+    assert!(
+        matches!(&refused, Err(MekaError::SessionLocked(locked)) if *locked == copy),
+        "{refused:?}"
+    );
+    assert!(
+        within(store.all_session_ids())
+            .await
+            .expect("the sessions read")
+            .contains(&copy.to_string())
+    );
+    let mut created = 0;
+    while let Some(Some(published)) = process.next().now_or_never() {
+        if matches!(&*published.event, ProcessEvent::SessionCreated(record) if record.id() == Some(copy))
+        {
+            created += 1;
+        }
+    }
+    assert_eq!(created, 1);
 }
 
 /// The change of a dormant session that its caller goes on in is told once the session is open

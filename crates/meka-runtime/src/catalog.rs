@@ -626,28 +626,37 @@ impl Catalog {
         })
     }
 
-    /// [`Self::fork`], the copy then opened here as `options` asks: it is open here before it is
-    /// told created, since a host reads a session's record when it is told it and a held session's
-    /// record says more. Answered with the copy's record and how its opening went; a copy that
-    /// cannot be opened is told created all the same, dormant, for the caller to take back.
+    /// [`Self::fork`] for a caller that goes on in the copy, the one door for such a fork, refused
+    /// as it is: the copy is opened here as `options` asks, and is open here before it is told
+    /// created, since a host reads a session's record when it is told it and a held session's
+    /// record says more. Answered with the copy's record, or with why the copy could not be
+    /// opened, the copy then taken back: deleted before anything is told of it, since nobody could
+    /// use an id nothing opens and a caller that retries would multiply it. A copy the delete is
+    /// refused for, one another process holds, stays, and is told created as [`Self::fork`] tells
+    /// one.
     pub fn fork_and_open(
         &self,
         id: Uuid,
         fork: Fork,
         options: OpenOptions,
-    ) -> Pending<(SessionRecord, Result<()>)> {
+    ) -> Pending<Result<SessionRecord>> {
         let forked = self.copy_session(id, fork);
-        let runtime = self.runtime.clone();
+        let catalog = self.clone();
         answered(async move {
             let copy = forked.await?;
-            let opened = match copy.id() {
-                Some(id) => {
-                    let told = ProcessEvent::SessionCreated(Box::new(copy.clone()));
-                    open_then_tell(&runtime, id, options, Some(told)).await
-                }
-                None => Ok(()),
+            let Some(id) = copy.id() else {
+                return Ok(Ok(copy));
             };
-            Ok((copy, opened))
+            let told = ProcessEvent::SessionCreated(Box::new(copy.clone()));
+            let Err(refused) = catalog.runtime.session_with(id, options).status().await else {
+                catalog.runtime.announce(told);
+                return Ok(Ok(copy));
+            };
+            if let Err(error) = catalog.delete_telling(id, false).await {
+                tracing::warn!("failed to take back fork {id} that could not be opened: {error}");
+                catalog.runtime.announce(told);
+            }
+            Ok(Err(refused))
         })
     }
 
@@ -703,6 +712,12 @@ impl Catalog {
     /// it closes; through the store's door that refuses a session someone holds otherwise, a
     /// sub-agent's too. Each row is told deleted as the write lands.
     pub fn delete(&self, id: Uuid) -> Pending<()> {
+        self.delete_telling(id, true)
+    }
+
+    /// [`Self::delete`], the rows deleted dormant told deleted only when `tell`: a fork's copy
+    /// taken back was told created to nobody. One resident here tells its own as it closes.
+    fn delete_telling(&self, id: Uuid, tell: bool) -> Pending<()> {
         self.edit(
             id,
             SessionHandle::delete,
@@ -710,7 +725,11 @@ impl Catalog {
                 // Kept to the end: an opening here, another edit and a shutdown wait behind it.
                 let _claim = claim;
                 let store = catalog.store();
-                let removed = tree_ids(store, id).await;
+                let removed = if tell {
+                    tree_ids(store, id).await
+                } else {
+                    Vec::new()
+                };
                 #[cfg(test)]
                 catalog.held_dormant(id).await;
                 // Not held by the claim: the store locks the tree itself, and a lock this process
