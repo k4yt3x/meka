@@ -31,13 +31,13 @@ use meka_base::{
     conversation::{ContentBlock, ToolResultContent},
     error::MekaError,
     image::ImageSource,
-    turn::{CancelReason, TurnSource},
+    turn::TurnSource,
 };
 use meka_runtime::{
     catalog::Blob,
     edits::Compacted,
     event::{Event, Published, ReadFrom, Recorded, Row, RowPosition, SessionRecord, Snapshot},
-    handle::{Pending, SessionHandle, SettingChange, Stopped, TurnAdmitted},
+    handle::{Pending, Released, SessionHandle, SettingChange, Stopped, TurnAdmitted, Undelivered},
     history::HistoryEdge,
     observer::{ElicitationKinds, Observer, Subscription},
     process::{OpenOptions, Runtime, Workspace},
@@ -53,7 +53,7 @@ use super::{
     cards::EditorThread,
     client::SharedClientState,
     errors::{acp_error_for, internal_error},
-    marked_stop,
+    host_stop,
     prompt::available_commands,
     updates::{AskedBy, HostStop, Said, Stored, TurnAnswer, Updates},
 };
@@ -473,9 +473,15 @@ impl Host {
         }
     }
 
-    /// The connection was found gone: every turn is stopped, as nobody is left to show it to.
+    /// The connection was found gone: the process begins leaving and every turn is stopped as the
+    /// shutdown's, as nobody is left to show it to, rather than left to spend on a reply nobody
+    /// reads; what each was opened on waits for whoever serves its session next. The translators of
+    /// the sessions whose turn it stops are told nothing, which is no loss, since no editor is left
+    /// to answer. It is not the way out: a request the editor answered with an error trips the
+    /// latch too, the editor still connected, so the process leaves as ever, on standard input
+    /// closing or a signal.
     fn trip(&self) {
-        let stopped = Latch::stop_every_turn(&self.runtime);
+        let stopped = self.runtime.stop_for_leaving();
         tokio::spawn(async move {
             match stopped.await {
                 Ok(turns) => tracing::debug!("the editor is gone; stopped {turns} turn(s)"),
@@ -526,21 +532,16 @@ impl Host {
 }
 
 impl Session {
-    /// Stop the turn `turn` names, or the one running, for `reason`: the one door for a stop of
-    /// this session. The stop is sent now; the translator is marked first, or, while the reader
-    /// has no snapshot yet, the mark waits for it.
-    pub(super) fn stop(
-        &self,
-        turn: Option<Uuid>,
-        reason: CancelReason,
-        stop: HostStop,
-    ) -> (HostStop, Pending<Stopped>) {
+    /// Stop the turn `turn` names, or the one running, as the editor asking: the one door for a
+    /// stop of this session. The stop is sent now; the translator is marked first, or, while the
+    /// reader has no snapshot yet, the mark waits for it.
+    pub(super) fn stop(&self, turn: Option<Uuid>, stop: HostStop) -> Pending<Stopped> {
         let mut translator = meka_base::sync::lock(&self.translator);
         let stopped = match translator.updates.as_mut() {
-            Some(updates) => marked_stop(updates, &self.handle, turn, reason, stop),
+            Some(updates) => host_stop(updates, &self.handle, turn, stop),
             None => {
                 translator.early.push(Early::Stopped(turn, stop));
-                (stop, self.handle.stop(turn, reason))
+                self.handle.stop(turn)
             }
         };
         drop(translator);
@@ -549,10 +550,25 @@ impl Session {
 
     /// [`Self::stop`], its answer awaited off the caller: a stop that found nothing to stop is
     /// told to the translator.
-    pub(super) fn stop_and_settle(&self, turn: Option<Uuid>, reason: CancelReason, stop: HostStop) {
-        let (stop, stopped) = self.stop(turn, reason, stop);
+    pub(super) fn stop_and_settle(&self, turn: Option<Uuid>, stop: HostStop) {
+        let stopped = self.stop(turn, stop);
         let session = self.clone();
         tokio::spawn(async move { session.settle(stop, stopped.await) });
+    }
+
+    /// Let the session go as the editor's close asks, which stops its turn as its holder going: the
+    /// translator is marked first, as for a stop of the host's own, so the prompt in flight still
+    /// answers `cancelled` whatever its turn ends on. The mark is never taken back: no turn starts
+    /// once the release is served, so the only turn it can stand for is the one the release stops.
+    pub(super) fn close(&self) -> Pending<Released> {
+        let mut translator = meka_base::sync::lock(&self.translator);
+        let stop = HostStop::new();
+        match translator.updates.as_mut() {
+            Some(updates) => updates.host_stopped(None, stop),
+            None => translator.early.push(Early::Stopped(None, stop)),
+        }
+        drop(translator);
+        self.handle.release(Undelivered::Stay)
     }
 
     /// The answer of the stop marked as `stop`: one that found nothing takes back its own mark.
@@ -1049,25 +1065,7 @@ impl Reader {
             }
             _ => {}
         }
-        let latch = &self.host.latch;
-        let handle = &self.session.handle;
-        let (said, stop) = self
-            .with_updates(|updates| {
-                let said = updates.take(event);
-                let stop = started
-                    .and_then(|opening| latch.stop_if_tripped(updates, handle, opening.turn_id));
-                (said, stop)
-            })
-            .unwrap_or_default();
-        if let Some(stop) = stop {
-            tokio::spawn(async move {
-                if let Err(error) = stop.await {
-                    tracing::debug!(
-                        "failed to stop a turn the gone editor would be shown: {error}"
-                    );
-                }
-            });
-        }
+        let said = self.with(|updates| updates.take(event));
         self.say(said).await;
     }
 
@@ -1256,11 +1254,8 @@ impl Reader {
     fn relayed(&mut self, relayed: Relayed) {
         match relayed {
             Relayed::Cancelled { turn } => {
-                self.session.stop_and_settle(
-                    Some(turn),
-                    CancelReason::Client,
-                    HostStop::on_cancel(),
-                );
+                self.session
+                    .stop_and_settle(Some(turn), HostStop::on_cancel());
             }
             Relayed::Tripped => self.host.trip(),
         }

@@ -197,14 +197,14 @@ impl From<TurnStatus> for String {
 pub enum CancelReason {
     /// Somebody asked: `POST /cancel`, a stop on the screen, an ACP `session/cancel`, a Ctrl+C.
     Client,
-    /// The host was shutting down, or the screen left the session for another: what the turn was
-    /// opened on waits for whoever serves the session next.
+    /// The host was shutting down.
     ServerShutdown,
     /// The only reader of the turn's own stream fell behind and the turn was stopped for it.
     SseLag,
     /// A sub-agent's turn, stopped with its parent's.
     Parent,
-    /// The request holding the turn had been gone for the grace, with nobody else listening.
+    /// The session's holder let it go while the host was not shutting down, or the request holding
+    /// the turn had been gone for the grace, with nobody else listening.
     Abandoned,
 }
 
@@ -225,6 +225,13 @@ impl CancelReason {
             Self::Parent => "parent",
             Self::Abandoned => "abandoned",
         }
+    }
+
+    /// Whether the stop is whoever held the session going away rather than anybody asking for the
+    /// work to stop: what the turn was opened on then waits for whoever serves the session next,
+    /// and the session opens nothing after it.
+    pub const fn is_holder_gone(self) -> bool {
+        matches!(self, Self::ServerShutdown | Self::Abandoned)
     }
 }
 

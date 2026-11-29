@@ -10,7 +10,7 @@ use meka_base::{
     conversation::{CompactionRecord, Event as LogEvent},
     inbox::InboxState,
     permission::Permission,
-    turn::{CancelReason, TurnSource, TurnStatus},
+    turn::{TurnSource, TurnStatus},
 };
 use meka_provider::mock::{MockEvent, MockStopReason, text_round};
 use meka_store::HistoryEdge as StoreEdge;
@@ -409,9 +409,7 @@ async fn the_prompts_open_are_shown_as_they_open_and_close() {
     }
     let shown = within(catalog.show(id)).await.expect("shown");
     assert_eq!(shown.live.map(|live| live.prompts_open), Some(0));
-    within(handle.stop(None, CancelReason::Client))
-        .await
-        .expect("stopped");
+    within(handle.stop(None)).await.expect("stopped");
 }
 
 /// The checklist and how full the context is are shown as the session tells them, and the
@@ -464,9 +462,7 @@ async fn the_checklist_and_the_gauge_are_shown_as_the_session_tells_them() {
         "the round stamped what is not conversation: {:?}",
         context.gauge
     );
-    within(handle.stop(None, CancelReason::Client))
-        .await
-        .expect("stopped");
+    within(handle.stop(None)).await.expect("stopped");
 }
 
 /// The context read holds what the model sees: a message a compaction kept as the history entry
@@ -1782,7 +1778,7 @@ async fn a_stop_finds_nothing_to_stop_on_a_sub_agent_s_session_at_work() {
 
     let catalog = runtime.catalog();
     for named in [None, Some(Uuid::new_v4())] {
-        let stopped = within(catalog.stop(child, named, CancelReason::Client))
+        let stopped = within(catalog.stop(child, named))
             .await
             .expect("nothing to stop");
         assert_eq!(stopped, Stopped { turn: None });
@@ -1809,13 +1805,13 @@ async fn a_stop_reaches_a_resident_session_and_finds_nothing_on_a_dormant_one() 
     let id = stored(&install, &runtime).await;
     let catalog = runtime.catalog();
 
-    let stopped = within(catalog.stop(dormant, None, CancelReason::Client))
+    let stopped = within(catalog.stop(dormant, None))
         .await
         .expect("nothing to stop");
     assert_eq!(stopped, Stopped { turn: None });
     assert!(!registered(&runtime, dormant), "not opened for it");
     let (claim, _task) = claimed(&runtime, dormant);
-    let stopped = within(catalog.stop(dormant, None, CancelReason::Client))
+    let stopped = within(catalog.stop(dormant, None))
         .await
         .expect("nothing to stop under a claim either");
     assert_eq!(stopped, Stopped { turn: None });
@@ -1830,14 +1826,12 @@ async fn a_stop_reaches_a_resident_session_and_finds_nothing_on_a_dormant_one() 
     let TurnAdmitted { turn_id } = within(handle.start(says("hold"))).await.expect("admitted");
     next_start(&mut events).await;
     let other = Uuid::new_v4();
-    let refused = within(catalog.stop(id, Some(other), CancelReason::Client)).await;
+    let refused = within(catalog.stop(id, Some(other))).await;
     assert!(
         matches!(refused, Err(MekaError::TurnMismatch { named, .. }) if named == other),
         "{refused:?}"
     );
-    let stopped = within(catalog.stop(id, None, CancelReason::Client))
-        .await
-        .expect("stopped");
+    let stopped = within(catalog.stop(id, None)).await.expect("stopped");
     assert_eq!(stopped, Stopped {
         turn: Some(turn_id)
     });
@@ -1947,7 +1941,7 @@ async fn a_stop_sent_behind_a_release_finds_nothing_to_stop() {
     let id = handle.id().expect("its row is written");
     let go_on = handle.stall_for_test();
     let released = handle.release(Undelivered::Stay);
-    let stop = runtime.catalog().stop(id, None, CancelReason::Client);
+    let stop = runtime.catalog().stop(id, None);
     if go_on.send(()).is_err() {
         tracing::debug!("the session stopped waiting");
     }
@@ -1968,7 +1962,7 @@ async fn a_stop_sent_to_a_session_whose_opening_then_fails_finds_nothing_to_stop
     let id = stored(&install, &runtime).await;
     lose_its_profile(&store, id).await;
     let opening = runtime.session(id);
-    let stop = runtime.catalog().stop(id, None, CancelReason::Client);
+    let stop = runtime.catalog().stop(id, None);
     within(opening.status())
         .await
         .expect_err("the opening fails");
@@ -2365,7 +2359,7 @@ async fn a_stop_reaches_a_session_that_is_leaving_with_its_turn_in_flight() {
     let TurnAdmitted { turn_id } = within(handle.start(says("hello"))).await.expect("admitted");
     let released = handle.release(Undelivered::Stay);
     within(handle.status()).await.expect("leaving, it answers");
-    let stopped = within(runtime.catalog().stop(id, None, CancelReason::Client))
+    let stopped = within(runtime.catalog().stop(id, None))
         .await
         .expect("stopped");
     assert_eq!(stopped, Stopped {

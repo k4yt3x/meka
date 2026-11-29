@@ -10,7 +10,6 @@ use meka_base::{
     conversation::{InboxClass, PromptRetention},
     error::{MekaError, Result},
     permission::Permission,
-    turn::CancelReason,
 };
 use meka_provider::mock::{MockEvent, MockProvider, MockStopReason, text_round};
 use meka_runtime::{
@@ -388,10 +387,7 @@ async fn told(script: &Script) -> Told {
         match script.act {
             Act::Stop => {
                 tools.pause.reached.notified().await;
-                session
-                    .stop(Some(admitted.turn_id), CancelReason::Client)
-                    .await
-                    .expect("stops");
+                session.stop(Some(admitted.turn_id)).await.expect("stops");
                 None
             }
             Act::Enqueue => {

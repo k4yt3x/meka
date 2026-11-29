@@ -15,7 +15,7 @@ use meka_base::{
     error::{MekaError, Result},
     inbox::InboxItem,
     permission::Permission,
-    turn::{CancelReason, TurnRecord},
+    turn::TurnRecord,
 };
 /// A stored session's row as a listing reads it: its id, title and directories, the profile,
 /// project and level it runs on, and when it was made and changed.
@@ -546,17 +546,17 @@ impl Catalog {
         )
     }
 
-    /// Stop the turn of session `id`, only if it is `turn` when one is named: by the session's own
-    /// command when it is resident here, leaving or not; nothing to stop otherwise, whatever
-    /// another process runs. A session still opening runs nothing yet, and one that closes under
-    /// the stop ran nothing more, so both are answered as a dormant one: an opening's refusal is
-    /// never a stop's answer. A sub-agent's session is answered as a dormant one too: only its
-    /// parent drives it.
-    pub fn stop(&self, id: Uuid, turn: Option<Uuid>, reason: CancelReason) -> Pending<Stopped> {
+    /// Stop the turn of session `id`, only if it is `turn` when one is named, as somebody asking
+    /// ([`SessionHandle::stop`]): by the session's own command when it is resident here, leaving or
+    /// not; nothing to stop otherwise, whatever another process runs. A session still opening runs
+    /// nothing yet, and one that closes under the stop ran nothing more, so both are answered as a
+    /// dormant one: an opening's refusal is never a stop's answer. A sub-agent's session is
+    /// answered as a dormant one too: only its parent drives it.
+    pub fn stop(&self, id: Uuid, turn: Option<Uuid>) -> Pending<Stopped> {
         let sent = self
             .runtime
             .send_if_resident_in(id, Tree::Roots, |handle| {
-                (handle.live().state != SessionState::Opening).then(|| handle.stop(turn, reason))
+                (handle.live().state != SessionState::Opening).then(|| handle.stop(turn))
             })
             .flatten();
         answered(async move {

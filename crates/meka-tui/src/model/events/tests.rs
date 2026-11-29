@@ -790,7 +790,7 @@ async fn a_fire_and_an_invocation_replay_as_drawn_through_the_runtime() {
     )
     .await;
     fire(&screen, "check the build", chrono::Duration::zero(), 1).await;
-    screen.handle.wake();
+    screen.handle.wake_for_test();
     screen.ended().await;
     screen
         .start(
@@ -1132,13 +1132,7 @@ async fn a_stopped_turn_says_it_was_interrupted_then_its_end_through_the_runtime
         .start(TurnInput::words("work".to_string(), Vec::new()).expect("words"))
         .await;
     screen.until(|event| streams(event, "Half")).await;
-    within(
-        screen
-            .handle
-            .stop(None, meka_base::turn::CancelReason::Client),
-    )
-    .await
-    .expect("stopped");
+    within(screen.handle.stop(None)).await.expect("stopped");
     let closing = screen.ended().await;
     assert_eq!(closing.ending.status, meka_base::turn::TurnStatus::Canceled);
     assert_eq!(said_lines(&screen.new), [
@@ -1265,7 +1259,7 @@ async fn a_redacted_thought_no_answer_and_a_stop_after_calls_replay_as_drawn_thr
 async fn a_late_fire_says_how_late_it_ran_through_the_runtime() {
     let mut screen = Screen::open(vec![text_round("Checked.")], Vec::new()).await;
     fire(&screen, "check the build", chrono::Duration::hours(2), 3).await;
-    screen.handle.wake();
+    screen.handle.wake_for_test();
     screen.ended().await;
     let drawn = shape(&screen.new);
     assert_eq!(
@@ -1976,7 +1970,7 @@ async fn an_observer_attached_mid_turn_reads_history_then_its_snapshot_through_t
     ])
     .await;
     fire(&screen, "check the build", chrono::Duration::zero(), 1).await;
-    screen.handle.wake();
+    screen.handle.wake_for_test();
     screen.until(|event| runs(event, "c1")).await;
     let mut late = within(screen.handle.attach(Observer {
         misses_nothing: true,

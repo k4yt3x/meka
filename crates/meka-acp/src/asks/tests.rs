@@ -17,7 +17,7 @@ use agent_client_protocol::{
     },
 };
 use meka_agent::testing::{call, tool_round};
-use meka_base::{error::Result, permission::Permission, turn::CancelReason};
+use meka_base::{error::Result, permission::Permission};
 use meka_provider::mock::text_round;
 use meka_runtime::{
     event::{Event, Row},
@@ -31,7 +31,7 @@ use super::{
     super::{
         Latch, Wire, host_stop,
         tests::{Fixture, Reader, editor, lines, says, within},
-        updates::Said,
+        updates::{HostStop, Said},
     },
     *,
 };
@@ -185,7 +185,7 @@ impl Driven {
     /// The connection was found gone: what the first to find it asks.
     fn tripped(&self) {
         if let Some(runtime) = &self.runtime {
-            drop(Latch::stop_every_turn(runtime));
+            drop(runtime.stop_for_leaving());
         }
     }
 
@@ -200,7 +200,7 @@ impl Driven {
                         &mut self.reader.updates,
                         &self.session,
                         Some(turn),
-                        CancelReason::Client,
+                        HostStop::new(),
                     )),
                     Relayed::Tripped => self.tripped(),
                 }
@@ -571,7 +571,7 @@ async fn a_stop_or_an_approval_answered_cancelled_ends_the_turn_as_cancelled() {
                     &mut driven.reader.updates,
                     &session,
                     None,
-                    CancelReason::Client,
+                    HostStop::new(),
                 ));
             }
             driven.until_ended().await;
@@ -796,7 +796,7 @@ async fn a_read_stopped_mid_request_is_recorded_as_interrupted() {
             &mut driven.reader.updates,
             &session,
             None,
-            CancelReason::Client,
+            HostStop::new(),
         ));
         driven.until_ended().await;
         assert_eq!(driven.ended(), "ended cancelled");
@@ -854,7 +854,7 @@ async fn a_write_stopped_mid_request_is_recorded_as_interrupted() {
             &mut driven.reader.updates,
             &session,
             None,
-            CancelReason::Client,
+            HostStop::new(),
         ));
         driven.until_ended().await;
         assert_eq!(driven.ended(), "ended cancelled");
@@ -896,21 +896,11 @@ async fn the_file_service_is_attached_as_the_editor_and_the_configuration_say() 
     .await;
 }
 
-/// A send the connection refuses trips the latch once, which asks the runtime to stop every turn,
-/// and a turn that starts after it is stopped as abandoned, the runtime's form of what
-/// `acp_session_prompt_request_permission_failure_marks_disconnect` holds against the binary.
+/// A send the connection refuses trips the latch once: the first send to find the connection gone
+/// is told so, the one that asks the runtime to stop for leaving, and each after it that the
+/// connection was gone already.
 #[tokio::test(start_paused = true)]
-async fn a_send_that_fails_trips_the_latch_and_a_later_turn_is_stopped() {
-    let fixture = Fixture::new(Vec::new()).await;
-    let gate = tokio_util::sync::CancellationToken::new();
-    let session = fixture
-        .session(Permission::Read, vec![vec![
-            meka_provider::mock::MockEvent::Text {
-                text: "partial".to_string(),
-            },
-            meka_provider::mock::MockEvent::Hold { gate: gate.clone() },
-        ]])
-        .await;
+async fn a_send_that_fails_trips_the_latch_once() {
     let mut kept = None;
     with_editor(async |connection, _sent| kept = Some(connection.clone())).await;
     let wire = Wire {
@@ -922,29 +912,6 @@ async fn a_send_that_fails_trips_the_latch_and_a_later_turn_is_stopped() {
     assert_eq!(wire.send(update()), Sent::Tripped);
     assert_eq!(wire.send(update()), Sent::Lost);
     assert!(wire.latch.is_tripped());
-
-    let mut reader = Reader::attach(&session, editor(), SharedClientState::default()).await;
-    within(session.start(says("go"))).await.expect("admitted");
-    let opening = loop {
-        let event = reader.read().await.expect("the session goes on");
-        if let Event::Turn(meka_runtime::event::TurnEvent::Started(opening)) = &*event {
-            break opening.clone();
-        }
-    };
-    let stopping = wire
-        .latch
-        .stop_if_tripped(&mut reader.updates, &session, opening.turn_id)
-        .expect("stopped once the connection is gone");
-    reader.until_ended().await;
-    assert_eq!(
-        within(stopping).await.expect("answered").turn,
-        Some(opening.turn_id)
-    );
-    assert!(
-        Latch::default()
-            .stop_if_tripped(&mut reader.updates, &session, opening.turn_id)
-            .is_none()
-    );
 }
 
 /// A tool that asks to be approved with no call the editor was shown, as a sub-agent's question
@@ -1020,7 +987,7 @@ async fn the_host_s_stop_leaves_the_card_of_an_approval_it_asked_to_the_editor()
             &mut driven.reader.updates,
             &session,
             None,
-            CancelReason::Client,
+            HostStop::new(),
         ));
         driven.until_ended().await;
         assert_eq!(driven.ended(), "ended cancelled");
@@ -1126,7 +1093,7 @@ async fn a_background_run_s_approval_answered_cancelled_is_denied_and_stops_no_t
 }
 
 /// A request the connection refuses answers the session nothing: the latch it trips asks the
-/// runtime to stop every turn, the stop closes the prompt, and no round runs after the refusal.
+/// runtime to stop for leaving, the stop closes the prompt, and no round runs after the refusal.
 #[tokio::test(start_paused = true)]
 async fn a_refused_request_answers_nothing_and_the_latch_s_stop_ends_the_turn() {
     let fixture = Fixture::new(vec![Arc::new(Deploy) as Arc<dyn meka_tools::Tool>]).await;

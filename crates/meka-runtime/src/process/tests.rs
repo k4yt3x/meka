@@ -2708,37 +2708,45 @@ async fn after_begin_leaving_a_start_is_refused_as_leaving_and_a_running_turn_go
     assert_eq!(closing.ending.status, TurnStatus::Succeeded);
 }
 
-/// Stopping every turn asks the turn running in each root session resident here to stop, for the
-/// reason given, answers how many it asked, and touches nothing else: an idle session is left
-/// idle, nothing begins leaving, and a turn started after it runs.
+/// Stopping for leaving begins leaving and asks the turn running in each root session resident here
+/// to stop as the shutdown's, answering how many it asked: what each turn was opened on waits,
+/// nothing opens after it, an idle session is left idle, and a turn asked for after it is refused
+/// as leaving.
 #[tokio::test(start_paused = true)]
-async fn stopping_every_turn_stops_each_root_s_turn_for_the_reason_and_nothing_else() {
+async fn stopping_for_leaving_begins_leaving_and_leaves_what_each_turn_was_opened_on_waiting() {
     let install = Install::new();
     let scripts = Scripts::new();
     let runtime = install.runtime(&scripts).await;
+    let store = runtime.store_for_test();
     let gate = CancellationToken::new();
     let mut running = Vec::new();
     for _ in 0..2 {
         let id = stored(&install, &runtime).await;
-        let provider = scripts.give(id, vec![holding(&gate)]);
+        // Held before anything streams: the provider has not accepted what the turn read.
+        let provider = scripts.give(id, vec![
+            vec![MockEvent::Hold { gate: gate.clone() }],
+            text_round("never"),
+        ]);
         let handle = runtime.session(id);
         let events = within(handle.attach(Observer::default()))
             .await
             .expect("attached");
-        within(handle.start(says("hold"))).await.expect("admitted");
+        let left = within(handle.enqueue(item("waiting work")))
+            .await
+            .expect("left")
+            .item;
         within(provider.streams_reach(1)).await;
-        running.push(events);
+        running.push((handle, events, left, provider));
     }
     let idle = stored(&install, &runtime).await;
     scripts.give(idle, vec![text_round("later")]);
     let idle = runtime.session(idle);
     within(idle.status()).await.expect("open");
 
-    let asked = within(runtime.stop_every_turn(meka_base::turn::CancelReason::ServerShutdown))
-        .await
-        .expect("asked");
+    let asked = within(runtime.stop_for_leaving()).await.expect("asked");
     assert_eq!(asked, 2);
-    for events in &mut running {
+    assert!(runtime.is_leaving());
+    for (handle, events, left, provider) in &mut running {
         let closing = next_end(events).await;
         assert_eq!(
             (closing.ending.status, closing.ending.reason),
@@ -2747,9 +2755,77 @@ async fn stopping_every_turn_stops_each_root_s_turn_for_the_reason_and_nothing_e
                 Some(meka_base::turn::CancelReason::ServerShutdown)
             )
         );
+        // Served behind what the turn's end opens.
+        let status = within(handle.status()).await.expect("serves");
+        assert_eq!(status.state, crate::event::SessionState::Idle);
+        assert_eq!(provider.streams().len(), 1, "nothing opened after it");
+        let waiting = store
+            .inbox_store()
+            .get(left.id)
+            .await
+            .expect("read")
+            .expect("the item");
+        assert_eq!(waiting.state(), InboxState::Pending);
     }
-    assert!(!runtime.is_leaving());
-    run_a_turn(&idle, "now").await;
+    let refused = within(idle.start(says("now"))).await;
+    assert!(matches!(refused, Err(MekaError::Leaving)), "{refused:?}");
+}
+
+/// A release mid-turn stops the turn as its holder going, not as anybody asking: what the turn was
+/// opened on waits for whoever serves the session next, and the turn's row records `abandoned`, or
+/// `server_shutdown` once the process has begun leaving.
+#[tokio::test(start_paused = true)]
+async fn a_release_mid_turn_leaves_what_the_turn_was_opened_on_waiting() {
+    for (leaving, reason) in [
+        (false, meka_base::turn::CancelReason::Abandoned),
+        (true, meka_base::turn::CancelReason::ServerShutdown),
+    ] {
+        let install = Install::new();
+        let scripts = Scripts::new();
+        let runtime = install.runtime(&scripts).await;
+        let store = runtime.store_for_test();
+        let id = stored(&install, &runtime).await;
+        let gate = CancellationToken::new();
+        // Held before anything streams: the provider has not accepted what the turn read.
+        let provider = scripts.give(id, vec![
+            vec![MockEvent::Hold { gate: gate.clone() }],
+            text_round("never"),
+        ]);
+        let handle = runtime.session(id);
+        let mut events = within(handle.attach(Observer::default()))
+            .await
+            .expect("attached");
+        let left = within(handle.enqueue(item("waiting work")))
+            .await
+            .expect("left")
+            .item;
+        within(provider.streams_reach(1)).await;
+        if leaving {
+            runtime.begin_leaving();
+        }
+        let released = handle.release(Undelivered::Stay);
+        let closing = next_end(&mut events).await;
+        within(released).await.expect("released");
+        let (turns, _) = store
+            .turn_store()
+            .list_turns(id, 10, None)
+            .await
+            .expect("its turns");
+        let recorded: Vec<_> = turns.iter().map(|turn| (turn.id, turn.reason)).collect();
+        assert_eq!(
+            recorded,
+            [(closing.turn_id, Some(reason))],
+            "leaving: {leaving}"
+        );
+        let waiting = store
+            .inbox_store()
+            .get(left.id)
+            .await
+            .expect("read")
+            .expect("the item");
+        assert_eq!(waiting.state(), InboxState::Pending, "leaving: {leaving}");
+        assert_eq!(provider.streams().len(), 1, "leaving: {leaving}");
+    }
 }
 
 /// A session whose row names a profile the configuration lost: a start at the cap is refused for
@@ -4114,9 +4190,7 @@ async fn holds_it_loaded(command: impl AsyncFnOnce(&Runtime, &SessionHandle, Uui
 async fn a_command_served_is_activity_but_for_a_read() {
     assert!(
         holds_it_loaded(async |_, handle, _| {
-            within(handle.stop(None, meka_base::turn::CancelReason::Client))
-                .await
-                .expect("nothing to stop");
+            within(handle.stop(None)).await.expect("nothing to stop");
         })
         .await,
         "a stop"

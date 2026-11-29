@@ -271,12 +271,14 @@ naming the schedule that failed; `meka serve` posts `inbox.deferred` and `inbox.
 that got as far as running a tool keeps everything, the fire included, since there is real work
 behind it.
 
-**A stopped turn withdraws what it opened on.** Stopping a turn opened on a fire (Esc or `/exit` on
-the screen, `POST /v1/sessions/{id}/cancel`, `session/cancel`) withdraws the fire, as it withdraws any inbox
-item the turn opened on and the model had not yet read. A turn stopped because its host is leaving
-(`meka serve` or `meka acp` shutting down, a screen sent SIGTERM or SIGHUP or whose terminal goes
-away) before the model answered takes its opening back and leaves the fire waiting in the inbox,
-and the next host to hold the session opens a turn for it.
+**A stopped turn withdraws what it opened on.** Stopping a turn opened on a fire (Esc or Ctrl+C on
+the screen, `POST /v1/sessions/{id}/cancel`, `session/cancel`) withdraws the fire, as it withdraws
+any inbox item the turn opened on and the model had not yet read, and a turn opens at once on what
+else waits. A turn cut short because whoever held the session went away (`meka serve` or `meka acp`
+shutting down, `/exit`, a screen sent SIGTERM or SIGHUP or whose terminal goes away, an editor that
+closes the session with `session/close` or is found gone) before the model answered takes its
+opening back and leaves the fire waiting in the inbox, and the next host to hold the session opens a
+turn for it.
 
 ### Claiming an occurrence
 

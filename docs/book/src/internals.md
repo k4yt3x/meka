@@ -18,9 +18,9 @@ names two owners is a concept the code decides in two places.
 | Whether a turn may start | `Session::admit` (idle, a slot, its profile and project); then `Agent::admit_turn` (required MCP servers, images) | `crates/meka-runtime/src/session.rs`, `crates/meka-agent/src/turn.rs` |
 | What a turn runs on | `Session::resolve_at_admission`, from the row, at every admission | `crates/meka-runtime/src/session.rs` |
 | The process-wide turn cap | `Slots`, the runtime's `TurnSlots` | `crates/meka-runtime/src/process.rs` |
-| Stopping a turn, and why | `SessionHandle::stop`, with a `CancelReason` | `crates/meka-runtime/src/handle.rs` |
+| Stopping a turn, and why | the door used, never the host: `SessionHandle::stop` and `Catalog::stop` (`client`); a release, `SessionHandle::release` or `release_within` (`abandoned`, `server_shutdown` once the process is leaving, `Leave::reason`); `Runtime::stop_for_leaving` (`server_shutdown`); the session's own (`abandoned` for a held turn's request gone, `sse_lag`, `parent`) | `crates/meka-runtime/src/handle.rs`, `crates/meka-runtime/src/tree.rs`, `crates/meka-runtime/src/session.rs` |
 | A session's settings, and what a busy session refuses | `check_change`, applied by the session's task or, for a dormant row, the catalog; `Session::idle_for` for an edit | `crates/meka-runtime/src/session.rs` |
-| What becomes of the work a turn was opened for | `Session::settle_work` | `crates/meka-runtime/src/session.rs` |
+| What becomes of the work a turn was opened for | `Session::settle_work`, by `CancelReason::is_holder_gone` for a stopped turn: after a stop somebody asked for, what it was opened on is taken back and what else waits opens the next turn at once; when whoever held the session went, it all waits and nothing opens | `crates/meka-runtime/src/session.rs`, `crates/meka-base/src/turn.rs` |
 | What waits for a session | `Watcher`, which wakes the session; its own `wake` opens the turn | `crates/meka-runtime/src/watcher.rs`, `crates/meka-runtime/src/session.rs` |
 | A background run | `RunTable`, reached through `SessionRuns` and `Tasks` | `crates/meka-runtime/src/tree.rs` |
 | A sub-agent | `SessionChildren`, its parent holding it in `Children` | `crates/meka-runtime/src/tree.rs` |
@@ -30,7 +30,7 @@ names two owners is a concept the code decides in two places.
 | Prompts, who may answer, remembered answers | `Prompts`, with `approval_limit` and `StickyApprovals` | `crates/meka-runtime/src/prompt.rs` |
 | What a session's row records of who answers its prompts | `recorded_answers`, the one read of `capabilities_json` and its stored shape, which HTTP shows as `capabilities`; the opening of a session alone warns of a record that cannot be read | `crates/meka-runtime/src/process.rs` |
 | Making a session resident | `Runtime::session_with`, under the `Registry` | `crates/meka-runtime/src/process.rs` |
-| Letting a session go | `Session::idle_check` for idleness; a release (`SessionHandle::release`) otherwise | `crates/meka-runtime/src/session.rs`, `crates/meka-runtime/src/handle.rs` |
+| Letting a session go | `Session::idle_check` for idleness; a release (`SessionHandle::release`, `SessionHandle::release_within`) otherwise | `crates/meka-runtime/src/session.rs`, `crates/meka-runtime/src/handle.rs` |
 | Operations on a stored session | `Catalog`, over the edits both of its paths call | `crates/meka-runtime/src/catalog.rs`, `crates/meka-runtime/src/edits.rs` |
 | Sessions created and deleted, as events | `ProcessStream` (`Runtime::subscribe`) | `crates/meka-runtime/src/stream.rs` |
 | Whether a schedule may be created | `Schedules::create`; the tool's own `ScheduleCreateTool` | `crates/meka-runtime/src/schedules.rs`, `crates/meka-tools/src/schedule.rs` |

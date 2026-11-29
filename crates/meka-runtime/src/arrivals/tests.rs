@@ -16,7 +16,6 @@ use meka_base::{
     paths::Directories,
     permission::Permission,
     task::TaskStatus,
-    turn::CancelReason,
 };
 use meka_provider::mock::{MockEvent, MockProvider, MockStopReason, text_round};
 use tokio::time::Instant;
@@ -624,7 +623,7 @@ async fn the_cell_is_emptied_where_the_flight_ends() {
     ])
     .await;
 
-    let stopping = turn.handle.stop(None, CancelReason::Client);
+    let stopping = turn.handle.stop(None);
     // Served while the stalled reply holds the flight, of an interrupt taken since.
     turn.handle.interrupts_waiting(vec![Uuid::new_v4()]);
     within(stopping).await.expect("stopped");

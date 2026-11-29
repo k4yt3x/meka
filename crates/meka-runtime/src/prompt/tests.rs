@@ -862,9 +862,7 @@ async fn an_approval_is_canceled_when_its_turn_is_stopped() {
     let (mut events, _) = attach(&session.handle, attending(None)).await;
     start(&session, says("deploy")).await;
     let prompt = opened(&mut events).await;
-    within(session.handle.stop(None, CancelReason::Client))
-        .await
-        .expect("stopped");
+    within(session.handle.stop(None)).await.expect("stopped");
     let (seen, ended) = until_ended(&mut events).await;
     assert!(matches!(
         prompt_events(&seen).first(),
@@ -1584,9 +1582,7 @@ async fn an_elicitation_is_canceled_when_its_turn_is_stopped() {
     let (mut events, _) = attach(&session.handle, eliciting(ElicitationKinds::BOTH)).await;
     start(&session, says("ask")).await;
     let prompt = opened(&mut events).await;
-    within(session.handle.stop(None, CancelReason::Client))
-        .await
-        .expect("stopped");
+    within(session.handle.stop(None)).await.expect("stopped");
     assert!(matches!(
         closed(&mut events, prompt.id).await,
         PromptOutcome::Canceled

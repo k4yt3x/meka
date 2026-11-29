@@ -15,7 +15,6 @@ use meka_base::{
     error::MekaError,
     image::ImageSource,
     ports::{APPROVAL_TIMEOUT, NoticeView},
-    turn::CancelReason,
 };
 use meka_runtime::{
     catalog::Listed,
@@ -511,12 +510,7 @@ pub(crate) async fn cancel(
             .map_err(|error| ProblemDetail::invalid_body("cancel", error))?
             .turn_id
     };
-    match state
-        .runtime
-        .catalog()
-        .stop(session_id, turn_id, CancelReason::Client)
-        .await
-    {
+    match state.runtime.catalog().stop(session_id, turn_id).await {
         // Whether or not anything ran: a cancel is idempotent.
         Ok(_) => Ok(StatusCode::NO_CONTENT),
         Err(MekaError::TurnMismatch { named, running }) => {

@@ -64,7 +64,7 @@ use agent_client_protocol::{
     },
 };
 use futures::io::AsyncRead;
-use meka_base::{config::ResolvedConfig, turn::CancelReason};
+use meka_base::config::ResolvedConfig;
 use meka_runtime::{
     handle::{Pending, SessionHandle, Stopped},
     process::{Opened, Runtime, RuntimeSettings, RuntimeSetup, Serves},
@@ -193,65 +193,31 @@ struct Latch(Arc<AtomicBool>);
 
 impl Latch {
     /// Mark the connection gone. True for the call that found it up: that caller asks the runtime
-    /// to stop every turn ([`Self::stop_every_turn`]).
+    /// to stop for leaving ([`Runtime::stop_for_leaving`]).
     pub(crate) fn trip(&self) -> bool {
         !self.0.swap(true, Ordering::SeqCst)
     }
 
     /// Whether the connection is gone.
+    #[cfg(test)]
     pub(crate) fn is_tripped(&self) -> bool {
         self.0.load(Ordering::SeqCst)
     }
-
-    /// What the first trip asks of the runtime: every turn stopped as abandoned, since nobody is
-    /// left to show it to, rather than left to spend on a reply nobody reads. It goes around
-    /// [`host_stop`] on purpose: it stops every session's turn at once, and the translators of
-    /// sessions whose turn it stops are told nothing, which is no loss, since no editor is left
-    /// to answer.
-    pub(crate) fn stop_every_turn(runtime: &Runtime) -> Pending<usize> {
-        runtime.stop_every_turn(CancelReason::Abandoned)
-    }
-
-    /// What a turn seen starting once the connection is gone asks of its session: its stop, as
-    /// abandoned, through [`host_stop`]. None while the connection is up.
-    pub(crate) fn stop_if_tripped(
-        &self,
-        updates: &mut Updates,
-        session: &SessionHandle,
-        turn: Uuid,
-    ) -> Option<Pending<Stopped>> {
-        self.is_tripped()
-            // Never taken back: a turn that starts once the connection is gone is always stopped.
-            .then(|| host_stop(updates, session, Some(turn), CancelReason::Abandoned).1)
-    }
 }
 
-/// Stop the turn of `session` named `turn`, or the one running, for `reason`, as the host's own
-/// stop: the translator is told first, under the stop's own mark, answered beside the stop, so a
-/// turn that fails after it still answers `cancelled`, a stop that found nothing takes back its own
-/// mark alone, and a named turn that has ended marks nothing. The door for each stop the host makes
-/// of one session: the editor's `session/cancel`, an approval it answers `cancelled`, a close, and
-/// a turn that starts once the connection is gone; the latch's first trip alone goes around it
-/// ([`Latch::stop_every_turn`]).
+/// Stop the turn of `session` named `turn`, or the one running, as the editor asking: the
+/// translator is told first, under the mark `stop`, answered beside the stop, so a turn that fails
+/// after it still answers `cancelled`, a stop that found nothing takes back its own mark alone, and
+/// a named turn that has ended marks nothing. The door for each stop the host makes of one session:
+/// the editor's `session/cancel` and an approval it answers `cancelled`.
 fn host_stop(
     updates: &mut Updates,
     session: &SessionHandle,
     turn: Option<Uuid>,
-    reason: CancelReason,
-) -> (HostStop, Pending<Stopped>) {
-    marked_stop(updates, session, turn, reason, HostStop::new())
-}
-
-/// [`host_stop`], under the mark `stop`, which says whether the editor's cancel made it.
-fn marked_stop(
-    updates: &mut Updates,
-    session: &SessionHandle,
-    turn: Option<Uuid>,
-    reason: CancelReason,
     stop: HostStop,
-) -> (HostStop, Pending<Stopped>) {
+) -> Pending<Stopped> {
     updates.host_stopped(turn, stop);
-    (stop, session.stop(turn, reason))
+    session.stop(turn)
 }
 
 /// How a send went.
@@ -261,7 +227,7 @@ enum Sent {
     Out,
     /// The connection was already known to be gone.
     Lost,
-    /// This send found the connection gone: its caller asks the runtime to stop every turn.
+    /// This send found the connection gone: its caller asks the runtime to stop for leaving.
     Tripped,
 }
 

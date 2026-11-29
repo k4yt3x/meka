@@ -807,6 +807,10 @@ impl TurnSlots for Unlimited {
     fn take(&self, _waiter: Option<&SessionHandle>) -> Result<TurnSlot> {
         Ok(TurnSlot::new(|| {}))
     }
+
+    fn is_leaving(&self) -> bool {
+        false
+    }
 }
 
 /// The residency of a session no process registers.
@@ -833,6 +837,10 @@ impl TurnSlots for GivenBack {
         let given_back = Arc::clone(&self.0);
         Ok(TurnSlot::new(move || given_back.notify_one()))
     }
+
+    fn is_leaving(&self) -> bool {
+        false
+    }
 }
 
 /// Slots for `free` turns at once, which every session built on one clone shares.
@@ -856,6 +864,10 @@ impl TurnSlots for Capped {
         let slots = Arc::clone(&self.0);
         Ok(TurnSlot::new(move || *meka_base::sync::lock(&slots) += 1))
     }
+
+    fn is_leaving(&self) -> bool {
+        false
+    }
 }
 
 /// A process that is leaving.
@@ -864,6 +876,10 @@ struct Leaving;
 impl TurnSlots for Leaving {
     fn take(&self, _waiter: Option<&SessionHandle>) -> Result<TurnSlot> {
         Err(MekaError::Leaving)
+    }
+
+    fn is_leaving(&self) -> bool {
+        true
     }
 }
 
@@ -1474,9 +1490,7 @@ async fn a_start_called_on_seeing_a_stopped_turns_end_is_admitted() {
             .expect("admitted")
             .turn_id;
         requests_reach(&session.provider, 1).await;
-        within(session.handle.stop(None, CancelReason::Client))
-            .await
-            .expect("stopped");
+        within(session.handle.stop(None)).await.expect("stopped");
         let (_, ended) = until_ended(&mut events).await;
         assert_eq!(
             (ended.turn_id, ended.ending.status),
@@ -1513,9 +1527,7 @@ async fn a_start_on_another_session_called_on_seeing_a_turns_end_finds_its_slot_
             .await
             .expect("admitted");
         requests_reach(&first.provider, 1).await;
-        within(first.handle.stop(None, CancelReason::Client))
-            .await
-            .expect("stopped");
+        within(first.handle.stop(None)).await.expect("stopped");
         until_ended(&mut events).await;
         let next = within(second.handle.start(says("at once"))).await;
         assert!(next.is_ok(), "attempt {attempt}: {next:?}");
@@ -1825,7 +1837,7 @@ async fn a_stopped_turn_is_framed_by_its_start_and_its_end() {
         .turn_id;
     requests_reach(&session.provider, 1).await;
     tokio::time::advance(Duration::from_secs(5)).await;
-    within(session.handle.stop(Some(turn), CancelReason::Client))
+    within(session.handle.stop(Some(turn)))
         .await
         .expect("stopped");
     let seen = assert_framed(&session, &mut events, turn).await;
@@ -1869,7 +1881,7 @@ async fn commands_called_while_the_session_opens_are_served_in_the_order_called(
     let first = handle.start(says("first"));
     let mut status = handle.status();
     let second = handle.start(says("second"));
-    let stop = handle.stop(None, CancelReason::Client);
+    let stop = handle.stop(None);
     for _ in 0..10 {
         tokio::task::yield_now().await;
     }
@@ -1913,7 +1925,7 @@ async fn a_stop_called_right_after_a_start_stops_that_turn_before_its_request() 
     let session = Setup::new(vec![text_round("never asked")]).open().await;
     let mut events = watch(&session.handle).await;
     let start = session.handle.start(says("stop me"));
-    let stop = session.handle.stop(None, CancelReason::Client);
+    let stop = session.handle.stop(None);
     let stopped = within(stop).await.expect("stopped");
     let admitted = within(start).await.expect("admitted");
     assert_eq!(stopped.turn, Some(admitted.turn_id));
@@ -1939,7 +1951,7 @@ async fn a_stop_during_the_request_ends_the_turn_as_canceled() {
         .expect("admitted")
         .turn_id;
     requests_reach(&session.provider, 1).await;
-    let stopped = within(session.handle.stop(Some(turn), CancelReason::Client))
+    let stopped = within(session.handle.stop(Some(turn)))
         .await
         .expect("stopped");
     assert_eq!(stopped.turn, Some(turn));
@@ -1970,9 +1982,7 @@ async fn a_stop_during_a_tool_round_ends_the_turn_as_canceled() {
         .expect("admitted")
         .turn_id;
     within(reached.notified()).await;
-    within(session.handle.stop(None, CancelReason::Client))
-        .await
-        .expect("stopped");
+    within(session.handle.stop(None)).await.expect("stopped");
     let (_, ended) = until_ended(&mut events).await;
     assert_eq!(
         (ended.turn_id, ended.ending.status, ended.ending.reason),
@@ -1989,7 +1999,7 @@ async fn a_stop_naming_another_turn_is_refused_and_one_naming_a_turn_when_none_r
     let gate = CancellationToken::new();
     let session = Setup::new(vec![held(&gate)]).open().await;
     let elsewhere = Uuid::new_v4();
-    let idle = within(session.handle.stop(Some(elsewhere), CancelReason::Client))
+    let idle = within(session.handle.stop(Some(elsewhere)))
         .await
         .expect("nothing was running");
     assert_eq!(idle.turn, None);
@@ -1997,7 +2007,7 @@ async fn a_stop_naming_another_turn_is_refused_and_one_naming_a_turn_when_none_r
         .await
         .expect("admitted")
         .turn_id;
-    let refused = within(session.handle.stop(Some(elsewhere), CancelReason::Client)).await;
+    let refused = within(session.handle.stop(Some(elsewhere))).await;
     assert!(
         matches!(refused, Err(MekaError::TurnMismatch { named, running })
             if named == elsewhere && running == turn),
@@ -2031,13 +2041,11 @@ async fn a_cancel_carries_its_reason_to_the_turn() {
     within(reached.notified()).await;
     let running = row_of(&session, turn).await.expect("the row");
     assert_eq!(running.reason, None, "a running turn has no reason yet");
-    let first = within(session.handle.stop(None, CancelReason::ServerShutdown))
+    let first = within(session.handle.stop_for(None, CancelReason::ServerShutdown))
         .await
         .expect("stopped");
     assert_eq!(first.turn, Some(turn));
-    let second = within(session.handle.stop(None, CancelReason::Client))
-        .await
-        .expect("stopped");
+    let second = within(session.handle.stop(None)).await.expect("stopped");
     assert_eq!(
         second.turn,
         Some(turn),
@@ -2916,9 +2924,7 @@ async fn a_stop_while_a_dead_turn_is_settled_answers_that_turn() {
     requests_reach(&session.provider, 1).await;
     session.handle.abort_turn_for_test();
     within(trap.reached.notified()).await;
-    let stopped = within(session.handle.stop(None, CancelReason::Client))
-        .await
-        .expect("stopped");
+    let stopped = within(session.handle.stop(None)).await.expect("stopped");
     assert_eq!(stopped.turn, Some(turn));
     trap.open.notify_one();
     let (_, ended) = until_ended(&mut events).await;
@@ -3706,9 +3712,7 @@ async fn a_held_turn_with_nobody_attached_just_short_of_the_grace_runs_on() {
         session.handle.live().state
     );
     tokio::time::advance(GRACE * 2).await;
-    within(session.handle.stop(None, CancelReason::Client))
-        .await
-        .expect("stopped");
+    within(session.handle.stop(None)).await.expect("stopped");
     let (_, ended) = until_ended(&mut events).await;
     assert_eq!(ended.ending.reason, Some(CancelReason::Client));
 }
@@ -3747,9 +3751,7 @@ async fn a_turn_that_is_not_held_runs_on_with_nobody_attached() {
         "{:?}",
         session.handle.live().state
     );
-    within(session.handle.stop(None, CancelReason::Client))
-        .await
-        .expect("stopped");
+    within(session.handle.stop(None)).await.expect("stopped");
     let (_, ended) = until_ended(&mut events).await;
     assert_eq!(ended.ending.reason, Some(CancelReason::Client));
 }
@@ -4449,43 +4451,49 @@ async fn an_item_left_while_a_turn_runs_is_read_by_that_turn() {
     assert_eq!(status.state, SessionState::Idle);
 }
 
-/// A stopped turn opens nothing after it: what still waits is opened by a later wake.
+/// A turn somebody stopped takes back what it was opened on, and what arrived since opens the next
+/// turn at once, with no wake sent: the stop took everything the turn was opened on, so nothing
+/// opens on it again.
 #[tokio::test(start_paused = true)]
-async fn no_turn_opens_after_a_stopped_one_until_a_later_wake() {
+async fn a_stopped_turn_takes_back_what_it_opened_on_and_what_arrived_since_opens_at_once() {
     let gate = CancellationToken::new();
     let session = Setup::new(vec![holding(&gate), text_round("read it")])
         .open()
         .await;
     let row = session.row.expect("the row");
-    let mut events = watch(&session.handle).await;
-    within(session.handle.start(says("go")))
-        .await
-        .expect("admitted");
-    requests_reach(&session.provider, 1).await;
-    let waits = left_for(
+    let opened_on = left_for(
         &session.store,
         row,
         meka_base::conversation::InboxClass::Followup,
     )
     .await;
-    within(session.handle.stop(None, CancelReason::Client))
-        .await
-        .expect("stopped");
+    let mut events = watch(&session.handle).await;
+    session.handle.wake();
+    requests_reach(&session.provider, 1).await;
+    let arrived = left_for(
+        &session.store,
+        row,
+        meka_base::conversation::InboxClass::Followup,
+    )
+    .await;
+    within(session.handle.stop(None)).await.expect("stopped");
     let (_, ended) = until_ended(&mut events).await;
     assert_eq!(ended.ending.reason, Some(CancelReason::Client));
-    let status = within(session.handle.status()).await.expect("status");
-    assert_eq!(status.state, SessionState::Idle, "no turn opened after it");
+    let taken = item(&session.store, opened_on).await;
     assert_eq!(
-        item(&session.store, waits).await.state(),
-        InboxState::Pending
+        (taken.state(), taken.failure.as_deref()),
+        (
+            InboxState::Withdrawn,
+            Some("the turn opened on it was canceled")
+        )
     );
-    session.handle.wake();
     let (_, ended) = until_ended(&mut events).await;
     assert_eq!(ended.ending.status, TurnStatus::Succeeded);
     assert_eq!(
-        item(&session.store, waits).await.state(),
+        item(&session.store, arrived).await.state(),
         InboxState::Delivered
     );
+    assert_eq!(session.provider.streams().len(), 2);
 }
 
 /// A turn on an item that was taken back while the turn started opens on nothing and changes
@@ -4549,9 +4557,7 @@ async fn the_items_a_stopped_turn_did_not_read_are_taken_back() {
     let mut events = watch(&session.handle).await;
     session.handle.wake();
     requests_reach(&session.provider, 1).await;
-    within(session.handle.stop(None, CancelReason::Client))
-        .await
-        .expect("stopped");
+    within(session.handle.stop(None)).await.expect("stopped");
     let (seen, _) = until_ended(&mut events).await;
     let taken = item(&session.store, id).await;
     assert_eq!(
@@ -4583,7 +4589,7 @@ async fn the_items_a_turn_stopped_at_shutdown_did_not_read_wait_on() {
     let mut events = watch(&session.handle).await;
     session.handle.wake();
     requests_reach(&session.provider, 1).await;
-    within(session.handle.stop(None, CancelReason::ServerShutdown))
+    within(session.handle.stop_for(None, CancelReason::ServerShutdown))
         .await
         .expect("stopped");
     until_ended(&mut events).await;
@@ -4774,9 +4780,7 @@ async fn an_item_withdrawn_is_told_why_and_no_other_change_says_a_withdrawal() {
     let mut events = watch(&session.handle).await;
     session.handle.wake();
     requests_reach(&session.provider, 1).await;
-    within(session.handle.stop(None, CancelReason::Client))
-        .await
-        .expect("stopped");
+    within(session.handle.stop(None)).await.expect("stopped");
     let (seen, _) = until_ended(&mut events).await;
     assert_eq!(
         withdrawals(&seen).last(),
@@ -5338,9 +5342,7 @@ async fn a_prompt_an_interrupt_joins_tells_its_outcomes_once() {
         2,
         "the prompt's row and the joined message's both report it: {seen:?}"
     );
-    within(session.handle.stop(None, CancelReason::Client))
-        .await
-        .expect("stopped");
+    within(session.handle.stop(None)).await.expect("stopped");
     seen.extend(until_ended(&mut events).await.0);
     assert_eq!(
         delivered_as_told(&seen, &task),
@@ -5761,9 +5763,7 @@ async fn the_items_of_a_turn_stopped_while_the_model_thought_are_taken_back() {
     let mut events = watch(&session.handle).await;
     session.handle.wake();
     let mut seen = seen_until(&mut events, |event| matches!(event, Event::Part(_))).await;
-    within(session.handle.stop(None, CancelReason::Client))
-        .await
-        .expect("stopped");
+    within(session.handle.stop(None)).await.expect("stopped");
     let (rest, ended) = until_ended(&mut events).await;
     seen.extend(rest);
     assert!(ended.prompt_withdrawn, "the prompt was withdrawn");
@@ -5853,8 +5853,8 @@ async fn the_items_of_a_turn_that_failed_after_its_first_reply_was_cut_are_put_o
 
 // What waits after a turn, and the rules the wake copies.
 
-/// What follows a turn that failed or died while an outcome became ready: no turn opens after it,
-/// and a later wake opens the outcome's.
+/// What follows a turn that failed, died or was stopped while an outcome became ready: no turn
+/// opens after it, and a later wake opens the outcome's.
 async fn the_outcome_waits_for_a_later_wake(
     session: &Opened,
     events: &mut Subscription,
@@ -5899,6 +5899,32 @@ async fn after_a_failed_turn_the_outcomes_ready_wait_for_a_later_wake() {
     gate.cancel();
     let (_, ended) = until_ended(&mut events).await;
     assert_eq!(ended.ending.status, TurnStatus::Failed);
+    the_outcome_waits_for_a_later_wake(&session, &mut events, &task).await;
+}
+
+/// After a turn somebody stopped, the wake at its end opens on items only: an outcome that became
+/// ready while the turn ran waits for a later wake, since a turn on it right after the stop would
+/// undo the stop.
+#[tokio::test(start_paused = true)]
+async fn after_a_stopped_turn_the_outcomes_ready_wait_for_a_later_wake() {
+    let gate = CancellationToken::new();
+    let session = Setup::new(vec![holding(&gate), text_round("noted")])
+        .with_background()
+        .open()
+        .await;
+    let row = session.row.expect("the row");
+    let mut events = watch(&session.handle).await;
+    within(session.handle.start(says("go")))
+        .await
+        .expect("admitted");
+    requests_reach(&session.provider, 1).await;
+    let task = finished_outcome(&session.store, row).await;
+    within(session.handle.stop(None)).await.expect("stopped");
+    let (_, ended) = until_ended(&mut events).await;
+    assert_eq!(
+        (ended.ending.status, ended.ending.reason),
+        (TurnStatus::Canceled, Some(CancelReason::Client))
+    );
     the_outcome_waits_for_a_later_wake(&session, &mut events, &task).await;
 }
 
@@ -6262,9 +6288,7 @@ async fn a_wake_turn_with_nobody_attached_runs_past_the_grace() {
         "{:?}",
         session.handle.live().state
     );
-    within(session.handle.stop(None, CancelReason::Client))
-        .await
-        .expect("stopped");
+    within(session.handle.stop(None)).await.expect("stopped");
     let (_, ended) = until_ended(&mut events).await;
     assert_eq!(ended.ending.reason, Some(CancelReason::Client));
 }
@@ -6870,9 +6894,7 @@ async fn an_edit_in_flight_is_shown_busy_with_an_edit_and_never_as_a_turn() {
         matches!(refused, Err(MekaError::TurnInFlight { .. })),
         "{refused:?}"
     );
-    let stopped = within(session.handle.stop(None, CancelReason::Client))
-        .await
-        .expect("answered");
+    let stopped = within(session.handle.stop(None)).await.expect("answered");
     assert_eq!(stopped.turn, None);
     within(session.handle.set(SettingChange::Approvals(true)))
         .await
@@ -7369,7 +7391,7 @@ async fn a_compaction_stopped_while_it_waits_to_ask_again_ends_as_a_stopped_turn
             break;
         }
     }
-    within(session.handle.stop(None, CancelReason::ServerShutdown))
+    within(session.handle.stop_for(None, CancelReason::ServerShutdown))
         .await
         .expect("stopped");
     let (_, ended) = until_ended(&mut events).await;
@@ -7417,9 +7439,7 @@ async fn a_compaction_stopped_before_its_summary_comes_back_is_made_all_the_same
             break;
         }
     }
-    within(session.handle.stop(None, CancelReason::Client))
-        .await
-        .expect("stopped");
+    within(session.handle.stop(None)).await.expect("stopped");
     gate.cancel();
     let (_, ended) = until_ended(&mut events).await;
     assert_eq!(ended.ending.status, TurnStatus::Succeeded);
@@ -7931,9 +7951,7 @@ async fn at_a_take_back(setup: Setup) -> (Opened, Arc<Trap>, Uuid, Subscription,
     let mut events = watch(&session.handle).await;
     session.handle.wake();
     let seen = seen_until(&mut events, |event| matches!(event, Event::Part(_))).await;
-    within(session.handle.stop(None, CancelReason::Client))
-        .await
-        .expect("stopped");
+    within(session.handle.stop(None)).await.expect("stopped");
     within(trap.reached.notified()).await;
     (session, trap, peer, events, seen)
 }
@@ -8027,9 +8045,7 @@ async fn a_schedule_cancel_during_a_take_back_is_told_last() {
     let mut events = watch(&session.handle).await;
     session.handle.wake();
     let mut seen = seen_until(&mut events, |event| matches!(event, Event::Part(_))).await;
-    within(session.handle.stop(None, CancelReason::Client))
-        .await
-        .expect("stopped");
+    within(session.handle.stop(None)).await.expect("stopped");
     within(trap.reached.notified()).await;
     let (waits, go_on) = session.handle.hold_at_for_test(HeldAt::OrderHeld);
     drop(go_on);

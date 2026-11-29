@@ -625,7 +625,7 @@ async fn a_failure_answers_the_error_and_a_stop_cancelled() {
             break;
         }
     }
-    let (_, stopping) = host_stop(&mut reader.updates, &session, None, CancelReason::Client);
+    let stopping = host_stop(&mut reader.updates, &session, None, HostStop::new());
     let stopped = reader.until_ended().await;
     assert_eq!(
         lines(&[Said::Ended(Box::new(TurnAnswer {
@@ -1308,15 +1308,12 @@ async fn the_host_s_stop_of_a_turn_not_running_marks_nothing() {
         }]])
         .await;
     let mut reader = Reader::attach(&session, editor(), SharedClientState::default()).await;
-    let stopped = within(
-        host_stop(
-            &mut reader.updates,
-            &session,
-            Some(Uuid::from_u128(7)),
-            CancelReason::Client,
-        )
-        .1,
-    )
+    let stopped = within(host_stop(
+        &mut reader.updates,
+        &session,
+        Some(Uuid::from_u128(7)),
+        HostStop::new(),
+    ))
     .await
     .expect("answered");
     assert_eq!(stopped.turn, None);

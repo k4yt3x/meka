@@ -54,8 +54,7 @@ use super::{
     catalog::profile_fit,
     event::{HighWaterMark, ProfileFit, SessionRecord, SessionSettings},
     handle::{
-        Answer, Command, Leave, Live, Pending, Released, SessionHandle, Undelivered, answer_later,
-        reply,
+        Answer, Command, Live, Pending, Released, SessionHandle, Undelivered, answer_later, reply,
     },
     login::LoginTable,
     observer::{Observer, Subscription},
@@ -644,7 +643,7 @@ impl Runtime {
 
     /// Whether the process is leaving: [`Self::begin_leaving`] or a shutdown was called.
     pub(crate) fn is_leaving(&self) -> bool {
-        self.process.slots.leaving.load(Ordering::SeqCst)
+        self.process.slots.is_leaving()
     }
 
     /// Stop every session and shut the process down, in this order: leaving begins, which ends
@@ -680,7 +679,7 @@ impl Runtime {
             .released_at_shutdown()
             .into_iter()
             .map(|(handle, task)| {
-                let released = handle.release_for(Leave::shutdown(grace), Undelivered::Stay);
+                let released = handle.release_within(grace, Undelivered::Stay);
                 (handle, task, released)
             })
             .collect();
@@ -1720,6 +1719,10 @@ impl TurnSlots for Slots {
             }
         }))
     }
+
+    fn is_leaving(&self) -> bool {
+        self.leaving.load(Ordering::SeqCst)
+    }
 }
 
 impl Slots {
@@ -1747,6 +1750,10 @@ struct ChildSlots(Arc<Slots>);
 impl TurnSlots for ChildSlots {
     fn take(&self, _waiter: Option<&SessionHandle>) -> Result<TurnSlot> {
         Ok(self.0.beside_the_cap())
+    }
+
+    fn is_leaving(&self) -> bool {
+        self.0.is_leaving()
     }
 }
 

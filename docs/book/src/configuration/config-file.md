@@ -1147,7 +1147,7 @@ claim_lease = "1h"
 max_schedules = 50
 ```
 
-`poll_interval` is the real resolution floor: a schedule whose interval is shorter than the tick fires once per tick, not once per interval. It is also how often each host looks for inbox items no wake told it of, such as a retry coming due, an item another process wrote or what still waited when a turn was stopped, whether or not scheduling itself is enabled.
+`poll_interval` is the real resolution floor: a schedule whose interval is shorter than the tick fires once per tick, not once per interval. It is also how often each host looks for inbox items no wake told it of, such as a retry coming due or an item another process wrote, whether or not scheduling itself is enabled.
 
 `missed_grace` applies only to one-shot schedules. Recurring schedules need no equivalent, because their occurrences are one period apart, so the most recent missed one is always less than a period old; the scheduler coalesces the rest into a single catch-up fire.
 

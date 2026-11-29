@@ -476,9 +476,7 @@ async fn a_run_outlives_its_turn_and_a_stopped_turn_and_a_cancel_stops_it() {
         .await
         .expect("admitted");
     requests_reach(&session.provider, 3).await;
-    within(session.handle.stop(None, CancelReason::Client))
-        .await
-        .expect("stopped");
+    within(session.handle.stop(None)).await.expect("stopped");
     until_ended(&mut events).await;
     assert_eq!(
         row(&session.store, &task.id).await.status,
@@ -2455,9 +2453,7 @@ async fn stopping_the_root_stops_the_sub_agent_inside_it() {
     let child = started_child(&mut events).await;
     requests_reach(&child_script, 1).await;
 
-    within(root.stop(None, CancelReason::Client))
-        .await
-        .expect("stopped");
+    within(root.stop(None)).await.expect("stopped");
     let (_, closing) = until_ended(&mut events).await;
     assert_eq!(closing.ending.status, TurnStatus::Canceled);
     let turn = last_turn_of(&runtime, child).await;
@@ -2465,10 +2461,10 @@ async fn stopping_the_root_stops_the_sub_agent_inside_it() {
     assert_eq!(turn.reason, Some(CancelReason::Parent));
 }
 
-/// Stopping every turn asks the roots alone: a sub-agent's turn in flight under a root's is not
+/// Stopping for leaving asks the roots alone: a sub-agent's turn in flight under a root's is not
 /// counted, and is stopped by its parent's stop.
 #[tokio::test(start_paused = true)]
-async fn stopping_every_turn_asks_the_roots_alone_and_a_sub_agent_stops_with_its_parent() {
+async fn stopping_for_leaving_asks_the_roots_alone_and_a_sub_agent_stops_with_its_parent() {
     let install = Install::new();
     let scripts = Scripts::new();
     let runtime = install.runtime(&scripts).await;
@@ -2486,9 +2482,7 @@ async fn stopping_every_turn_asks_the_roots_alone_and_a_sub_agent_stops_with_its
     let child = started_child(&mut events).await;
     requests_reach(&child_script, 1).await;
 
-    let asked = within(runtime.stop_every_turn(CancelReason::ServerShutdown))
-        .await
-        .expect("asked");
+    let asked = within(runtime.stop_for_leaving()).await.expect("asked");
     assert_eq!(asked, 1, "the root's turn alone");
     let (_, closing) = until_ended(&mut events).await;
     assert_eq!(closing.ending.reason, Some(CancelReason::ServerShutdown));
@@ -2550,10 +2544,7 @@ async fn releasing_a_parent_ends_its_sub_agent_before_closed() {
     let child = started_child(&mut events).await;
     requests_reach(&child_script, 1).await;
 
-    let released = root.release_for(
-        crate::handle::Leave::shutdown(Duration::from_secs(5)),
-        Undelivered::Stay,
-    );
+    let released = root.release_within(Duration::from_secs(5), Undelivered::Stay);
     // Both turns outlive their stops and are given up on at the one deadline; the sub-agent then
     // waits as it begins to close, its end untold.
     within(closing.reached.notified()).await;
@@ -3119,9 +3110,7 @@ async fn a_sub_agent_waiting_for_its_turn_is_ended_by_a_stop_of_the_call() {
     let child = started_child(&mut events).await;
     within(turn.reached.notified()).await;
 
-    within(root.stop(None, CancelReason::Client))
-        .await
-        .expect("stopped");
+    within(root.stop(None)).await.expect("stopped");
     turn.open.notify_one();
     until_child_ended(&mut events, child).await;
     let (_, closing) = until_ended(&mut events).await;
@@ -3762,10 +3751,7 @@ async fn a_sub_agent_that_starts_as_its_parent_closes_closes_as_its_parent_does(
 
     // The parent closes before it has heard its child start, and hears it then.
     let mut live = root.watch_live();
-    let released = root.release_for(
-        crate::handle::Leave::shutdown(Duration::from_secs(5)),
-        Undelivered::Stay,
-    );
+    let released = root.release_within(Duration::from_secs(5), Undelivered::Stay);
     within(live.wait_for(|live| live.state == SessionState::Closing))
         .await
         .expect("closing");

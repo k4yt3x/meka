@@ -40,8 +40,8 @@ pub(crate) enum Relayed {
     /// cancelled: the reader stops it as the editor's own `session/cancel` does
     /// ([`super::host_stop`]), and the stop closes the prompt.
     Cancelled { turn: Uuid },
-    /// The connection refused a request: the reader asks the runtime to stop every turn
-    /// ([`super::Latch::stop_every_turn`]).
+    /// The connection refused a request: the reader asks the runtime to stop for leaving
+    /// ([`meka_runtime::process::Runtime::stop_for_leaving`]).
     Tripped,
 }
 

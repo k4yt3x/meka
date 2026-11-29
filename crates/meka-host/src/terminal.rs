@@ -198,7 +198,8 @@ impl Ladder {
 
 /// What a press or a signal asked of the runtime, and what it answered.
 pub enum Heard {
-    /// A hangup or a termination: the turn running, if any, was asked to stop as the server's.
+    /// A hangup or a termination: the process began leaving, and the turn running, if any, was
+    /// asked to stop as the shutdown's.
     Signal,
     /// Ctrl+C: the turn its stop found running, if any, and the rung that answer climbed to.
     Press {
@@ -218,10 +219,12 @@ pub enum Rung {
     Leave,
 }
 
-/// What a press or a signal asks of the runtime, the same for every host on it: a signal stops the
-/// turn as the server's; a press stops it as the person's and climbs `ladder` on the turn the stop
-/// found, which is the session's answer and not what the host last saw, and on the second rung
-/// stops every background task. What each host says of it, and how it leaves, is its own.
+/// What a press or a signal asks of the runtime, the same for every host on it: a signal has the
+/// runtime stop for leaving ([`meka_runtime::process::Runtime::stop_for_leaving`]), so no turn
+/// starts from then on and the turn running is stopped as the shutdown's; a press stops it as the
+/// person's and climbs `ladder` on the turn the stop found, which is the session's answer and not
+/// what the host last saw, and on the second rung stops every background task. What each host says
+/// of it, and how it leaves, is its own.
 pub async fn hear(
     runtime: &meka_runtime::process::Runtime,
     session: &meka_runtime::handle::SessionHandle,
@@ -230,11 +233,13 @@ pub async fn hear(
 ) -> Heard {
     match heard {
         Interruption::Signal => {
-            stop(session, meka_base::turn::CancelReason::ServerShutdown).await;
+            if let Err(error) = runtime.stop_for_leaving().await {
+                tracing::debug!("the stop for leaving was not answered: {error}");
+            }
             Heard::Signal
         }
         Interruption::Press => {
-            let found = stop(session, meka_base::turn::CancelReason::Client).await;
+            let found = stop(session).await;
             let rung = match ladder.press(found) {
                 Escalation::CancelTurn => Rung::Turn,
                 Escalation::CancelBackgroundTasks => {
@@ -247,12 +252,9 @@ pub async fn hear(
     }
 }
 
-/// Stop the turn `session` runs, if any: the turn that ran.
-pub(crate) async fn stop(
-    session: &meka_runtime::handle::SessionHandle,
-    reason: meka_base::turn::CancelReason,
-) -> Option<uuid::Uuid> {
-    stopped(session.stop(None, reason).await)
+/// Stop the turn `session` runs, if any, as the person's: the turn that ran.
+pub(crate) async fn stop(session: &meka_runtime::handle::SessionHandle) -> Option<uuid::Uuid> {
+    stopped(session.stop(None).await)
 }
 
 /// The turn a stop's answer found running, if any.

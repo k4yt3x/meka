@@ -24,7 +24,7 @@ use agent_client_protocol::{
 };
 use meka_base::{
     conversation::PromptRetention, error::MekaError, permission::SharedPermission,
-    schedule::Schedule, task::Canceled, turn::CancelReason,
+    schedule::Schedule, task::Canceled,
 };
 use meka_host::{
     CommandWords, RewindWords, ScheduleWords, TaskWords,
@@ -33,7 +33,7 @@ use meka_host::{
 use meka_runtime::{
     catalog::{ContextView, Page, SessionCursor, SessionFilter},
     edits::{Compact, Fork, RewindTo},
-    handle::{NewTurn, Pending, SessionStatus, SettingChange, TurnInput, TurnOrigin, Undelivered},
+    handle::{NewTurn, Pending, SessionStatus, SettingChange, TurnInput, TurnOrigin},
     process::{NewSession, WriteRow},
     tree::TaskFilter,
 };
@@ -385,8 +385,9 @@ fn list(
     })
 }
 
-/// `session/close`: the turn in flight stopped as the editor's, the session let go with what waits
-/// left waiting, the prompt in flight answered by its reader, then the close.
+/// `session/close`: the session let go with what waits left waiting, the turn in flight stopped by
+/// the release as its holder going, the prompt in flight answered `cancelled` by its reader, then
+/// the close.
 fn close(
     host: &Arc<Host>,
     request: &CloseSessionRequest,
@@ -401,8 +402,7 @@ fn close(
     let Some(session) = host.take(id) else {
         return responder.respond_with_error(acp_error_for(&MekaError::SessionNotFound(id), false));
     };
-    session.stop_and_settle(None, CancelReason::Client, HostStop::new());
-    let releasing = session.handle.release(Undelivered::Stay);
+    let releasing = session.close();
     cx.spawn(async move {
         match releasing.await {
             Ok(released) if released.runs_stopped > 0 => tracing::info!(
@@ -474,7 +474,7 @@ fn cancel(host: &Arc<Host>, notification: &CancelNotification) {
         return;
     };
     if let Some(session) = host.resident(id) {
-        session.stop_and_settle(None, CancelReason::Client, HostStop::on_cancel());
+        session.stop_and_settle(None, HostStop::on_cancel());
     }
 }
 

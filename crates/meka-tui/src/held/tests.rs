@@ -1333,7 +1333,8 @@ async fn the_second_press_stops_the_tasks_and_says_so() {
 }
 
 /// A followup the screen left during a turn the person then stopped opens a turn at once, as one
-/// typed after the turn would: the session opens nothing after a stop on its own.
+/// typed after the turn would, though the screen sends no wake: the session opens what waits after
+/// a stop on its own.
 #[tokio::test(start_paused = true)]
 async fn a_followup_left_during_a_stopped_turn_opens_a_turn_at_once() {
     let gate = CancellationToken::new();
@@ -1352,10 +1353,10 @@ async fn a_followup_left_during_a_stopped_turn_opens_a_turn_at_once() {
     assert!(fixture.request(1).contains("and then"));
 }
 
-/// With no followup of the screen's waiting, a turn the person stopped wakes nothing: what else
-/// waits (a steer that turn never read) waits for the runtime's own pass over the store.
+/// What else waits after a turn the person stopped, a steer that turn never read, opens a turn at
+/// once too, not at the runtime's next pass over the store.
 #[tokio::test(start_paused = true)]
-async fn a_stopped_turn_with_no_followup_waiting_wakes_nothing() {
+async fn a_steer_left_during_a_stopped_turn_opens_a_turn_at_once() {
     let gate = CancellationToken::new();
     let fixture = Fixture::new(vec![held_reply(&gate), text_round("Steered.")], true).await;
     let first = fixture.stored().await;
@@ -1368,7 +1369,7 @@ async fn a_stopped_turn_with_no_followup_waiting_wakes_nothing() {
     press(&mut held, &mut screen).await;
     screen.saw("0: ended Canceled").await;
     screen.saw("0: ended Succeeded").await;
-    assert!(pressed.elapsed() >= POLL_INTERVAL, "{:#?}", screen.seen);
+    assert_eq!(pressed.elapsed(), Duration::ZERO, "{:#?}", screen.seen);
     assert!(fixture.request(1).contains("and this"));
 }
 

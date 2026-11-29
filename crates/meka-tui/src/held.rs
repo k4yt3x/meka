@@ -15,8 +15,8 @@ use meka_base::{
     config::{ResolvedConfig, SessionResume},
     conversation::{ContentBlock, InboxClass, PromptRetention},
     error::{MekaError, Result},
-    inbox::{InboxItem, InboxOrigin},
-    turn::{CancelReason, TurnStatus},
+    inbox::InboxItem,
+    turn::TurnStatus,
 };
 use meka_host::{
     terminal,
@@ -29,11 +29,9 @@ use meka_host::{
 use meka_runtime::{
     edits::Fork,
     event::{Answer, Event, ObserverId, PromptId, SessionState, Snapshot, TurnEvent},
-    handle::{
-        Enqueued, Leave, NewInboxItem, NewTurn, SessionHandle, TurnInput, TurnOrigin, Undelivered,
-    },
+    handle::{Enqueued, NewInboxItem, NewTurn, SessionHandle, TurnInput, TurnOrigin, Undelivered},
     observer::{ElicitationKinds, Observer, Subscription},
-    process::{Runtime, WeakRuntime},
+    process::Runtime,
 };
 use tokio::{sync::oneshot, time::Instant};
 use tokio_util::sync::CancellationToken;
@@ -545,20 +543,18 @@ impl Held {
                         post(Posted::Item(Box::new(said)));
                     }
                     read(
-                        runtime.downgrade(),
                         session,
                         subscription,
                         generation,
                         Arc::clone(&post),
                         started,
                     );
-                    // Stopped as a shutdown stops it, so a turn the session opened on what waited
-                    // since leaves it waiting, and given up on if it ignores its stop.
-                    let leave = Leave {
-                        reason: CancelReason::ServerShutdown,
-                        give_up_after: Some(BACKGROUND_EXIT_GRACE),
-                    };
-                    if let Err(error) = held.release_for(leave, Undelivered::Stay).await {
+                    // Given up on if it ignores its stop; a turn the session opened on what waited
+                    // since leaves it waiting, as any release does.
+                    if let Err(error) = held
+                        .release_within(BACKGROUND_EXIT_GRACE, Undelivered::Stay)
+                        .await
+                    {
                         tracing::debug!("the session left went as it was let go: {error}");
                     }
                 }
@@ -591,7 +587,7 @@ impl Held {
     /// hands to [`Self::stopped`]. A render under way is stopped too, and found in place of the
     /// turn it would have opened when the session runs none.
     pub(crate) fn press(&mut self) {
-        let stopping = self.session.stop(None, CancelReason::Client);
+        let stopping = self.session.stop(None);
         let render = self.rendering.as_ref().map(|(render, stop)| {
             stop.cancel();
             *render
@@ -754,7 +750,6 @@ impl Held {
     /// Hand what `subscription` reads of `session` to the screen under `generation`.
     fn read(&self, session: SessionHandle, subscription: Subscription, generation: u64) {
         read(
-            self.runtime.downgrade(),
             session,
             subscription,
             generation,
@@ -944,11 +939,8 @@ async fn attach(session: &SessionHandle) -> Result<(Subscription, Box<Snapshot>)
 
 /// Hand what `subscription` reads of `session` to the screen under `generation`, on a task of its
 /// own, to the subscription's end, and keep in `started` the turn it read start last. After a turn
-/// that was stopped it says what the stop left running; and after one the person stopped, with a
-/// followup of the screen's waiting, it wakes the session, which opens nothing after a stop on its
-/// own.
+/// that was stopped it says what the stop left running.
 fn read(
-    runtime: WeakRuntime,
     session: SessionHandle,
     mut subscription: Subscription,
     generation: u64,
@@ -982,36 +974,8 @@ fn read(
                     )),
                 });
             }
-            if closing.ending.reason == Some(CancelReason::Client)
-                && a_followup_waits(&runtime, &session).await
-            {
-                session.wake();
-            }
         }
     });
-}
-
-/// Whether a followup the screen left waits in `session`'s inbox.
-async fn a_followup_waits(runtime: &WeakRuntime, session: &SessionHandle) -> bool {
-    let (Some(runtime), Some(id)) = (runtime.upgrade(), session.id()) else {
-        return false;
-    };
-    match runtime.catalog().inbox(id).await {
-        Ok(items) => items.iter().any(left_by_the_screen_to_follow),
-        Err(error) => {
-            tracing::warn!("failed to read the inbox of session {id}: {error}");
-            false
-        }
-    }
-}
-
-/// Whether `item` is a followup the screen left.
-fn left_by_the_screen_to_follow(item: &InboxItem) -> bool {
-    item.class == InboxClass::Followup
-        && matches!(
-            &item.origin,
-            InboxOrigin::Sent { source: Some(source) } if source == TERMINAL_SOURCE
-        )
 }
 
 /// Words the screen leaves for a session, of `class`.

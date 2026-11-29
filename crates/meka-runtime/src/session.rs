@@ -60,9 +60,9 @@ use super::{
         TurnEvent, TurnInFlight, TurnOpening, Withdrawal, Work,
     },
     handle::{
-        Answer, Command, ContextGauge, Enqueued, Leave, Live, NewInboxItem, NewTurn, Released,
-        Renaming, SessionHandle, SessionStatus, SettingChange, Stopped, ToolEntry, TurnAdmitted,
-        TurnOrigin, Undelivered, reply,
+        Answer, Command, ContextGauge, Enqueued, Leave, LetGoBy, Live, NewInboxItem, NewTurn,
+        Released, Renaming, SessionHandle, SessionStatus, SettingChange, Stopped, ToolEntry,
+        TurnAdmitted, TurnOrigin, Undelivered, reply,
     },
     observer::{Observer, Subscription},
     process::{ItemErrorText, settings_of},
@@ -84,6 +84,9 @@ pub(crate) trait TurnSlots: Send + Sync {
     /// then woken once one is given back. A session whose own work asks names itself; a person's
     /// turn waits for nothing.
     fn take(&self, waiter: Option<&SessionHandle>) -> Result<TurnSlot>;
+
+    /// Whether the process is leaving: a release from then on is the shutdown's.
+    fn is_leaving(&self) -> bool;
 }
 
 /// One turn's slot, given back when it is dropped.
@@ -308,7 +311,7 @@ async fn from_the_call(call: &mut Option<ParentCall>) -> FromTheCall {
 /// How a sub-agent's session lets itself go once its one turn has ended, or its parent's call went
 /// without sending it.
 const ITS_TURN_ENDED: Leave = Leave {
-    reason: CancelReason::Parent,
+    by: LetGoBy::Parent,
     give_up_after: None,
 };
 
@@ -680,10 +683,11 @@ enum Prepared {
 enum WakeOn {
     /// The items that wait, or, when none does, the outcomes that are ready.
     ItemsOrOutcomes,
-    /// The items that wait and nothing else: the wake at the end of a turn that failed or died.
-    /// Outcomes that its failed save or its settle put back are ready again at once, and a turn
-    /// on them would fail the same way with nothing to pace it; its own items are put off or
-    /// given up on, so they cannot open turn after turn.
+    /// The items that wait and nothing else: the wake at the end of a turn that failed, died or was
+    /// stopped. Outcomes that its failed save or its settle put back are ready again at once, and a
+    /// turn on them would fail the same way with nothing to pace it; after a stop, a turn on what
+    /// is ready would undo the stop; its own items are put off, given up on or taken back, so they
+    /// cannot open turn after turn.
     Items,
 }
 
@@ -1950,13 +1954,13 @@ impl Session {
         }
     }
 
-    /// Open a turn for the work that waits for the session, when it is idle, open, and the
-    /// process opens turns for it: items tried before and waited for past the ceiling are given
-    /// up on first, then a turn opens on the items that wait, or, when none does and `on` allows
-    /// it, on the outcomes that are ready. A wake sent to the session, and the one after a turn
-    /// that ended well or opened on nothing, allows them; the one after a turn that failed or died
-    /// does not, and a stopped turn sends none. Items queued through another door are announced
-    /// by whoever sends the wake.
+    /// Open a turn for the work that waits for the session, when it is idle, open, and the process
+    /// opens turns for it: items tried before and waited for past the ceiling are given up on
+    /// first, then a turn opens on the items that wait, or, when none does and `on` allows it, on
+    /// the outcomes that are ready. A wake sent to the session, and the one after a turn that ended
+    /// well or opened on nothing, allows them; the one after a turn that failed, died or was
+    /// stopped does not, and a turn stopped by its holder going sends none. Items queued through
+    /// another door are announced by whoever sends the wake.
     async fn wake(&mut self, on: WakeOn) {
         if !self.opens_turns || !matches!(self.state, State::Idle { .. }) {
             return;
@@ -2103,10 +2107,10 @@ impl Session {
     /// origin, by what that origin holds. A person's prompt is the engine's, by its retention, and
     /// so are the outcomes a turn claimed, which it puts back when it did not read them. Items a
     /// turn was opened on are delivered when it ended well, and untouched when it opened on
-    /// nothing; what of them still waits is taken back when it was stopped, left for whoever
-    /// serves the session next when the stop was the process leaving (`abandoned`: the turn was
-    /// given up on then), put off with a growing delay when it failed in a way waiting can help,
-    /// and given up on otherwise.
+    /// nothing; what of them still waits is taken back when somebody stopped it, left for whoever
+    /// serves the session next when the stop was its holder going (`abandoned`: the turn was given
+    /// up on then), put off with a growing delay when it failed in a way waiting can help, and
+    /// given up on otherwise.
     async fn settle_work(
         &mut self,
         origin: Origin,
@@ -2117,13 +2121,13 @@ impl Session {
         let Origin::Inbox { offered, taken } = origin else {
             return;
         };
-        let leaving = reason == Some(CancelReason::ServerShutdown);
+        let holder_gone = reason.is_some_and(CancelReason::is_holder_gone);
         let error = match ended {
             Ok(()) | Err(MekaError::EmptyPrompt) => return,
-            // The process is leaving: what still waits is left for whoever serves the session
-            // next, whether the turn ended on the stop or was given up on.
-            Err(MekaError::Interrupted) if leaving => return,
-            Err(_) if leaving && abandoned => return,
+            // Nobody asked for the work to stop: what still waits is left for whoever serves the
+            // session next, whether the turn ended on the stop or was given up on.
+            Err(MekaError::Interrupted) if holder_gone => return,
+            Err(_) if holder_gone && abandoned => return,
             Err(error) => error,
         };
         let Some(session) = self.id.get().copied() else {
@@ -2469,10 +2473,11 @@ impl Session {
         self.shows_reasoning.store(shown, Ordering::SeqCst);
     }
 
-    /// Stop the turn in flight as `leave` says, and close once it has ended; at once when nothing
-    /// runs. A turn a shutdown stopped is given up on once its grace has passed. A release while
+    /// Stop the turn in flight for what `leave` says while the process is leaving or not
+    /// ([`Leave::reason`]), and close once it has ended; at once when nothing runs. A turn a
+    /// release with a grace stopped is given up on once its grace has passed. A release while
     /// closing is answered with the first, and the outcomes are handed back when any release asked
-    /// for them. `answer` is none for the release the session makes itself, for idleness.
+    /// for them. `answer` is none for a release the session makes itself.
     fn release(
         &mut self,
         leave: Leave,
@@ -2498,7 +2503,8 @@ impl Session {
                 // An edit is store work, which no stop reaches: it runs to its end and is
                 // answered, and the session closes then.
                 if let Flight::Turn(TurnFlight { turn, .. }) = &*flight {
-                    turn.cancellation.cancel(leave.reason);
+                    turn.cancellation
+                        .cancel(leave.reason(self.slots.is_leaving()));
                     self.give_up_at = give_up;
                 }
                 State::Closing {
@@ -3396,9 +3402,10 @@ impl Session {
     /// for is settled first, by one policy for every origin. One not admitted is answered to its
     /// caller and told to nobody. One admitted gets its one `Turn(Ended)`: what the channel held is
     /// taken, the parts of what no row came for are dropped, the session goes back to idle and the
-    /// slot is given back, and then the end is published, with nothing between; then what waits
-    /// for the session opens its turn: the items, else the outcomes, after a turn that ended well
-    /// or opened on nothing; the items only after one that failed or died; nothing after a stop.
+    /// slot is given back, and then the end is published, with nothing between; then what waits for
+    /// the session opens its turn: the items, else the outcomes, after a turn that ended well or
+    /// opened on nothing; the items only after one that failed, died or was stopped; nothing after
+    /// a stop of its holder going.
     async fn end(&mut self, conversation: Option<Conversation>, outcome: Outcome) {
         self.active();
         let Some(flight) = self.turn_flight() else {
@@ -3478,10 +3485,16 @@ impl Session {
             Outcome::Died { .. } => Err(&died),
         };
         self.settle_work(origin, ended, reason, abandoned).await;
-        // A stop on the screen may be the person leaving: the session opens no turn after it on
-        // its own, and what still waits is opened by a later wake, an enqueue's or the watcher's.
+        // A stop that is not the holder going took back what the turn was opened on, so what else
+        // waits opens at once, as after a failure, and the outcomes that are ready wait for a later
+        // wake, since a turn on them would undo the stop. The holder going leaves it all for
+        // whoever serves the session next.
         let wakes = match &outcome {
-            Outcome::Returned(Err(MekaError::Interrupted)) => None,
+            Outcome::Returned(Err(MekaError::Interrupted))
+                if reason.is_some_and(CancelReason::is_holder_gone) =>
+            {
+                None
+            }
             Outcome::Returned(Ok(_) | Err(MekaError::EmptyPrompt)) => Some(WakeOn::ItemsOrOutcomes),
             Outcome::Returned(Err(_)) | Outcome::Died { .. } => Some(WakeOn::Items),
         };

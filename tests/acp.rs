@@ -5270,8 +5270,8 @@ fn acp_session_prompt_does_not_retry_once_content_shown() {
 /// `session/request_permission` failure marks the connection as disconnected so the agent loop
 /// bails out promptly. A spec-conformant client always answers `Selected` / `Cancelled`, so a
 /// failed request (channel closed or peer JSON-RPC error) signals a broken/malformed client. The
-/// tool call is denied and the turn is stopped as abandoned, since nobody is left to show it to;
-/// the turn resolves `cancelled`, not `end_turn`.
+/// tool call is denied, and the process begins leaving and stops the turn as the shutdown's, since
+/// nobody is left to show it to; the turn resolves `cancelled`, not `end_turn`.
 #[test]
 fn acp_session_prompt_request_permission_failure_marks_disconnect() {
     let config_toml = r#"
@@ -8875,6 +8875,48 @@ fn a_fire_whose_turn_the_host_leaving_cuts_short_waits_for_the_next_start() {
     );
 }
 
+/// A fire whose turn the editor's `session/close` cuts short is not withdrawn, as one the editor
+/// stops is: the close lets the session go, which stops the turn as its holder going, so the fire
+/// waits in the inbox for whoever opens the session next, and the turn says the session was let go.
+#[test]
+fn a_fire_whose_turn_the_editor_closes_waits_for_the_next_start() {
+    let mut harness = AcpTestHarness::spawn(ACP_FAST_SCHEDULE_CONFIG, Some(a_fire_that_waits()));
+    let session_id = harness.new_session();
+    let schedule_id = fire_a_one_shot_schedule(&mut harness, &session_id);
+
+    let closed = harness.close_session(&session_id);
+    assert!(
+        closed["result"].is_object(),
+        "the close is answered: {closed}"
+    );
+    let connection = rusqlite::Connection::open(harness.database()).expect("open the store");
+    let stamps: (bool, bool, bool) = connection
+        .query_row(
+            "SELECT appended_at IS NOT NULL, delivered_at IS NOT NULL, withdrawn_at IS NOT NULL \
+             FROM inbox_items WHERE schedule_id = ?1",
+            rusqlite::params![&schedule_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .expect("the fire's item");
+    assert_eq!(
+        stamps,
+        (false, false, false),
+        "the fire waits: not in the conversation, not read, not withdrawn"
+    );
+    let reasons: Vec<Option<String>> = connection
+        .prepare("SELECT cancel_reason FROM turns WHERE session_id = ?1 AND source = 'schedule'")
+        .expect("prepare")
+        .query_map(rusqlite::params![&session_id], |row| row.get(0))
+        .expect("query")
+        .collect::<Result<_, _>>()
+        .expect("read the fires' turns");
+    assert_eq!(
+        reasons,
+        [Some("abandoned".to_string())],
+        "one turn on the fire, stopped by the close letting the session go"
+    );
+}
+
 /// A finished task is reported to the session the editor has open as a turn of its own, exactly
 /// once: the claim, the stamp, the turn, and that no later sweep repeats it. A completed task is
 /// the case that warrants a turn.
@@ -10609,8 +10651,8 @@ client_filesystem = true
         .expect("the one turn row");
     assert_eq!(
         turn,
-        (Some("canceled".to_string()), Some("client".to_string())),
-        "the turn is recorded as the editor's stop"
+        (Some("canceled".to_string()), Some("abandoned".to_string())),
+        "the turn is recorded as stopped by its holder letting the session go"
     );
     let result: String = store
         .query_row(

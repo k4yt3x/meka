@@ -47,7 +47,7 @@ use axum::{
     response::IntoResponse,
     routing::{delete, get, patch, post},
 };
-use meka_base::{config::ResolvedConfig, error::MekaError, turn::CancelReason};
+use meka_base::{config::ResolvedConfig, error::MekaError};
 use meka_runtime::process::{Opened, Runtime, RuntimeSettings, RuntimeSetup, Serves};
 use tower_http::{cors::CorsLayer, limit::RequestBodyLimitLayer, trace::TraceLayer};
 
@@ -226,10 +226,9 @@ async fn listen(state: &state::ServeState, exit_on_stdin_close: bool) -> anyhow:
     if drain.send(()).is_err() {
         tracing::trace!("the accept loop had already stopped");
     }
-    state.runtime.begin_leaving();
     // Sent before the clock starts and awaited under it: a session that reads no command while its
     // turn waits on the engine's admission holds the drain no longer than the timeout.
-    let stopping = state.runtime.stop_every_turn(CancelReason::ServerShutdown);
+    let stopping = state.runtime.stop_for_leaving();
     let timeout = state.config.shutdown_drain_timeout;
     let drained = tokio::time::timeout(timeout, async {
         match stopping.await {

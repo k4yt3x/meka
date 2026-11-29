@@ -67,7 +67,8 @@ use super::{
     },
     event::{InboxChange, OpenedOn},
     handle::{
-        Answer, Leave, NewInboxItem, Pending, SessionHandle, Undelivered, answer_later, reply,
+        Answer, Leave, LetGoBy, NewInboxItem, Pending, SessionHandle, Undelivered, answer_later,
+        reply,
     },
     process::{ChildPlace, Residence, Runtime, Tree, WeakRuntime, retire_what_was_left},
     prompt::{self, Asking, Work},
@@ -561,14 +562,18 @@ impl Runtime {
         })
     }
 
-    /// Ask the turn running in each root session resident here to stop for `reason`, and answer
-    /// how many were running: a sub-agent's turn is stopped by its parent's, and nothing else is
-    /// touched. No leaving begins and nothing closes.
-    pub fn stop_every_turn(&self, reason: CancelReason) -> Pending<usize> {
+    /// Begin leaving ([`Runtime::begin_leaving`]), then ask the turn running in each root session
+    /// resident here to stop as the shutdown's, and answer how many were running: what each turn
+    /// was opened on waits for whoever serves its session next, and none opens after it, since the
+    /// process admits none from now on. A sub-agent's turn is stopped by its parent's; nothing
+    /// closes. A turn admitted before leaving began is reached by the stop sent to its session,
+    /// which serves it once the turn is admitted.
+    pub fn stop_for_leaving(&self) -> Pending<usize> {
+        self.begin_leaving();
         let sent: Vec<_> = self
             .serving(Tree::Roots)
             .iter()
-            .map(|handle| handle.stop(None, reason))
+            .map(|handle| handle.stop_for(None, CancelReason::ServerShutdown))
             .collect();
         answered(async move {
             let mut asked = 0;
@@ -903,7 +908,7 @@ impl Children {
 /// child up is the give-up of what holds its call, which drops the call.
 fn release_child(handle: &SessionHandle) {
     let leave = Leave {
-        reason: CancelReason::Parent,
+        by: LetGoBy::Parent,
         give_up_after: None,
     };
     drop(handle.release_for(leave, Undelivered::Stay));

@@ -195,29 +195,48 @@ pub(super) enum Command {
     },
 }
 
-/// Why a session is let go, and how: what its turn is stopped for, and how long a turn stopped for
-/// it is waited for before it is given up on.
+/// How a session is let go: by whom, which says what its turn is stopped for, and how long a turn
+/// stopped for it is waited for before it is given up on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Leave {
-    pub reason: CancelReason,
+pub(crate) struct Leave {
+    pub(crate) by: LetGoBy,
     /// None: the turn is waited for to its end. Some: a turn still running this long after the
     /// release is aborted, settled as a dead one, and said to be abandoned.
-    pub give_up_after: Option<Duration>,
+    pub(crate) give_up_after: Option<Duration>,
+}
+
+/// Who lets a session go.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LetGoBy {
+    /// Whoever holds it, the process's shutdown among them: nobody asked for its work to stop.
+    Holder,
+    /// Its parent, or the call of its parent's that runs its turn.
+    Parent,
 }
 
 impl Leave {
-    /// A release its holder asks for: the turn stopped as the client's, the session let go to be
+    /// A release its holder asks for, the turn waited for to its end and the session let go to be
     /// opened again.
     pub(crate) const ASKED: Self = Self {
-        reason: CancelReason::Client,
+        by: LetGoBy::Holder,
         give_up_after: None,
     };
 
-    /// The release of a shutdown: the turn stopped as the server's, waited for up to `grace`.
-    pub(crate) fn shutdown(grace: Duration) -> Self {
+    /// A release its holder asks for, the turn waited for up to `grace` and then given up on.
+    pub(crate) fn within(grace: Duration) -> Self {
         Self {
-            reason: CancelReason::ServerShutdown,
             give_up_after: Some(grace),
+            ..Self::ASKED
+        }
+    }
+
+    /// What the turn is stopped for, the process `leaving` or not: by its holder, as the shutdown's
+    /// once the process is leaving and as abandoned before; by its parent, as its parent's.
+    pub(crate) fn reason(self, leaving: bool) -> CancelReason {
+        match self.by {
+            LetGoBy::Holder if leaving => CancelReason::ServerShutdown,
+            LetGoBy::Holder => CancelReason::Abandoned,
+            LetGoBy::Parent => CancelReason::Parent,
         }
     }
 }
@@ -355,8 +374,14 @@ impl SessionHandle {
         self.send(|answer| Command::Start { turn, answer })
     }
 
-    /// Stop the running turn for `reason`, or only if it is `turn` when one is named.
-    pub fn stop(&self, turn: Option<Uuid>, reason: CancelReason) -> Pending<Stopped> {
+    /// Stop the running turn, or only if it is `turn` when one is named, as somebody asking: what
+    /// it was opened on is taken back.
+    pub fn stop(&self, turn: Option<Uuid>) -> Pending<Stopped> {
+        self.stop_for(turn, CancelReason::Client)
+    }
+
+    /// [`Self::stop`], for `reason`: what the runtime sends for a stop of its own.
+    pub(crate) fn stop_for(&self, turn: Option<Uuid>, reason: CancelReason) -> Pending<Stopped> {
         self.send(|answer| Command::Stop {
             turn,
             reason,
@@ -474,10 +499,16 @@ impl SessionHandle {
 
     /// Say that work may wait for the session, which opens a turn for it if the session is idle
     /// and may: what the watcher sends.
-    pub fn wake(&self) {
+    pub(crate) fn wake(&self) {
         if self.mailbox.send(Command::Wake).is_err() {
             tracing::debug!("a wake reached a session that is gone");
         }
+    }
+
+    /// [`Self::wake`], for a test that left work for the session past every door that wakes it.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn wake_for_test(&self) {
+        self.wake();
     }
 
     /// [`Self::wake`], for a fire the process queued for the session, `item`, which took the place
@@ -531,17 +562,25 @@ impl SessionHandle {
     }
 
     /// Stop the turn, see it settled, and let the session go: every subscription ends with
-    /// `Closed`. The outcomes not delivered yet are handed back, marked delivered, only when
-    /// `undelivered` asks; otherwise they stay for the session's next turn, wherever it runs.
-    /// Never refused: a release that reaches a session already gone answers that nothing was
-    /// stopped, and once the session has closed every other command is answered
+    /// `Closed`. The turn is stopped as its holder going, not as anybody asking, so what it was
+    /// opened on waits for whoever serves the session next; it is recorded `server_shutdown` once
+    /// the process is leaving, `abandoned` before. The outcomes not delivered yet are handed back,
+    /// marked delivered, only when `undelivered` asks; otherwise they stay for the session's next
+    /// turn, wherever it runs. Never refused: a release that reaches a session already gone answers
+    /// that nothing was stopped, and once the session has closed every other command is answered
     /// [`MekaError::SessionClosed`].
     pub fn release(&self, undelivered: Undelivered) -> Pending<Released> {
         self.release_for(Leave::ASKED, undelivered)
     }
 
-    /// [`Self::release`], as `leave` says: what the process sends a session it lets go.
-    pub fn release_for(&self, leave: Leave, undelivered: Undelivered) -> Pending<Released> {
+    /// [`Self::release`], with a turn still running `grace` after it given up on: aborted, and
+    /// settled as a dead one.
+    pub fn release_within(&self, grace: Duration, undelivered: Undelivered) -> Pending<Released> {
+        self.release_for(Leave::within(grace), undelivered)
+    }
+
+    /// [`Self::release`], as `leave` says: what the runtime sends a session it lets go.
+    pub(crate) fn release_for(&self, leave: Leave, undelivered: Undelivered) -> Pending<Released> {
         self.send(|answer| Command::Release {
             leave,
             undelivered,
