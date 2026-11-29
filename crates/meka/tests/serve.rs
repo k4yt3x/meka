@@ -1486,11 +1486,15 @@ fn request_on_a_thread(
 
 /// A `PATCH` naming `cwd` claims the session for as long as it writes, so a turn cannot start
 /// under it: a turn posted meanwhile waits for the change and runs where it put the session. The
-/// row write is parked behind a write transaction the test holds, which is the window a bare
-/// in-flight read let a turn through: it was admitted, and the cell moved under it.
+/// row write is parked behind a write transaction the test holds. A change checked by a bare
+/// in-flight read and written outside the session's own task would let a turn be admitted in that
+/// window on the old directory and then move the cell under it. The turn is sent once the server
+/// marks the change sent to the session, and the store let go once the turn's request is being
+/// served, so the turn arrives while the change is parked.
 #[test]
 fn a_cwd_patch_cannot_be_overtaken_by_a_turn() {
-    let harness = ServeTestHarness::spawn(
+    let harness = ServeTestHarness::spawn_with_env(
+        "",
         "",
         serde_json::json!([
             [
@@ -1502,38 +1506,40 @@ fn a_cwd_patch_cannot_be_overtaken_by_a_turn() {
                 { "type": "message_end", "stop_reason": "end_turn" }
             ]
         ]),
+        "sk_test_token",
+        &["sessions:r", "sessions:w"],
+        turn_hold,
     );
     let id = create_session_id(&harness);
     let other = std::env::temp_dir().join(format!("meka-patch-race-{id}"));
     std::fs::create_dir_all(&other).expect("create the other cwd");
+    // Only the hold's marks are read: no turn waits at it.
+    let hold = turn_hold_path(&harness.install);
+    std::fs::write(&hold, b"").expect("let every turn past the hold");
 
-    let store =
-        rusqlite::Connection::open(harness.install.database()).expect("open the server's store");
-    store
-        .execute_batch("BEGIN IMMEDIATE")
-        .expect("hold the store's write lock");
-
+    let store = hold_the_store(&harness);
     let patch = request_on_a_thread(
         &harness,
         reqwest::Method::PATCH,
         &format!("/v1/sessions/{id}"),
         serde_json::json!({ "working_directory": other.to_string_lossy() }),
     );
-    std::thread::sleep(Duration::from_millis(300));
-    let turn = request_on_a_thread(
+    support::wait_until("the change to be sent", Duration::from_secs(10), || {
+        hold.with_extension("changing").exists()
+    });
+    // Answered by hand once its handler reads the body, which it does as it is served.
+    let turn = send_by_hand_with(
         &harness,
-        reqwest::Method::POST,
+        "POST",
         &format!("/v1/sessions/{id}/turns"),
-        serde_json::json!({ "message": "stay where you are", "stream": false }),
+        &[("Connection", "close")],
+        Some(&serde_json::json!({ "message": "stay where you are", "stream": false })),
     );
-    std::thread::sleep(Duration::from_millis(300));
-    store
-        .execute_batch("ROLLBACK")
-        .expect("release the write lock");
+    release_the_store(&store);
 
     let (patch_status, patch_body) = patch.join().expect("patch thread");
     assert_eq!(patch_status, 200, "{patch_body}");
-    let (turn_status, turn_body) = turn.join().expect("turn thread");
+    let (turn_status, turn_body) = answer_by_hand(turn);
     assert_eq!(
         turn_status, 200,
         "the turn waits for the PATCH: {turn_body}"
@@ -1782,12 +1788,14 @@ fn streaming_turn_emits_turn_started_text_delta_and_finished() {
 /// The case an `Idempotency-Key` exists for. A client whose request timeout is shorter than the
 /// turn hangs up, the turn runs to completion anyway, and the documented recovery is to retry with
 /// the same key. That retry must replay the first turn's answer, not run a second one: the first
-/// already committed its messages, so re-running would duplicate its tool calls and its bill.
+/// already committed its messages, so re-running would duplicate its tool calls and its bill. The
+/// client hangs up once its turn is in flight, and the turn waits in a tool call the test releases
+/// after, so the leave lands while the turn runs.
 #[test]
 fn retrying_after_a_timeout_replays_the_turn_instead_of_repeating_it() {
     let script = serde_json::json!([
+        round_held_until_released(),
         [
-            { "type": "sleep", "ms": 2000 },
             { "type": "text", "text": "FIRST-TURN-ANSWER" },
             { "type": "message_end", "stop_reason": "end_turn" }
         ],
@@ -1797,49 +1805,36 @@ fn retrying_after_a_timeout_replays_the_turn_instead_of_repeating_it() {
         ]
     ]);
     let harness = ServeTestHarness::spawn("", script);
-    let id = harness
-        .request(reqwest::Method::POST, "/v1/sessions")
-        .json(&serde_json::json!({"working_directory": std::env::temp_dir().to_string_lossy()}))
-        .send()
-        .expect("send")
-        .json::<serde_json::Value>()
-        .expect("parse")["id"]
-        .as_str()
-        .expect("id")
-        .to_string();
-
+    let (id, work) = session_in_the_work_dir(&harness);
+    let path = format!("/v1/sessions/{id}/turns");
     let key = "timed-out-then-retried";
-    let timed_out = harness
-        .request(reqwest::Method::POST, &format!("/v1/sessions/{id}/turns"))
-        .header("Idempotency-Key", key)
-        .timeout(Duration::from_millis(500))
-        .json(&serde_json::json!({"message": "do the thing"}))
-        .send();
-    assert!(timed_out.is_err(), "the client must have given up");
+    let body = serde_json::json!({"message": "do the thing"});
+    let request = send_by_hand_with(
+        &harness,
+        "POST",
+        &path,
+        &[("Idempotency-Key", key)],
+        Some(&body),
+    );
+    harness.wait_until_in_flight(&id);
+    hang_up(request);
+    release_the_round(&work);
 
-    // Wait for the abandoned turn to finish and record itself against the key.
-    let deadline = Instant::now() + Duration::from_secs(30);
-    while Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(200));
-        let body: serde_json::Value = harness
-            .request(reqwest::Method::GET, &format!("/v1/sessions/{id}"))
+    // The key answers 409 while its turn runs and until the turn's answer is committed against
+    // it, a moment after the turn ends.
+    let mut retried = (0, String::new());
+    support::wait_until("the key to answer", Duration::from_secs(30), || {
+        let response = harness
+            .request(reqwest::Method::POST, &path)
+            .header("Idempotency-Key", key)
+            .json(&body)
             .send()
-            .expect("send")
-            .json()
-            .expect("parse");
-        if body["turn_in_flight"] == false {
-            break;
-        }
-    }
-
-    let retried = harness
-        .request(reqwest::Method::POST, &format!("/v1/sessions/{id}/turns"))
-        .header("Idempotency-Key", key)
-        .json(&serde_json::json!({"message": "do the thing"}))
-        .send()
-        .expect("send");
-    assert_eq!(retried.status(), 200);
-    let text = retried.text().expect("body");
+            .expect("send");
+        retried = (response.status().as_u16(), response.text().expect("body"));
+        retried.0 != 409
+    });
+    let (status, text) = retried;
+    assert_eq!(status, 200, "{text}");
     assert!(
         text.contains("FIRST-TURN-ANSWER"),
         "the retry must replay the first turn's cached answer: {text}"
@@ -1848,6 +1843,17 @@ fn retrying_after_a_timeout_replays_the_turn_instead_of_repeating_it() {
         !text.contains("SECOND-TURN-RAN"),
         "the retry must not have run a second turn: {text}"
     );
+    let listed: serde_json::Value = harness
+        .request(reqwest::Method::GET, &path)
+        .send()
+        .expect("send")
+        .json()
+        .expect("parse");
+    assert_eq!(
+        listed["turns"].as_array().map(Vec::len),
+        Some(1),
+        "the retry started nothing: {listed}"
+    );
 }
 
 /// A blocking turn outlives most client timeouts, so a client giving up mid-turn is ordinary, not
@@ -1855,54 +1861,35 @@ fn retrying_after_a_timeout_replays_the_turn_instead_of_repeating_it() {
 /// abandon the turn partway: the running tool's future goes with it, the in-memory conversation
 /// keeps an assistant `tool_use` whose result never arrives, and no webhook ever reports the end.
 /// The turn must run to completion, exactly as the streaming path's already-documented behavior.
+/// The client hangs up once its turn is in flight, and the turn waits in a tool call the test
+/// releases after, so the leave lands while the turn runs.
 #[test]
 fn a_blocking_turn_survives_the_client_hanging_up() {
-    let script = serde_json::json!([[
-        { "type": "sleep", "ms": 2000 },
-        { "type": "text", "text": "finished anyway" },
-        { "type": "message_end", "stop_reason": "end_turn" }
-    ]]);
+    let script = serde_json::json!([
+        round_held_until_released(),
+        [
+            { "type": "text", "text": "finished anyway" },
+            { "type": "message_end", "stop_reason": "end_turn" }
+        ]
+    ]);
     let harness = ServeTestHarness::spawn("", script);
-    let id = harness
-        .request(reqwest::Method::POST, "/v1/sessions")
-        .json(&serde_json::json!({"working_directory": std::env::temp_dir().to_string_lossy()}))
-        .send()
-        .expect("send")
-        .json::<serde_json::Value>()
-        .expect("parse")["id"]
-        .as_str()
-        .expect("id")
-        .to_string();
-
-    // Hang up well before the turn can finish. The 500ms timeout is the client's, not the
-    // server's: the request is gone from this side while the turn is still running.
-    let hung_up = harness
-        .request(reqwest::Method::POST, &format!("/v1/sessions/{id}/turns"))
-        .timeout(Duration::from_millis(500))
-        .json(&serde_json::json!({"message": "take your time"}))
-        .send();
-    assert!(
-        hung_up.is_err(),
-        "the client must actually have given up for this test to mean anything"
+    let (id, work) = session_in_the_work_dir(&harness);
+    let request = send_by_hand(
+        &harness,
+        "POST",
+        &format!("/v1/sessions/{id}/turns"),
+        Some(&serde_json::json!({"message": "take your time"})),
     );
+    harness.wait_until_in_flight(&id);
+    let turn_id = harness.newest_turn(&id, 1);
+    hang_up(request);
+    release_the_round(&work);
 
-    // Wait for the abandoned turn to finish on its own. Polled rather than slept: the script's own
-    // 2s is most of any fixed budget, so what is left has to cover session setup and the commit on
-    // whatever machine this runs on, and a slow runner reads as an abandoned turn.
-    let deadline = Instant::now() + Duration::from_secs(30);
-    while Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(200));
-        let body: serde_json::Value = harness
-            .request(reqwest::Method::GET, &format!("/v1/sessions/{id}"))
-            .send()
-            .expect("send")
-            .json()
-            .expect("parse");
-        if body["turn_in_flight"] == false {
-            break;
-        }
-    }
-
+    let ended = wait_for_turn_ending(&harness, &id, &turn_id);
+    assert_eq!(
+        ended["status"], "succeeded",
+        "the turn ran to its end after the client left: {ended}"
+    );
     let messages: serde_json::Value = harness
         .request(
             reqwest::Method::GET,
@@ -1919,15 +1906,18 @@ fn a_blocking_turn_survives_the_client_hanging_up() {
     );
 
     // And the session must be usable again rather than stuck in the turn.
-    let next = harness
-        .request(reqwest::Method::GET, &format!("/v1/sessions/{id}"))
-        .send()
-        .expect("send")
-        .json::<serde_json::Value>()
-        .expect("parse");
-    assert_eq!(
-        next["turn_in_flight"], false,
-        "the abandoned turn must have released the session: {next}"
+    support::wait_until(
+        "the abandoned turn to release the session",
+        Duration::from_secs(10),
+        || {
+            harness
+                .request(reqwest::Method::GET, &format!("/v1/sessions/{id}"))
+                .send()
+                .expect("send")
+                .json::<serde_json::Value>()
+                .expect("parse")["turn_in_flight"]
+                == false
+        },
     );
 }
 
@@ -2950,14 +2940,8 @@ fn autonomous_turns_share_the_process_cap() {
 #[test]
 fn a_scheduled_fire_waits_for_a_free_slot() {
     let script = serde_json::json!([
-        // The holding session's turn keeps the only slot until the test makes `released`.
-        [
-            { "type": "tool_use_start", "id": "tu_1", "name": "shell_execute" },
-            { "type": "tool_use_end", "input": {
-                "command": support::wait_for_file_command("released")
-            }},
-            { "type": "message_end", "stop_reason": "tool_use" }
-        ],
+        // The holding session's turn keeps the only slot until the test releases its round.
+        round_held_until_released(),
         [
             { "type": "text", "text": "held the slot" },
             { "type": "message_end", "stop_reason": "end_turn" }
@@ -2976,18 +2960,7 @@ fn a_scheduled_fire_waits_for_a_free_slot() {
         &["sessions:r", "sessions:w", "schedule:w"],
     );
     let scheduling = create_session_id(&harness);
-    let work = harness.root().join("work");
-    std::fs::create_dir_all(&work).expect("the holding session's directory");
-    let holding = harness
-        .request(reqwest::Method::POST, "/v1/sessions")
-        .json(&serde_json::json!({"working_directory": work, "permission": "unrestricted"}))
-        .send()
-        .expect("create")
-        .json::<serde_json::Value>()
-        .expect("parse")["id"]
-        .as_str()
-        .expect("id")
-        .to_string();
+    let (holding, work) = session_in_the_work_dir(&harness);
     let messages_of = |id: &str| -> String {
         harness
             .request(
@@ -3052,7 +3025,7 @@ fn a_scheduled_fire_waits_for_a_free_slot() {
         "the fire ran past the cap while another session's turn held the only slot"
     );
 
-    std::fs::write(work.join("released"), "").expect("release the holding turn");
+    release_the_round(&work);
     let (status, body) = holder.join().expect("holding turn");
     assert_eq!(status, 200, "{body}");
     let deadline = Instant::now() + Duration::from_secs(30);
@@ -4185,9 +4158,33 @@ fn a_session_deleted_while_its_turn_is_validated_is_not_run() {
     );
 }
 
+/// Block until no process holds session `id`'s lock, which the session's next opening takes: the
+/// sweep lets an evicted session's lock go a moment after the map stops listing the session.
+fn wait_until_unlocked(harness: &ServeTestHarness, id: &str) {
+    let path = harness
+        .install
+        .data_dir()
+        .join("locks")
+        .join(format!("{id}.lock"));
+    support::wait_until(
+        "the session's lock to be free",
+        Duration::from_secs(10),
+        || {
+            std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(&path)
+                .unwrap_or_else(|error| panic!("open {}: {error}", path.display()))
+                .try_lock()
+                .is_ok()
+        },
+    );
+}
+
 /// A session the idle sweep evicts while a turn stands between its validation and its admission
-/// is re-attached and run. The clone resolved ahead of the validation held the session's file lock
-/// through its agent, so the re-attach refused this process's own claim with `session-locked`.
+/// is re-attached and run: the turn resolves the session's handle after the validation, so it
+/// reaches the session as the process holds it then. A handle resolved before the wait names the
+/// entry the sweep let go, and the turn would be refused for a session no longer open here.
 #[test]
 fn a_session_evicted_while_its_turn_is_validated_is_reattached_and_run() {
     let harness = ServeTestHarness::spawn_with_env(
@@ -4210,9 +4207,7 @@ fn a_session_evicted_while_its_turn_is_validated_is_reattached_and_run() {
         hold.with_extension("waiting").exists()
     });
     harness.wait_until_evicted(&id);
-    // The sweep drops the evicted entries, and with them the session's file lock, moments after
-    // the map stops listing the session; the lock itself is not observable from outside.
-    std::thread::sleep(Duration::from_millis(250));
+    wait_until_unlocked(&harness, &id);
     std::fs::write(&hold, b"").expect("release the hold");
 
     let (status, body) = turn.join().expect("turn thread");
@@ -4259,9 +4254,7 @@ fn an_image_is_judged_again_against_the_profile_the_turn_is_admitted_on() {
         .send()
         .expect("send");
     assert_eq!(moved.status(), 200);
-    // The sweep drops the evicted entries, and with them the session's file lock, moments after
-    // the map stops listing the session; the lock itself is not observable from outside.
-    std::thread::sleep(Duration::from_millis(250));
+    wait_until_unlocked(&harness, &id);
     std::fs::write(&hold, b"").expect("release the hold");
 
     let (status, problem) = turn.join().expect("turn thread");
@@ -8494,7 +8487,8 @@ fn a_cursor_the_server_did_not_issue_is_refused_as_the_callers() {
 /// An inbox item on a session whose row names a profile this process cannot resolve is put off,
 /// not asked about again at once: the driver wakes itself while due items remain, so leaving
 /// them due after the refusal would have it refuse in a loop, warning each time, for as long as
-/// the row stays that way.
+/// the row stays that way. Each pass is read off the feed: the item's deferral, then that of a
+/// second item, whose pass would have taken the first again had it been left due.
 #[test]
 fn an_item_on_a_session_whose_profile_does_not_resolve_waits_instead_of_spinning() {
     let harness =
@@ -8510,29 +8504,61 @@ fn an_item_on_a_session_whose_profile_does_not_resolve_waits_instead_of_spinning
         .expect("repin the session");
     assert_eq!(moved, 1, "the repin matched no row");
 
-    let accepted = harness
-        .request(reqwest::Method::POST, &format!("/v1/sessions/{id}/inbox"))
-        .json(&serde_json::json!({"message": "later", "class": "followup"}))
-        .send()
-        .expect("send");
-    assert_eq!(accepted.status(), 202);
+    let feed = open_feed(&harness, &id, None, Duration::from_secs(30));
+    let post = |message: &str| -> String {
+        let accepted = harness
+            .request(reqwest::Method::POST, &format!("/v1/sessions/{id}/inbox"))
+            .json(&serde_json::json!({"message": message, "class": "followup"}))
+            .send()
+            .expect("send");
+        assert_eq!(accepted.status(), 202);
+        accepted.json::<serde_json::Value>().expect("parse")["item_id"]
+            .as_str()
+            .expect("item id")
+            .to_string()
+    };
+    let deferred = |text: &str, item: &str| {
+        sse_events(text).iter().any(|(name, data)| {
+            name == "inbox.deferred"
+                && data["item_ids"]
+                    .as_array()
+                    .is_some_and(|items| items.iter().any(|listed| listed == item))
+        })
+    };
+    let read_item = |item: &str| -> (i64, Option<String>) {
+        store
+            .query_row(
+                "SELECT attempts, not_before FROM inbox_items WHERE id = ?1",
+                [item],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .expect("read the item")
+    };
 
-    std::thread::sleep(Duration::from_secs(3));
-    let (attempts, not_before): (i64, Option<String>) = store
-        .query_row(
-            "SELECT attempts, not_before FROM inbox_items WHERE session_id = ?1",
-            [&id],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-        .expect("read the item");
+    let first = post("later");
+    let (body, feed) = read_feed_until_open(feed, |text| deferred(text, &first));
+    assert!(deferred(&body, &first), "the item was put off: {body}");
+    let (attempts, not_before) = read_item(&first);
     assert_eq!(
         attempts, 1,
-        "one pass found the profile unresolvable and put the item off once; zero means it was \
-         left due and asked about at once, more means the driver spun"
+        "one pass found the profile unresolvable and put the item off once"
     );
     assert!(
         not_before.is_some(),
         "the item carries the time it will be asked about again"
+    );
+
+    let second = post("and later");
+    let body = read_feed_until(feed, |text| deferred(text, &second));
+    assert!(
+        deferred(&body, &second),
+        "the second item was put off: {body}"
+    );
+    assert_eq!(
+        read_item(&first).0,
+        1,
+        "the pass the second item caused did not take the first, which waits; more means it was \
+         left due and the driver would spin on it"
     );
 }
 
@@ -8681,17 +8707,21 @@ fn a_refused_compaction_puts_no_turn_on_the_feed() {
 /// A compaction outlives the request that asked for it, the way a client's turn does: axum drops
 /// the handler's future when the client hangs up, and a compaction dropped after its
 /// `turn.started` would leave the feed's turn open with no terminal and the conversation without
-/// its boundary. The client here gives up in half a second on a summarizer that takes longer; the
-/// feed still shows the turn end, and the store still holds the summary.
+/// its boundary. The client hangs up once the feed shows the compaction started, while the
+/// summarizer waits for the test's word and the store is held, so the boundary cannot be written
+/// before the client is gone; the feed still shows the turn end, and the store still holds the
+/// summary.
 #[test]
 fn a_compaction_finishes_and_closes_its_turn_after_the_client_hangs_up() {
+    let gate = tempfile::tempdir().expect("tempdir");
+    let summarize = gate.path().join("summarize");
     let script = serde_json::json!([
         [
             { "type": "text", "text": "reply 0" },
             { "type": "message_end", "stop_reason": "end_turn" }
         ],
         [
-            { "type": "sleep", "ms": 2500 },
+            { "type": "wait_for_file", "path": summarize },
             { "type": "text", "text": "the summary" },
             { "type": "message_end", "stop_reason": "end_turn" }
         ]
@@ -8700,35 +8730,34 @@ fn a_compaction_finishes_and_closes_its_turn_after_the_client_hangs_up() {
     let id = session_with_one_turn(&harness);
     let feed = open_feed(&harness, &id, None, Duration::from_secs(30));
 
-    let hung_up = harness
-        .request(reqwest::Method::POST, &format!("/v1/sessions/{id}/compact"))
-        .timeout(Duration::from_millis(500))
-        .send();
-    assert!(
-        hung_up.is_err(),
-        "the client must give up ahead of the summarizer: {hung_up:?}"
+    let request = send_by_hand(
+        &harness,
+        "POST",
+        &format!("/v1/sessions/{id}/compact"),
+        None,
     );
-
-    // Bounded by the clock rather than by the feed alone: a compaction dropped with the request
-    // leaves the turn open, and the keep-alives would hold this read forever.
-    let deadline = Instant::now() + Duration::from_secs(20);
-    let body = read_feed_until(feed, |text| {
-        Instant::now() > deadline
-            || text
-                .rfind("\"source\":\"compaction\"")
-                .is_some_and(|at| text[at..].contains("event: turn.finished"))
+    let (started, feed) = read_feed_until_open(feed, |text| {
+        sse_events(text)
+            .iter()
+            .any(|(name, data)| name == "turn.started" && data["source"] == "compaction")
     });
-    let at = body
-        .find("\"source\":\"compaction\"")
-        .expect("the compaction opened a turn");
-    let compaction = &body[at..];
     assert!(
-        sse_event_data(compaction, "turn.finished").is_some(),
-        "the turn closed after the client left: {body}"
+        started.contains("\"source\":\"compaction\""),
+        "the compaction opened a turn: {started}"
+    );
+    let store = hold_the_store(&harness);
+    hang_up(request);
+    std::fs::write(&summarize, "").expect("let the summarizer answer");
+    release_the_store(&store);
+
+    let compaction = read_feed_until(feed, |text| sse_event_data(text, "turn.finished").is_some());
+    assert!(
+        sse_event_data(&compaction, "turn.finished").is_some(),
+        "the turn closed after the client left: {compaction}"
     );
     assert!(
-        sse_event_data(compaction, "context.compacted").is_some(),
-        "the compaction ran to its end after the client left: {body}"
+        sse_event_data(&compaction, "context.compacted").is_some(),
+        "the compaction ran to its end after the client left: {compaction}"
     );
     let messages = harness
         .request(
@@ -8827,6 +8856,84 @@ fn hang_up(mut stream: std::net::TcpStream) {
             "the server ends the connection: {error}"
         );
     }
+}
+
+/// A session working in the install's work directory, and that directory: where the call of
+/// [`round_held_until_released`] waits.
+fn session_in_the_work_dir(harness: &ServeTestHarness) -> (String, std::path::PathBuf) {
+    let work = harness.install.work_dir();
+    let create = harness
+        .request(reqwest::Method::POST, "/v1/sessions")
+        .json(&serde_json::json!({"working_directory": work, "permission": "unrestricted"}))
+        .send()
+        .expect("create");
+    assert_eq!(create.status(), 201);
+    let id = create.json::<serde_json::Value>().expect("parse")["id"]
+        .as_str()
+        .expect("id")
+        .to_string();
+    (id, work)
+}
+
+/// A round whose tool call runs until [`release_the_round`] is called on the session's directory:
+/// a turn that cannot end before the test has acted on it, however slow the machine.
+fn round_held_until_released() -> serde_json::Value {
+    serde_json::json!([
+        { "type": "tool_use_start", "id": "tu_held", "name": "shell_execute" },
+        { "type": "tool_use_end", "input": {
+            "command": support::wait_for_file_command("released")
+        }},
+        { "type": "message_end", "stop_reason": "tool_use" }
+    ])
+}
+
+/// End the call of [`round_held_until_released`] in the session working in `work`.
+fn release_the_round(work: &std::path::Path) {
+    std::fs::write(work.join("released"), "").expect("release the tool call");
+}
+
+/// Read `stream`, a request sent by hand, onto `text` until `done` holds of what arrived, or the
+/// stream ends or its read timeout passes; what arrived by then is answered. Like
+/// [`read_feed_until`], it panics at the caller's line once `wait` has passed since it began.
+#[track_caller]
+fn read_by_hand_until(
+    stream: &mut std::net::TcpStream,
+    mut text: String,
+    wait: Duration,
+    done: impl Fn(&str) -> bool,
+) -> String {
+    let began = Instant::now();
+    let mut chunk = [0u8; 4096];
+    while !done(&text) {
+        assert!(
+            began.elapsed() <= wait,
+            "the stream did not say what this read waits for within {wait:?}; it said:\n{text}"
+        );
+        match std::io::Read::read(stream, &mut chunk) {
+            Ok(0) | Err(_) => break,
+            Ok(read) => text.push_str(&String::from_utf8_lossy(&chunk[..read])),
+        }
+    }
+    text
+}
+
+/// The status and the JSON body, `Null` for one that is not JSON, of the answer to a request sent
+/// by hand with `Connection: close`, read to its end.
+fn answer_by_hand(mut stream: std::net::TcpStream) -> (u16, serde_json::Value) {
+    let mut answer = String::new();
+    std::io::Read::read_to_string(&mut stream, &mut answer).expect("read the answer");
+    let (head, body) = answer
+        .split_once("\r\n\r\n")
+        .unwrap_or_else(|| panic!("an answer with a head: {answer}"));
+    let status = head
+        .split_whitespace()
+        .nth(1)
+        .and_then(|code| code.parse().ok())
+        .unwrap_or_else(|| panic!("a status line: {head}"));
+    (
+        status,
+        serde_json::from_str(body).unwrap_or(serde_json::Value::Null),
+    )
 }
 
 /// Take the server's store write lock, so a write the server issues waits until
@@ -11931,8 +12038,10 @@ fn sse_event_ids(body: &str) -> Vec<u64> {
         .collect()
 }
 
-/// Open the session feed with a client whose read timeout is `wait`. The feed never ends on its
-/// own, so the timeout is how a test that expects nothing more stops reading.
+/// Open the session feed for reads of `wait` each. A read that hears nothing for `wait` ends with
+/// what arrived, which is how a test that expects nothing more stops reading; one the feed keeps
+/// talking through panics once `wait` has passed since it began, so an event that never comes
+/// fails the test rather than leaving the server's keep-alives to hold the read forever.
 fn open_feed(
     harness: &ServeTestHarness,
     id: &str,
@@ -11960,24 +12069,55 @@ fn open_feed_with(
     if let Some(last) = last_event_id {
         request = request.header("Last-Event-ID", last.to_string());
     }
-    request.send().expect("send")
+    read_within(request.send().expect("send"), wait)
 }
 
-/// Read a feed until `done` sees what the test is waiting for, or the client's read timeout
-/// ends the wait; what arrived by then is the body.
+/// How long one read of a stream by [`read_feed_until`] may take, from its start, carried on the
+/// response: the client's timeout bounds each read from the socket alone, and the server sends a
+/// keep-alive every 20 seconds, so without this a read waiting for what never comes never ends.
+#[derive(Clone, Copy)]
+struct ReadWithin(Duration);
+
+/// `response`, whose reads by [`read_feed_until`] panic once `wait` has passed since each began.
+fn read_within(
+    mut response: reqwest::blocking::Response,
+    wait: Duration,
+) -> reqwest::blocking::Response {
+    response.extensions_mut().insert(ReadWithin(wait));
+    response
+}
+
+/// Read a feed until `done` sees what the test is waiting for, or the client's read timeout ends a
+/// wait in silence; what arrived by then is the body. Past the read's [`ReadWithin`] it panics,
+/// at the caller's line, which names what the read waited for.
+#[track_caller]
 fn read_feed_until(response: reqwest::blocking::Response, done: impl Fn(&str) -> bool) -> String {
     read_feed_until_open(response, done).0
 }
 
 /// [`read_feed_until`] that hands the connection back, for a reader whose presence is the point:
 /// an attendee that hung up would cancel the very prompt it is reading.
+#[track_caller]
 fn read_feed_until_open(
     mut response: reqwest::blocking::Response,
     done: impl Fn(&str) -> bool,
 ) -> (String, reqwest::blocking::Response) {
+    let within = response
+        .extensions()
+        .get::<ReadWithin>()
+        .map(|within| within.0);
+    let began = Instant::now();
     let mut text = String::new();
     let mut chunk = [0u8; 4096];
     while !done(&text) {
+        if let Some(wait) = within
+            && began.elapsed() > wait
+        {
+            panic!(
+                "{url} did not say what this read waits for within {wait:?}; it said:\n{text}",
+                url = response.url()
+            );
+        }
         match std::io::Read::read(&mut response, &mut chunk) {
             Ok(0) => break,
             Ok(read) => text.push_str(&String::from_utf8_lossy(&chunk[..read])),
@@ -13454,13 +13594,15 @@ fn a_steer_posted_mid_turn_is_read_at_the_next_round_boundary() {
 
 /// An interrupt cuts the answer being streamed and the turn carries on: one `turn.started`, a
 /// `notice` for the cut, the item delivered, one terminal; and the transcript keeps what had
-/// streamed ahead of the message.
+/// streamed ahead of the message. The interrupt is sent once the turn's own stream shows the first
+/// text, so it lands while the answer is being written.
 #[test]
 fn an_interrupt_cuts_the_streaming_answer_and_the_turn_carries_on() {
+    // The stall outlasts the bound below many times over, so only a cut ends it in time.
     let script = serde_json::json!([
         [
             { "type": "text", "text": "the first half" },
-            { "type": "sleep", "ms": 5000 },
+            { "type": "sleep", "ms": 30_000 },
             { "type": "text", "text": " and the rest, never sent" },
             { "type": "message_end", "stop_reason": "end_turn" }
         ],
@@ -13472,28 +13614,23 @@ fn an_interrupt_cuts_the_streaming_answer_and_the_turn_carries_on() {
     let harness = ServeTestHarness::spawn("", script);
     let id = start_streaming_session(&harness);
 
-    let base_url = harness.base_url.clone();
-    let token = harness.token.clone();
-    let session = id.clone();
     let started = Instant::now();
-    let turn = std::thread::spawn(move || {
-        let client = reqwest::blocking::Client::builder()
-            .timeout(Duration::from_secs(60))
-            .build()
-            .expect("client");
-        client
-            .post(format!("{base_url}/v1/sessions/{session}/turns"))
-            .header("Authorization", format!("Bearer {token}"))
-            .json(&serde_json::json!({"message": "write it", "stream": true}))
-            .send()
-            .expect("send")
-            .text()
-            .expect("body")
+    let turn = harness
+        .request(reqwest::Method::POST, &format!("/v1/sessions/{id}/turns"))
+        .json(&serde_json::json!({"message": "write it", "stream": true}))
+        .send()
+        .expect("send");
+    assert_eq!(turn.status(), 200);
+    // Longer than the stall, so a stall waited out fails on the bound below rather than here.
+    let turn = read_within(turn, Duration::from_secs(45));
+    let (streamed, turn) = read_feed_until_open(turn, |text| {
+        sse_event_data(text, "assistant_text.delta").is_some()
     });
-    harness.wait_until_in_flight(&id);
+    assert!(
+        streamed.contains("the first half"),
+        "the first text streamed: {streamed}"
+    );
     wait_until_prompt_saved(&harness, &id, "write it");
-    // Long enough for the first text to have streamed, short against the stall.
-    std::thread::sleep(Duration::from_millis(300));
     let accepted: serde_json::Value = harness
         .request(reqwest::Method::POST, &format!("/v1/sessions/{id}/inbox"))
         .json(&serde_json::json!({"message": "stop, do this instead", "class": "interrupt"}))
@@ -13503,9 +13640,10 @@ fn an_interrupt_cuts_the_streaming_answer_and_the_turn_carries_on() {
         .expect("parse");
     let item_id = accepted["item_id"].as_str().expect("item id").to_string();
 
-    let body = turn.join().expect("turn thread");
+    // The held stream ends with the turn.
+    let body = streamed + &read_feed_until(turn, |_| false);
     assert!(
-        started.elapsed() < Duration::from_secs(4),
+        started.elapsed() < Duration::from_secs(15),
         "the stall was cut, not waited out: {:?}",
         started.elapsed()
     );
@@ -17447,7 +17585,7 @@ fn open_feed_from_origin(
     if let Some(last) = last_event_id {
         request = request.header("Last-Event-ID", last.to_string());
     }
-    request.send().expect("send")
+    read_within(request.send().expect("send"), wait)
 }
 
 /// An entry the URL parser accepts and a browser never sends is refused at startup, naming the
@@ -21461,7 +21599,9 @@ fn profiles_report_whether_each_accepts_images() {
 
 /// A parked prompt waits out the reader's reattach grace, the window a streaming turn already
 /// gives its reader: an attending tab that reloads inside it finds its prompt still parked and
-/// answers it, where cancel-on-disconnect would have failed the call under it.
+/// answers it, where cancel-on-disconnect would have failed the call under it. The tab hangs up
+/// on a feed it opened by hand, and is back once the server has closed that connection, inside a
+/// grace no step here outlasts.
 #[test]
 fn a_parked_prompt_waits_for_its_attender_through_the_reattach_grace() {
     let workspace = tempfile::tempdir().expect("tempdir");
@@ -21477,7 +21617,7 @@ fn a_parked_prompt_waits_for_its_attender_through_the_reattach_grace() {
             { "type": "message_end", "stop_reason": "end_turn" }
         ]
     ]);
-    let harness = ServeTestHarness::spawn("stream_reattach_grace = \"3s\"\n", script);
+    let harness = ServeTestHarness::spawn("stream_reattach_grace = \"60s\"\n", script);
     let create = harness
         .request(reqwest::Method::POST, "/v1/sessions")
         .json(&serde_json::json!({
@@ -21493,15 +21633,26 @@ fn a_parked_prompt_waits_for_its_attender_through_the_reattach_grace() {
         .as_str()
         .expect("id")
         .to_string();
-    let feed = open_feed_with(&harness, &id, "?attend=true", None, Duration::from_secs(30));
+    let mut feed = send_by_hand(
+        &harness,
+        "GET",
+        &format!("/v1/sessions/{id}/feed?attend=true"),
+        None,
+    );
+    // The head is answered once the reader is attached, so the prompt is raised with it there.
+    let head = read_by_hand_until(&mut feed, String::new(), Duration::from_secs(30), |text| {
+        text.contains("\r\n\r\n")
+    });
+    assert!(head.starts_with("HTTP/1.1 200"), "{head}");
     let accepted = harness
         .request(reqwest::Method::POST, &format!("/v1/sessions/{id}/inbox"))
         .json(&serde_json::json!({"message": "write it", "class": "followup"}))
         .send()
         .expect("send");
     assert_eq!(accepted.status(), 202);
-    let (until_prompt, feed) = read_feed_until_open(feed, |text| {
-        text.contains("event: approval.requested") || text.contains("event: turn.finished")
+    let until_prompt = read_by_hand_until(&mut feed, head, Duration::from_secs(30), |text| {
+        sse_event_data(text, "approval.requested").is_some()
+            || text.contains("event: turn.finished")
     });
     let prompt = sse_event_data(&until_prompt, "approval.requested")
         .unwrap_or_else(|| panic!("the attendee is asked: {until_prompt}"));
@@ -21510,9 +21661,8 @@ fn a_parked_prompt_waits_for_its_attender_through_the_reattach_grace() {
         .expect("request id")
         .to_string();
 
-    // The tab goes away, for longer than the disconnect poll but inside the grace.
-    drop(feed);
-    std::thread::sleep(Duration::from_millis(1500));
+    // The tab goes away: the hang-up returns once the server has closed the connection.
+    hang_up(feed);
     let record: serde_json::Value = harness
         .request(reqwest::Method::GET, &format!("/v1/sessions/{id}"))
         .send()
@@ -21887,26 +22037,31 @@ fn a_reload_applies_the_tokens_the_file_now_holds() {
             .expect("send")
     };
     assert_eq!(as_reader("/v1/sessions").status(), 200);
-    let held = std::thread::spawn({
-        let base_url = harness.base_url.clone();
-        move || {
-            let mut stream = reqwest::blocking::Client::builder()
-                .timeout(Duration::from_secs(60))
-                .build()
-                .expect("client")
-                .get(format!("{base_url}/v1/feed"))
-                .header("Authorization", "Bearer reader")
-                .send()
-                .expect("send");
-            assert_eq!(stream.status(), 200);
-            let started = Instant::now();
-            let mut sink = Vec::new();
-            // Read to the end: the server ends the stream, or the client's timeout fails it.
-            let ended = std::io::Read::read_to_end(&mut stream, &mut sink).is_ok();
-            (ended, started.elapsed())
-        }
+    // Opened here, so the stream is open, its head answered, before the file changes.
+    let mut stream = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(60))
+        .build()
+        .expect("client")
+        .get(format!("{}/v1/feed", harness.base_url))
+        .header("Authorization", "Bearer reader")
+        .send()
+        .expect("send");
+    assert_eq!(stream.status(), 200);
+    let held = std::thread::spawn(move || {
+        let started = Instant::now();
+        // Read to the end, which the server makes; the keep-alives would hold a stream it never
+        // ends open past any read timeout, so a deadline between them ends the wait.
+        let deadline = started + Duration::from_secs(60);
+        let mut chunk = [0u8; 4096];
+        let ended = loop {
+            match std::io::Read::read(&mut stream, &mut chunk) {
+                Ok(0) => break true,
+                Ok(_) if Instant::now() < deadline => {}
+                Ok(_) | Err(_) => break false,
+            }
+        };
+        (ended, started.elapsed())
     });
-    std::thread::sleep(Duration::from_millis(500));
 
     let original = std::fs::read_to_string(&config_path).expect("read config");
     let without_reader = original.replace(
@@ -23680,20 +23835,23 @@ fn a_rewind_announces_the_list_it_leaves() {
     );
 }
 
-/// Poll the turn resource until it reports an ending.
+/// Poll the turn resource until it reports an ending. Only the turn's own record is read: a
+/// problem carries a numeric `status` too, and read as an ending it would pass for one.
 fn wait_for_turn_ending(harness: &ServeTestHarness, id: &str, turn_id: &str) -> serde_json::Value {
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
-        let record: serde_json::Value = harness
+        let response = harness
             .request(
                 reqwest::Method::GET,
                 &format!("/v1/sessions/{id}/turns/{turn_id}"),
             )
             .send()
-            .expect("send")
-            .json()
-            .expect("parse");
-        if record.get("status").is_some() {
+            .expect("send");
+        let code = response.status();
+        let record: serde_json::Value = response.json().expect("parse");
+        assert_eq!(code, 200, "turn {turn_id} has a record: {record}");
+        assert_eq!(record["id"], turn_id, "the record is the turn's: {record}");
+        if record["status"].is_string() {
             return record;
         }
         assert!(
@@ -24093,51 +24251,31 @@ fn a_detached_stream_hung_up_on_after_its_start_keeps_its_key() {
     );
 }
 
-/// A held blocking request whose client leaves stops its turn at the next round boundary, and
-/// the row and the terminal say it was abandoned rather than stopped by someone. A feed reader
-/// is a listener, so with one attached the same turn runs to its end.
+/// A held blocking request whose client leaves has its turn stopped, and the row and the terminal
+/// say it was abandoned rather than stopped by someone. A feed reader is a listener, so with one
+/// attached the same turn runs to its end. The client leaves by hanging up once its turn is in
+/// flight, the test's own act, so neither half bets on how fast the server admits the turn.
 #[test]
 fn a_held_blocking_request_that_leaves_stops_its_turn_as_abandoned() {
-    let script = || {
-        serde_json::json!([
-            [
-                { "type": "sleep", "ms": 1200 },
-                { "type": "tool_use_start", "id": "tu_1", "name": "list_directory" },
-                { "type": "tool_use_end", "input": {"path": std::env::temp_dir().to_string_lossy()} },
-                { "type": "message_end", "stop_reason": "tool_use" }
-            ],
-            [
-                { "type": "text", "text": "ran to the end" },
-                { "type": "message_end", "stop_reason": "end_turn" }
-            ]
-        ])
-    };
-    let impatient = reqwest::blocking::Client::builder()
-        .timeout(Duration::from_millis(400))
-        .build()
-        .expect("client");
-
-    let harness = ServeTestHarness::spawn("stream_reattach_grace = \"0s\"\n", script());
+    // The round outlasts every wait below: only the stop the leave causes ends it.
+    let harness = ServeTestHarness::spawn(
+        "stream_reattach_grace = \"0s\"\n",
+        serde_json::json!([[
+            { "type": "sleep", "ms": 60_000 },
+            { "type": "text", "text": "ran to the end" },
+            { "type": "message_end", "stop_reason": "end_turn" }
+        ]]),
+    );
     let id = create_session_id(&harness);
-    let left = impatient
-        .post(format!("{}/v1/sessions/{id}/turns", harness.base_url))
-        .header("Authorization", format!("Bearer {}", harness.token))
-        .json(&serde_json::json!({"message": "go"}))
-        .send();
-    assert!(left.is_err(), "the client gave up on the held request");
-    let turn_id = {
-        harness.wait_until_in_flight(&id);
-        let listed: serde_json::Value = harness
-            .request(reqwest::Method::GET, &format!("/v1/sessions/{id}/turns"))
-            .send()
-            .expect("send")
-            .json()
-            .expect("parse");
-        listed["turns"][0]["id"]
-            .as_str()
-            .expect("the turn's row")
-            .to_string()
-    };
+    let request = send_by_hand(
+        &harness,
+        "POST",
+        &format!("/v1/sessions/{id}/turns"),
+        Some(&serde_json::json!({"message": "go"})),
+    );
+    harness.wait_until_in_flight(&id);
+    let turn_id = harness.newest_turn(&id, 1);
+    hang_up(request);
     let ended = wait_for_turn_ending(&harness, &id, &turn_id);
     assert_eq!(ended["status"], "canceled", "{ended}");
     assert_eq!(ended["reason"], "abandoned", "{ended}");
@@ -24148,15 +24286,30 @@ fn a_held_blocking_request_that_leaves_stops_its_turn_as_abandoned() {
         "the terminal says why: {terminal}"
     );
 
-    let harness = ServeTestHarness::spawn("stream_reattach_grace = \"0s\"\n", script());
-    let id = create_session_id(&harness);
+    // The turn waits in a tool call the test releases once the client is gone, so the leave
+    // lands while the turn runs.
+    let harness = ServeTestHarness::spawn(
+        "stream_reattach_grace = \"0s\"\n",
+        serde_json::json!([
+            round_held_until_released(),
+            [
+                { "type": "text", "text": "ran to the end" },
+                { "type": "message_end", "stop_reason": "end_turn" }
+            ]
+        ]),
+    );
+    let (id, work) = session_in_the_work_dir(&harness);
     let listener = open_feed(&harness, &id, None, Duration::from_secs(30));
-    let left = impatient
-        .post(format!("{}/v1/sessions/{id}/turns", harness.base_url))
-        .header("Authorization", format!("Bearer {}", harness.token))
-        .json(&serde_json::json!({"message": "go"}))
-        .send();
-    assert!(left.is_err(), "the client gave up on the held request");
+    let request = send_by_hand(
+        &harness,
+        "POST",
+        &format!("/v1/sessions/{id}/turns"),
+        Some(&serde_json::json!({"message": "go"})),
+    );
+    let (_, listener) =
+        read_feed_until_open(listener, |text| text.contains("event: tool_call.executing"));
+    hang_up(request);
+    release_the_round(&work);
     let finished = read_feed_until(listener, |text| {
         text.contains("event: turn.finished") || text.contains("event: turn.canceled")
     });
@@ -25922,15 +26075,24 @@ fn a_codex_login_completes_from_the_loopback_listener_or_a_posted_callback() {
     assert!(exchange.contains("code=pasted"), "{exchange}");
 }
 
+/// A token endpoint whose exchange hangs, and a receiver told as each exchange reaches it: a
+/// completion sent to it is waiting on the exchange once the receiver has heard.
+fn spawn_hanging_token_endpoint() -> (u16, std::sync::mpsc::Receiver<()>) {
+    let (reached, exchanged) = std::sync::mpsc::channel();
+    let port = support::spawn_http_listener(move |_request| {
+        reached.send(()).ok();
+        std::thread::sleep(Duration::from_secs(30));
+        "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n".to_string()
+    });
+    (port, exchanged)
+}
+
 /// A request waiting for a login to complete is answered when the login is replaced, not left to
 /// the login's lifetime: the exchange here hangs, so the completion is still waiting when a second
 /// login begins, and it answers 422 at once with why.
 #[test]
 fn a_completion_waiting_on_a_replaced_login_is_answered_at_once() {
-    let port = support::spawn_http_listener(|_request| {
-        std::thread::sleep(Duration::from_secs(30));
-        "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n".to_string()
-    });
+    let (port, exchanged) = spawn_hanging_token_endpoint();
     let harness = ServeTestHarness::spawn_bare("", "", mock_simple_turn(), "sk_test_token", &[
         "config:r", "config:w",
     ]);
@@ -25970,7 +26132,9 @@ fn a_completion_waiting_on_a_replaced_login_is_answered_at_once() {
         tx.send((response.status().as_u16(), response.json().expect("parse")))
             .ok();
     });
-    std::thread::sleep(Duration::from_millis(500));
+    exchanged
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the completion's exchange reached the endpoint");
     assert!(
         rx.try_recv().is_err(),
         "the completion waits on the exchange"
@@ -27424,10 +27588,7 @@ fn concurrent_writes_to_one_mcp_server_leave_the_manager_on_the_file() {
 #[cfg(unix)]
 #[test]
 fn a_shutdown_ends_a_pending_login_and_answers_its_completion() {
-    let port = support::spawn_http_listener(|_request| {
-        std::thread::sleep(Duration::from_secs(30));
-        "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n".to_string()
-    });
+    let (port, exchanged) = spawn_hanging_token_endpoint();
     let mut harness = ServeTestHarness::spawn_bare("", "", mock_simple_turn(), "sk_test_token", &[
         "config:r", "config:w",
     ]);
@@ -27465,7 +27626,9 @@ fn a_shutdown_ends_a_pending_login_and_answers_its_completion() {
         tx.send((response.status().as_u16(), response.json().expect("parse")))
             .ok();
     });
-    std::thread::sleep(Duration::from_millis(500));
+    exchanged
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the completion's exchange reached the endpoint");
     assert!(
         rx.try_recv().is_err(),
         "the completion waits on the exchange"

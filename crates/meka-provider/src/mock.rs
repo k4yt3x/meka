@@ -111,6 +111,13 @@ pub enum MockEvent {
     Mark {
         path: std::path::PathBuf,
     },
+    /// Holds the reply until a file exists at `path`, and like [`Self::Sleep`] ends at once on a
+    /// stop where the round has one. [`Self::Hold`]'s counterpart for a server a test spawns, which
+    /// reads its script from a file and shares no token with the test: the test writes the file
+    /// once it has acted, where a fixed delay only hopes to be long enough on a slow machine.
+    WaitForFile {
+        path: std::path::PathBuf,
+    },
     /// Synthetic provider failure. The stream returns `Err(MekaError::Provider(message))`
     /// immediately, exercising the non-Interrupted error arm of `Agent::run_turn` (which the ACP
     /// layer maps to a JSON-RPC `internal_error`).
@@ -581,6 +588,14 @@ impl Provider for MockProvider {
                     tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
                 }
                 MockEvent::Mark { path } => mark(&path),
+                MockEvent::WaitForFile { path } => {
+                    tokio::select! {
+                        () = file_written(&path) => {}
+                        _ = cancellation.cancelled() => {
+                            return Err(meka_base::error::MekaError::Interrupted);
+                        }
+                    }
+                }
                 MockEvent::Hold { gate } => {
                     tokio::select! {
                         _ = gate.cancelled() => {}
@@ -848,6 +863,15 @@ impl Provider for MockProvider {
                     mark(&path);
                     continue;
                 }
+                MockEvent::WaitForFile { path } => {
+                    tokio::select! {
+                        () = file_written(&path) => {}
+                        _ = cancellation.cancelled() => {
+                            return Err(meka_base::error::MekaError::Interrupted);
+                        }
+                    }
+                    continue;
+                }
                 MockEvent::Hold { gate } => {
                     tokio::select! {
                         _ = gate.cancelled() => {}
@@ -936,6 +960,7 @@ impl ScriptedStream {
             MockEvent::Sleep { .. }
             | MockEvent::Stall { .. }
             | MockEvent::Mark { .. }
+            | MockEvent::WaitForFile { .. }
             | MockEvent::Hold { .. }
             | MockEvent::Fail { .. }
             | MockEvent::ExpectSystemPrompt { .. }
@@ -947,6 +972,17 @@ impl ScriptedStream {
             | MockEvent::FailInvalidRequest { .. }
             | MockEvent::FailContextOverflow { .. } => return None,
         })
+    }
+}
+
+/// How often [`MockEvent::WaitForFile`] looks for its file: a test writes it from another process,
+/// which nothing here can be told of.
+const FILE_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(10);
+
+/// Return once a file exists at `path`.
+async fn file_written(path: &std::path::Path) {
+    while !path.exists() {
+        tokio::time::sleep(FILE_POLL_INTERVAL).await;
     }
 }
 

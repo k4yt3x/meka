@@ -302,9 +302,10 @@ pub(crate) async fn patch(
     // without its being opened. A change a turn reads then opens it, before the change is told.
     let catalog = state.runtime.catalog();
     let changed = if opens {
-        catalog
-            .set_all_and_open(id, changes, OpenOptions::default())
-            .await
+        let changing = catalog.set_all_and_open(id, changes, OpenOptions::default());
+        #[cfg(any(debug_assertions, feature = "mock-provider"))]
+        mark_the_change(state.turn_hold.as_deref());
+        changing.await
     } else {
         catalog
             .set_all(id, changes)
@@ -318,6 +319,21 @@ pub(crate) async fn patch(
     })?;
     opened.map_err(|error| agent_build_problem(id, "failed to open the session", error))?;
     shown(&state, id).await.map(Json)
+}
+
+/// A test's sight of a change a turn reads being routed, where `MEKA_MOCK_TURN_HOLD` named a path:
+/// the path with `.changing` appended is created once the change is sent to the session, or claims
+/// it, with no await between, so whatever reaches the session after the mark waits behind the
+/// change. No reading of the server from outside can say so: the session shows nothing of a
+/// change until its row is written.
+#[cfg(any(debug_assertions, feature = "mock-provider"))]
+fn mark_the_change(hold: Option<&std::path::Path>) {
+    let Some(path) = hold else {
+        return;
+    };
+    if let Err(error) = std::fs::write(path.with_extension("changing"), b"") {
+        tracing::warn!("MEKA_MOCK_TURN_HOLD: failed to mark the change: {error}");
+    }
 }
 
 /// DELETE /v1/sessions/{id}: delete a session and its sub-agents, answered once their work has

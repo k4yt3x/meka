@@ -252,3 +252,67 @@ async fn mock_provider_emits_thinking_delta_and_complete() {
         Some(StreamEvent::MessageEnd { .. })
     ));
 }
+
+/// A round scripted to wait for a file is answered only once the file is written, however long
+/// the clock runs before, and a stop cuts the wait as it cuts a sleep.
+#[tokio::test(start_paused = true)]
+async fn a_round_waiting_for_a_file_answers_once_it_is_written_and_a_stop_cuts_it() {
+    let directory = tempfile::tempdir().expect("tempdir");
+    let released = directory.path().join("released");
+    let provider = std::sync::Arc::new(MockProvider::from_rounds(vec![
+        vec![
+            MockEvent::WaitForFile {
+                path: released.clone(),
+            },
+            MockEvent::Text {
+                text: "after".into(),
+            },
+        ],
+        vec![MockEvent::WaitForFile {
+            path: directory.path().join("never"),
+        }],
+    ]));
+
+    let completing = tokio::spawn({
+        let provider = std::sync::Arc::clone(&provider);
+        async move {
+            provider
+                .complete(
+                    CompletionRequest::new("", &[], &[]),
+                    CancellationToken::new(),
+                )
+                .await
+        }
+    });
+    // A second of the paused clock: a hundred looks for the file, none of them finding it.
+    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    assert!(!completing.is_finished(), "the round waits for its file");
+    std::fs::write(&released, "").expect("write the file");
+    let completion = completing.await.expect("join").expect("the round");
+    assert!(
+        matches!(&completion.message.content[..], [ContentBlock::Text { text, .. }] if text == "after"),
+        "{completion:?}"
+    );
+
+    let stop = CancellationToken::new();
+    let streaming = tokio::spawn({
+        let provider = std::sync::Arc::clone(&provider);
+        let stop = stop.clone();
+        let (tx, _rx) = mpsc::channel(8);
+        async move {
+            provider
+                .stream(CompletionRequest::new("", &[], &[]), tx, stop)
+                .await
+        }
+    });
+    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    stop.cancel();
+    let stopped = tokio::time::timeout(std::time::Duration::from_secs(1), streaming)
+        .await
+        .expect("the stop ends the wait")
+        .expect("join");
+    assert!(
+        matches!(stopped, Err(meka_base::error::MekaError::Interrupted)),
+        "{stopped:?}"
+    );
+}
