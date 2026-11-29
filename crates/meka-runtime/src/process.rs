@@ -863,7 +863,9 @@ impl Runtime {
                 return session::open(Some(id), async { Err(refused) }).0;
             }
             Some(resident) if resident.serves() => return resident.handed_out(),
-            Some(resident) if !resident.handle.is_gone() => Some(resident.handle.clone()),
+            Some(resident) if !resident.handle.is_gone() => {
+                Some((resident.handle.clone(), resident.lock_left.clone()))
+            }
             _ => None,
         };
         // None opens in a process that opens none, nor once a shutdown has released its sessions:
@@ -871,12 +873,13 @@ impl Runtime {
         if let Err(refused) = residents.admit_a_session() {
             return session::open(Some(id), async { Err(refused) }).0;
         }
+        let (predecessor, lock_left) = predecessor.unzip();
         let key = residents.key();
         let (hand, handed) = oneshot::channel();
-        let opening = self
-            .process
-            .opening()
-            .stored(id, options, predecessor, handed);
+        let opening =
+            self.process
+                .opening()
+                .stored(id, options, predecessor, lock_left.flatten(), handed);
         let (handle, task) = session::open(Some(id), opening);
         let resident = Resident::new(key, &handle, &task);
         if let Some(superseded) = residents.by_id.insert(id, resident)
@@ -1191,7 +1194,16 @@ struct Resident {
     handed_out: Instant,
     /// The session whose sub-agent this one is: none for a root.
     parent: Option<Uuid>,
+    /// Where a claim on a fork's copy leaves the copy's lock as it ends, for the opening that
+    /// waits behind it: none for a session, and for any other claim.
+    lock_left: Option<LockLeft>,
 }
+
+/// Where a claim on a fork's copy leaves the copy's lock as it ends, for the opening that waits
+/// behind the claim to take over once it is open, and where an opening refused before then leaves
+/// it for the fork that takes the copy back: let go in between, the copy could be taken by another
+/// process, or opened here without the options its fork asked for.
+pub(super) type LockLeft = Arc<std::sync::Mutex<Option<meka_base::fs::FileLock>>>;
 
 /// Where a resident session is in its life, as whoever asks for it is answered.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1216,6 +1228,7 @@ impl Resident {
             phase: Phase::Serving,
             handed_out: Instant::now(),
             parent: None,
+            lock_left: None,
         }
     }
 
@@ -1338,6 +1351,14 @@ impl Residency for Residence {
             .get(&session)
             .filter(|resident| resident.serves())
             .map(|resident| resident.handle.clone())
+    }
+
+    fn claimant(&self) -> Option<Claimant> {
+        let task = self.registry.lock().resident_mut(self.key)?.task.clone();
+        Some(Claimant {
+            registry: Arc::clone(&self.registry),
+            task,
+        })
     }
 }
 
@@ -1604,41 +1625,63 @@ impl Runtime {
         if residents.closed {
             return Err(MekaError::Leaving);
         }
-        let key = residents.key();
-        // A mailbox nothing reads, closed as the claim ends: what an opening behind the claim
-        // waits for, as a successor waits for the session before it.
-        let (mailbox, held) = mpsc::unbounded_channel();
-        let (_shown, live) = watch::channel(Live::OPENING);
-        let claimed = Resident {
-            key,
-            handle: SessionHandle::new(mailbox, Arc::new(OnceLock::from(id)), live),
-            task: task.clone(),
-            phase: Phase::Editing,
-            handed_out: Instant::now(),
-            parent: None,
-        };
-        if let Some(superseded) = residents.by_id.insert(id, claimed)
-            && !superseded.handle.is_gone()
-        {
-            residents.superseded.push(superseded);
-        }
+        let claim = claim_in(&mut residents, &self.process.registry, id, task, None);
         drop(residents);
-        Ok(Route::Claimed(Claim {
-            registry: Arc::clone(&self.process.registry),
-            key,
-            lock: None,
-            _held: held,
-        }))
+        Ok(Route::Claimed(claim))
+    }
+}
+
+/// Claim `id` in `residents`, `registry`'s, for `task`, the edit's: an entry the claim's holds as a
+/// session's holds its own, superseding whatever was there, with `lock_left` where it leaves its
+/// lock as it ends.
+fn claim_in(
+    residents: &mut Residents,
+    registry: &Arc<Registry>,
+    id: Uuid,
+    task: &AbortHandle,
+    lock_left: Option<LockLeft>,
+) -> Claim {
+    let key = residents.key();
+    // A mailbox nothing reads, closed as the claim ends: what an opening behind the claim waits
+    // for, as a successor waits for the session before it.
+    let (mailbox, held) = mpsc::unbounded_channel();
+    let (_shown, live) = watch::channel(Live::OPENING);
+    let claimed = Resident {
+        key,
+        handle: SessionHandle::new(mailbox, Arc::new(OnceLock::from(id)), live),
+        task: task.clone(),
+        phase: Phase::Editing,
+        handed_out: Instant::now(),
+        parent: None,
+        lock_left: lock_left.clone(),
+    };
+    if let Some(superseded) = residents.by_id.insert(id, claimed)
+        && !superseded.handle.is_gone()
+    {
+        residents.superseded.push(superseded);
+    }
+    Claim {
+        registry: Arc::clone(registry),
+        key,
+        task: task.clone(),
+        lock: None,
+        lock_left,
+        _held: held,
     }
 }
 
 /// An edit's claim on a stored session nothing here holds: its entry in the registry, and the
 /// session's lock once the edit takes it. Dropped as the edit ends, in this order: the lock given
-/// up, the entry taken out, and then what waits behind the claim goes on.
+/// up, or left for the opening that waits behind a claim on a fork's copy, the entry taken out,
+/// and then what waits behind the claim goes on.
 pub(super) struct Claim {
     registry: Arc<Registry>,
     key: u64,
+    /// The edit's task, which a claim it makes on a fork's copy holds too.
+    task: AbortHandle,
     lock: Option<meka_base::fs::FileLock>,
+    /// Where the lock is left as the claim ends, for a claim on a fork's copy.
+    lock_left: Option<LockLeft>,
     /// The claim's mailbox, which what waits behind the claim waits on: let go last.
     _held: mpsc::UnboundedReceiver<Command>,
 }
@@ -1648,12 +1691,63 @@ impl Claim {
     pub(super) fn hold(&mut self, lock: meka_base::fs::FileLock) {
         self.lock = Some(lock);
     }
+
+    /// Where the claim leaves its lock as it ends, for a claim on a fork's copy: what the copy's
+    /// failed opening leaves it in again.
+    pub(super) fn lock_left(&self) -> Option<LockLeft> {
+        self.lock_left.clone()
+    }
+
+    /// What claims a fork's copy for the edit that holds this claim.
+    pub(super) fn claimant(&self) -> Claimant {
+        Claimant {
+            registry: Arc::clone(&self.registry),
+            task: self.task.clone(),
+        }
+    }
+
+    /// End the claim with its lock given up, never left for an opening behind it: what a copy
+    /// that is taken back ends with, so the delete that takes it back can lock it.
+    pub(super) fn let_go(mut self) {
+        drop(self.lock.take());
+    }
 }
 
 impl Drop for Claim {
     fn drop(&mut self) {
-        drop(self.lock.take());
+        let lock = self.lock.take();
+        match &self.lock_left {
+            // Left for the opening that waits behind the claim, which took a share of the slot as
+            // it was asked for; with none, the slot goes with the claim, and the lock with it.
+            Some(left) => *meka_base::sync::lock(left) = lock,
+            None => drop(lock),
+        }
         self.registry.lock().remove(self.key);
+    }
+}
+
+/// What claims a fork's copy, for the task of the edit that makes it: the registry, and the task
+/// the claim's entry holds, which a shutdown aborts when the claim outlives its grace.
+#[derive(Clone)]
+pub(super) struct Claimant {
+    registry: Arc<Registry>,
+    task: AbortHandle,
+}
+
+impl Claimant {
+    /// Claim `id`, a fork's copy whose id was just minted, as an edit claims a stored session
+    /// nothing here holds: an opening or an edit of it here waits behind the claim, and an opening
+    /// that waits takes over the lock the claim leaves as it ends. None once a shutdown has
+    /// released the sessions, the copy then let go as its fork ends.
+    pub(super) fn claim_copy(&self, id: Uuid) -> Option<Claim> {
+        let mut residents = self.registry.lock();
+        if residents.closed {
+            return None;
+        }
+        let left = Some(LockLeft::default());
+        let claim = claim_in(&mut residents, &self.registry, id, &self.task, left);
+        drop(residents);
+        Some(claim)
     }
 }
 
@@ -1842,12 +1936,17 @@ impl Opening {
         id: Uuid,
         options: OpenOptions,
         predecessor: Option<SessionHandle>,
+        lock_left: Option<LockLeft>,
         handed: oneshot::Receiver<Residence>,
     ) -> Result<SessionParts> {
         let residence = handed.await.map_err(|_| unplaced())?;
         if let Some(predecessor) = predecessor {
             predecessor.closed().await;
         }
+        // What a claim on a fork's copy left as it ended stays there until the session holds it:
+        // an opening refused before then leaves it for the fork, which takes the copy back under
+        // it.
+        let lock_left = lock_left.filter(|left| meka_base::sync::lock(left).is_some());
         let store = &self.assembly.store;
         let config = &self.assembly.config;
         if let Some(level) = options.level {
@@ -1871,7 +1970,13 @@ impl Opening {
         // refusal that is true arrives ahead of `SessionLocked`.
         refuse_a_spawned_session(store, Some(id)).await?;
         residence.unless_shut_down()?;
-        let (lock, row) = store.open_session_row(id).await?;
+        let (lock, row) = match &lock_left {
+            Some(_) => (None, session_row(store, id).await?),
+            None => {
+                let (lock, row) = store.open_session_row(id).await?;
+                (Some(lock), row)
+            }
+        };
         // Needs only the row, and refuses before anything is written.
         let directory = match &workspace {
             Some(workspace) => workspace.directory.clone(),
@@ -1924,9 +2029,16 @@ impl Opening {
                 answers,
             })
             .await?;
-        *meka_base::sync::lock(&engine.agent.cells().session_lock) = Some(lock);
         engine.agent.hydrate_checklist(&conversation).await;
         let intake = Intake::open(store.clone(), Some(id)).await?;
+        // Taken over past the last step that can refuse the opening.
+        let lock = match lock {
+            Some(lock) => lock,
+            None => lock_left
+                .and_then(|left| meka_base::sync::lock(&left).take())
+                .ok_or_else(|| MekaError::Internal("the copy's lock left its slot".to_string()))?,
+        };
+        *meka_base::sync::lock(&engine.agent.cells().session_lock) = Some(lock);
         // Last: an opening refused at any step before leaves the row at the level and in the
         // workspace it had. What the row already says is not written again, so an opening that
         // changes nothing does not move the session in a listing.

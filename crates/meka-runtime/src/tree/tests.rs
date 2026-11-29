@@ -3141,7 +3141,7 @@ async fn a_background_sub_agent_let_go_with_its_parent_is_recorded_stopped_by_it
 }
 
 /// An edit sent to a sub-agent that waits for its turn is not served until the turn is in, and
-/// is then refused as a turn in flight: a sub-agent takes no command before its one turn.
+/// is then refused as a sub-agent at work: a sub-agent takes no command before its one turn.
 #[tokio::test(start_paused = true)]
 async fn an_edit_sent_to_a_sub_agent_before_its_turn_waits_behind_it() {
     let install = Install::new();
@@ -3169,7 +3169,7 @@ async fn an_edit_sent_to_a_sub_agent_before_its_turn_waits_behind_it() {
     turn.open.notify_one();
     let refused = within(exported).await.map(|_| "an archive");
     assert!(
-        matches!(refused, Err(MekaError::TurnInFlight { .. })),
+        matches!(refused, Err(MekaError::SubagentAtWork { id }) if id == child),
         "{refused:?}"
     );
     until_ended(&mut events).await;
@@ -4311,6 +4311,102 @@ async fn a_fork_of_a_session_with_a_sub_agent_at_work_is_refused() {
     within(runtime.catalog().fork(root_id, fork))
         .await
         .expect("forked");
+}
+
+/// A sub-agent at work refuses whatever waits for it to stand still as a sub-agent at work, the
+/// refusal it decides itself: a delete of its id, a fork, a rewind and an export each say it is
+/// still running, since nothing outside its parent's call can stop its turn. Once it has ended,
+/// its delete goes through.
+#[tokio::test(start_paused = true)]
+async fn a_sub_agent_at_work_refuses_what_waits_for_it_as_at_work() {
+    let install = Install::with("\n[background]\nenabled = true\n");
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let (root, _) = a_root(&install, &scripts, &runtime, vec![
+        tool_round(vec![spawning("s1", "look around", true)]),
+        text_round("spawned"),
+    ])
+    .await;
+    let gate = tokio_util::sync::CancellationToken::new();
+    let child_script = scripts.give_child(vec![held_until(&gate)]);
+    let mut events = watch(&root).await;
+    within(root.start(says("delegate")))
+        .await
+        .expect("admitted");
+    let child = started_child(&mut events).await;
+    until_ended(&mut events).await;
+    requests_reach(&child_script, 1).await;
+    let catalog = runtime.catalog();
+    let at_work =
+        |refused: &MekaError| matches!(refused, MekaError::SubagentAtWork { id } if *id == child);
+
+    let deleted = within(catalog.delete(child)).await.expect_err("refused");
+    assert!(at_work(&deleted), "{deleted:?}");
+    let forked = within(catalog.fork(child, crate::edits::Fork::default()))
+        .await
+        .expect_err("refused");
+    assert!(at_work(&forked), "{forked:?}");
+    let back = crate::edits::RewindTo::Turns(std::num::NonZeroUsize::MIN);
+    let rewound = within(catalog.rewind(child, back, None))
+        .await
+        .expect_err("refused");
+    assert!(at_work(&rewound), "{rewound:?}");
+    let exported = within(catalog.export(child)).await.err();
+    assert!(exported.as_ref().is_some_and(at_work), "{exported:?}");
+
+    gate.cancel();
+    until_child_ended(&mut events, child).await;
+    within(catalog.delete(child))
+        .await
+        .expect("deleted once it has ended");
+    let store = runtime.store_for_test();
+    assert!(store.session_info(child).await.expect("reads").is_none());
+}
+
+/// An item left for a sub-agent at work here is refused as not drivable before anything is
+/// written, as one left for a dormant sub-agent is: only its parent's call runs its turns.
+#[tokio::test(start_paused = true)]
+async fn an_item_left_for_a_sub_agent_at_work_is_refused_as_not_drivable() {
+    let install = Install::with("\n[background]\nenabled = true\n");
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let (root, _) = a_root(&install, &scripts, &runtime, vec![
+        tool_round(vec![spawning("s1", "look around", true)]),
+        text_round("spawned"),
+    ])
+    .await;
+    let gate = tokio_util::sync::CancellationToken::new();
+    let child_script = scripts.give_child(vec![held_until(&gate)]);
+    let mut events = watch(&root).await;
+    within(root.start(says("delegate")))
+        .await
+        .expect("admitted");
+    let child = started_child(&mut events).await;
+    until_ended(&mut events).await;
+    requests_reach(&child_script, 1).await;
+
+    let refused = within(
+        runtime
+            .catalog()
+            .enqueue(child, crate::handle::NewInboxItem {
+                class: meka_base::conversation::InboxClass::Followup,
+                source: None,
+                body: "read this".to_string(),
+                key: None,
+            }),
+    )
+    .await
+    .map(|_| ());
+    assert!(
+        matches!(refused, Err(MekaError::SessionNotDrivable(_))),
+        "{refused:?}"
+    );
+    let waiting = within(runtime.catalog().inbox(child))
+        .await
+        .expect("its inbox");
+    assert!(waiting.is_empty(), "nothing written: {waiting:?}");
+    gate.cancel();
+    until_child_ended(&mut events, child).await;
 }
 
 /// A delete of an idle session whose background sub-agent is at work lets the sub-agent end

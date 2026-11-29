@@ -2160,7 +2160,7 @@ fn snapshot(position: i64, checklist: Vec<meka_base::checklist::ChecklistItem>) 
             },
             row: None,
             profile: ProfileFit {
-                reads_images: false,
+                reads_images: Some(false),
             },
         },
         turn: None,

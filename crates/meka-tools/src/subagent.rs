@@ -1893,10 +1893,12 @@ impl Tool for AgentDeleteTool {
             .map_err(|error| MekaError::ToolExecution {
                 tool_name: "agent_delete".to_string(),
                 message: match error {
-                    MekaError::SessionLocked(_) | MekaError::TurnInFlight { .. } => format!(
-                        "sub-agent '{agent_id}' is still running; wait for it to finish before \
-                         deleting it."
-                    ),
+                    // One another process holds is at work there, as one refusing here is.
+                    MekaError::SessionLocked(_) | MekaError::SubagentAtWork { .. } => {
+                        format!("{} before deleting it.", MekaError::SubagentAtWork {
+                            id: agent_id
+                        })
+                    }
                     error => format!("failed to delete sub-agent: {error}"),
                 },
             })?;

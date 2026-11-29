@@ -546,16 +546,29 @@ pub struct SessionRecord {
 /// Whether a session's profile reads images as the installation configures it now, so a host can
 /// refuse a picture as it is attached and not only when the turn starts. Told from the
 /// configuration alone: no credential is loaded to say it.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProfileFit {
-    /// Whether it reads images: false for a profile that cannot serve.
-    pub reads_images: bool,
+    /// Whether it reads images: none for a profile that cannot serve, whose turn is refused for
+    /// why it cannot, which no vision setting mends.
+    pub reads_images: Option<bool>,
 }
 
 impl SessionRecord {
     /// The session's id: its row's, once there is one.
     pub fn id(&self) -> Option<Uuid> {
         self.row.as_ref().map(|row| row.id)
+    }
+
+    /// Refuse `images` attached to a prompt on the session when its profile reads none: every
+    /// host's one door ahead of the engine's own, each wording the refusal its way. A profile that
+    /// cannot serve refuses nothing here: the turn's admission refuses it for why it cannot.
+    pub fn refuse_images(&self, images: usize) -> Result<(), MekaError> {
+        if images > 0 && self.profile.reads_images == Some(false) {
+            return Err(MekaError::ProfileReadsNoImages {
+                profile: self.settings.profile.clone(),
+            });
+        }
+        Ok(())
     }
 }
 

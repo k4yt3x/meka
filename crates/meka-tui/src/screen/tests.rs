@@ -1559,3 +1559,34 @@ async fn another_session_s_task_is_none_of_the_screen_s_to_show_or_cancel() {
         .expect("the task is there");
     assert_eq!(row.status, meka_base::task::TaskStatus::Running);
 }
+
+/// An image is refused as it is attached only when the session's profile reads none, in the
+/// refusal every host shares; a profile the configuration lost refuses nothing here, since the
+/// turn's admission refuses it for the profile, which no vision setting mends.
+#[tokio::test]
+async fn an_image_is_refused_as_it_is_attached_only_when_the_profile_reads_none() {
+    let (root, mut held, snapshot, sandbox, _receiver, sender) = held_for_test().await;
+    let logs = meka_host::relay::RELAY.attach_screen(8);
+    let mut screen = screen_for_test(
+        &mut held,
+        snapshot,
+        sandbox,
+        receiver_for_test(),
+        sender,
+        logs,
+    );
+    let shot = root.path().join("shot.png");
+    screen.record.profile.reads_images = Some(false);
+    screen.attach_image(ImageOrigin::File(shot.clone()), "shot.png".to_string());
+    let shown = panel_shows(&mut screen);
+    assert!(
+        shown.contains("Profile 'mock' does not read images"),
+        "{shown}"
+    );
+    assert!(!screen.composer.is_reading(), "nothing attached");
+
+    screen.close_overlay();
+    screen.record.profile.reads_images = None;
+    screen.attach_image(ImageOrigin::File(shot), "shot.png".to_string());
+    assert!(screen.composer.is_reading(), "attached, its read under way");
+}

@@ -44,6 +44,12 @@ with `reason: "sse_lag"`. Read the feed promptly, or send `detach: true` for a t
 `turn-in-flight` while a turn or a compaction runs, and `409` `session-locked` while another Meka
 process holds the session. Export it once it is at rest.
 
+**A sub-agent at work answers `turn-in-flight`, not `session-locked`.** A `DELETE`, fork, rewind
+or export of a sub-agent its parent is running on this server is refused with `409`
+`turn-in-flight`, whose `detail` says the sub-agent is still running, where it was `session-locked`,
+which reads as another process holding it. Wait for the sub-agent to finish: nothing outside its
+parent's call stops it, and `POST /cancel` on its id does not either.
+
 **Compacting at `max_concurrent_turns` is refused with `429`.** A compaction is a turn of its own
 and counts against the cap, so with the server at `[serve].max_concurrent_turns`,
 `POST /v1/sessions/{id}/compact` is answered `429` `concurrency-limit` with a `Retry-After`, where

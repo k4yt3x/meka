@@ -475,9 +475,9 @@ impl Updates {
         })
     }
 
-    /// Whether the session's profile reads images, as its record last said.
-    pub(crate) fn reads_images(&self) -> bool {
-        self.record.profile.reads_images
+    /// Refuse `images` attached to a prompt as the session's record last said of its profile.
+    pub(crate) fn refuse_images(&self, images: usize) -> Result<(), MekaError> {
+        self.record.refuse_images(images)
     }
 
     /// The gauge as a session's opening seeds it, from `used` against `window`.

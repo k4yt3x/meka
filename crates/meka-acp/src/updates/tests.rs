@@ -51,7 +51,9 @@ fn record(level: Permission, title: &str) -> SessionRecord {
             turn_count: 0,
             usage: TurnUsage::default(),
         }),
-        profile: ProfileFit { reads_images: true },
+        profile: ProfileFit {
+            reads_images: Some(true),
+        },
     }
 }
 

@@ -36,7 +36,7 @@ use uuid::Uuid;
 
 use super::{
     assembly::{Assembly, refuse_a_spawned_session, release_what_the_deleted_held},
-    edits::{self, Compact, Compacted, Fork, RewindTo, Rewound, Transcript},
+    edits::{self, Compact, Compacted, Fork, ForkedCopy, RewindTo, Rewound, Transcript},
     event::{
         InboxChange, ProfileFit, RowPosition, SessionRecord, SessionSettings, SessionState,
         Withdrawal,
@@ -196,13 +196,14 @@ pub struct ImportBinding {
     pub level: Option<Permission>,
 }
 
-/// Whether the profile `name` reads images as `providers` configure it now, false when it cannot
+/// Whether the profile `name` reads images as `providers` configure it now, none when it cannot
 /// serve: the one answer every record gives, the session's own and the catalog's of a dormant one.
 pub(super) fn profile_fit(providers: &meka_provider::ProviderRegistry, name: &str) -> ProfileFit {
     ProfileFit {
         // Why a profile cannot serve is the refusal of the turn that would run on it, which
-        // resolves the profile again; the record says only that it takes no image.
-        reads_images: providers.reads_images(name).unwrap_or(false),
+        // resolves the profile again; a door that refused its image would name a remedy that
+        // cannot work.
+        reads_images: providers.reads_images(name).ok(),
     }
 }
 
@@ -620,20 +621,23 @@ impl Catalog {
         let forked = self.copy_session(id, fork);
         let runtime = self.runtime.clone();
         answered(async move {
-            let copy = forked.await?;
-            runtime.announce(ProcessEvent::SessionCreated(Box::new(copy.clone())));
-            Ok(copy)
+            let ForkedCopy { record, claim } = forked.await?;
+            // Let go: an opening asked for meanwhile takes the lock over.
+            drop(claim);
+            runtime.announce(ProcessEvent::SessionCreated(Box::new(record.clone())));
+            Ok(record)
         })
     }
 
     /// [`Self::fork`] for a caller that goes on in the copy, the one door for such a fork, refused
-    /// as it is: the copy is opened here as `options` asks, and is open here before it is told
-    /// created, since a host reads a session's record when it is told it and a held session's
-    /// record says more. Answered with the copy's record, or with why the copy could not be
-    /// opened, the copy then taken back: deleted before anything is told of it, since nobody could
-    /// use an id nothing opens and a caller that retries would multiply it. A copy the delete is
-    /// refused for, one another process holds, stays, and is told created as [`Self::fork`] tells
-    /// one.
+    /// as it is: the copy is opened here as `options` asks, its lock handed from the fork to the
+    /// opening and never let go between the two, and is open here before it is told created,
+    /// since a host reads a session's record when it is told it and a held session's record says
+    /// more. An opening of the copy another caller here asked for first is the one handed out.
+    /// Answered with the copy's record, or with why the copy could not be opened, the copy then
+    /// taken back under the lock the failed opening leaves: deleted before anything is told of it,
+    /// since nobody could use an id nothing opens and a caller that retries would multiply it. A
+    /// copy whose delete fails stays, and is told created as [`Self::fork`] tells one.
     pub fn fork_and_open(
         &self,
         id: Uuid,
@@ -643,16 +647,29 @@ impl Catalog {
         let forked = self.copy_session(id, fork);
         let catalog = self.clone();
         answered(async move {
-            let copy = forked.await?;
+            let ForkedCopy {
+                record: copy,
+                claim,
+            } = forked.await?;
             let Some(id) = copy.id() else {
                 return Ok(Ok(copy));
             };
             let told = ProcessEvent::SessionCreated(Box::new(copy.clone()));
-            let Err(refused) = catalog.runtime.session_with(id, options).status().await else {
+            // Asked for while the claim holds the copy, so the opening waits behind it and takes
+            // over the lock it leaves.
+            let lock_left = claim.as_ref().and_then(Claim::lock_left);
+            let opening = catalog.runtime.session_with(id, options);
+            drop(claim);
+            let Err(refused) = opening.status().await else {
                 catalog.runtime.announce(told);
                 return Ok(Ok(copy));
             };
-            if let Err(error) = catalog.delete_telling(id, false).await {
+            let held = lock_left.and_then(|left| meka_base::sync::lock(&left).take());
+            let taken_back = match held {
+                Some(lock) => catalog.take_back(id, lock).await,
+                None => catalog.delete_telling(id, false).await,
+            };
+            if let Err(error) = taken_back {
                 tracing::warn!("failed to take back fork {id} that could not be opened: {error}");
                 catalog.runtime.announce(told);
             }
@@ -660,8 +677,23 @@ impl Catalog {
         })
     }
 
-    /// The copy [`Self::fork`] makes, told nothing.
-    fn copy_session(&self, id: Uuid, fork: Fork) -> Pending<SessionRecord> {
+    /// Take back `id`, a fork's copy whose refused opening left its `lock` with the fork: deleted
+    /// through the holder's door under it, never let go first, so no other process takes the copy
+    /// in between. A copy has no sub-agents, so its row is its tree.
+    async fn take_back(&self, id: Uuid, lock: meka_base::fs::FileLock) -> Result<()> {
+        #[cfg(test)]
+        self.held_dormant(id).await;
+        let deleted = self.store().delete_session(id).await;
+        drop(lock);
+        self.let_go_of_what_the_deleted_held().await;
+        if !deleted? {
+            return Err(MekaError::SessionNotFound(id));
+        }
+        Ok(())
+    }
+
+    /// The copy [`Self::fork`] makes, told nothing, under the claim that holds it.
+    fn copy_session(&self, id: Uuid, fork: Fork) -> Pending<ForkedCopy> {
         let sent = fork.clone();
         self.edit(
             id,
@@ -670,10 +702,19 @@ impl Catalog {
                 catalog.require(id).await?;
                 let store = catalog.store();
                 claim.hold(store.lock_session(id)?);
-                let row =
-                    edits::fork(store, id, fork, meka_store::SourceLock::HeldByCaller).await?;
-                let settings = settings_of(&row, &catalog.assembly().config);
-                Ok(catalog.record(settings, Some(row)))
+                let forked = edits::fork(
+                    store,
+                    id,
+                    fork,
+                    meka_store::SourceLock::HeldByCaller,
+                    Some(claim.claimant()),
+                )
+                .await?;
+                let settings = settings_of(&forked.row, &catalog.assembly().config);
+                Ok(ForkedCopy {
+                    record: catalog.record(settings, Some(forked.row)),
+                    claim: forked.claim,
+                })
             },
         )
     }
@@ -802,8 +843,21 @@ impl Catalog {
     /// Leave `item` for session `id`, answered with it as the store has it: by the session's own
     /// command when it is resident here; on a dormant one under its lock, then told on the process
     /// stream and to what waits for sessions, once the claim is let go, which opens its turn where
-    /// the process opens turns. Refused as locked when another process holds the session.
+    /// the process opens turns. Refused as locked when another process holds the session, and as
+    /// not drivable for a sub-agent's, at work here or not: its parent reaches it by its own door.
     pub fn enqueue(&self, id: Uuid, item: NewInboxItem) -> Pending<Enqueued> {
+        let catalog = self.clone();
+        answered(async move {
+            // Ahead of the route, which reaches a sub-agent at work here as any session: only its
+            // parent's call runs its turns. Its spawn terms never move, so nothing between this
+            // and the write makes it one.
+            refuse_a_spawned_session(catalog.store(), Some(id)).await?;
+            catalog.enqueue_routed(id, item).await
+        })
+    }
+
+    /// [`Self::enqueue`] past its refusal of a sub-agent's session.
+    fn enqueue_routed(&self, id: Uuid, item: NewInboxItem) -> Pending<Enqueued> {
         let sent = item.clone();
         self.edit(
             id,
@@ -811,12 +865,11 @@ impl Catalog {
             move |catalog, mut claim| async move {
                 catalog.require(id).await?;
                 let store = catalog.store();
-                refuse_a_spawned_session(store, Some(id)).await?;
                 claim.hold(store.lock_session(id)?);
                 let enqueued = leave_item(store, id, item).await?;
                 // An opening the watcher makes would wait behind the claim.
                 drop(claim);
-                // A root's: a spawned session is refused above.
+                // A root's: a spawned session is refused ahead of the route.
                 if !enqueued.replayed {
                     catalog.runtime.announce(ProcessEvent::Inbox {
                         session: id,
@@ -1110,8 +1163,9 @@ pub(super) type HeldDormant = (Uuid, oneshot::Sender<()>, oneshot::Receiver<()>)
 
 #[cfg(test)]
 impl Catalog {
-    /// Hold the next dormant delete or withdrawal of session `id` once, before its write: answers
-    /// where it is told it got there, and what lets it go on, by answering or by being dropped.
+    /// Hold the next dormant delete, a fork's take-back among them, or withdrawal of session `id`
+    /// once, before its write: answers where it is told it got there, and what lets it go on, by
+    /// answering or by being dropped.
     pub(crate) fn hold_dormant_edit_for_test(
         &self,
         id: Uuid,

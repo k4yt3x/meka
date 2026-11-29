@@ -443,10 +443,10 @@ async fn a_delete_is_refused_while_the_worker_is_held() {
     assert!(!store.session_exists(child).await.expect("exists"));
 }
 
-/// A worker at work in a session of the runtime refuses its delete as a turn in flight, which
+/// A worker at work in a session of the runtime refuses its delete as a sub-agent at work, which
 /// reads as the worker still running, as a held lock does.
 #[tokio::test]
-async fn a_delete_refused_as_a_turn_in_flight_says_the_worker_is_still_running() {
+async fn a_delete_refused_as_a_sub_agent_at_work_says_the_worker_is_still_running() {
     struct AtWork;
 
     #[async_trait::async_trait]
@@ -474,10 +474,8 @@ async fn a_delete_refused_as_a_turn_in_flight_says_the_worker_is_still_running()
             Err(MekaError::Leaving)
         }
 
-        async fn delete(&self, _parent: &ToolBuilderParams, _child: Uuid) -> Result<()> {
-            Err(MekaError::TurnInFlight {
-                doing: "delete the session",
-            })
+        async fn delete(&self, _parent: &ToolBuilderParams, child: Uuid) -> Result<()> {
+            Err(MekaError::SubagentAtWork { id: child })
         }
     }
 

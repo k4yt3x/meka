@@ -220,7 +220,7 @@ async fn a_turn_records_the_profile_that_served_it() {
     );
 
     let (forked, _lock) = store
-        .fork_session_locked(id, ForkOverrides::default(), SourceLock::Probe)
+        .fork_session_locked(id, ForkOverrides::default(), SourceLock::Probe, |_| {})
         .await
         .expect("fork")
         .expect("the source exists");

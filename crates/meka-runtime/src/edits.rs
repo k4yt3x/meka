@@ -16,9 +16,9 @@ use uuid::Uuid;
 
 use super::{
     catalog::context_messages,
-    event::{Recorded, RowPosition},
+    event::{Recorded, RowPosition, SessionRecord},
     history::recorded,
-    process::session_row,
+    process::{Claim, Claimant, session_row},
 };
 
 /// Where a rewind takes a conversation back to.
@@ -210,16 +210,32 @@ async fn rewound(store: &Store, id: Uuid) -> Result<Rewound> {
     })
 }
 
+/// What a fork made: the copy's row, and the claim on the copy that holds its lock, which
+/// whoever continues in the copy opens it behind; none where nothing claimed it, the copy then
+/// let go.
+pub(super) struct Forked {
+    pub(super) row: SessionSummary,
+    pub(super) claim: Option<Claim>,
+}
+
+/// A fork's copy as the fork answers it: its record, and the claim [`Forked`] says.
+pub(crate) struct ForkedCopy {
+    pub(crate) record: SessionRecord,
+    pub(crate) claim: Option<Claim>,
+}
+
 /// Copy session `id` as `fork` asks, the source held still by `source`: the precondition and the
 /// turn to branch before decided on the source as it is copied, the copy made by the store's one
-/// fork door, cut back to before that turn, and let go, and taken back when its branch or its
-/// read fails: the copy every fork makes, whichever host or command asks for it.
+/// fork door, which tells its id to `claimant` ahead of its rows, cut back to before that turn,
+/// and handed on under its claim, and taken back when its branch or its read fails: the copy
+/// every fork makes, whichever host or command asks for it.
 pub(super) async fn fork(
     store: &Store,
     id: Uuid,
     fork: Fork,
     source: SourceLock,
-) -> Result<SessionSummary> {
+    claimant: Option<Claimant>,
+) -> Result<Forked> {
     let Fork {
         at_turn,
         unless_changed,
@@ -241,8 +257,13 @@ pub(super) async fn fork(
         additional_roots: roots,
         token_id,
     };
+    // Claimed here as the store tells the id, ahead of the copy's rows: an opening or an edit of
+    // the copy asked for here from the moment a listing shows it waits behind the fork.
+    let mut claim = None;
     let (copy, lock) = store
-        .fork_session_locked(id, overrides, source)
+        .fork_session_locked(id, overrides, source, |copy| {
+            claim = claimant.and_then(|claimant| claimant.claim_copy(copy));
+        })
         .await?
         .ok_or(MekaError::SessionNotFound(id))?;
     let lock = lock
@@ -253,6 +274,15 @@ pub(super) async fn fork(
             );
         })
         .ok();
+    // Held by the claim, which hands it to whoever continues in the copy; with no claim, let go
+    // as the fork ends.
+    let lock = match (&mut claim, lock) {
+        (Some(claim), Some(lock)) => {
+            claim.hold(lock);
+            None
+        }
+        (_, lock) => lock,
+    };
     let made = async {
         if let Some((turn, cut)) = branch {
             cut_rows(store, copy, RewindTo::Turn(turn), cut).await?;
@@ -260,17 +290,20 @@ pub(super) async fn fork(
         session_row(store, copy).await
     }
     .await;
-    // Let go: whoever continues in the copy opens it.
     drop(lock);
-    if made.is_err()
-        && let Err(error) = store.delete_session_unless_attached(copy).await
-    {
-        tracing::warn!(
-            "failed to take back fork {} that was not finished: {error}",
-            copy
-        );
+    match made {
+        Ok(row) => Ok(Forked { row, claim }),
+        Err(error) => {
+            // Given up, never left for an opening, so the delete below can lock the copy.
+            if let Some(claim) = claim {
+                claim.let_go();
+            }
+            if let Err(error) = store.delete_session_unless_attached(copy).await {
+                tracing::warn!("failed to take back fork {copy} that was not finished: {error}");
+            }
+            Err(error)
+        }
     }
-    made
 }
 
 /// The compaction that has just landed on session `id`, its boundary as history reads it, and the

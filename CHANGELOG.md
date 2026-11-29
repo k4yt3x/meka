@@ -92,6 +92,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A memory or skill description cut short in an index ends in `…`, not `...`.
 - Subscribing to a resource another session already holds no longer asks the MCP server again.
 - A failed tool call reads `Tool error: …`, where it read `Error: …`, another label or none.
+- The refusal of an image on a profile without vision names the command or route that turns it on.
 
 ### Removed
 
@@ -125,6 +126,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A call on an MCP server removed, restarted or shutting down says which, not "disabled in config".
 - An MCP server's restart keeps every session's resource subscriptions and the updates recorded.
 - Unsubscribing from a resource on an MCP server that is down ends the subscription, not an error.
+- **Breaking:** HTTP answers a sub-agent at work `409` `turn-in-flight`, not `session-locked`.
+- A delete, fork, rewind or export of a sub-agent at work is refused as still running, not as held.
+- Turning a profile's `vision` on or off reaches the sessions already open on it.
+- Another process cannot take a fork's copy before the fork opens it or takes it back.
 
 ### Security
 

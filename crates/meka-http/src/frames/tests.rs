@@ -291,7 +291,9 @@ fn record(parent: Option<Uuid>) -> SessionRecord {
             turn_count: 1,
             usage: TurnUsage::default(),
         }),
-        profile: ProfileFit { reads_images: true },
+        profile: ProfileFit {
+            reads_images: Some(true),
+        },
     }
 }
 

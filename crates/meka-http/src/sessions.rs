@@ -348,7 +348,7 @@ fn mark_the_change(hold: Option<&std::path::Path>) {
         (status = 204, description = "Session deleted (idempotent, also returned for unknown ids)"),
         (status = 401, description = "Authorization missing or invalid", body = ProblemDetail),
         (status = 403, description = "Insufficient scope", body = ProblemDetail),
-        (status = 409, description = "A turn is in flight; cancel first (`/errors/turn-in-flight`). Or another Meka process holds the session (`/errors/session-locked`)", body = ProblemDetail),
+        (status = 409, description = "A turn is in flight; cancel first. Or the session is a sub-agent at work; wait for it to finish (`/errors/turn-in-flight`). Or another Meka process holds the session (`/errors/session-locked`)", body = ProblemDetail),
         (status = 500, description = "Internal server error", body = ProblemDetail),
     ),
     security(("bearerAuth" = ["sessions:w"]))
@@ -364,10 +364,9 @@ pub(crate) async fn delete(
             tracing::debug!("answered 204 for a delete of session {id}: {error}");
             Ok(StatusCode::NO_CONTENT)
         }
-        Err(error @ MekaError::TurnInFlight { .. }) => Err(busy_or_held(&state, id, error, || {
-            ProblemDetail::for_error(&MekaError::SessionLocked(id), false)
-        })
-        .await),
+        Err(error @ (MekaError::TurnInFlight { .. } | MekaError::SubagentAtWork { .. })) => {
+            Err(agent_build_problem(id, "failed to delete session", error))
+        }
         Err(error) => Err(refusal("failed to delete session", error)),
     }
 }
@@ -393,7 +392,7 @@ pub(crate) async fn delete(
         (status = 401, description = "Authorization missing or invalid", body = ProblemDetail),
         (status = 403, description = "Insufficient scope", body = ProblemDetail),
         (status = 404, description = "Session not found", body = ProblemDetail),
-        (status = 409, description = "A turn is in flight on the source; cancel first (`/errors/turn-in-flight`). Or another Meka process holds the source, or the source is a sub-agent at work (`/errors/session-locked`)", body = ProblemDetail),
+        (status = 409, description = "A turn is in flight on the source; cancel first. Or the source is a sub-agent at work; wait for it to finish (`/errors/turn-in-flight`). Or another Meka process holds the source (`/errors/session-locked`)", body = ProblemDetail),
         (status = 412, description = "`If-Match` names a conversation that has since changed (`/errors/precondition-failed`); `position` carries the current one", body = ProblemDetail),
         (status = 413, description = "Request body exceeds `[serve] max_body_bytes`", body = ProblemDetail),
         (status = 422, description = "Invalid body, or `turn_id` names no turn the source's context holds", body = ProblemDetail),
@@ -439,16 +438,7 @@ pub(crate) async fn fork(
         }
         Some(_) => catalog.fork(id, fork).await.map(Ok),
     };
-    let opened = match forked {
-        Ok(opened) => opened,
-        Err(error @ MekaError::TurnInFlight { .. }) => {
-            return Err(busy_or_held(&state, id, error, || {
-                ProblemDetail::for_error(&MekaError::SessionLocked(id), false)
-            })
-            .await);
-        }
-        Err(error) => return Err(edit_refused(id, "failed to fork session", error)),
-    };
+    let opened = forked.map_err(|error| edit_refused(id, "failed to fork session", error))?;
     // A copy that could not be opened is the runtime's to take back, and was told to nobody: the
     // refusal names the source.
     let copy = opened
@@ -518,25 +508,6 @@ pub(crate) async fn tools(
             .map(|tool| ToolView::new(tool.name, tool.description, tool.permission, tool.deferred))
             .collect(),
     }))
-}
-
-/// What an edit of session `id` refused as `busy` is answered: a sub-agent's at work is its
-/// parent's to hold, as a session another process runs is, and `held` words that; any other
-/// session's runs a turn.
-pub(crate) async fn busy_or_held(
-    state: &ServeState,
-    id: Uuid,
-    busy: MekaError,
-    held: impl FnOnce() -> ProblemDetail,
-) -> ProblemDetail {
-    match state.runtime.catalog().spawn_terms(id).await {
-        Ok(Some(_)) => {
-            tracing::debug!("answered session {id}'s refusal as held by its parent: {busy}");
-            held()
-        }
-        Ok(None) => agent_build_problem(id, "failed to edit the session", busy),
-        Err(error) => agent_build_problem(id, "failed to read session", error),
-    }
 }
 
 /// Per-session capabilities flags declared at create time. Defaults match the bot/bridge use

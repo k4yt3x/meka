@@ -51,8 +51,8 @@ use super::{
         ignore_client_mcp_servers, listing_fallback_cwd, parse_session_id, session_info,
     },
     prompt::{
-        LocalAnswer, LocalCommand, available_commands, images_refused, invocation_in, invoked,
-        local_command, mcp_list_text, sent_prompt, sent_text, status_text, usage_text,
+        LocalAnswer, LocalCommand, available_commands, invocation_in, invoked, local_command,
+        mcp_list_text, sent_prompt, sent_text, status_text, usage_text,
     },
     sessions::{ANSWERS, ChangeResponder, Host, Job, Opening, Session, no_id, nothing_spent},
     updates::AskedBy,
@@ -577,7 +577,6 @@ async fn prompt(
         Ok(sent) => sent,
         Err(error) => return responder.respond_with_error(error),
     };
-    let has_images = !images.is_empty();
     // Ahead of the session, so a prompt with nothing in it never reaches it.
     if let Err(error) = TurnInput::sent(parts.clone(), images.clone()) {
         return responder.respond_with_error(acp_error_for(&error, false));
@@ -590,8 +589,8 @@ async fn prompt(
     // Asked of the record the session's reader holds, every host's one answer to whether its
     // profile reads images; one still opening has none yet, and the engine's admission answers
     // for it.
-    if has_images && session.reads_images() == Some(false) {
-        return responder.respond_with_error(images_refused());
+    if let Err(refusal) = session.refuse_images(images.len()) {
+        return responder.respond_with_error(acp_error_for(&refusal, false));
     }
     let index = host.skill_index().await;
     host.tell(&session, available_commands(&index));

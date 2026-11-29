@@ -1583,3 +1583,50 @@ async fn an_edited_profile_reaches_a_resident_session_at_its_next_turn() {
         "{refusal:?}"
     );
 }
+
+/// What each record `feed` holds now says its profile reads, read without waiting.
+fn fits_held(feed: &mut Subscription) -> Vec<Option<bool>> {
+    std::iter::from_fn(|| feed.next().now_or_never().flatten())
+        .filter_map(|published| match &*published.event {
+            Event::Session(record) => Some(record.profile.reads_images),
+            _ => None,
+        })
+        .collect()
+}
+
+/// An edit that changes what a resident session's profile serves has the session tell its record
+/// again, so a host that holds the record refuses a picture by what is served now; an edit that
+/// changes nothing of it tells none.
+#[tokio::test(start_paused = true)]
+async fn an_edit_that_changes_what_a_resident_session_s_profile_reads_tells_its_record() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let session = resident_on(&install, &runtime, "test-profile", WriteRow::Now).await;
+    let mut feed = within(session.attach(Observer::default()))
+        .await
+        .expect("attached");
+    let attached = within(feed.next()).await.expect("its snapshot");
+    let Event::Attached(snapshot) = &*attached.event else {
+        panic!("the snapshot first: {attached:?}");
+    };
+    assert_eq!(snapshot.session.profile.reads_images, Some(true));
+    fits_held(&mut feed);
+
+    applied(&runtime, InstallationEdit::EditProfile {
+        name: "test-profile".to_string(),
+        changes: ProfileChanges {
+            vision: installation::Patch::Set(false),
+            ..ProfileChanges::default()
+        },
+        default: false,
+    })
+    .await;
+    // Served behind the refit, which the edit sent before it was answered.
+    within(session.status()).await.expect("status");
+    assert_eq!(fits_held(&mut feed), [Some(false)]);
+
+    applied(&runtime, InstallationEdit::Reload).await;
+    within(session.status()).await.expect("status");
+    assert!(fits_held(&mut feed).is_empty(), "nothing it serves changed");
+}

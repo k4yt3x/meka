@@ -20,9 +20,8 @@ fn png_input() -> ImageInput {
 /// [`decode_turn_images`] over uploads alone, each answered as the source it decoded to.
 async fn decoded(
     images: &[ImageInput],
-    vision: bool,
 ) -> Result<Vec<meka_base::image::ImageSource>, ProblemDetail> {
-    decode_turn_images(images, vision).await.map(|pending| {
+    decode_turn_images(images).await.map(|pending| {
         pending
             .into_iter()
             .map(|image| match image {
@@ -43,7 +42,7 @@ async fn decoding_the_images_names_the_one_that_fails() {
         data: Some(base64::engine::general_purpose::STANDARD.encode(b"not an image")),
         hash: None,
     };
-    let problem = decoded(&[png_input(), garbage], true)
+    let problem = decoded(&[png_input(), garbage])
         .await
         .expect_err("should reject");
     assert_eq!(problem.status, 422);
@@ -60,7 +59,7 @@ async fn an_image_entry_to_decode_is_bytes_with_a_media_type_or_a_hash() {
         data: Some("AAAA".to_string()),
         hash: None,
     };
-    let problem = decoded(&[bare_data], true)
+    let problem = decoded(&[bare_data])
         .await
         .expect_err("bytes without their media type");
     assert_eq!(problem.status, 422);
@@ -76,7 +75,7 @@ async fn an_image_entry_to_decode_is_bytes_with_a_media_type_or_a_hash() {
         data: None,
         hash: Some("abc".to_string()),
     };
-    let problem = decoded(&[png_input(), typed_hash], true)
+    let problem = decoded(&[png_input(), typed_hash])
         .await
         .expect_err("a hash carries its own media type");
     assert!(
@@ -94,7 +93,7 @@ async fn an_image_entry_to_decode_is_bytes_with_a_media_type_or_a_hash() {
 async fn decoding_an_image_falls_back_to_its_magic_bytes() {
     let mut input = png_input();
     input.media_type = Some("application/octet-stream".to_string());
-    let decoded = decoded(&[input], true)
+    let decoded = decoded(&[input])
         .await
         .expect("should decode via magic bytes");
     assert_eq!(decoded[0].media_type(), "image/png");
@@ -116,7 +115,7 @@ async fn decoding_refuses_an_image_past_the_size_cap() {
         hash: None,
     };
     // Matched rather than `expect_err`, which would print the whole payload it decoded.
-    let Err(problem) = decoded(&[oversized], true).await else {
+    let Err(problem) = decoded(&[oversized]).await else {
         panic!("should reject");
     };
     assert_eq!(problem.status, 422);

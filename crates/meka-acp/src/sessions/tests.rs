@@ -1157,11 +1157,11 @@ fn image_prompt(session: &SessionId) -> PromptRequest {
     )])
 }
 
-/// An image for a session whose record says its profile reads none is refused at the door, in
-/// the words of the image refusal: here the record was told once the configuration lost the
-/// profile, which the configuration has nothing to say of.
+/// An image for a session whose profile the configuration lost goes past the door, which has no
+/// vision to ask for, and is refused as any prompt on that session is: for the profile that is
+/// gone, the record having been told once the configuration lost it.
 #[tokio::test(start_paused = true)]
-async fn an_image_for_a_session_whose_record_reads_none_is_refused_at_the_door() {
+async fn an_image_for_a_session_whose_profile_is_gone_is_refused_for_the_profile() {
     let fixture = Fixture::new(Vec::new()).await;
     let host = Host::new(fixture.runtime.clone(), serving());
     fixture.scripts.give(Vec::new());
@@ -1214,15 +1214,21 @@ async fn an_image_for_a_session_whose_record_reads_none_is_refused_at_the_door()
         )
         .await
         .expect_err("refused");
-        let door = super::super::prompt::images_refused();
-        assert_eq!(refused.code, door.code);
-        assert_eq!(refused.data, door.data);
+        let gone = acp_error_for(
+            &MekaError::ProfileNotConfigured {
+                name: "other".to_string(),
+                known: vec!["mock".to_string()],
+            },
+            false,
+        );
+        assert_eq!(refused.code, gone.code);
+        assert_eq!(refused.data, gone.data);
     })
     .await;
 }
 
 /// An image for a session still opening, whose reader holds no record yet, goes past the door to
-/// the engine, whose admission answers it in its own words.
+/// the engine, whose admission refuses it as the door would have, in the same words.
 #[tokio::test(start_paused = true)]
 async fn an_image_for_a_session_still_opening_goes_to_the_engine() {
     let fixture = Fixture::new(Vec::new()).await;
@@ -1257,19 +1263,20 @@ async fn an_image_for_a_session_still_opening_goes_to_the_engine() {
         tokio::time::sleep(Duration::from_secs(1)).await;
         assert!(
             host.resident(id)
-                .is_some_and(|open| open.reads_images().is_none()),
-            "the premise: the reader holds no record"
+                .is_some_and(|open| open.refuse_images(1).is_ok()),
+            "the premise: the reader holds no record, which would refuse the image"
         );
         go_on.send(()).expect("the session is stalled");
         within(loading.block_task()).await.expect("loaded");
         let refused = within(prompting.block_task()).await.expect_err("refused");
-        assert_eq!(
-            refused.data,
-            Some(serde_json::json!(
-                "configuration error: profile 'mock' does not read images and this session holds \
-                 1 image; switch to a profile with vision"
-            ))
+        let door = acp_error_for(
+            &MekaError::ProfileReadsNoImages {
+                profile: "mock".to_string(),
+            },
+            false,
         );
+        assert_eq!(refused.code, door.code);
+        assert_eq!(refused.data, door.data);
     })
     .await;
 }

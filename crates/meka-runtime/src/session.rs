@@ -51,7 +51,7 @@ use uuid::Uuid;
 use super::{
     arrivals::{PutBack, SessionArrivals, Take},
     assembly::{refuse_a_spawned_session, release_what_the_deleted_held},
-    edits::{self, Compact, Compacted, Fork, RewindTo, Rewound, Transcript},
+    edits::{self, Compact, Compacted, Fork, ForkedCopy, RewindTo, Rewound, Transcript},
     event::{
         Answer as PromptAnswer, Asked, ChildEvent, CompactionEvent, Event, EventId, HighWaterMark,
         InboxChange, Numbered, ObserverId, OpenedOn, PartDelta, PartEvent, PartRef, Preview,
@@ -149,6 +149,12 @@ pub(crate) trait Residency: Send + Sync {
     /// The session `session` resident here and not leaving, read without activity: what a root
     /// tells of a prompt it holds for one of its sub-agents.
     fn reach(&self, _session: Uuid) -> Option<SessionHandle> {
+        None
+    }
+
+    /// What claims a fork's copy for the session's own task, so the copy is held from its id's
+    /// minting until whoever continues in it opens it: none where nothing registers the session.
+    fn claimant(&self) -> Option<super::process::Claimant> {
         None
     }
 }
@@ -412,6 +418,7 @@ async fn refuse_every_command(mut mailbox: mpsc::UnboundedReceiver<Command>, fai
             | Command::InterruptsWaiting { .. }
             | Command::Renamed(_)
             | Command::RenamesServed
+            | Command::Refit
             | Command::Mirror(_) => {}
             #[cfg(test)]
             Command::AbortTurn
@@ -527,7 +534,7 @@ type Edited = (Option<Conversation>, Box<Done>);
 /// What an edit did.
 enum Done {
     Rewound(Result<Rewound>),
-    Forked(Result<SessionSummary>),
+    Forked(Result<edits::Forked>),
     Exported(Result<SessionExport>),
     Transcribed(Result<Transcript>),
 }
@@ -537,7 +544,7 @@ enum Done {
 /// from the rows.
 enum Owing {
     Rewind(Owed<Rewound>),
-    Fork(Owed<SessionRecord>),
+    Fork(Owed<ForkedCopy>),
     Export(Answer<SessionExport>),
     Transcript(Answer<Transcript>),
 }
@@ -800,6 +807,9 @@ struct Session {
     /// A rename changed the settings and the record is not told yet: it is once the rename is
     /// served.
     rename_untold: bool,
+    /// What its profile serves, as the last record handed out said it: a refit tells the record
+    /// again when the installation says otherwise now.
+    fit_told: ProfileFit,
     /// The turn in flight as a late joiner is told it, kept as the session publishes.
     in_flight: Option<InFlight>,
     last_turn: Option<Numbered<TurnClosing>>,
@@ -888,6 +898,7 @@ impl Session {
             parent_call,
         } = parts;
         let publisher = Publisher::new(store.clock(), &mark, replay_events);
+        let fit_told = profiles.fit(&settings.profile);
         let session = Self {
             agent,
             store,
@@ -917,6 +928,7 @@ impl Session {
             title_told: false,
             title_owed: false,
             rename_untold: false,
+            fit_told,
             in_flight: None,
             last_turn: None,
             checklist: Vec::new(),
@@ -1082,6 +1094,7 @@ impl Session {
             Command::InterruptsWaiting { items } => self.interrupts_wait(&items),
             Command::Renamed(renaming) => self.renamed(renaming),
             Command::RenamesServed => self.renames_served().await,
+            Command::Refit => self.refit().await,
             Command::Mirror(event) => self.mirrored(event),
             Command::Release {
                 leave,
@@ -1137,14 +1150,7 @@ impl Session {
     /// that.
     async fn start(&mut self, turn: NewTurn, answer: Answer<TurnAdmitted>) {
         match &self.state {
-            State::Busy { .. } => {
-                return reply(
-                    answer,
-                    Err(MekaError::TurnInFlight {
-                        doing: "start a turn",
-                    }),
-                );
-            }
+            State::Busy { .. } => return reply(answer, Err(self.busy("start a turn"))),
             State::Closing { .. } => return reply(answer, Err(MekaError::SessionClosed)),
             State::Idle { .. } => {}
         }
@@ -1182,9 +1188,7 @@ impl Session {
     /// `waiter` is the session, when a slot is all its own work lacks.
     async fn admit(&mut self, opening: Opening, waiter: Option<&SessionHandle>) -> Result<()> {
         if !matches!(self.state, State::Idle { .. }) {
-            return Err(MekaError::TurnInFlight {
-                doing: "start a turn",
-            });
+            return Err(self.busy("start a turn"));
         }
         let slot = self.slots.take(waiter)?;
         // A sub-agent's profile is the one its parent's call resolved as it built it.
@@ -1192,9 +1196,7 @@ impl Session {
             self.resolve_at_admission().await?;
         }
         let State::Idle { conversation } = &mut self.state else {
-            return Err(MekaError::TurnInFlight {
-                doing: "start a turn",
-            });
+            return Err(self.busy("start a turn"));
         };
         let conversation = conversation.take();
         let Opening {
@@ -1319,6 +1321,22 @@ impl Session {
         }
         self.show();
         self.rename_untold = true;
+    }
+
+    /// The installation may have been served again: the record is told when what its profile
+    /// serves is no longer what the last record handed out said, so a host that holds the record
+    /// refuses an attachment by what is served now. A rename taken and not served yet is told
+    /// with its serving: until then the record would name a profile the process may not serve.
+    async fn refit(&mut self) {
+        if self.rename_untold || self.profiles.fit(&self.settings.profile) == self.fit_told {
+            return;
+        }
+        match self.record().await {
+            Ok(record) => self.publish(Event::Session(Box::new(record))),
+            Err(error) => {
+                tracing::warn!("failed to read the session's row after a serving: {error}")
+            }
+        }
     }
 
     /// The renames taken are served: the record, which they changed, is told, once.
@@ -1613,16 +1631,26 @@ impl Session {
     // The edits, and a compaction.
 
     /// `answer`, when the session may begin an edit or a compaction now: refused at once as closed
-    /// while it closes, which its caller routes again behind the session's end, and as `doing`
-    /// in flight while anything runs.
+    /// while it closes, which its caller routes again behind the session's end, and as busy with
+    /// `doing` while anything runs ([`Self::busy`]).
     fn idle_for<T>(&self, answer: Answer<T>, doing: &'static str) -> Option<Answer<T>> {
         let refused = match &self.state {
             State::Idle { .. } => return Some(answer),
-            State::Busy { .. } => MekaError::TurnInFlight { doing },
+            State::Busy { .. } => self.busy(doing),
             State::Closing { .. } => MekaError::SessionClosed,
         };
         reply(answer, Err(refused));
         None
+    }
+
+    /// What the session refuses `doing` with while something is in flight: a sub-agent's, that it
+    /// is at work, since nothing outside its parent's call can stop its turn and a cancel is no
+    /// remedy; any other's, the turn to stop first.
+    fn busy(&self, doing: &'static str) -> MekaError {
+        match &self.parent_call {
+            Some(call) => MekaError::SubagentAtWork { id: call.child },
+            None => MekaError::TurnInFlight { doing },
+        }
     }
 
     /// Compact the conversation between turns: a turn of its own, on a session whose row is
@@ -1675,7 +1703,7 @@ impl Session {
     /// Copy the session as `fork` asks, on a task the conversation is lent to, unless its
     /// sub-agents are at work. Its lock is the session's own, so the store is told it holds the
     /// source.
-    fn fork(&mut self, owed: Owed<SessionRecord>, fork: Fork) {
+    fn fork(&mut self, owed: Owed<ForkedCopy>, fork: Fork) {
         let Some(id) = self.id.get().copied() else {
             return owed.answer(Err(MekaError::SessionNotStored));
         };
@@ -1684,8 +1712,9 @@ impl Session {
             return owed.answer(Err(MekaError::ChildrenAtWork { children }));
         }
         let store = self.store.clone();
+        let claimant = self.residency.claimant();
         self.begin_edit(Owing::Fork(owed), move |conversation| async move {
-            let forked = edits::fork(&store, id, fork, SourceLock::HeldByCaller).await;
+            let forked = edits::fork(&store, id, fork, SourceLock::HeldByCaller, claimant).await;
             (conversation, Box::new(Done::Forked(forked)))
         });
     }
@@ -2302,7 +2331,7 @@ impl Session {
         let record = SessionRecord {
             settings: self.settings.clone(),
             row,
-            profile: self.profiles.fit(&self.settings.profile),
+            profile: self.fit(),
         };
         self.publish(Event::Session(Box::new(record.clone())));
         Ok(record)
@@ -2349,8 +2378,14 @@ impl Session {
         Ok(SessionRecord {
             settings: self.settings.clone(),
             row,
-            profile: self.profiles.fit(&self.settings.profile),
+            profile: self.fit(),
         })
+    }
+
+    /// What its profile serves now, kept as what the record it goes into tells.
+    fn fit(&mut self) -> ProfileFit {
+        self.fit_told = self.profiles.fit(&self.settings.profile);
+        self.fit_told.clone()
     }
 
     /// The journal reported the session's row, written from the cells: the title and the pin held
@@ -3327,7 +3362,10 @@ impl Session {
             match (edit.owing, done) {
                 (Owing::Rewind(owed), Some(Done::Rewound(rewound))) => owed.answer(rewound),
                 (Owing::Fork(owed), Some(Done::Forked(forked))) => {
-                    owed.answer(forked.map(|row| self.record_of(row)));
+                    owed.answer(forked.map(|forked| ForkedCopy {
+                        record: self.record_of(forked.row),
+                        claim: forked.claim,
+                    }));
                 }
                 (Owing::Export(answer), Some(Done::Exported(exported))) => reply(answer, exported),
                 (Owing::Transcript(answer), Some(Done::Transcribed(transcribed))) => {
@@ -4038,6 +4076,7 @@ fn is_activity(command: &Command) -> bool {
         | Command::InterruptsWaiting { .. }
         | Command::Renamed(_)
         | Command::RenamesServed
+        | Command::Refit
         | Command::Mirror(_)
         | Command::Attach { quietly: true, .. }
         | Command::Release { .. } => false,

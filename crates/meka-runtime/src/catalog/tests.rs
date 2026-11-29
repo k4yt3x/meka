@@ -1104,7 +1104,8 @@ async fn a_turn_in_flight_with_no_row_is_read_as_the_session_shows_it() {
 }
 
 /// What a record says of its profile, whether it reads images, is one answer: a dormant session's
-/// record and a resident session's own say it alike, and one whose profile is gone reads none.
+/// record and a resident session's own say it alike, and one whose profile is gone says nothing,
+/// since no vision setting would let its turn run.
 #[tokio::test(start_paused = true)]
 async fn a_record_says_whether_its_profile_reads_images_alike_everywhere() {
     let install = Install::new();
@@ -1125,13 +1126,17 @@ async fn a_record_says_whether_its_profile_reads_images_alike_everywhere() {
     let catalog = runtime.catalog();
 
     let shown = within(catalog.show(dormant)).await.expect("shown");
-    assert!(!shown.record.profile.reads_images, "{shown:?}");
+    assert_eq!(shown.record.profile.reads_images, Some(false), "{shown:?}");
     let status = within(runtime.session(resident).status())
         .await
         .expect("opens");
-    assert!(!status.record.profile.reads_images, "{status:?}");
+    assert_eq!(
+        status.record.profile.reads_images,
+        Some(false),
+        "{status:?}"
+    );
     let shown = within(catalog.show(lost)).await.expect("shown");
-    assert!(!shown.record.profile.reads_images, "{shown:?}");
+    assert_eq!(shown.record.profile.reads_images, None, "{shown:?}");
 }
 
 /// The catalog's reads are no activity for a session's idle clock, so a listing that polls does
@@ -2271,11 +2276,11 @@ async fn the_record_a_change_answers_says_what_its_profile_serves() {
     )
     .await
     .expect("titled");
-    assert!(!record.profile.reads_images, "{record:?}");
+    assert_eq!(record.profile.reads_images, Some(false), "{record:?}");
     loop {
         let published = within(events.next()).await.expect("goes on");
         if let Event::Session(record) = &*published.event {
-            assert!(!record.profile.reads_images, "{record:?}");
+            assert_eq!(record.profile.reads_images, Some(false), "{record:?}");
             break;
         }
     }
@@ -4235,10 +4240,12 @@ async fn a_fork_whose_copy_cannot_be_opened_leaves_no_copy_and_tells_none() {
     }
 }
 
-/// A fork's copy that cannot be opened because another process holds it cannot be taken back
-/// either: it stays, and is told created as a row that stays is.
+/// A fork's copy is held from its id's minting to its opening, its lock handed from the fork to
+/// the opening and never let go between the two: while the fork is held past its rows, another
+/// process cannot take the copy, and an opening of it asked for here waits behind the fork and
+/// opens the copy once the fork hands it over. The copy is told created once.
 #[tokio::test(start_paused = true)]
-async fn a_fork_s_copy_another_process_holds_stays_and_is_told_created() {
+async fn a_fork_s_copy_is_held_from_its_rows_to_its_opening() {
     let install = Install::new();
     let scripts = Scripts::new();
     let runtime = install.runtime(&scripts).await;
@@ -4260,21 +4267,24 @@ async fn a_fork_s_copy_another_process_holds_stays_and_is_told_created() {
         .map(|copy| copy.parse().expect("an id"))
         .find(|copy| *copy != id)
         .expect("the copy");
-    // Held as another process holds it.
-    let _lock = store.lock_session(copy).expect("locked");
+    // Locked as another process would lock it.
+    let taken = store.lock_session(copy).err();
+    assert!(
+        matches!(&taken, Some(MekaError::SessionLocked(locked)) if *locked == copy),
+        "another process cannot take the copy: {taken:?}"
+    );
+    let listed = runtime.session(copy).status();
     go_on.send(()).expect("the fork is held");
-    let refused = within(forked).await.expect("the copy is made");
+    let opened = within(forked)
+        .await
+        .expect("the copy is made")
+        .expect("and opened");
 
-    assert!(
-        matches!(&refused, Err(MekaError::SessionLocked(locked)) if *locked == copy),
-        "{refused:?}"
-    );
-    assert!(
-        within(store.all_session_ids())
-            .await
-            .expect("the sessions read")
-            .contains(&copy.to_string())
-    );
+    assert_eq!(opened.id(), Some(copy));
+    let status = within(listed)
+        .await
+        .expect("the opening behind the fork opens the copy");
+    assert_eq!(status.record.id(), Some(copy));
     let mut created = 0;
     while let Some(Some(published)) = process.next().now_or_never() {
         if matches!(&*published.event, ProcessEvent::SessionCreated(record) if record.id() == Some(copy))
@@ -4283,6 +4293,66 @@ async fn a_fork_s_copy_another_process_holds_stays_and_is_told_created() {
         }
     }
     assert_eq!(created, 1);
+}
+
+/// A fork's copy whose opening is refused is taken back under the lock the opening leaves, never
+/// let go between the two: held before the take-back's write, the copy cannot be taken by another
+/// process, and it then goes, told to nobody.
+#[tokio::test(start_paused = true)]
+async fn a_fork_s_copy_whose_opening_is_refused_is_taken_back_under_its_lock() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let store = runtime.store_for_test();
+    let id = with_turns(&install, &runtime, &scripts, &["one"], vec![]).await;
+    let handle = runtime.session(id);
+    within(handle.status()).await.expect("resident");
+    let mut process = runtime.subscribe(ReadFrom::Now);
+    let (copied, go_on) = handle.hold_the_next_flight_for_test();
+
+    let forked = runtime
+        .catalog()
+        .fork_and_open(id, Fork::default(), OpenOptions {
+            profile: Some("absent".to_string()),
+            ..OpenOptions::default()
+        });
+    within(copied).await.expect("the copy is made");
+    let copy: Uuid = within(store.all_session_ids())
+        .await
+        .expect("the sessions read")
+        .iter()
+        .map(|copy| copy.parse().expect("an id"))
+        .find(|copy| *copy != id)
+        .expect("the copy");
+    let (taking_back, take_back) = runtime.catalog().hold_dormant_edit_for_test(copy);
+    go_on.send(()).expect("the fork is held");
+    within(taking_back)
+        .await
+        .expect("the take-back reaches its write");
+    // Locked as another process would lock it.
+    let taken = store.lock_session(copy).err();
+    assert!(
+        matches!(&taken, Some(MekaError::SessionLocked(locked)) if *locked == copy),
+        "another process cannot take the copy: {taken:?}"
+    );
+    take_back.send(()).expect("the take-back is held");
+    let refused = within(forked).await.expect("the copy is made");
+
+    assert!(
+        matches!(&refused, Err(MekaError::ProfileNotConfigured { name, .. }) if name == "absent"),
+        "{refused:?}"
+    );
+    let ids = within(store.all_session_ids())
+        .await
+        .expect("the sessions read");
+    assert_eq!(ids, [id.to_string()], "the copy is taken back");
+    while let Some(Some(published)) = process.next().now_or_never() {
+        assert!(
+            !matches!(&*published.event, ProcessEvent::SessionCreated(_)),
+            "{:?}",
+            published.event
+        );
+    }
 }
 
 /// The change of a dormant session that its caller goes on in is told once the session is open

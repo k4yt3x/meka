@@ -351,7 +351,7 @@ async fn a_root_s_tee_shares_its_kinds_once_each_in_order_and_nothing_else() {
             settings: settings.clone(),
             row,
             profile: ProfileFit {
-                reads_images: false,
+                reads_images: Some(false),
             },
         }))
     };

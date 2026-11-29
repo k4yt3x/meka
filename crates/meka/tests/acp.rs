@@ -11292,10 +11292,10 @@ fn a_url_elicitation_is_put_only_to_an_editor_that_shows_links() {
     }
 }
 
-/// An image sent to a session whose profile does not read images is refused in the words an
-/// editor has always been given, naming the key that turns it on.
+/// An image sent to a session whose profile does not read images is refused in the shell's
+/// words, naming the command that turns its vision on.
 #[test]
-fn an_image_on_a_profile_without_vision_is_refused_in_today_s_words() {
+fn an_image_on_a_profile_without_vision_is_refused_in_the_shell_s_words() {
     const NO_VISION_CONFIG: &str = r#"
 [accounts.mock]
 backend = "anthropic-messages"
@@ -11321,8 +11321,8 @@ vision = false
     assert_invalid_params(&refused, "an image on a profile without vision");
     assert_eq!(
         refused["error"]["data"],
-        "image content blocks require a profile with vision enabled; set `vision = true` under \
-         `[profiles.<name>]`",
+        "profile 'mock' does not read images; turn its `vision` on with `meka profile set mock \
+         vision true`",
         "{refused}"
     );
 }

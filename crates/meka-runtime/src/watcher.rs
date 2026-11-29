@@ -294,14 +294,15 @@ impl Watching {
         }
     }
 
-    /// Tell `session` that `waiting` waits for it: wake it when it is resident here and serves,
-    /// asked of the registry first; open it, then wake it, when the process serves the sessions no
-    /// other process holds, the work is an item or a fire that is due now, and nothing here or
-    /// elsewhere holds it. Work `due` does not say is due is asked of the store first, ahead of any
-    /// probe: a fire that joined one waiting out a retry, or an item put off, opens nothing, and
-    /// the poll finds it once it is due. Nothing for a session leaving or held: what waits is found
-    /// again at the next pass. Answers what became of the work; the session it is handed to tells
-    /// a fire, and the caller tells one handed to nobody.
+    /// Tell `session` that `waiting` waits for it, a root: no item, fire or outcome the watcher is
+    /// told names a sub-agent, whose turns only its parent's call runs. Wake it when it is resident
+    /// here and serves, asked of the registry first; open it, then wake it, when the process serves
+    /// the sessions no other process holds, the work is an item or a fire that is due now, and
+    /// nothing here or elsewhere holds it. Work `due` does not say is due is asked of the store
+    /// first, ahead of any probe: a fire that joined one waiting out a retry, or an item put off,
+    /// opens nothing, and the poll finds it once it is due. Nothing for a session leaving or held:
+    /// what waits is found again at the next pass. Answers what became of the work; the session it
+    /// is handed to tells a fire, and the caller tells one handed to nobody.
     async fn reach(
         &self,
         runtime: &Runtime,
@@ -314,7 +315,7 @@ impl Watching {
             if runtime.is_leaving() {
                 return Reached::Neither;
             }
-            if let Some((handle, _)) = runtime.lookup_in(session, Tree::WithChildren) {
+            if let Some((handle, _)) = runtime.lookup_in(session, Tree::Roots) {
                 waiting.tell(&handle);
                 return Reached::Handed;
             }
@@ -531,10 +532,11 @@ fn sweep(
     )
 }
 
-/// Whether the sweep takes a schedule of `session`'s, asked again at every sweep: none once the
-/// process is leaving, since nothing would read its fire; one resident here that serves, asked of
-/// the registry first; and, when the process serves the sessions no other holds, one with no entry
-/// here whose lock is free. A schedule this process cannot serve has its gate run for nothing.
+/// Whether the sweep takes a schedule of `session`'s, a root, since no schedule is a sub-agent's,
+/// asked again at every sweep: none once the process is leaving, since nothing would read its fire;
+/// one resident here that serves, asked of the registry first; and, when the process serves the
+/// sessions no other holds, one with no entry here whose lock is free. A schedule this process
+/// cannot serve has its gate run for nothing.
 fn takes(runtime: &WeakRuntime, store: &Store, serves: Serves, session: Uuid) -> bool {
     let Some(runtime) = runtime.upgrade() else {
         return false;
@@ -542,20 +544,21 @@ fn takes(runtime: &WeakRuntime, store: &Store, serves: Serves, session: Uuid) ->
     if runtime.is_leaving() {
         return false;
     }
-    if runtime.lookup_in(session, Tree::WithChildren).is_some() {
+    if runtime.lookup_in(session, Tree::Roots).is_some() {
         return true;
     }
     serves == Serves::Unheld && !runtime.is_registered(session) && lock_is_free(store, session)
 }
 
 /// The level a resident session runs at, as its task shows it, read without its mailbox: what a
-/// turn reads. None for a session not resident here, whose row answers.
+/// turn reads. A root's, the only kind a schedule is; none for a session not resident here, whose
+/// row answers.
 struct LiveLevels(WeakRuntime);
 
 #[async_trait::async_trait]
 impl ResidentPermissions for LiveLevels {
     async fn live_permission_of(&self, session: Uuid) -> Option<Permission> {
-        let (_, live) = self.0.upgrade()?.lookup_in(session, Tree::WithChildren)?;
+        let (_, live) = self.0.upgrade()?.lookup_in(session, Tree::Roots)?;
         live.settings.map(|settings| settings.level)
     }
 }

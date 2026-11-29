@@ -10,7 +10,8 @@
 //! to what holds the old name, served or not: each session resident here takes it on its own task,
 //! and nothing here waits for it. Every record it changed, a resident session's by that session and
 //! a row no session here holds by the edit, is told once the file is served, and not at all when
-//! it is not.
+//! it is not. After every edit, each session resident here whose profile serves otherwise than its
+//! last record said tells its record again, on its own task.
 
 use std::{collections::HashSet, sync::Mutex};
 
@@ -370,12 +371,19 @@ impl Runtime {
         }
     }
 
-    /// Run `queued` to its end, then send the revocation it owes.
+    /// Run `queued` to its end, tell every session resident here to refit, then send the
+    /// revocation it owes.
     async fn run_queued(&self, queued: Queued) -> Result<Applied> {
-        let (applied, revocation) = match queued {
-            Queued::Edit(edit) => self.run_edit(*edit).await?,
-            Queued::Login(commit) => (self.run_commit(commit).await?, None),
+        let ran = match queued {
+            Queued::Edit(edit) => self.run_edit(*edit).await,
+            Queued::Login(commit) => self.run_commit(commit).await.map(|applied| (applied, None)),
         };
+        // Whatever the edit answered: a door that wrote and then failed serves the file all the
+        // same, and a serving that fails past the catalog has replaced it.
+        for handle in self.residents() {
+            handle.refit();
+        }
+        let (applied, revocation) = ran?;
         // Bounded by the revocation's own requests, ten seconds each, which the next edit waits
         // behind: the grant is cleared here already, and the request is the server's to answer.
         if let Some(revocation) = revocation {

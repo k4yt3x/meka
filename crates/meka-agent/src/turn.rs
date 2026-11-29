@@ -693,12 +693,7 @@ impl Agent {
         &self,
         messages: &Conversation,
     ) -> Result<()> {
-        self.refuse_images(meka_base::conversation::count_images(messages.as_slice()))
-    }
-
-    /// Refuse `images` the serving profile cannot read, the history's or a prompt's: one sentence
-    /// for both, since either way the request would carry them.
-    fn refuse_images(&self, images: usize) -> Result<()> {
+        let images = meka_base::conversation::count_images(messages.as_slice());
         let serving = self.cells.profile.current();
         if serving.vision || images == 0 {
             return Ok(());
@@ -709,6 +704,19 @@ impl Agent {
             serving.profile,
             if images == 1 { "" } else { "s" }
         )))
+    }
+
+    /// Refuse a prompt that carries `images` the serving profile cannot read: the refusal every
+    /// host's door raises ahead of the engine, which each host words with its own remedy, reached
+    /// here where no door stands ahead or the record a door judged by was stale.
+    fn refuse_the_prompt_s_images(&self, images: usize) -> Result<()> {
+        let serving = self.cells.profile.current();
+        if serving.vision || images == 0 {
+            return Ok(());
+        }
+        Err(MekaError::ProfileReadsNoImages {
+            profile: serving.profile,
+        })
     }
 
     /// The turn this agent is running, or none between turns.
@@ -1264,7 +1272,7 @@ impl Agent {
     ) -> Result<()> {
         self.await_mcp_ready().await?;
         self.refuse_images_the_profile_cannot_read(messages)?;
-        self.refuse_images(input.image_count())
+        self.refuse_the_prompt_s_images(input.image_count())
     }
 
     /// Who this turn's requests are for. The root agent mints an id per turn and reports where

@@ -224,6 +224,10 @@ fn api_sentence(error: &MekaError) -> Option<String> {
         MekaError::ProfileNamesNoModel { profile } => {
             format!("profile '{profile}' names no model; give it one as `model`")
         }
+        MekaError::ProfileReadsNoImages { profile } => format!(
+            "profile '{profile}' does not read images; turn its `vision` on with \
+             `PATCH /v1/profiles/{profile}` and `\"vision\": true`"
+        ),
         MekaError::ProfileRecordedBySessions { profile, sessions } => format!(
             "{sessions} session(s) already record the profile '{profile}'; move them first with \
              `PATCH /v1/sessions/{{id}}` and `profile`"

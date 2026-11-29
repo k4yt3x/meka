@@ -12456,9 +12456,9 @@ async fn a_turn_refused_for_the_images_its_history_holds_writes_no_row_and_says_
     assert_eq!(provider.streams().len(), 1, "nothing was asked");
 }
 
-/// The prompt's own image, on a profile that reads none, is refused by the engine's admission
-/// in the same words as an image the history holds, before the session's row or anything else
-/// is written, and the admission asked on its own answers the same.
+/// The prompt's own image, on a profile that reads none, is refused by the engine's admission as
+/// every host's door refuses it, naming the profile, before the session's row or anything else is
+/// written, and the admission asked on its own answers the same.
 #[tokio::test]
 async fn a_prompt_carrying_an_image_on_a_profile_that_reads_none_is_refused_before_anything_is_written()
  {
@@ -12470,10 +12470,7 @@ async fn a_prompt_carrying_an_image_on_a_profile_that_reads_none_is_refused_befo
     let recorder = Arc::new(meka_base::ports::testing::Recorder::new());
     agent.cells.record_for_test(&recorder);
     agent.set_provider(text_only_profile(provider.clone(), false));
-    let refused_as = |refused: &MekaError| {
-        matches!(refused, MekaError::Config(message)
-            if message.contains("'text-only' does not read images") && message.contains("1 image;"))
-    };
+    let refused_as = |refused: &MekaError| matches!(refused, MekaError::ProfileReadsNoImages { profile } if profile == "text-only");
 
     let input = crate::TurnInput::from_parts("look at this".to_string(), vec![image_source()])
         .expect("a prompt");
@@ -12538,8 +12535,7 @@ async fn an_image_sent_among_a_prompts_parts_is_refused_on_a_profile_that_reads_
         .await
         .expect_err("the image among the parts is refused");
     assert!(
-        matches!(&refused, MekaError::Config(message)
-            if message.contains("'text-only' does not read images") && message.contains("1 image;")),
+        matches!(&refused, MekaError::ProfileReadsNoImages { profile } if profile == "text-only"),
         "{refused}"
     );
     assert_eq!(

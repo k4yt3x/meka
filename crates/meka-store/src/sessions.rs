@@ -2484,11 +2484,17 @@ impl Store {
     ///
     /// `Ok(None)` means the source is gone; both claims are released *and* their files removed,
     /// since nothing was written for them to protect and an unknown id is client-reachable.
+    ///
+    /// `claimed` is told the copy's id once its lock is taken, ahead of its rows, as
+    /// [`Self::create_session_locked`] tells a new session's: a caller that must be found by the
+    /// id from the moment a reader can list the copy registers it there. It is told for a copy
+    /// that then fails to land too.
     pub async fn fork_session_locked(
         &self,
         source: Uuid,
         overrides: ForkOverrides,
         source_lock: SourceLock,
+        claimed: impl FnOnce(Uuid),
     ) -> Result<Option<(Uuid, std::result::Result<FileLock, MekaError>)>> {
         // First, so a refusal costs no claim on a copy that will not be made.
         let (_queued, source_held) = match source_lock {
@@ -2501,6 +2507,7 @@ impl Store {
         };
         let new_id = Uuid::new_v4();
         let lock = self.claim_a_fresh_id(new_id);
+        claimed(new_id);
         let created = match self.fork_session_into(new_id, source, overrides).await {
             Ok(Some(created)) => created,
             Ok(None) => {
@@ -2547,7 +2554,7 @@ impl Store {
         overrides: ForkOverrides,
     ) -> Result<Option<Uuid>> {
         Ok(self
-            .fork_session_locked(source, overrides, SourceLock::Probe)
+            .fork_session_locked(source, overrides, SourceLock::Probe, |_| {})
             .await?
             .map(|(created, _lock)| created))
     }

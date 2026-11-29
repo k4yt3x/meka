@@ -18,7 +18,7 @@ use meka_base::{
 };
 use meka_runtime::{
     catalog::Listed,
-    event::{Event, ReadFrom, TurnEvent},
+    event::{Event, ReadFrom, SessionRecord, TurnEvent},
     handle::{NewTurn, Pending, SessionHandle, TurnAdmitted, TurnInput, TurnOrigin},
     observer::{ElicitationKinds, Observer, Subscription},
 };
@@ -100,13 +100,7 @@ pub(crate) async fn submit(
         None => None,
     };
     let listed = shown(&state, session_id).await?;
-    let images = turn_images(
-        &state,
-        session_id,
-        &body.images,
-        listed.record.profile.reads_images,
-    )
-    .await?;
+    let images = turn_images(&state, session_id, &body.images, &listed.record).await?;
     let relay = state.config.relay_provider_errors;
     let input = match invocation {
         Some(invocation) => TurnInput::sent(vec![invocation], images),
@@ -121,7 +115,7 @@ pub(crate) async fn submit(
         listed
     } else {
         let listed = shown(&state, session_id).await?;
-        refuse_images_without_vision(body.images.len(), listed.record.profile.reads_images)?;
+        refuse_images(&listed.record, body.images.len())?;
         listed
     };
     let new = NewTurn {
@@ -502,14 +496,16 @@ async fn skill_invocation(
 }
 
 /// The request's `images` as the turn carries them, in their order: uploads decoded, and a hash
-/// answered with the bytes the session's history holds under it.
+/// answered with the bytes the session's history holds under it; refused first, nothing decoded,
+/// when `record`, the session's, says its profile reads none.
 async fn turn_images(
     state: &ServeState,
     session_id: Uuid,
     images: &[ImageInput],
-    vision: bool,
+    record: &SessionRecord,
 ) -> Result<Vec<ImageSource>, ProblemDetail> {
-    let pending = decode_turn_images(images, vision).await?;
+    refuse_images(record, images.len())?;
+    let pending = decode_turn_images(images).await?;
     let mut resolved = Vec::with_capacity(pending.len());
     for (index, image) in pending.into_iter().enumerate() {
         resolved.push(match image {
@@ -537,9 +533,10 @@ async fn turn_images(
 }
 
 /// `POST /v1/sessions/{id}/cancel`: interrupt the in-flight turn (if any) by firing the
-/// session's cancellation token. Always returns 204 even if no turn is in flight (the
-/// operation is idempotent and absence is observationally indistinguishable from a turn that
-/// finished microseconds before the cancel arrived).
+/// session's cancellation token. Returns 204 whether or not a turn is in flight (the operation
+/// is idempotent and absence is observationally indistinguishable from a turn that finished
+/// microseconds before the cancel arrived); a body naming a turn while another one is in flight
+/// is a 409, since the turn it aimed at has ended and the one running is somebody else's.
 #[utoipa::path(
     post,
     path = "/v1/sessions/{id}/cancel",
@@ -730,24 +727,15 @@ pub(crate) async fn look_up_key(
     }
 }
 
-/// The refusal for attachments on a session whose profile does not accept them. Asked twice of a
-/// turn that carries any: of the entry resolved before the decode, so a text-only profile is
-/// refused without decoding anything, and of the entry admitted after it, which may run on
-/// another profile by then (the session evicted and moved with `PATCH` in between), so what the
-/// decode was told is never the last word on what the model is sent.
-pub(crate) fn refuse_images_without_vision(
-    images: usize,
-    vision: bool,
-) -> Result<(), ProblemDetail> {
-    if images > 0 && !vision {
-        return Err(ProblemDetail::new(
-            ErrorKind::InvalidBody,
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "image attachments require a profile with vision enabled; set `vision = true` under \
-             `[profiles.<name>]`",
-        ));
-    }
-    Ok(())
+/// The refusal of `images` attachments on the session `record` is, when its profile reads none,
+/// in this API's words. Asked twice of a turn that carries any: of the record read before the
+/// decode, so a text-only profile is refused without decoding anything, and of the record read
+/// after it, which may name another profile by then (the session evicted and moved with `PATCH`
+/// in between), so what the decode was told is never the last word on what the model is sent.
+fn refuse_images(record: &SessionRecord, images: usize) -> Result<(), ProblemDetail> {
+    record
+        .refuse_images(images)
+        .map_err(|refusal| ProblemDetail::for_error(&refusal, false))
 }
 
 /// A test's hand on the gap between a turn's validation and its admission. Only where the mock
@@ -886,20 +874,17 @@ pub(crate) enum PendingImage {
 }
 
 /// The request's `images` in their order, each upload decoded and each hash left for its session's
-/// store to answer. What was sent is refused as a 422 (an image for a profile without vision, an
-/// entry of neither shape, an upload that does not decode); a decoding task that ends abnormally
-/// is a 500. The uploads are decoded on a blocking thread: verifying a multi-megapixel attachment
-/// is tens of milliseconds of pure CPU, which on the async runtime's threads would stall every
-/// other task on the worker, so one client posting a screenshot would stall an unrelated session's
-/// stream.
+/// store to answer. What was sent is refused as a 422 (an entry of neither shape, an upload that
+/// does not decode); a decoding task that ends abnormally is a 500. The uploads are decoded on a
+/// blocking thread: verifying a multi-megapixel attachment is tens of milliseconds of pure CPU,
+/// which on the async runtime's threads would stall every other task on the worker, so one client
+/// posting a screenshot would stall an unrelated session's stream.
 pub(crate) async fn decode_turn_images(
     images: &[ImageInput],
-    vision: bool,
 ) -> Result<Vec<PendingImage>, ProblemDetail> {
     if images.is_empty() {
         return Ok(Vec::new());
     }
-    refuse_images_without_vision(images.len(), vision)?;
     let entries = images
         .iter()
         .enumerate()

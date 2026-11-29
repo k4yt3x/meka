@@ -27,7 +27,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 use uuid::Uuid;
 
 use super::{
-    edits::{Compact, Compacted, Fork, RewindTo, Rewound, Transcript},
+    edits::{Compact, Compacted, Fork, ForkedCopy, RewindTo, Rewound, Transcript},
     event::{
         Answer as PromptAnswer, ObserverId, PromptEvent, PromptId, RowPosition, SessionRecord,
         SessionSettings, SessionState, TurnOpening,
@@ -101,7 +101,7 @@ pub(super) enum Command {
     },
     Fork {
         fork: Fork,
-        answer: Answer<SessionRecord>,
+        answer: Answer<ForkedCopy>,
     },
     Export {
         answer: Answer<meka_store::export::SessionExport>,
@@ -135,6 +135,9 @@ pub(super) enum Command {
     /// The renames taken since the last one told are served: the session tells its record. No
     /// answer.
     RenamesServed,
+    /// The installation may have been served again: the session tells its record when what its
+    /// profile serves changed. No answer.
+    Refit,
     /// A prompt its root holds for a sub-agent's work opened or closed: the sub-agent publishes
     /// it. No answer.
     Mirror(PromptEvent),
@@ -476,9 +479,10 @@ impl SessionHandle {
         })
     }
 
-    /// Copy the session as `fork` asks, answered with the copy's record: refused while anything is
-    /// in flight, or while its sub-agents are at work.
-    pub fn fork(&self, fork: Fork) -> Pending<SessionRecord> {
+    /// Copy the session as `fork` asks, answered with the copy's record and the claim that holds
+    /// it for whoever continues in it: refused while anything is in flight, or while its
+    /// sub-agents are at work.
+    pub(crate) fn fork(&self, fork: Fork) -> Pending<ForkedCopy> {
         self.send(|answer| Command::Fork { fork, answer })
     }
 
@@ -539,6 +543,15 @@ impl SessionHandle {
     pub(super) fn renames_served(&self) {
         if self.mailbox.send(Command::RenamesServed).is_err() {
             tracing::debug!("a served rename reached a session that is gone");
+        }
+    }
+
+    /// Tell the session that the installation may have been served again, so it tells its record
+    /// when what its profile serves changed: what an edit of the installation sends once it has
+    /// run, and waits on nothing.
+    pub(super) fn refit(&self) {
+        if self.mailbox.send(Command::Refit).is_err() {
+            tracing::debug!("a refit reached a session that is gone");
         }
     }
 

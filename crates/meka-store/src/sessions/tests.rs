@@ -298,7 +298,7 @@ async fn a_fork_names_the_tools_its_source_called() {
     };
     store.save_session_stats(id, &stats).await.expect("save");
     let (forked, _lock) = store
-        .fork_session_locked(id, ForkOverrides::default(), SourceLock::Probe)
+        .fork_session_locked(id, ForkOverrides::default(), SourceLock::Probe, |_| {})
         .await
         .expect("fork")
         .expect("the source exists");
@@ -337,7 +337,7 @@ async fn a_fork_copies_the_turns_its_messages_name() {
         .expect("save");
 
     let (forked, _lock) = store
-        .fork_session_locked(id, ForkOverrides::default(), SourceLock::Probe)
+        .fork_session_locked(id, ForkOverrides::default(), SourceLock::Probe, |_| {})
         .await
         .expect("fork")
         .expect("the source exists");
@@ -384,7 +384,7 @@ async fn a_fork_copies_why_a_turn_was_canceled() {
         .await
         .expect("close");
     let (forked, _lock) = store
-        .fork_session_locked(id, ForkOverrides::default(), SourceLock::Probe)
+        .fork_session_locked(id, ForkOverrides::default(), SourceLock::Probe, |_| {})
         .await
         .expect("fork")
         .expect("the source exists");
@@ -419,7 +419,7 @@ async fn a_turn_s_level_travels_through_a_fork_an_export_and_an_import() {
         turns.into_iter().map(|turn| turn.permission).collect()
     };
     let (forked, _lock) = store
-        .fork_session_locked(id, ForkOverrides::default(), SourceLock::Probe)
+        .fork_session_locked(id, ForkOverrides::default(), SourceLock::Probe, |_| {})
         .await
         .expect("fork")
         .expect("the source exists");
@@ -501,7 +501,7 @@ async fn a_failed_turn_s_refusal_travels_through_its_row_a_fork_an_export_and_an
     ))];
     assert_eq!(failures(id).await, recorded);
     let (forked, _lock) = store
-        .fork_session_locked(id, ForkOverrides::default(), SourceLock::Probe)
+        .fork_session_locked(id, ForkOverrides::default(), SourceLock::Probe, |_| {})
         .await
         .expect("fork")
         .expect("the source exists");
@@ -4036,7 +4036,12 @@ async fn the_context_occupancy_persists_and_is_absent_until_recorded() {
 
     // A fork holds the same conversation, so it starts as full as its source.
     let (fork, _lock) = store
-        .fork_session_locked(session_id, ForkOverrides::default(), SourceLock::Probe)
+        .fork_session_locked(
+            session_id,
+            ForkOverrides::default(),
+            SourceLock::Probe,
+            |_| {},
+        )
         .await
         .expect("fork")
         .expect("the source exists");
@@ -4581,7 +4586,7 @@ async fn a_fork_whose_copy_fails_leaves_no_claim_behind_and_still_claimed_first(
         .expect("hide the table");
 
     let refused = store
-        .fork_session_locked(source, ForkOverrides::default(), SourceLock::Probe)
+        .fork_session_locked(source, ForkOverrides::default(), SourceLock::Probe, |_| {})
         .await;
 
     assert!(
@@ -4636,7 +4641,7 @@ async fn a_fork_refuses_a_source_another_process_holds_and_trusts_a_caller_that_
     let held = store.lock_session(source).expect("hold the source");
 
     let refused = store
-        .fork_session_locked(source, ForkOverrides::default(), SourceLock::Probe)
+        .fork_session_locked(source, ForkOverrides::default(), SourceLock::Probe, |_| {})
         .await
         .err()
         .map(|error| error.to_string());
@@ -4652,7 +4657,12 @@ async fn a_fork_refuses_a_source_another_process_holds_and_trusts_a_caller_that_
     assert_eq!(listed.len(), 1, "and no copy was written");
 
     let (copied, copy_lock) = store
-        .fork_session_locked(source, ForkOverrides::default(), SourceLock::HeldByCaller)
+        .fork_session_locked(
+            source,
+            ForkOverrides::default(),
+            SourceLock::HeldByCaller,
+            |_| {},
+        )
         .await
         .expect("a caller that holds the source forks it")
         .expect("the source exists");
@@ -4661,7 +4671,7 @@ async fn a_fork_refuses_a_source_another_process_holds_and_trusts_a_caller_that_
     drop(held);
 
     let (copied_again, _lock) = store
-        .fork_session_locked(source, ForkOverrides::default(), SourceLock::Probe)
+        .fork_session_locked(source, ForkOverrides::default(), SourceLock::Probe, |_| {})
         .await
         .expect("a released source forks")
         .expect("the source exists");
@@ -4677,7 +4687,12 @@ async fn a_fork_of_an_unknown_id_leaves_neither_claim_behind() {
         .count();
     assert!(
         store
-            .fork_session_locked(Uuid::new_v4(), ForkOverrides::default(), SourceLock::Probe)
+            .fork_session_locked(
+                Uuid::new_v4(),
+                ForkOverrides::default(),
+                SourceLock::Probe,
+                |_| {}
+            )
             .await
             .expect("fork")
             .is_none()
@@ -5807,7 +5822,7 @@ async fn a_copy_says_where_it_was_said_through_a_fork_and_an_archive() {
     );
 
     let (forked, _lock) = store
-        .fork_session_locked(id, ForkOverrides::default(), SourceLock::Probe)
+        .fork_session_locked(id, ForkOverrides::default(), SourceLock::Probe, |_| {})
         .await
         .expect("fork")
         .expect("the source exists");

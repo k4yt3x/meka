@@ -478,13 +478,6 @@ pub(super) async fn sent_prompt(
     }
     Ok((parts, images))
 }
-/// The image refusal of a session whose profile does not read images.
-pub(super) fn images_refused() -> agent_client_protocol::Error {
-    invalid_params_error(
-        "image content blocks require a profile with vision enabled; set `vision = true` under \
-         `[profiles.<name>]`",
-    )
-}
 /// A local command's `output` as the editor is shown it.
 pub(super) fn local_command_update(output: &str) -> SessionUpdate {
     // `agent_message_chunk` is rendered as Markdown, where a bare newline is a soft break (it

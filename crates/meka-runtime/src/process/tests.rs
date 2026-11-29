@@ -506,7 +506,7 @@ async fn opened(runtime: &Runtime, id: Uuid, options: OpenOptions) -> Result<Ses
     runtime
         .process
         .opening()
-        .stored(id, options, None, handed)
+        .stored(id, options, None, None, handed)
         .await
 }
 
@@ -3163,6 +3163,36 @@ async fn an_edited_profile_reaches_a_resident_session_at_its_next_turn() {
         matches!(&refused, Err(MekaError::Config(message)) if message.contains("does not read images")),
         "{refused:?}"
     );
+}
+
+/// A prompt's image on a profile that reads none, with no host's door ahead of the session, is
+/// refused by the engine's admission in the refusal every door raises, naming the profile, so
+/// each host words it with its own remedy; nothing is written for it.
+#[tokio::test(start_paused = true)]
+async fn a_prompt_s_image_the_profile_cannot_read_is_refused_by_the_engine_as_the_doors_refuse_it()
+{
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    install.serve(
+        &runtime,
+        &CONFIG.replace(
+            "model = \"test-model\"\n",
+            "model = \"test-model\"\nvision = false\n",
+        ),
+    );
+    let id = stored(&install, &runtime).await;
+    scripts.give(id, vec![text_round("never asked")]);
+
+    let refused = within(runtime.session(id).start(showing("look"))).await;
+    assert!(
+        matches!(&refused, Err(MekaError::ProfileReadsNoImages { profile }) if profile == "test-profile"),
+        "{refused:?}"
+    );
+    let turns = within(runtime.catalog().turns(id, None, 10))
+        .await
+        .expect("its turns");
+    assert!(turns.turns.is_empty(), "nothing written: {turns:?}");
 }
 
 /// The row is the carrier: a resident session whose row is moved onto another profile runs on it

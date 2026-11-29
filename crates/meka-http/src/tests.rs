@@ -1195,6 +1195,84 @@ async fn a_turn_naming_a_hash_the_session_holds_no_image_for_is_refused() {
     installation.shut_down().await;
 }
 
+/// An image for a session whose profile the configuration lost goes past the image door, since
+/// no vision setting would let the turn run, and is refused as any turn on that session is: for
+/// the profile that is gone, with nothing written.
+#[tokio::test]
+async fn an_image_for_a_session_whose_profile_is_gone_is_refused_for_the_profile() {
+    let installation = Installation::open_in(
+        tempfile::tempdir().expect("a temporary directory"),
+        Arc::new(MockProvider::from_rounds(Vec::new())),
+        Vec::new(),
+        "\n[profiles.other]\naccount = \"mock\"\nmodel = \"other-model\"\n",
+    )
+    .await;
+    let session = installation
+        .runtime
+        .create(NewSession {
+            level: Permission::Read,
+            approvals: false,
+            profile: Some("other".to_string()),
+            project: None,
+            directory: installation.work(),
+            roots: Vec::new(),
+            run_roots: Vec::new(),
+            readable_roots: Vec::new(),
+            answers: ClientAnswers::default(),
+            write_row: WriteRow::Now,
+            token_id: None,
+        })
+        .await
+        .expect("the session is created");
+    let id = session.id().expect("its row is written");
+    installation
+        .runtime
+        .apply(meka_runtime::apply::InstallationEdit::RemoveProfile {
+            name: "other".to_string(),
+        })
+        .await
+        .expect("'other' removed");
+    let state = serving(
+        &installation.runtime,
+        crate::webhook::WebhookDispatcher::new(Vec::new()),
+    );
+    let Err(problem) = submitted(
+        &state,
+        id,
+        &serde_json::json!({
+            "message": "what is this?",
+            "images": [{"media_type": "image/png", "data": PNG_BASE64}],
+        }),
+    )
+    .await
+    else {
+        panic!("refused");
+    };
+    assert_eq!(problem.status, 422);
+    assert_eq!(
+        problem.detail.as_deref(),
+        Some(
+            crate::errors::api_wording(&MekaError::ProfileNotConfigured {
+                name: "other".to_string(),
+                known: vec!["mock".to_string()],
+            })
+            .as_str()
+        ),
+        "{problem:?}"
+    );
+    let turns = installation
+        .runtime
+        .catalog()
+        .turns(id, None, 10)
+        .await
+        .expect("its turns");
+    assert!(turns.turns.is_empty(), "nothing written: {turns:?}");
+    installation.shut_down().await;
+}
+
+/// A real 1x1 PNG, base64-encoded as a turn's upload carries it.
+const PNG_BASE64: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+
 /// [`Installation::open`] on `clock`, its sessions running no script.
 async fn installation_on(clock: meka_base::clock::Clock) -> Installation {
     let root = tempfile::tempdir().expect("a temporary directory");

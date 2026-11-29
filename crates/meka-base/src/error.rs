@@ -162,6 +162,12 @@ pub enum MekaError {
     #[error("cannot {doing} while a turn is in flight; cancel it first")]
     TurnInFlight { doing: &'static str },
 
+    /// A sub-agent's session at work refuses what waits for it to stand still, as the sub-agent
+    /// decides it: nothing outside its parent's call can stop its turn, so the remedy is to wait
+    /// for it, not to cancel it.
+    #[error("sub-agent '{id}' is still running; wait for it to finish")]
+    SubagentAtWork { id: uuid::Uuid },
+
     /// The process runs as many turns at once as it may: a turn can start once one of them ends,
     /// and `retry_after` is how long a caller waits before it asks again.
     #[error(
@@ -567,6 +573,14 @@ pub enum MekaError {
         "profile '{profile}' names no model; set one with `meka profile set {profile} model <model>`"
     )]
     ProfileNamesNoModel { profile: String },
+
+    /// A prompt carries images and the session's profile reads none, as the installation
+    /// configures it now. The display is the shell's sentence; a surface with a door of its own
+    /// for profiles words it from the field.
+    #[error(
+        "profile '{profile}' does not read images; turn its `vision` on with `meka profile set {profile} vision true`"
+    )]
+    ProfileReadsNoImages { profile: String },
 
     /// Sessions already record the name a profile would be renamed to, which the rename would
     /// adopt. The display is the shell's sentence; a door with a remedy of its own words it from
@@ -1202,6 +1216,7 @@ impl MekaError {
             | Self::AccountCredentialKind { .. }
             | Self::AccountCredentialLeftOver { .. }
             | Self::ProfileNamesNoModel { .. }
+            | Self::ProfileReadsNoImages { .. }
             | Self::ProfileRecordedBySessions { .. }
             | Self::ProfilePinnedBySubagents { .. }
             | Self::ProfileUnselected(_)
@@ -1271,7 +1286,7 @@ impl MekaError {
             Self::Interrupted => ErrorKind::TurnCanceled,
             Self::SessionLocked(_) => ErrorKind::SessionLocked,
             Self::SessionNotFound(_) => ErrorKind::SessionNotFound,
-            Self::TurnInFlight { .. } => ErrorKind::TurnInFlight,
+            Self::TurnInFlight { .. } | Self::SubagentAtWork { .. } => ErrorKind::TurnInFlight,
             Self::TooManyTurns { .. } => ErrorKind::ConcurrencyLimit,
             Self::Leaving => ErrorKind::ShuttingDown,
             Self::TurnMismatch { .. } => ErrorKind::TurnMismatch,
@@ -1337,6 +1352,7 @@ impl MekaError {
             | Self::ProfileSelectedAtStart { .. }
             | Self::InstructionsOverridden { .. }
             | Self::ProfileNamesNoModel { .. }
+            | Self::ProfileReadsNoImages { .. }
             | Self::ProfileRecordedBySessions { .. }
             | Self::ProfilePinnedBySubagents { .. }
             | Self::ProfileUnselected(_)
@@ -1346,6 +1362,7 @@ impl MekaError {
             | Self::OutputCapTooLarge { .. }
             | Self::SessionNotFound(_)
             | Self::TurnInFlight { .. }
+            | Self::SubagentAtWork { .. }
             | Self::TooManyTurns { .. }
             | Self::Leaving
             | Self::TurnMismatch { .. }

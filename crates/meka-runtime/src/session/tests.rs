@@ -171,7 +171,11 @@ impl Profiles for Configured {
 
     fn fit(&self, name: &str) -> ProfileFit {
         ProfileFit {
-            reads_images: self.names.iter().any(|known| known == name) && self.configured.vision,
+            reads_images: self
+                .names
+                .iter()
+                .any(|known| known == name)
+                .then_some(self.configured.vision),
         }
     }
 }
@@ -1727,8 +1731,8 @@ async fn a_start_the_engine_refuses_is_told_to_nobody() {
     let mut events = watch(&session.handle).await;
     let refused = within(session.handle.start(showing("look"))).await;
     assert!(
-        matches!(&refused, Err(MekaError::Config(message))
-            if message.contains("does not read images")),
+        matches!(&refused, Err(MekaError::ProfileReadsNoImages { profile })
+            if profile == "test-profile"),
         "{refused:?}"
     );
     assert_told_to_nobody(&session, &mut events).await;

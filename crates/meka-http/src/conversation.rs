@@ -28,7 +28,7 @@ use crate::{
         recorded_history_item, refusal,
     },
     scope,
-    sessions::{agent_build_problem, busy_or_held},
+    sessions::agent_build_problem,
     state::ServeState,
     turn::at_the_cap,
 };
@@ -143,7 +143,7 @@ pub(crate) async fn context(
         (status = 401, description = "Authorization missing or invalid", body = ProblemDetail),
         (status = 403, description = "Insufficient scope", body = ProblemDetail),
         (status = 404, description = "Session not found", body = ProblemDetail),
-        (status = 409, description = "A turn is in flight; cancel first (`/errors/turn-in-flight`). Or another Meka process holds the session, as a running sub-agent's parent does (`/errors/session-locked`)", body = ProblemDetail),
+        (status = 409, description = "A turn is in flight; cancel first. Or the session is a sub-agent at work; wait for it to finish (`/errors/turn-in-flight`). Or another Meka process holds the session (`/errors/session-locked`)", body = ProblemDetail),
         (status = 412, description = "`If-Match` names a conversation that has since changed (`/errors/precondition-failed`); `position` carries the current one", body = ProblemDetail),
         (status = 413, description = "Request body exceeds `[serve] max_body_bytes`", body = ProblemDetail),
         (status = 422, description = "Invalid body, or `turn_id` names no turn the context holds", body = ProblemDetail),
@@ -169,9 +169,6 @@ pub(crate) async fn rewind(
     {
         Ok(rewound) => rewound,
         Err(MekaError::SessionLocked(_)) => return Err(rewind_held_elsewhere(id)),
-        Err(error @ MekaError::TurnInFlight { .. }) => {
-            return Err(busy_or_held(&state, id, error, || rewind_held_elsewhere(id)).await);
-        }
         Err(error) => return Err(edit_refused(id, "failed to rewind the conversation", error)),
     };
     tracing::info!(
@@ -312,7 +309,7 @@ pub(crate) async fn turn(
         (status = 401, description = "Authorization missing or invalid", body = ProblemDetail),
         (status = 403, description = "Insufficient scope", body = ProblemDetail),
         (status = 404, description = "Session not found", body = ProblemDetail),
-        (status = 409, description = "The session is busy (`/errors/turn-in-flight`) or another Meka process holds it (`/errors/session-locked`): an archive is made of a session at rest", body = ProblemDetail),
+        (status = 409, description = "The session is busy, or is a sub-agent at work (`/errors/turn-in-flight`), or another Meka process holds it (`/errors/session-locked`): an archive is made of a session at rest", body = ProblemDetail),
         (status = 500, description = "Internal server error", body = ProblemDetail),
     ),
     security(("bearerAuth" = ["sessions:r"]))
@@ -324,10 +321,6 @@ pub(crate) async fn export(
 ) -> Result<Response, ProblemDetail> {
     match state.runtime.catalog().export(id).await {
         Ok(archive) => Ok(Json(archive).into_response()),
-        Err(error @ MekaError::TurnInFlight { .. }) => Err(busy_or_held(&state, id, error, || {
-            ProblemDetail::for_error(&MekaError::SessionLocked(id), false)
-        })
-        .await),
         Err(error) => Err(agent_build_problem(
             id,
             "failed to build session export",

@@ -6557,10 +6557,11 @@ fn release_the_sub_agent(
     assert_eq!(status, 200, "{answer}");
 }
 
-/// A sub-agent its parent is running is the parent's to hold, as a session another process runs
-/// is: a `DELETE` of it is refused as `session-locked`, and it stays.
+/// A sub-agent its parent is running refuses a `DELETE` of it as still running, in this process,
+/// where nothing outside its parent's call can stop it: `turn-in-flight` with the wait as the
+/// remedy, not another process's lock. It stays.
 #[test]
-fn deleting_a_sub_agent_at_work_is_refused_as_held() {
+fn deleting_a_sub_agent_at_work_is_refused_as_still_running() {
     let (harness, work, worker, turn) = a_sub_agent_held_at_work();
     let refused = harness
         .request(reqwest::Method::DELETE, &format!("/v1/sessions/{worker}"))
@@ -6569,7 +6570,12 @@ fn deleting_a_sub_agent_at_work_is_refused_as_held() {
     assert_eq!(refused.status(), 409);
     let problem: serde_json::Value = refused.json().expect("parse");
     assert_eq!(
-        problem["type"], "https://meka.bot/errors/session-locked",
+        problem["type"], "https://meka.bot/errors/turn-in-flight",
+        "{problem}"
+    );
+    assert_eq!(
+        problem["detail"],
+        format!("sub-agent '{worker}' is still running; wait for it to finish"),
         "{problem}"
     );
     release_the_sub_agent(&work, turn);
@@ -19473,10 +19479,10 @@ fn a_sub_agent_transcript_can_be_rewound_over_http() {
     );
 }
 
-/// A sub-agent its parent is running is the parent's to hold: a rewind of it is refused as
-/// `session-locked`, as a rewind of a session another process runs is, and cuts nothing.
+/// A sub-agent its parent is running refuses a rewind of it as still running, as it refuses a
+/// delete, and the refused rewind cuts nothing.
 #[test]
-fn rewinding_a_sub_agent_at_work_is_refused_as_held() {
+fn rewinding_a_sub_agent_at_work_is_refused_as_still_running() {
     let (harness, work, worker, turn) = a_sub_agent_held_at_work();
     let refused = harness
         .request(
@@ -19489,7 +19495,12 @@ fn rewinding_a_sub_agent_at_work_is_refused_as_held() {
     assert_eq!(refused.status(), 409);
     let problem: serde_json::Value = refused.json().expect("parse");
     assert_eq!(
-        problem["type"], "https://meka.bot/errors/session-locked",
+        problem["type"], "https://meka.bot/errors/turn-in-flight",
+        "{problem}"
+    );
+    assert_eq!(
+        problem["detail"],
+        format!("sub-agent '{worker}' is still running; wait for it to finish"),
         "{problem}"
     );
     release_the_sub_agent(&work, turn);
@@ -29650,7 +29661,7 @@ fn a_held_blocking_turn_its_client_left_is_stopped_as_abandoned() {
 }
 
 /// A session whose profile reads no images is refused an attachment in the route's own words,
-/// which name the key that turns vision on.
+/// which name the route that turns its vision on.
 #[test]
 fn an_image_for_a_profile_without_vision_is_refused_in_the_route_s_words() {
     let harness = ServeTestHarness::spawn_with_prelude(
@@ -29684,8 +29695,8 @@ fn an_image_for_a_profile_without_vision_is_refused_in_the_route_s_words() {
     let problem: serde_json::Value = refused.json().expect("problem");
     assert_eq!(
         problem["detail"],
-        "image attachments require a profile with vision enabled; set `vision = true` under \
-         `[profiles.<name>]`",
+        "profile 'blind' does not read images; turn its `vision` on with `PATCH \
+         /v1/profiles/blind` and `\"vision\": true`",
         "{problem}"
     );
 }

@@ -369,7 +369,8 @@ session records no link back to its source.
 
 A sub-agent's own id is copied too: the copy keeps that sub-agent's parent and spawn terms, so it is
 a sibling under the same parent, which its parent drives with `agent_followup` and this API does
-not. A sub-agent at work answers `409` `session-locked`. See
+not. A sub-agent at work answers `409` `turn-in-flight`, saying it is still running; wait for it
+to finish, since nothing outside its parent's call can stop it. See
 [Forking a session](./sessions.md#forking-a-session) for the full semantics.
 
 #### Sub-agent sessions cannot be driven through this API
@@ -397,7 +398,9 @@ open: `DELETE /v1/sessions/{id}` discards a sub-agent and `DELETE /v1/tasks/{tas
 its background tasks, and the parent's own `agent_delete` does the same thing. So does
 `POST /v1/sessions/{id}/rewind`, which takes turns out of a context the same caller can already read
 in full through `/history`, and which `meka session rewind` has always allowed on a sub-agent. The
-line is whether the model runs: `/compact` is refused because compaction is a turn.
+line is whether the model runs: `/compact` is refused because compaction is a turn. A delete, a
+rewind or an export of a sub-agent at work answers `409` `turn-in-flight`, saying it is still
+running, as a fork does.
 
 #### Importing an archive
 
@@ -1358,7 +1361,7 @@ The `type` URI is the stable, machine-readable error code. Route error handling 
 | `/errors/not-found` | 404 | Unknown skill, memory, project, account, profile, pending login, MCP server, background task, schedule, image blob, inbox item, or turn; also a skill or memory store that is disabled, or a server with `[schedule] enabled = false`, since there is nowhere to write |
 | `/errors/session-not-loaded` | 409 | The session exists but is not in memory; submit a turn to load it. Do **not** retry `POST /cancel`: there is no turn to cancel |
 | `/errors/session-locked` | 409 | Another Meka process holds the session's lock (e.g. two `meka serve` instances sharing one store); wait or restart the other process |
-| `/errors/turn-in-flight` | 409 | A turn is already running on this session within *this* process; cancel it via `POST /cancel` first |
+| `/errors/turn-in-flight` | 409 | A turn is already running on this session within *this* process; cancel it via `POST /cancel` first, or, for a sub-agent at work, which `detail` says, wait for it to finish |
 | `/errors/turn-canceled` | 409 | Turn was canceled |
 | `/errors/turn-mismatch` | 409 | `POST /cancel` named a turn that is not the one in flight; the `turn_id` member names the one that is. Nothing was canceled |
 | `/errors/inbox-appended` | 409 | The inbox item is already in the conversation, so only a turn can answer it now; nothing to withdraw |

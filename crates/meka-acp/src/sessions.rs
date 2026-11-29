@@ -701,13 +701,13 @@ impl Session {
         while ended.changed().await.is_ok() {}
     }
 
-    /// Whether the session's profile reads images, as the record its reader holds says: none until
-    /// the reader holds the snapshot.
-    pub(super) fn reads_images(&self) -> Option<bool> {
+    /// Refuse `images` attached to a prompt as the record the session's reader holds says: nothing
+    /// is refused until the reader holds the snapshot, and the engine's admission answers then.
+    pub(super) fn refuse_images(&self, images: usize) -> Result<(), MekaError> {
         meka_base::sync::lock(&self.translator)
             .updates
             .as_ref()
-            .map(Updates::reads_images)
+            .map_or(Ok(()), |updates| updates.refuse_images(images))
     }
 }
 

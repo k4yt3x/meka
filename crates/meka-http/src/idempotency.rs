@@ -1,4 +1,6 @@
-//! Stripe-style `Idempotency-Key` cache for blocking `POST /turns` responses.
+//! Stripe-style `Idempotency-Key` cache for the `POST /turns` answers there is an envelope to
+//! replay: a held JSON turn's response, and a detached request's `202` in either encoding. A held
+//! stream has none, and its key is not looked up.
 //!
 //! Key scope: `(token_id, scope, key)`, `scope` being what the request acts on. Tokens get
 //! independent dedup namespaces. Body mismatch on
@@ -104,10 +106,9 @@ pub(crate) struct IdempotencyCache {
     inner: Arc<RwLock<HashMap<CacheKey, Slot>>>,
     /// TTL for `Cached` entries, Stripe's documented 24h.
     ttl: Duration,
-    /// TTL for `Pending` entries, much shorter. If a handler holds a ticket longer than this
-    /// (typically because it crashed or was abort()ed in a way that bypassed Drop), the
-    /// pruner sweeps the entry so a retry can proceed. Longer than the longest reasonable
-    /// turn duration to avoid premature eviction on slow legitimate turns.
+    /// The grace of a `Pending` entry whose ticket is gone without committing or rolling back,
+    /// after which the pruner sweeps it so a retry can proceed. A live ticket's slot is kept by
+    /// its `alive` reference however long its request runs, as `PENDING_TTL` says.
     pending_ttl: Duration,
     /// Soft cap on the number of cached entries per `token_id`. When a token's entry count
     /// reaches the cap, the oldest `Cached` entry is evicted to make room for the new
@@ -339,9 +340,9 @@ impl IdempotencyCache {
 /// `commit(status, body)` upgrades to `Cached`. Dropping without committing removes the
 /// `Pending` entry so retries are unblocked.
 ///
-/// `commit` is async; `Drop` cannot await, so the rollback path uses `tokio::spawn` to enqueue
-/// the cleanup. The cleanup task runs after the response has flushed and only touches the
-/// cache map: no user-observable effect.
+/// `commit` is async; `Drop` cannot await, so the rollback is a task of its own, spawned as the
+/// ticket drops, which takes the `Pending` slot out once the runtime runs it: a same-key request
+/// that lands before then is answered in flight, as one racing the request itself is.
 pub(crate) struct IdempotencyTicket {
     cache: IdempotencyCache,
     key: CacheKey,

@@ -3516,11 +3516,8 @@ impl<'held> Screen<'held> {
     /// better, holds its place, marked as being read, until the read answers.
     fn attach_image(&mut self, origin: ImageOrigin, label: String) {
         // As the session's own profile is fit to, whatever fallback serves in its place.
-        if !self.record.profile.reads_images {
-            self.reply(format!(
-                "The profile '{}' does not accept images",
-                self.profile_name()
-            ));
+        if let Err(refusal) = self.record.refuse_images(1) {
+            self.reply(refusal.to_string());
             return;
         }
         let sender = self.launch.sender.clone();
