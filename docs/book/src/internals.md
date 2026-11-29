@@ -24,7 +24,7 @@ names two owners is a concept the code decides in two places.
 | What waits for a session | `Watcher`, which wakes the session; its own `wake` opens the turn | `crates/meka-runtime/src/watcher.rs`, `crates/meka-runtime/src/session.rs` |
 | A background run | `RunTable`, reached through `SessionRuns` and `Tasks` | `crates/meka-runtime/src/tree.rs` |
 | A sub-agent | `SessionChildren`, its parent holding it in `Children` | `crates/meka-runtime/src/tree.rs` |
-| What a tree of sessions shares | `SharedPermission::with_ceiling`: the root's level ceiling and approvals switch | `crates/meka-base/src/permission.rs` |
+| What a tree of sessions shares | the root session's task, the one writer of its level and its approvals switch (`Checked::apply`); a sub-agent reads the root's cells through `SharedPermission::with_ceiling`, and a change of its own is refused (`refuse_a_spawned_session`) | `crates/meka-runtime/src/session.rs`, `crates/meka-base/src/permission.rs` |
 | What observers are told | `Publisher`, fed by the session's `Intake` from the `Sink` | `crates/meka-runtime/src/event.rs`, `crates/meka-runtime/src/sink.rs` |
 | Every write to a session's rows | `Journal` | `crates/meka-agent/src/journal.rs` |
 | Prompts, who may answer, remembered answers | `Prompts`, with `approval_limit` and `StickyApprovals` | `crates/meka-runtime/src/prompt.rs` |
@@ -308,7 +308,7 @@ restating the rule. What "Who owns what" decides is not repeated here.
 | The sentence for a name that matches nothing | `text::unknown_name` | every refusal by name: profiles, accounts, MCP servers, configuration options, scopes, gates |
 | How a terminal shows a time, a size, an id | `text::format_timestamp` with `Precision`, `text::format_size` with `KIB` and `MIB`, `text::ID_PREFIX` | every listing and status line; the wire keeps RFC 3339 and raw byte counts |
 | The `Authorization` value for a token | `text::bearer` | every backend that sends one, and `crates/meka-store/src/credentials.rs` |
-| How long an approval waits for an answer | `approval_limit` in `crates/meka-runtime/src/prompt.rs`: the shortest limit among the observers attending as it opens, none when one of them sets none, and `APPROVAL_TIMEOUT` (30 minutes, in `crates/meka-base/src/frontend.rs`) when nobody attends | each observer's `attends`: HTTP's turn, feed and `responses` readers and ACP's sessions attend with `APPROVAL_TIMEOUT`, the screen with no limit |
+| How long an approval waits for an answer | `approval_limit` in `crates/meka-runtime/src/prompt.rs`: the shortest limit among the observers attending as it opens, none when one of them sets none, and `APPROVAL_TIMEOUT` (30 minutes, in `crates/meka-base/src/ports.rs`) when nobody attends | each observer's `attends`: HTTP's turn, feed and `responses` readers and ACP's sessions attend with `APPROVAL_TIMEOUT`, the screen with no limit |
 | How a notice serializes | `NoticeView` | SSE `notice`, the blocking response, the one-shot JSON report |
 | How a request nobody watches asks the provider | `Agent::complete_with_retry`, setting `CompletionRequest::streaming` from the session's choice | the checkpoint, the summarizer, a turn under `--no-stream` |
 | How an error inside a Chat Completions or Responses stream reads | `error::provider_stream_error_object`: what happened, then the object as it arrived, cut by `error::bounded_upstream_body` | the Chat Completions stream, a Responses `response.failed` and `error` frame |
