@@ -2560,14 +2560,7 @@ client_filesystem = true
     // this is compared against a path Meka reports rather than one the test constructs.
     // `canonicalize` alone yields the verbatim spelling, which is the one Meka never emits, so the
     // mismatch is Windows-only.
-    let target_dir = {
-        let canonical = std::fs::canonicalize(harness.config_dir()).expect("canonicalize tempdir");
-        let text = canonical.to_string_lossy();
-        match text.strip_prefix(r"\\?\") {
-            Some(stripped) => std::path::PathBuf::from(stripped),
-            None => canonical,
-        }
-    };
+    let target_dir = canonical_spelling(&harness.config_dir());
     let target = target_dir.join("delegated-write.txt");
     let session_id = harness.new_session();
     let id = harness.prompt(&session_id, "write it");
@@ -10036,11 +10029,22 @@ enabled = ["read", "unrestricted"]
     assert_eq!(project_option(&cleared)["currentValue"], "", "{cleared}");
 }
 
+/// `path` as Meka records and prints a directory: canonical, without the `\\?\` prefix Windows'
+/// `canonicalize` adds, which is the one spelling Meka never produces.
+fn canonical_spelling(path: &Path) -> std::path::PathBuf {
+    let canonical = std::fs::canonicalize(path).expect("canonicalize the path");
+    let text = canonical.to_string_lossy();
+    match text.strip_prefix(r"\\?\") {
+        Some(stripped) => std::path::PathBuf::from(stripped),
+        None => canonical,
+    }
+}
+
 /// `name` made under `root`, in the spelling the directory acceptor records.
 fn made_directory(root: &Path, name: &str) -> std::path::PathBuf {
     let directory = root.join(name);
     std::fs::create_dir_all(&directory).expect("make the directory");
-    std::fs::canonicalize(&directory).expect("canonicalize the directory")
+    canonical_spelling(&directory)
 }
 
 /// The `session/list` row for `session_id`.
@@ -11823,9 +11827,7 @@ fn acp_export_writes_the_transcript_in_the_session_s_directory() {
 
     let (said, response) = local_answer(&mut harness, &session_id, "/export");
     assert_eq!(response["result"]["stopReason"], "end_turn", "{response}");
-    let path = std::fs::canonicalize(harness.work_dir())
-        .expect("canonical")
-        .join(format!("session-{session_id}.md"));
+    let path = canonical_spelling(&harness.work_dir()).join(format!("session-{session_id}.md"));
     assert_eq!(said, format!("Exported session to {}", path.display()));
     let written = std::fs::read_to_string(&path).expect("the export is written");
     assert!(

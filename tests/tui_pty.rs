@@ -4858,6 +4858,9 @@ fn an_archive_is_imported_from_the_session_s_directory_and_a_bad_path_is_refused
     let install = screen_install("read", "", "");
     let archives = install.work_dir().join("archives");
     std::fs::create_dir_all(&archives).expect("a directory for the archive");
+    // As the screen says it: the OS's own spelling of the directory, which on macOS resolves the
+    // temporary directory's symlink into `/private`.
+    let archives = std::fs::canonicalize(&archives).expect("its canonical spelling");
     let archive = archives.join("archive.json");
     let exported = source
         .meka(&[
@@ -4881,16 +4884,14 @@ fn an_archive_is_imported_from_the_session_s_directory_and_a_bad_path_is_refused
         "\r",
         "/exit",
     ]);
-    let refusal = screens[2]
-        .iter()
-        .map(|row| row.trim())
-        .collect::<Vec<_>>()
-        .join(" ");
+    // The refusal wraps, and a long path in the middle of itself, so it is read across its rows
+    // with the spaces left out.
+    let unspaced = |text: &str| text.split_whitespace().collect::<String>();
     assert!(
-        refusal.contains(&format!(
+        unspaced(&screens[2].concat()).contains(&unspaced(&format!(
             "Failed to read '{}': No such file or directory",
             archives.join("missing.json").display()
-        )) && screens[2].last().map(String::as_str) == Some("  Esc to close"),
+        ))) && screens[2].last().map(String::as_str) == Some("  Esc to close"),
         "the path is read from the session's directory and refused in a panel: {:#?}",
         screens[2]
     );
@@ -5214,7 +5215,11 @@ fn export_writes_the_file_session_export_writes() {
     let screens = run_screen(&install, TWO_TURNS, &["hi", "again", "/export", "/exit"]);
     let session = session_column(&install, "id");
     let name = format!("session-{session}.md");
-    let written = install.work_dir().join(&name);
+    // As the screen says it: the OS's own spelling of the directory, which on macOS resolves the
+    // temporary directory's symlink into `/private`.
+    let written = std::fs::canonicalize(install.work_dir())
+        .expect("its canonical spelling")
+        .join(&name);
     let rows = final_screen(&screens);
     // The row wraps, so it is read across its rows with the spaces left out.
     let unspaced = |text: &str| text.split_whitespace().collect::<String>();
