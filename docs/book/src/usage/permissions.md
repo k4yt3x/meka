@@ -176,7 +176,10 @@ reachable.
 Meka's own directories are hidden too: the config directory and the data directory holding
 `meka.db` and every account credential. Bubblewrap masks them
 after every workspace bind and `sandbox-exec` denies them last, so a confined command cannot read
-the credential store even from a workspace directory at `$HOME` that contains it, and the in-process
+the credential store even from a workspace directory at `$HOME` that contains it. A mask hides a
+path, so each directory is hidden at every path the system gives it: on Linux every other mount
+of it in the mount table (a bind mount, a filesystem mounted twice, a Btrfs top level mounted
+beside the subvolume that holds it), on macOS its path on the data volume. The in-process
 `file_write` and `file_edit` refuse a target under them whatever directories the session holds. The
 in-process read tools (`file_read`, `file_search`, `file_find`, `scratchpad_load_file`) refuse
 them below `unrestricted` too, and a search from a directory above them steps around them. The

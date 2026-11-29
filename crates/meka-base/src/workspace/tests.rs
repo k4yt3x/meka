@@ -800,51 +800,20 @@ fn every_door_keeps_a_private_directory_apart_through(private: &Path, other: &Pa
 const MOUNTED_TWICE: &str = "WORKSPACE_TESTS_MOUNTED_TWICE";
 
 /// A second mount of a private directory is the directory: every door refuses it there as it does
-/// at its usual path. The mount is made in a mount namespace of the test's own, where it needs no
-/// privilege, and the doors are asked by a child inside it, since a namespace cannot be entered
-/// by a process with threads; skipped, saying so, where the system gives no such namespace.
+/// at its usual path, asked where both mounts stand ([`asked_where_mounted_twice_for_test`]).
 #[cfg(target_os = "linux")]
 #[test]
 fn a_private_directory_is_kept_apart_through_another_mount_of_it() {
-    let in_a_namespace = || {
-        let mut unshare = std::process::Command::new("unshare");
-        unshare.args(["--user", "--map-root-user", "--mount"]);
-        unshare
-    };
-    match in_a_namespace().arg("true").output() {
-        Ok(output) if output.status.success() => {}
-        refused => {
-            eprintln!("skipping: no mount namespace of its own on this system: {refused:?}");
-            return;
-        }
-    }
     let temp = tempfile::tempdir().expect("tempdir");
     let base = canonical_for_test(temp.path());
     a_private_directory_and_one_beside_it(&base);
     std::fs::create_dir(base.join("other")).expect("other");
-
-    let child = in_a_namespace()
-        .args([
-            "sh",
-            "-c",
-            r#"mount --bind "$1" "$2" && exec "$3" --exact "$4" --ignored --nocapture"#,
-            "sh",
-        ])
-        .arg(base.join("private"))
-        .arg(base.join("other"))
-        .arg(std::env::current_exe().expect("the test binary"))
-        .arg("workspace::tests::the_doors_asked_inside_the_mount_namespace")
-        .env(MOUNTED_TWICE, &base)
-        .output()
-        .expect("the child runs");
-    let said = format!(
-        "{}{}",
-        String::from_utf8_lossy(&child.stdout),
-        String::from_utf8_lossy(&child.stderr)
-    );
-    assert!(
-        child.status.success() && said.contains("1 passed"),
-        "the doors, asked inside the namespace: {said}"
+    asked_where_mounted_twice_for_test(
+        &base.join("private"),
+        &base.join("other"),
+        "workspace::tests::the_doors_asked_inside_the_mount_namespace",
+        MOUNTED_TWICE,
+        &base,
     );
 }
 
@@ -859,6 +828,63 @@ fn the_doors_asked_inside_the_mount_namespace() {
     };
     let base = PathBuf::from(base);
     every_door_keeps_a_private_directory_apart_through(&base.join("private"), &base.join("other"));
+    assert_eq!(
+        private_directories_among([base.join("private")]),
+        vec![base.join("private"), base.join("other")],
+        "the mount table tells the other path, for what names a path: a mask, a policy's rule"
+    );
+}
+
+/// The mount table gives a directory's other paths: under another mount of its filesystem (a
+/// Btrfs top level beside the subvolume, a bind mount of the directory itself), and the mount
+/// point of a part of it, whose name is unescaped. A mount of another filesystem that shows the
+/// same directory name, a mount of something else, and the mount its own path goes through give
+/// none.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_mount_table_gives_a_directory_s_other_paths() {
+    let table = "\
+22 1 0:27 /@ / rw,relatime shared:1 - btrfs /dev/nvme0n1p2 rw,subvol=/@
+40 22 0:27 /@home /home rw,relatime shared:20 - btrfs /dev/nvme0n1p2 rw,subvol=/@home
+55 22 0:27 / /mnt/top rw,relatime shared:30 - btrfs /dev/nvme0n1p2 rw,subvolid=5
+60 22 0:27 /@home/u/.config/meka/skills /srv/shared\\040skills rw - btrfs /dev/nvme0n1p2 rw
+61 22 8:1 /@home/u/.config/meka /mnt/lookalike rw - ext4 /dev/sda1 rw
+62 22 0:27 /@home/u/.config/meka /mnt/bound rw - btrfs /dev/nvme0n1p2 rw
+63 22 0:27 /@home/u/other /mnt/unrelated rw - btrfs /dev/nvme0n1p2 rw
+";
+    let directory = Path::new("/home/u/.config/meka");
+    let other = |path: &str, same_as: &str| ThroughAnotherMount {
+        path: PathBuf::from(path),
+        same_as: PathBuf::from(same_as),
+    };
+    assert_eq!(
+        paths_through_other_mounts(directory, table.as_bytes()),
+        vec![
+            other("/mnt/top/@home/u/.config/meka", "/home/u/.config/meka"),
+            other("/srv/shared skills", "/home/u/.config/meka/skills"),
+            other("/mnt/bound", "/home/u/.config/meka"),
+        ]
+    );
+}
+
+/// A directory's own path goes through the mount that lies on top: with another filesystem
+/// mounted over `/home`, the first one's other mounts are not paths to what is under it now.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_directory_is_reached_through_the_mount_on_top() {
+    let table = "\
+40 22 0:27 /@home /home rw - btrfs /dev/nvme0n1p2 rw
+55 22 0:27 / /mnt/top rw - btrfs /dev/nvme0n1p2 rw
+70 40 0:99 / /home rw - tmpfs tmpfs rw
+71 22 0:99 /u /mnt/again rw - tmpfs tmpfs rw
+";
+    assert_eq!(
+        paths_through_other_mounts(Path::new("/home/u/.config/meka"), table.as_bytes()),
+        vec![ThroughAnotherMount {
+            path: PathBuf::from("/mnt/again/.config/meka"),
+            same_as: PathBuf::from("/home/u/.config/meka"),
+        }]
+    );
 }
 
 /// On macOS the data volume has a path of its own to each directory firmlinked into the system

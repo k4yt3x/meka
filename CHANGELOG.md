@@ -107,6 +107,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - RUSTSEC-2026-0594: nonce reuse in encrypted cookies (`cookie` 0.18.3); Meka uses none.
 - Meka's own directories are refused by any path, macOS's `/System/Volumes/Data/...` included.
+- A confined command could read Meka's own directories through a second mount of them on Linux.
 
 ## [0.96.2] - 2026-11-22
 

@@ -241,8 +241,10 @@ pub(crate) fn is_system_root(path: &Path, directories: &Directories) -> bool {
 /// injection; the same secrets sit in `meka.db` at a path any shell can guess, so leaving the disk
 /// door open while guarding the environment one guarded nothing. Canonicalized where they exist, so
 /// a symlinked home matches the path the kernel reports; deduplicated because an override can point
-/// both at one place. Resolved on every call, never kept: the data directory may not exist when the
-/// process starts and exist a moment later.
+/// both at one place. Each comes with every other path the system gives it ([`other_paths_to`]),
+/// since a mask and a policy's rule hide a path, not a directory. Resolved on every call, never
+/// kept: the data directory may not exist when the process starts and exist a moment later, and a
+/// filesystem can be mounted a second time while it runs.
 pub fn private_directories(directories: &Directories) -> Vec<PathBuf> {
     let candidates = [directories.config_dir(), directories.data_dir()];
     private_directories_among(candidates.into_iter().flatten().map(Path::to_path_buf))
@@ -264,11 +266,175 @@ fn private_directories_among(candidates: impl IntoIterator<Item = PathBuf>) -> V
         if !directory.is_dir() || is_masked_root(&directory, &[]) {
             continue;
         }
-        if !directories.contains(&directory) {
-            directories.push(directory);
+        // With every other path to it: a sandbox's mask and a policy's rule name a path, so one
+        // that names the directory's own path alone leaves each of the others open.
+        let others = other_paths_to(&directory);
+        for path in std::iter::once(directory).chain(others) {
+            if !directories.contains(&path) {
+                directories.push(path);
+            }
         }
     }
     directories
+}
+
+/// A path the mount table says reaches a directory or a part of it, and the path it stands for.
+#[cfg(target_os = "linux")]
+#[derive(Debug, PartialEq, Eq)]
+struct ThroughAnotherMount {
+    path: PathBuf,
+    same_as: PathBuf,
+}
+
+/// Every other path to `directory` in this mount namespace, as the mount table tells it: the
+/// directory under another mount of its filesystem (a bind mount, a filesystem mounted twice, a
+/// Btrfs top level mounted beside the subvolume that holds it), and the mount point of a part of
+/// it mounted elsewhere. Each is asked of the filesystem before it is listed ([`DirectoryId`]): a
+/// mount point buried under a later mount leads somewhere else.
+#[cfg(target_os = "linux")]
+fn other_paths_to(directory: &Path) -> Vec<PathBuf> {
+    let mount_table = match std::fs::read("/proc/self/mountinfo") {
+        Ok(mount_table) => mount_table,
+        Err(error) => {
+            tracing::debug!("failed to read the mount table: {error}");
+            return Vec::new();
+        }
+    };
+    paths_through_other_mounts(directory, &mount_table)
+        .into_iter()
+        .filter(|other| {
+            DirectoryId::of(&other.path)
+                .is_some_and(|there| Some(there) == DirectoryId::of(&other.same_as))
+        })
+        .map(|other| other.path)
+        .collect()
+}
+
+/// Every other path to `directory`: on macOS the data volume has a path of its own to each
+/// directory firmlinked into the system volume's tree, `/System/Volumes/Data/Users/...` beside
+/// `/Users/...`, listed where the filesystem says the two are one directory ([`DirectoryId`]).
+#[cfg(target_os = "macos")]
+fn other_paths_to(directory: &Path) -> Vec<PathBuf> {
+    const DATA_VOLUME: &str = "/System/Volumes/Data";
+    let other = match directory.strip_prefix(DATA_VOLUME) {
+        Ok(firmlinked) => Path::new("/").join(firmlinked),
+        Err(_) => Path::new(DATA_VOLUME).join(directory.strip_prefix("/").unwrap_or(directory)),
+    };
+    let is_the_directory = other != directory
+        && DirectoryId::of(&other).is_some_and(|there| Some(there) == DirectoryId::of(directory));
+    if is_the_directory {
+        vec![other]
+    } else {
+        Vec::new()
+    }
+}
+
+/// Every other path to `directory`: none to list on Windows, where the AppContainer's deny is the
+/// directory's by whatever path names it (the drive, verbatim, volume and device spellings are
+/// refused alike and a share is not reached, measured on build 26300), and the restricted token
+/// hides nothing by any path.
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn other_paths_to(_directory: &Path) -> Vec<PathBuf> {
+    Vec::new()
+}
+
+/// The paths `mount_table`, the text of `/proc/self/mountinfo`, says reach `directory` or a part of
+/// it through a mount other than the one its own path goes through. Read as bytes, since a mount
+/// point's name need not be text.
+#[cfg(target_os = "linux")]
+fn paths_through_other_mounts(directory: &Path, mount_table: &[u8]) -> Vec<ThroughAnotherMount> {
+    use std::os::unix::ffi::OsStringExt;
+
+    /// One mount: its filesystem, the directory of that filesystem it shows, and where.
+    struct Mount<'a> {
+        filesystem: &'a [u8],
+        root: PathBuf,
+        point: PathBuf,
+    }
+    // A name's space, tab, newline and backslash are written `\040`, `\011`, `\012` and `\134`.
+    let unescaped = |field: &[u8]| {
+        let mut bytes = Vec::with_capacity(field.len());
+        let mut rest = field;
+        while let Some((&byte, after)) = rest.split_first() {
+            let octal = after
+                .get(..3)
+                .filter(|_| byte == b'\\')
+                .and_then(|digits| std::str::from_utf8(digits).ok())
+                .and_then(|digits| u8::from_str_radix(digits, 8).ok());
+            match octal {
+                Some(escaped) => {
+                    bytes.push(escaped);
+                    rest = after.get(3..).unwrap_or_default();
+                }
+                None => {
+                    bytes.push(byte);
+                    rest = after;
+                }
+            }
+        }
+        PathBuf::from(std::ffi::OsString::from_vec(bytes))
+    };
+    // `36 35 98:0 /mnt1 /mnt2 rw,noatime master:1 - ext3 /dev/root rw`: the third field is the
+    // filesystem's device, the fourth the directory of it the mount shows, the fifth where.
+    let mounts: Vec<Mount<'_>> = mount_table
+        .split(|&byte| byte == b'\n')
+        .filter_map(|line| {
+            let mut fields = line.split(|&byte| byte == b' ');
+            let filesystem = fields.nth(2)?;
+            let root = unescaped(fields.next()?);
+            let point = unescaped(fields.next()?);
+            Some(Mount {
+                filesystem,
+                root,
+                point,
+            })
+        })
+        .collect();
+    // The mount the directory's own path goes through: the deepest mount point above it, and of
+    // several at one point the last, which lies on top.
+    let Some(through) = mounts
+        .iter()
+        .filter(|mount| directory.starts_with(&mount.point))
+        .max_by_key(|mount| mount.point.components().count())
+    else {
+        return Vec::new();
+    };
+    let Ok(below_the_point) = directory.strip_prefix(&through.point) else {
+        return Vec::new();
+    };
+    // Joined only with a path that has a component, so no path gains a trailing separator.
+    let joined = |base: &Path, rest: &Path| {
+        if rest.as_os_str().is_empty() {
+            base.to_path_buf()
+        } else {
+            base.join(rest)
+        }
+    };
+    let in_the_filesystem = joined(&through.root, below_the_point);
+    let mut others: Vec<ThroughAnotherMount> = Vec::new();
+    for mount in &mounts {
+        if mount.filesystem != through.filesystem {
+            continue;
+        }
+        let other = if let Ok(below_the_root) = in_the_filesystem.strip_prefix(&mount.root) {
+            ThroughAnotherMount {
+                path: joined(&mount.point, below_the_root),
+                same_as: directory.to_path_buf(),
+            }
+        } else if let Ok(part) = mount.root.strip_prefix(&in_the_filesystem) {
+            ThroughAnotherMount {
+                path: mount.point.clone(),
+                same_as: joined(directory, part),
+            }
+        } else {
+            continue;
+        };
+        // What lies under the directory's own path is hidden with it.
+        if !other.path.starts_with(directory) && !others.contains(&other) {
+            others.push(other);
+        }
+    }
+    others
 }
 
 /// The part of the private directories that stays readable below `unrestricted`: Meka's own
@@ -2033,6 +2199,64 @@ pub fn glob_roots(cwd: &SharedCwd, roots: &SharedRoots) -> Vec<PathBuf> {
         }
     }
     kept
+}
+
+/// Mount `directory` a second time at `other` and run `child`, a test of the calling test binary,
+/// where both mounts stand, with `base` in the environment variable `variable`; the child must
+/// pass. The mount is made in a mount namespace of the fixture's own, where it needs no
+/// privilege, and what asks is a child because a process with threads cannot enter a namespace.
+/// Skipped, saying so, where the system gives no such namespace.
+#[cfg(any(test, feature = "testing"))]
+#[cfg(target_os = "linux")]
+#[allow(
+    clippy::expect_used,
+    clippy::panic,
+    reason = "a test fixture panics on failure by design"
+)]
+pub fn asked_where_mounted_twice_for_test(
+    directory: &Path,
+    other: &Path,
+    child: &str,
+    variable: &str,
+    base: &Path,
+) {
+    let in_a_namespace = || {
+        let mut unshare = std::process::Command::new("unshare");
+        unshare.args(["--user", "--map-root-user", "--mount"]);
+        unshare
+    };
+    match in_a_namespace().arg("true").output() {
+        Ok(output) if output.status.success() => {}
+        refused => {
+            eprintln!("skipping: no mount namespace of its own on this system: {refused:?}");
+            return;
+        }
+    }
+    let ran = in_a_namespace()
+        .args([
+            "sh",
+            "-c",
+            r#"mount --bind "$1" "$2" && exec "$3" --exact "$4" --ignored --nocapture"#,
+            "sh",
+        ])
+        .arg(directory)
+        .arg(other)
+        .arg(std::env::current_exe().expect("the test binary"))
+        .arg(child)
+        .env(variable, base)
+        .output()
+        .expect("the child runs");
+    let said = format!(
+        "{}{}",
+        String::from_utf8_lossy(&ran.stdout),
+        String::from_utf8_lossy(&ran.stderr)
+    );
+    assert!(
+        ran.status.success() && said.contains("1 passed"),
+        "{child}, asked where {} is also mounted at {}: {said}",
+        directory.display(),
+        other.display()
+    );
 }
 
 /// Canonicalize a path the way Meka does, for tests that compare against Meka's own output.

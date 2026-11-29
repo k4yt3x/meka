@@ -1095,6 +1095,55 @@ fn a_seatbelted_shell_cannot_move_meka_s_store_from_under_its_deny() {
     );
 }
 
+/// End to end through `sandbox-exec`: a confined command cannot read Meka's store through the
+/// data volume's own path to it either. The store is listed with that path, which the filesystem
+/// says is the same directory, so the profile denies both.
+#[test]
+#[cfg(target_os = "macos")]
+fn a_seatbelted_shell_cannot_read_meka_s_store_through_the_data_volume_s_path() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let store = crate::workspace::canonical_for_test(temp.path()).join("meka");
+    std::fs::create_dir(&store).expect("store");
+    std::fs::write(store.join("meka.db"), "secret\n").expect("write");
+    let through_the_volume = std::path::Path::new("/System/Volumes/Data")
+        .join(store.strip_prefix("/").expect("absolute"));
+    assert!(
+        through_the_volume.join("meka.db").is_file(),
+        "the premise: the data volume's own path reaches the store: {}",
+        through_the_volume.display()
+    );
+    let listed = crate::workspace::private_directories(&crate::paths::Directories::new(
+        Some(store.clone()),
+        Some(store.clone()),
+    ));
+    assert_eq!(
+        listed,
+        vec![store.clone(), through_the_volume.clone()],
+        "the store is listed with its path on the data volume"
+    );
+    let (profile, params) = sandbox_profile_for(&[], None, &listed, crate::config::Network::Host);
+    let status = std::process::Command::new(SANDBOX_EXEC_PATH)
+        .arg("-p")
+        .arg(&profile)
+        .args(&params)
+        .arg("/bin/sh")
+        .arg("-c")
+        .arg(
+            "if cat \"$0/meka.db\" >/dev/null 2>&1; then exit 5; fi; \
+             if cat \"$1/meka.db\" >/dev/null 2>&1; then exit 4; fi; exit 0",
+        )
+        .arg(&store)
+        .arg(&through_the_volume)
+        .status()
+        .expect("spawn sandbox-exec");
+    match status.code() {
+        Some(0) => {}
+        Some(5) => panic!("the store was readable at its own path"),
+        Some(4) => panic!("the store was readable through the data volume's path"),
+        other => panic!("sandbox-exec did not run the command: exit {other:?}"),
+    }
+}
+
 #[test]
 fn the_seatbelt_profile_passes_roots_as_parameters_not_profile_text() {
     let roots = vec![

@@ -1986,6 +1986,84 @@ mod bubblewrap_boundary {
         );
     }
 
+    /// Where [`a_bubblewrapped_shell_cannot_read_meka_s_store_through_another_mount_of_it`] tells
+    /// its child the directory it mounted twice.
+    const MOUNTED_TWICE: &str = "SHELL_TESTS_MOUNTED_TWICE";
+
+    /// A second mount of Meka's store is masked with it, on real bubblewrap: a mask names a path,
+    /// and the list the masks are built from holds every path the mount table gives each
+    /// directory. Asked where both mounts stand
+    /// ([`meka_base::workspace::asked_where_mounted_twice_for_test`]).
+    #[test]
+    fn a_bubblewrapped_shell_cannot_read_meka_s_store_through_another_mount_of_it() {
+        if which_bwrap().is_none() {
+            eprintln!("bwrap not installed; skipping");
+            return;
+        }
+        let temp = tempfile::tempdir().expect("tempdir");
+        let base = meka_base::workspace::canonical_for_test(temp.path());
+        for name in ["store", "other", "work"] {
+            std::fs::create_dir(base.join(name)).expect("a directory");
+        }
+        std::fs::write(base.join("store").join("meka.db"), "secret").expect("seed the store");
+        meka_base::workspace::asked_where_mounted_twice_for_test(
+            &base.join("store"),
+            &base.join("other"),
+            "shell::tests::bubblewrap_boundary::the_masks_asked_inside_the_mount_namespace",
+            MOUNTED_TWICE,
+            &base,
+        );
+    }
+
+    /// The child of
+    /// [`a_bubblewrapped_shell_cannot_read_meka_s_store_through_another_mount_of_it`]: ignored so
+    /// a plain run never selects it, and doing nothing when it is selected by hand.
+    #[test]
+    #[ignore = "re-entered by its parent test inside a mount namespace; does nothing on its own"]
+    fn the_masks_asked_inside_the_mount_namespace() {
+        let Some(base) = std::env::var_os(MOUNTED_TWICE) else {
+            return;
+        };
+        let base = PathBuf::from(base);
+        let bwrap = which_bwrap().expect("the parent found bwrap");
+        let store = base.join("store");
+        let private = meka_base::workspace::private_directories(
+            &meka_base::paths::Directories::new(Some(store.clone()), Some(store.clone())),
+        );
+        let script = format!(
+            "if cat {store}/meka.db >/dev/null 2>&1; then exit 5; fi\n\
+             if cat {other}/meka.db >/dev/null 2>&1; then exit 4; fi\n\
+             echo ok > {work}/inside.txt 2>/dev/null || exit 3\n\
+             exit 0",
+            store = store.display(),
+            other = base.join("other").display(),
+            work = base.join("work").display(),
+        );
+        // The root that contains the store is bound back over the mask on the temporary
+        // directory, both mounts of the store with it.
+        let status = std::process::Command::new(bwrap)
+            .args(super::bwrap_args(
+                std::slice::from_ref(&base),
+                None,
+                &base.join("work"),
+                &private,
+                meka_base::config::Network::Host,
+            ))
+            .arg("--")
+            .arg("sh")
+            .arg("-c")
+            .arg(&script)
+            .status()
+            .expect("spawn bwrap");
+        match status.code() {
+            Some(0) => {}
+            Some(5) => panic!("the store was readable at its own path"),
+            Some(4) => panic!("the store was readable through its other mount"),
+            Some(3) => panic!("the write inside the workspace root was refused"),
+            other => panic!("bwrap did not run the command: exit {other:?}"),
+        }
+    }
+
     /// The layer is told to keep writable exactly what bwrap made writable: the roots as
     /// roots, every mask and `/dev` as scratch, never the other way around, since a mask
     /// passed as a root would hand back the sockets a bind can put under it. Its argv ends in

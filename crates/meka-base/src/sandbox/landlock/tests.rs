@@ -454,6 +454,72 @@ fn a_private_directory_is_unreadable_and_its_siblings_are_not() {
     }
 }
 
+/// Where [`a_private_directory_is_unreadable_through_another_mount_of_it`] tells its child the
+/// directory it mounted twice.
+const MOUNTED_TWICE: &str = "LANDLOCK_TESTS_MOUNTED_TWICE";
+
+/// A second mount of a private directory is as unreadable as the directory. A rule lands on the
+/// directory a path names, so one on the other mount, granted as a sibling on the way to the
+/// private directory, would open the directory by both of its paths: the other mount is stepped
+/// around as the directory is. Asked where both mounts stand
+/// ([`crate::workspace::asked_where_mounted_twice_for_test`]).
+#[test]
+fn a_private_directory_is_unreadable_through_another_mount_of_it() {
+    if usable_abi().is_none() {
+        return;
+    }
+    let temp = tempfile::tempdir().expect("tempdir");
+    let base = crate::workspace::canonical_for_test(temp.path());
+    for name in ["private", "other", "open"] {
+        std::fs::create_dir(base.join(name)).expect("a directory");
+    }
+    std::fs::write(base.join("private").join("secret.txt"), "s").expect("secret");
+    std::fs::write(base.join("open").join("file.txt"), "f").expect("file");
+    crate::workspace::asked_where_mounted_twice_for_test(
+        &base.join("private"),
+        &base.join("other"),
+        "sandbox::landlock::tests::the_rules_asked_inside_the_mount_namespace",
+        MOUNTED_TWICE,
+        &base,
+    );
+}
+
+/// The child of [`a_private_directory_is_unreadable_through_another_mount_of_it`]: ignored so a
+/// plain run never selects it, and doing nothing when it is selected by hand.
+#[test]
+#[ignore = "re-entered by its parent test inside a mount namespace; does nothing on its own"]
+fn the_rules_asked_inside_the_mount_namespace() {
+    let Some(base) = std::env::var_os(MOUNTED_TWICE) else {
+        return;
+    };
+    let base = PathBuf::from(base);
+    let abi = usable_abi().expect("the parent found a usable Landlock");
+    let private = base.join("private");
+    let listed = crate::workspace::private_directories(&crate::paths::Directories::new(
+        Some(private.clone()),
+        Some(private.clone()),
+    ));
+    let grants = super::landlock_grants(abi, &[], None, &[], &listed);
+    let script = format!(
+        "cat {open}/file.txt >/dev/null 2>&1 || exit 3\n\
+         if cat {private}/secret.txt >/dev/null 2>&1; then exit 5; fi\n\
+         if cat {other}/secret.txt >/dev/null 2>&1; then exit 4; fi\n\
+         exit 0",
+        open = base.join("open").display(),
+        private = private.display(),
+        other = base.join("other").display(),
+    );
+    match confined_exit(abi, grants, &script) {
+        Some(0) => {}
+        Some(3) => panic!("a file beside the private directory was refused"),
+        Some(5) => panic!("a file inside the private directory was readable at its own path"),
+        Some(4) => {
+            panic!("a file inside the private directory was readable through its other mount")
+        }
+        other => panic!("the confined shell did not run: exit {other:?}"),
+    }
+}
+
 /// A workspace root above a private directory: writes land beside it and are refused inside.
 /// This is the case a root at `$HOME` produces, and a rule on the root itself would hand the
 /// store back. The cost is pinned too: creating a file directly in the root is refused, because
