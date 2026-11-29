@@ -141,6 +141,9 @@ impl Journal for StoreJournal {
                 None,
                 row.profile,
                 row.project,
+                // A session written at its first turn learns its id from what the engine tells
+                // once the row is in, in a process where nothing else asks for it by its id.
+                |_| {},
             )
             .await
     }

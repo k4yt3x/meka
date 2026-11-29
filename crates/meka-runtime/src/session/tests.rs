@@ -2137,6 +2137,32 @@ async fn a_turn_whose_task_is_aborted_ends_once_and_the_next_runs_on_the_convers
     );
 }
 
+/// A turn that was stopped and whose task then died on its own, the session not having given up on
+/// it, is a dead turn like any other: failed, since nothing says the stop is what ended it.
+#[tokio::test(start_paused = true)]
+async fn a_stopped_turn_whose_task_dies_on_its_own_ends_as_failed() {
+    let session = Setup::new(vec![vec![MockEvent::Stall { ms: 60_000 }]])
+        .open()
+        .await;
+    let mut events = watch(&session.handle).await;
+    let turn = within(session.handle.start(says("stall")))
+        .await
+        .expect("admitted")
+        .turn_id;
+    requests_reach(&session.provider, 1).await;
+    within(session.handle.stop(Some(turn)))
+        .await
+        .expect("stopped");
+    session.handle.abort_turn_for_test();
+    let (_, ended) = until_ended(&mut events).await;
+    assert_eq!(
+        (ended.turn_id, ended.ending.status),
+        (turn, TurnStatus::Failed)
+    );
+    let row = row_of(&session, turn).await.expect("the row");
+    assert_eq!((row.status, row.reason), (Some(TurnStatus::Failed), None));
+}
+
 /// A turn whose task dies once its row is written, before the engine announces it, has a row: it
 /// is announced, its start answered with its id, and it ends as failed with its row closed.
 #[tokio::test(start_paused = true)]

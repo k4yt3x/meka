@@ -52,13 +52,14 @@ pub(super) fn encoded_spec(spec: &SubagentSpec) -> Result<String> {
 
 /// The spawned worker's own session: its row, written under `terms` and the spec they encode as
 /// `spec_json`, on the profile `binding` names, and its lock, which is none when it could not be
-/// taken.
+/// taken. `claimed` is told its id ahead of the row's write.
 pub(super) async fn create_worker_session(
     parent: &ToolBuilderParams,
     parent_session: Uuid,
     terms: &ChildTerms,
     spec_json: String,
     binding: &meka_provider::ResolvedProfile,
+    claimed: impl FnOnce(Uuid),
 ) -> Result<(Uuid, Option<meka_base::fs::FileLock>)> {
     // Create the sub-agent's own DB session, linked back to the parent via `parent_session_id`.
     // Cascade-on-delete in `delete_session` sweeps it when the parent is removed.
@@ -78,6 +79,7 @@ pub(super) async fn create_worker_session(
             binding.profile.clone(),
             // The parent's live project, which the worker's own cell is seeded from.
             parent.cells.project.get().unwrap_or_default(),
+            claimed,
         )
         .await
         .map_err(|error| MekaError::ToolExecution {

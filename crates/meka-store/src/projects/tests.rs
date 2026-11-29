@@ -51,6 +51,7 @@ async fn a_rename_moves_every_row_on_the_project_and_the_counts_follow() {
             "read".to_string(),
             "profile".to_string(),
             "webdev".to_string(),
+            |_| {},
         )
         .await
         .expect("a sub-agent of it");

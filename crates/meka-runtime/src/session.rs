@@ -2533,7 +2533,8 @@ impl Session {
     }
 
     /// The turn a shutdown stopped has not ended within its grace: its task is aborted, and the
-    /// turn, once it lands so, settled as a dead one, which the release says was abandoned.
+    /// turn, once it lands so, settled as a dead one and recorded as stopped for what stopped it,
+    /// which the release says was abandoned.
     fn give_up_on_the_stopped_turn(&mut self) {
         self.give_up_at = None;
         let State::Closing {
@@ -2554,22 +2555,22 @@ impl Session {
     }
 
     /// Whether what ended the turn's task, `died`, was the shutdown giving up on it: abandoned,
-    /// when it answers canceled after the give-up. A turn whose task ended on its own, in the
-    /// same pass as the give-up too, was not.
-    fn landed_given_up(&mut self, died: &JoinError) {
+    /// when it answers canceled after the give-up, which the release then says. A turn whose task
+    /// ended on its own, in the same pass as the give-up too, was not.
+    fn landed_given_up(&mut self, died: &JoinError) -> bool {
         let State::Closing {
             flight: Some(flight),
             release,
         } = &mut self.state
         else {
-            return;
+            return false;
         };
-        if let Flight::Turn(flight) = &**flight
-            && flight.turn.given_up
-            && died.is_cancelled()
-        {
+        let given_up = matches!(&**flight, Flight::Turn(flight) if flight.turn.given_up)
+            && died.is_cancelled();
+        if given_up {
             release.abandoned = true;
         }
+        given_up
     }
 
     /// Whether the release the session closes for says its turn was given up on.
@@ -2896,7 +2897,8 @@ impl Session {
     /// The call that runs the sub-agent's turn went without its answer, its future dropped with
     /// whatever held it: the sub-agent does not outlive it. The turn, which the call stopped as
     /// its parent's, is given up on at once, whatever deadline the session had, and settled as a
-    /// dead turn is, so the session closes whether or not the turn heeds its stop.
+    /// dead turn is, so the session closes whether or not the turn heeds its stop, and its row
+    /// says it was stopped by its parent either way.
     fn call_went(&mut self) {
         self.release(ITS_CALL_GONE, Undelivered::Stay, None);
         self.give_up_on_the_stopped_turn();
@@ -3346,8 +3348,8 @@ impl Session {
                 self.end(conversation, Outcome::Returned(result)).await;
             }
             Landed::Ran(Err(died)) => {
-                self.landed_given_up(&died);
-                self.settle(&died);
+                let given_up = self.landed_given_up(&died);
+                self.settle(&died, given_up);
             }
             Landed::Settled(settled) => {
                 let (settlement, conversation, settled) = match settled {
@@ -3384,19 +3386,24 @@ impl Session {
     }
 
     /// Settle the turn whose task died, from its ledger, and read the conversation again: on a task
-    /// of its own, since both write and emit through the sink, while the loop goes on.
-    fn settle(&mut self, died: &JoinError) {
+    /// of its own, since both write and emit through the sink, while the loop goes on. One the
+    /// session `given_up` on is settled as stopped for what stopped it: its task was ended for not
+    /// heeding that stop in time, and whether the engine closed the row first is no part of why
+    /// the turn ended.
+    fn settle(&mut self, died: &JoinError, given_up: bool) {
         tracing::warn!("the turn's task died: {died}; the turn is settled from its ledger");
         let agent = Arc::clone(&self.agent);
         let store = self.store.clone();
         let Some(flight) = self.turn_flight() else {
             return;
         };
+        let stopped_for = flight.turn.cancellation.reason().filter(|_| given_up);
         let task = tokio::spawn(settle_dead(
             agent,
             store,
             flight.turn.ledger.clone(),
             task_died(),
+            stopped_for,
         ));
         flight.task = Task::Settling(task);
     }
@@ -4361,8 +4368,9 @@ async fn settle_dead(
     store: Store,
     ledger: TurnLedger,
     failure: MekaError,
+    stopped_for: Option<CancelReason>,
 ) -> Settled {
-    let settlement = agent.settle_dead_turn(&ledger, &failure).await;
+    let settlement = agent.settle_dead_turn(&ledger, &failure, stopped_for).await;
     let conversation = read_again(&agent, &store).await;
     Settled {
         settlement,

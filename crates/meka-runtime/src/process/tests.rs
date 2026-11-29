@@ -2217,53 +2217,41 @@ impl StoreHold {
     }
 }
 
-/// A session created with its row written now is found by its id from that write: asked for while
-/// its engine is still being built, it is the session `create` answers with. The build is held on
-/// the store's one connection, which runs calls in the order they are handed over: the opening asks
-/// for its provider and hands its row's write over behind a first hold with no wait between the
-/// two, a second hold goes in behind the write, and every read the build makes after the write
-/// waits behind that until the session has been asked for.
+/// A session created with its row is found by its id from the moment the row can be read: its
+/// handle is told the id ahead of the row's write. The write is held on the store's one connection,
+/// which runs calls in the order they are handed over: the opening asks for its provider, claims
+/// its id and hands its row's write over behind the hold with no wait between them, so the session
+/// is asked for by its id while no row is written, and is the one `create` answers with.
 #[tokio::test(start_paused = true)]
-async fn a_session_created_with_its_row_is_found_by_its_id_while_its_engine_is_built() {
+async fn a_session_created_with_its_row_is_found_by_its_id_before_the_row_can_be_read() {
     let install = Install::new();
     let scripts = Scripts::new();
     let runtime = install.runtime(&scripts).await;
     let store = runtime.store_for_test();
 
-    let mut first = StoreHold::hand_over(&store).await;
-    assert_eq!(first.taken().await, Vec::<String>::new());
+    let mut hold = StoreHold::hand_over(&store).await;
+    assert_eq!(hold.taken().await, Vec::<String>::new());
     let mut asked_for_its_provider = std::pin::pin!(scripts.asking.notified());
     asked_for_its_provider.as_mut().enable();
     let mut pending = runtime.create(install.session());
     within(asked_for_its_provider).await;
-    let mut second = StoreHold::hand_over(&store).await;
-    first.let_go().await;
-    let written = second.taken().await;
-    let [id] = &written[..] else {
-        panic!("the row is written ahead of the second hold: {written:?}");
-    };
-    let id: Uuid = id.parse().expect("an id");
-    // Told as the opening resumes from the write, which the second hold does not hold up.
-    let told = || {
-        runtime
-            .process
-            .registry
-            .lock()
-            .unwritten
-            .iter()
-            .any(|resident| resident.handle.id() == Some(id))
-    };
-    while !told() {
-        tokio::task::yield_now().await;
-    }
+    let told = runtime
+        .process
+        .registry
+        .lock()
+        .unwritten
+        .iter()
+        .find_map(|resident| resident.handle.id());
+    let id = told.expect("told its id ahead of its row's write");
     assert!(
         futures::FutureExt::now_or_never(&mut pending).is_none(),
-        "the engine is still being built"
+        "the row is not written yet"
     );
     let asked = runtime.session(id);
-    second.let_go().await;
+    hold.let_go().await;
     let created = within(pending).await.expect("created");
     assert!(asked.is_same_session_as(&created));
+    assert_eq!(created.id(), Some(id));
     within(asked.status()).await.expect("serves");
 }
 
@@ -3505,8 +3493,8 @@ async fn a_session_its_holder_lets_go_is_not_deleted() {
 }
 
 /// A shutdown stops a turn, waits for it up to the grace, gives up on it then and reports it
-/// abandoned, closes the session, stops the hourly sweeper, and leaves the store
-/// closed with every write before it landed.
+/// abandoned, its row saying the shutdown stopped it, closes the session, stops the hourly sweeper,
+/// and leaves the store closed with every write before it landed.
 #[tokio::test(start_paused = true)]
 async fn shutdown_stops_a_turn_waits_up_to_the_grace_and_reports_what_it_abandoned() {
     let install = Install::with("\n[session]\nretention = \"1d\"\n");
@@ -3559,9 +3547,12 @@ async fn shutdown_stops_a_turn_waits_up_to_the_grace_and_reports_what_it_abandon
         .expect("the turn's row");
     assert!(record.ended_at.is_some(), "the turn's ending landed");
     assert_eq!(
-        record.status,
-        Some(TurnStatus::Failed),
-        "the turn the shutdown stopped is settled as a dead one: {record:?}"
+        (record.status, record.reason),
+        (
+            Some(TurnStatus::Canceled),
+            Some(meka_base::turn::CancelReason::ServerShutdown)
+        ),
+        "the turn given up on is recorded as stopped by the shutdown: {record:?}"
     );
 }
 

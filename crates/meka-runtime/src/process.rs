@@ -946,36 +946,37 @@ impl Runtime {
     /// Watch session `id` while it is resident here; never opens one, and refused otherwise, by its
     /// row, as [`MekaError::SubagentNotRunning`] for a sub-agent's and
     /// [`MekaError::SessionNotLoaded`] for any other, or as [`MekaError::Leaving`] once the process
-    /// is. The attach is sent under the registry's lock, so the session cannot be let go between
-    /// being found and being asked.
+    /// is. The attach is sent under the registry's lock, so the session is not let go for idleness
+    /// between being found and being asked. One that closes for another reason with the attach
+    /// unread, a sub-agent whose turn has ended or a session its holder lets go, is resident no
+    /// longer and is refused by its row too.
     pub fn observe(&self, id: Uuid, observer: Observer) -> Pending<Subscription> {
         let mut residents = self.process.registry.lock();
         residents.index_written();
         let leaving = residents.closed;
-        match residents
+        let attached = residents
             .by_id
             .get(&id)
             .filter(|resident| resident.serves())
-        {
-            Some(resident) => resident.handle.attach_quietly(observer),
-            None => {
-                let (answer, pending) = answer_later();
-                if leaving {
-                    reply(answer, Err(MekaError::Leaving));
-                    return pending;
-                }
-                let store = self.process.assembly.store.clone();
-                tokio::spawn(async move {
-                    let refused = match store.spawn_terms(id).await {
-                        Ok(Some(_)) => MekaError::SubagentNotRunning(id),
-                        Ok(None) => MekaError::SessionNotLoaded(id),
-                        Err(error) => error,
-                    };
-                    reply(answer, Err(refused));
-                });
-                pending
-            }
+            .map(|resident| resident.handle.attach_quietly(observer));
+        drop(residents);
+        let (answer, pending) = answer_later();
+        if attached.is_none() && leaving {
+            reply(answer, Err(MekaError::Leaving));
+            return pending;
         }
+        let store = self.process.assembly.store.clone();
+        tokio::spawn(async move {
+            let answered = match attached {
+                Some(attached) => match attached.await {
+                    Err(MekaError::SessionClosed) => Err(not_resident(&store, id).await),
+                    answered => answered,
+                },
+                None => Err(not_resident(&store, id).await),
+            };
+            reply(answer, answered);
+        });
+        pending
     }
 
     /// How many sessions the registry holds, in every phase.
@@ -1243,7 +1244,7 @@ impl Residents {
         key
     }
 
-    /// Index by id the sessions whose rows have been written since they were registered.
+    /// Index by id the sessions told their ids since they were registered.
     fn index_written(&mut self) {
         let (written, unwritten) = std::mem::take(&mut self.unwritten)
             .into_iter()
@@ -1978,9 +1979,9 @@ impl Opening {
     }
 
     /// What `new` asks is checked before anything is written. Its row, when it asks for one now,
-    /// is written locked, and `handle` told its id at once, so the session is found by it from that
-    /// write. Then its engine is built; a refusal after the row was written gives the lock up and
-    /// then deletes the row.
+    /// is written locked, and `handle` told its id ahead of the write, so the session is found by
+    /// it from the moment the row can be read. Then its engine is built; a refusal after the row
+    /// was written gives the lock up and then deletes the row.
     async fn create(
         self,
         new: NewSession,
@@ -2011,9 +2012,8 @@ impl Opening {
         residence.unless_shut_down()?;
         let written = match new.write_row {
             WriteRow::Now => {
-                let (id, lock) = write_row(store, &new, &directory, &resolved.profile).await?;
-                handle.written(id);
-                Some((id, lock))
+                let told = |id| handle.written(id);
+                Some(write_row(store, &new, &directory, &resolved.profile, told).await?)
             }
             WriteRow::AtFirstTurn => None,
         };
@@ -2415,14 +2415,25 @@ pub(super) async fn retire_what_was_left(store: &Store, id: Uuid) {
     claim_session(store, id).await;
 }
 
+/// What an observer of session `id` is refused with when it is not resident here, by its row: a
+/// sub-agent's runs only inside its parent's call, and any other is one nobody has loaded.
+async fn not_resident(store: &Store, id: Uuid) -> MekaError {
+    match store.spawn_terms(id).await {
+        Ok(Some(_)) => MekaError::SubagentNotRunning(id),
+        Ok(None) => MekaError::SessionNotLoaded(id),
+        Err(error) => error,
+    }
+}
+
 /// Write a new session's row, locked: refused, and deleted again, when the lock cannot be taken
 /// or its roots written, since a session that cannot be held alone is one this process must not
-/// open.
+/// open. `claimed` is told its id ahead of the write.
 async fn write_row(
     store: &Store,
     new: &NewSession,
     directory: &Path,
     profile: &str,
+    claimed: impl FnOnce(Uuid),
 ) -> Result<(Uuid, meka_base::fs::FileLock)> {
     let (id, lock) = store
         .create_session_locked(
@@ -2433,6 +2444,7 @@ async fn write_row(
             new.token_id.clone(),
             profile,
             new.project.clone().unwrap_or_default(),
+            claimed,
         )
         .await?;
     let held = match lock {

@@ -1152,9 +1152,12 @@ impl ChildSessions for SessionChildren {
         // before the row is written.
         let runtime = self.runtime.upgrade().ok_or(MekaError::Leaving)?;
         let place = runtime.open_child(parent_session, None)?;
+        // Told its id ahead of its row's write, so it is found by it from the moment a reader
+        // can see the row.
+        let told = |child| place.handle.written(child);
         let (child, lock) =
-            create_worker_session(parent, parent_session, &terms, spec_json, &binding).await?;
-        place.handle.written(child);
+            create_worker_session(parent, parent_session, &terms, spec_json, &binding, told)
+                .await?;
         #[cfg(any(test, feature = "testing"))]
         let binding = runtime.child_script_for_test(child, binding);
         let store = &parent.materials.store;

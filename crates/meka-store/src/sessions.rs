@@ -1863,6 +1863,10 @@ impl Store {
     /// refuses can report the reason it actually hit. Callers differ on what it is worth: a host
     /// that must be alone refuses, and the agent's own path warns and runs the turn regardless
     /// rather than breaking installations that work today.
+    ///
+    /// `claimed` is told the id once its lock is taken, ahead of the row's write: a caller that
+    /// must be found by the id from the moment a reader can see the row registers it there, since
+    /// the row is readable before this answers. It is told for a row that then fails to land too.
     #[allow(
         clippy::too_many_arguments,
         reason = "one parameter per column the doors decide, as `insert_session_row` takes them"
@@ -1878,9 +1882,11 @@ impl Store {
         // The project the session opens on, empty for none: what the host or the run selected,
         // recorded with the row so every later process reads the same answer.
         project: String,
+        claimed: impl FnOnce(Uuid),
     ) -> Result<(Uuid, std::result::Result<FileLock, MekaError>)> {
         let session_id = Uuid::new_v4();
         let lock = self.claim_a_fresh_id(session_id);
+        claimed(session_id);
         // A failed insert leaves the claim's file in place here, unlike the two sibling doors that
         // call `discard_unused_claim`: `a_session_is_locked_before_its_row_is_written` reads that
         // leftover as its proof that the lock came first, and the sweep at `open()` collects it.
@@ -2217,6 +2223,7 @@ impl Store {
             permission,
             profile,
             String::new(),
+            |_| {},
         )
         .await
     }
@@ -2232,6 +2239,9 @@ impl Store {
     /// time. It is written with the row rather than updated afterwards, as the roots are: a spawn
     /// that fails between the two would otherwise leave a child that can be followed up on with
     /// no recorded terms.
+    ///
+    /// `claimed` is told the id ahead of the row's write, as [`Self::create_session_locked`] tells
+    /// it.
     #[allow(
         clippy::too_many_arguments,
         reason = "one parameter per column the doors decide, as `insert_session_row` takes them"
@@ -2257,6 +2267,7 @@ impl Store {
         // The parent agent's live project, for the same reason: the row records what the worker's
         // view is seeded from.
         project: String,
+        claimed: impl FnOnce(Uuid),
     ) -> Result<(Uuid, std::result::Result<FileLock, MekaError>)> {
         let session_id = Uuid::new_v4();
         // Locked before the row, like every other door that mints one, and the exposure here is
@@ -2275,6 +2286,7 @@ impl Store {
                 return Err(error);
             }
         };
+        claimed(session_id);
 
         let inserted = self
             .connection

@@ -418,7 +418,7 @@ async fn a_turn_whose_task_dies_mid_request_is_closed_as_failed_with_what_its_fi
     kill(turn).await;
 
     let settled = agent
-        .settle_dead_turn(&ledger, &died())
+        .settle_dead_turn(&ledger, &died(), None)
         .await
         .expect("an announced turn is settled");
     assert_eq!(settled.ending.status, TurnStatus::Failed);
@@ -451,6 +451,64 @@ async fn a_turn_whose_task_dies_mid_request_is_closed_as_failed_with_what_its_fi
         .expect("the next turn runs on the conversation read again");
     let request = provider.streams().last().expect("asked").messages.clone();
     assert_eq!(request.len(), 4, "{request:?}");
+}
+
+/// A turn whose task was ended for not heeding a stop is closed as stopped for that stop, with what
+/// its finished rounds spent: how its task ended is no part of why the turn did.
+#[tokio::test]
+async fn a_dead_turn_given_up_on_after_a_stop_is_closed_as_stopped_for_it() {
+    let gate = CancellationToken::new();
+    let mut finished = vec![MockEvent::Usage { input_tokens: 120 }];
+    finished.extend(tool_round(vec![call(
+        "call-1",
+        "quick",
+        serde_json::json!({}),
+    )]));
+    let (mut agent, _provider, store, session_id, _recorder) =
+        agent_with_session(vec![finished, held_reply(&gate)]).await;
+    agent
+        .tool_registry
+        .register_for_test(Arc::new(Quick))
+        .expect("register");
+    let signaling = Signaling::on(began_the_reply);
+    agent.cells.events = signaling.clone();
+    let agent = Arc::new(agent);
+    let ledger = TurnLedger::default();
+    let turn = spawn_turn(
+        &agent,
+        Conversation::new(),
+        prompt("run it").ledger(ledger.clone()),
+    );
+    signaling.arrived.notified().await;
+    kill(turn).await;
+
+    let settled = agent
+        .settle_dead_turn(&ledger, &died(), Some(CancelReason::ServerShutdown))
+        .await
+        .expect("an announced turn is settled");
+    assert_eq!(
+        (settled.ending.status, settled.ending.reason),
+        (TurnStatus::Canceled, Some(CancelReason::ServerShutdown))
+    );
+    assert_eq!(
+        settled.ending.usage.input_tokens, 120,
+        "what the finished round spent"
+    );
+    let row = store
+        .turn_store()
+        .get_turn(session_id, settled.turn_id)
+        .await
+        .expect("read")
+        .expect("the row");
+    assert_eq!(
+        (row.status, row.reason, row.usage.input_tokens),
+        (
+            Some(TurnStatus::Canceled),
+            Some(CancelReason::ServerShutdown),
+            120
+        )
+    );
+    assert!(row.ended_at.is_some());
 }
 
 /// The item a steer brought, handed in for an inbox turn, its prompt withdrawn if the turn
@@ -528,7 +586,7 @@ async fn a_turn_whose_task_dies_mid_tool_round_keeps_the_prompt_its_accepted_req
     kill(turn).await;
 
     let settled = agent
-        .settle_dead_turn(&ledger, &died())
+        .settle_dead_turn(&ledger, &died(), None)
         .await
         .expect("an announced turn is settled");
     assert_eq!(settled.ending.status, TurnStatus::Failed);
@@ -594,7 +652,7 @@ async fn a_turn_whose_task_dies_before_its_request_is_answered_offers_its_items_
     kill(turn).await;
 
     let settled = agent
-        .settle_dead_turn(&ledger, &died())
+        .settle_dead_turn(&ledger, &died(), None)
         .await
         .expect("an announced turn is settled");
     assert_eq!(settled.ending.status, TurnStatus::Failed);
@@ -659,7 +717,7 @@ async fn a_turn_whose_task_dies_with_its_prompt_unsaved_puts_back_the_outcomes_r
     );
 
     let settled = agent
-        .settle_dead_turn(&ledger, &died())
+        .settle_dead_turn(&ledger, &died(), None)
         .await
         .expect("an announced turn is settled");
     assert_eq!(settled.ending.status, TurnStatus::Failed);
@@ -732,7 +790,7 @@ async fn a_turn_whose_task_dies_on_its_way_in_puts_back_the_outcomes_it_was_to_c
     );
 
     let settled = agent
-        .settle_dead_turn(&ledger, &died())
+        .settle_dead_turn(&ledger, &died(), None)
         .await
         .expect("an announced turn is settled");
     assert_eq!(settled.ending.status, TurnStatus::Failed);
@@ -790,7 +848,12 @@ async fn settling_a_dead_turn_the_engine_saw_to_its_end_answers_nothing_and_writ
         .await
         .expect("the counters");
 
-    assert!(agent.settle_dead_turn(&ledger, &died()).await.is_none());
+    assert!(
+        agent
+            .settle_dead_turn(&ledger, &died(), None)
+            .await
+            .is_none()
+    );
     assert_eq!(
         store.load_events(session_id).await.expect("events").len(),
         events
@@ -872,7 +935,7 @@ async fn a_turn_whose_task_dies_after_an_interrupt_appended_its_items_takes_noth
     kill(turn).await;
 
     let settled = agent
-        .settle_dead_turn(&ledger, &died())
+        .settle_dead_turn(&ledger, &died(), None)
         .await
         .expect("an announced turn is settled");
     assert!(!settled.prompt_withdrawn, "nothing is taken back");
@@ -1124,7 +1187,7 @@ async fn a_turn_whose_task_dies_inside_its_prompts_save_keeps_the_one_copy_the_s
     );
 
     let settled = agent
-        .settle_dead_turn(&ledger, &died())
+        .settle_dead_turn(&ledger, &died(), None)
         .await
         .expect("an announced turn is settled");
     assert!(!settled.prompt_withdrawn);
@@ -1164,7 +1227,7 @@ async fn a_turn_whose_task_dies_inside_its_prompts_save_takes_back_the_prompt_th
     );
 
     let settled = agent
-        .settle_dead_turn(&ledger, &died())
+        .settle_dead_turn(&ledger, &died(), None)
         .await
         .expect("an announced turn is settled");
     assert!(settled.prompt_withdrawn);
@@ -1227,7 +1290,7 @@ async fn a_dead_turn_whose_close_had_begun_settles_to_the_ending_it_holds_counti
     let counted = format!("{:?}", agent.session_stats_snapshot());
 
     let settled = agent
-        .settle_dead_turn(&ledger, &died())
+        .settle_dead_turn(&ledger, &died(), None)
         .await
         .expect("an announced turn is settled");
     assert_eq!(
@@ -1288,7 +1351,10 @@ async fn a_turn_dropped_before_its_first_poll_puts_back_the_outcomes_riding_it()
 
     for ledger in [&ridden_then_ledgered, &ledgered_then_ridden] {
         assert!(
-            agent.settle_dead_turn(ledger, &died()).await.is_none(),
+            agent
+                .settle_dead_turn(ledger, &died(), None)
+                .await
+                .is_none(),
             "nothing was announced"
         );
     }
@@ -1325,7 +1391,7 @@ async fn a_turn_whose_task_dies_inside_its_rows_write_is_closed_as_failed() {
     );
 
     let settled = agent
-        .settle_dead_turn(&ledger, &died())
+        .settle_dead_turn(&ledger, &died(), None)
         .await
         .expect("a turn that began its row is settled");
     assert_eq!(settled.ending.status, TurnStatus::Failed);
@@ -1389,7 +1455,7 @@ async fn a_turn_whose_task_dies_after_a_compaction_rewrote_its_prompt_leaves_the
     let events = store.load_events(session_id).await.expect("events").len();
 
     let settled = agent
-        .settle_dead_turn(&ledger, &died())
+        .settle_dead_turn(&ledger, &died(), None)
         .await
         .expect("an announced turn is settled");
     assert!(!settled.prompt_withdrawn);
@@ -1438,7 +1504,7 @@ async fn a_turn_whose_task_dies_after_a_failed_compaction_takes_back_the_prompt_
     );
 
     let settled = agent
-        .settle_dead_turn(&ledger, &died())
+        .settle_dead_turn(&ledger, &died(), None)
         .await
         .expect("an announced turn is settled");
     assert!(settled.prompt_withdrawn);
@@ -1525,7 +1591,10 @@ async fn compact_between_turns_records_in_the_caller_s_ledger() {
         "its spend is said"
     );
     assert!(
-        agent.settle_dead_turn(&ledger, &died()).await.is_none(),
+        agent
+            .settle_dead_turn(&ledger, &died(), None)
+            .await
+            .is_none(),
         "a compaction that returned leaves nothing to settle"
     );
 }
@@ -1584,7 +1653,7 @@ async fn a_compaction_whose_task_dies_after_its_close_settles_to_the_ending_it_r
     let counted = format!("{:?}", agent.session_stats_snapshot());
 
     let settled = agent
-        .settle_dead_turn(&ledger, &died())
+        .settle_dead_turn(&ledger, &died(), None)
         .await
         .expect("a compaction whose row was written is settled");
     assert_eq!(

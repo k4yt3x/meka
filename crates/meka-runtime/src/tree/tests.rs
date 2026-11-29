@@ -2494,12 +2494,12 @@ async fn stopping_for_leaving_asks_the_roots_alone_and_a_sub_agent_stops_with_it
     assert_eq!(turn.reason, Some(CancelReason::Parent));
 }
 
-/// A sub-agent whose call's future is dropped, as the turn running it is aborted, does not outlive
-/// the call though its turn does not heed its stop: the turn is given up on at once and recorded as
-/// a dead one's, and the sub-agent closes. A turn that heeds the stop races the give-up, and is
-/// recorded as stopped by its parent only where it closes its row first.
-#[tokio::test(start_paused = true)]
-async fn a_sub_agent_whose_parent_turn_is_aborted_is_given_up_on_and_closed() {
+/// The last turn of a sub-agent whose reply is `reply`, once the call that runs it has gone
+/// without its answer, the turn running that call aborted mid-request, and the sub-agent has
+/// ended; its lock is free by then.
+async fn the_turn_of_a_sub_agent_whose_call_went(
+    reply: Vec<MockEvent>,
+) -> meka_base::turn::TurnRecord {
     let install = Install::new();
     let scripts = Scripts::new();
     let runtime = install.runtime(&scripts).await;
@@ -2508,7 +2508,7 @@ async fn a_sub_agent_whose_parent_turn_is_aborted_is_given_up_on_and_closed() {
         text_round("never"),
     ])
     .await;
-    let child_script = scripts.give_child(vec![stalled_for_a_day()]);
+    let child_script = scripts.give_child(vec![reply]);
     let mut events = watch(&root).await;
     within(root.start(says("delegate")))
         .await
@@ -2518,9 +2518,32 @@ async fn a_sub_agent_whose_parent_turn_is_aborted_is_given_up_on_and_closed() {
 
     root.abort_turn_for_test();
     until_child_ended(&mut events, child).await;
-    let turn = last_turn_of(&runtime, child).await;
-    assert_eq!((turn.status, turn.reason), (Some(TurnStatus::Failed), None));
     assert!(lock_is_free(&runtime.store_for_test(), child).await);
+    last_turn_of(&runtime, child).await
+}
+
+/// A sub-agent whose call's future is dropped, as the turn running it is aborted, does not outlive
+/// the call though its turn does not heed its stop: the turn is given up on at once, recorded as
+/// stopped by its parent, and the sub-agent closes.
+#[tokio::test(start_paused = true)]
+async fn a_sub_agent_whose_parent_turn_is_aborted_is_given_up_on_and_closed() {
+    let turn = the_turn_of_a_sub_agent_whose_call_went(stalled_for_a_day()).await;
+    assert_eq!(
+        (turn.status, turn.reason),
+        (Some(TurnStatus::Canceled), Some(CancelReason::Parent))
+    );
+}
+
+/// One whose turn heeds the stop is recorded the same, whichever comes first: the engine closing
+/// the turn's row as stopped, or the session giving the turn up.
+#[tokio::test(start_paused = true)]
+async fn a_sub_agent_that_heeds_its_stop_as_its_call_goes_is_recorded_as_stopped_by_its_parent() {
+    let gate = tokio_util::sync::CancellationToken::new();
+    let turn = the_turn_of_a_sub_agent_whose_call_went(held_until(&gate)).await;
+    assert_eq!(
+        (turn.status, turn.reason),
+        (Some(TurnStatus::Canceled), Some(CancelReason::Parent))
+    );
 }
 
 /// A parent let go ends its sub-agent first: the sub-agent's end comes before the parent's
@@ -3459,6 +3482,41 @@ async fn a_sub_agent_whose_call_goes_without_sending_its_turn_lets_itself_go() {
     until_child_ended(&mut events, child).await;
     assert!(!runtime.is_registered(child), "its place is gone");
     assert!(runtime.store_for_test().lock_session(child).is_ok());
+}
+
+/// An observer whose attach a sub-agent closes without reading is refused as one that asks once the
+/// sub-agent has gone, by its row. The sub-agent here reads no command at all: its call goes
+/// before its turn is sent, and it reads its mailbox only once that turn has arrived.
+#[tokio::test(start_paused = true)]
+async fn an_observer_a_sub_agent_closes_without_reading_is_refused_as_not_running() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let turn = Arc::new(Held::default());
+    runtime.hold_children_for_test(ChildHolds {
+        turn: Some(Arc::clone(&turn)),
+        ..ChildHolds::default()
+    });
+    let (root, _) = a_root(&install, &scripts, &runtime, vec![
+        tool_round(vec![spawning("s1", "look around", false)]),
+        text_round("never"),
+    ])
+    .await;
+    scripts.give_child(vec![text_round("never")]);
+    let mut events = watch(&root).await;
+    within(root.start(says("delegate")))
+        .await
+        .expect("admitted");
+    let child = started_child(&mut events).await;
+    within(turn.reached.notified()).await;
+
+    let observing = runtime.observe(child, Observer::default());
+    root.abort_turn_for_test();
+    let refused = within(observing).await.expect_err("it has gone");
+    assert!(
+        matches!(refused, MekaError::SubagentNotRunning(id) if id == child),
+        "{refused:?}"
+    );
 }
 
 /// A sub-agent gives up its lock before the call that ran it is answered: once it has answered,

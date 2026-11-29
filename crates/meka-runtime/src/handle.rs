@@ -344,8 +344,9 @@ impl SessionHandle {
         self.live.clone()
     }
 
-    /// Tell the handle the id of the session's row, the moment it is written, so the session is
-    /// reached by it from then on.
+    /// Tell the handle the id of the session's row, so the session is reached by it from then on:
+    /// ahead of the write for a row its opening writes, and once the engine says so for one
+    /// written at its first turn.
     pub(super) fn written(&self, id: Uuid) {
         if self.id.set(id).is_err() && self.id.get() != Some(&id) {
             tracing::warn!("session {id} was told an id other than the one it has");

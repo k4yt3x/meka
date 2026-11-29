@@ -408,8 +408,9 @@ impl Agent {
     }
 
     /// Settle a turn whose task ended before the turn did, from what `ledger` recorded of it:
-    /// the row closed as `failure` with what the turn had spent, or with the ending a close the
-    /// task never finished had decided; the counters written; the prompt dealt with as
+    /// the row closed as `failure` with what the turn had spent, as stopped for `stopped_for`
+    /// where its task was ended for not heeding that stop, or with the ending a close the task
+    /// never finished had decided; the counters written; the prompt dealt with as
     /// [`Self::settle_dead_prompt`] says; the outcomes the turn still held claimed put back; and
     /// the turn's request for a compaction dropped. `None`, and nothing written, for a turn the
     /// engine saw to its own end, and for one that never began writing its row, which nothing
@@ -433,6 +434,7 @@ impl Agent {
         &self,
         ledger: &TurnLedger,
         failure: &MekaError,
+        stopped_for: Option<CancelReason>,
     ) -> Option<TurnSettlement> {
         let (turn_id, session_id, row, settled, fallback) = {
             let entries = ledger.entries();
@@ -448,11 +450,17 @@ impl Agent {
             return None;
         }
         let ending = match row {
-            Row::Opening | Row::Open | Row::Unrecorded => Some(
-                self.close_from_ledger(ledger, Err(failure), None, fallback)
-                    .await
-                    .0,
-            ),
+            Row::Opening | Row::Open | Row::Unrecorded => {
+                let ended = match stopped_for {
+                    Some(_) => &MekaError::Interrupted,
+                    None => failure,
+                };
+                Some(
+                    self.close_from_ledger(ledger, Err(ended), stopped_for, fallback)
+                        .await
+                        .0,
+                )
+            }
             Row::Closed => ledger.ending(),
             Row::Unopened => None,
         };

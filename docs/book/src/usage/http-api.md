@@ -1490,7 +1490,10 @@ A session is never evicted while a turn is in flight, while a compaction holds i
    Canceling a turn is not the same as waiting for one: what follows the cancellation is the
    commit of the partial reply and of whatever the round already produced.
 5. Exit `0`. A drain that hits the timeout instead logs a warning, abandons what is still
-   running, and exits `1`, so a supervisor can tell the two apart.
+   running, and exits `1`, so a supervisor can tell the two apart. A turn given up on there is
+   recorded as one that stopped in time is, canceled for `server_shutdown`, without whatever of
+   its reply had not been committed; one whose session could not be closed at all is left open,
+   and closed as failed by the next process that opens the session.
 
 ```toml
 [serve]

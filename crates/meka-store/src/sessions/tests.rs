@@ -4353,6 +4353,7 @@ async fn a_session_is_locked_before_its_row_is_written() {
             None,
             "test-profile".to_string(),
             String::new(),
+            |_| {},
         )
         .await;
 
@@ -4750,6 +4751,7 @@ async fn a_session_touched_since_it_was_listed_survives_the_retention_delete() {
             None,
             "test-profile".to_string(),
             String::new(),
+            |_| {},
         )
         .await
         .expect("create")
@@ -7377,6 +7379,7 @@ async fn sessions_record_their_project_and_the_doors_filter_count_and_move_by_it
             "read".to_string(),
             "profile".to_string(),
             "webdev".to_string(),
+            |_| {},
         )
         .await
         .expect("a sub-agent of it");
