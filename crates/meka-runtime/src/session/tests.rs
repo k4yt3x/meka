@@ -104,11 +104,11 @@ pub(crate) struct Setup {
     /// What the client lists for those servers before the registry is built: each server, its
     /// eager tools and its deferred ones, named in full.
     listed: Vec<(String, Vec<String>, Vec<String>)>,
+    /// A client whose servers are connected, its registry attached to it as a session's build
+    /// attaches it.
+    connected: Option<Arc<meka_mcp::McpClientManager>>,
     idle_release: Option<Duration>,
     stream: Arc<ProcessStream>,
-    /// Whether the engine asks the session what arrives, as a process builds it, rather than
-    /// reading the store.
-    arriving: bool,
     /// Whether the turn's task dies as it asks its first put-back, before the session is asked.
     dies_at_the_put_back: bool,
     /// How the process states an error on an inbox item it puts off or gives up on.
@@ -204,12 +204,12 @@ impl Setup {
             blocking: false,
             following: Vec::new(),
             listed: Vec::new(),
+            connected: None,
             idle_release: None,
             stream: Arc::new(ProcessStream::new(
                 &Clock::following_tokio_for_test(start_of_the_tests()),
                 256,
             )),
-            arriving: false,
             dies_at_the_put_back: false,
             item_error_text: None,
             item_reason_text: None,
@@ -228,17 +228,8 @@ impl Setup {
         self
     }
 
-    /// With an engine that asks the session what arrives, as a process builds it: an interrupt a
-    /// peer leaves in the store cuts nothing then, since no process reads for it.
-    pub(crate) fn arriving_through_the_session(mut self) -> Self {
-        self.arriving = true;
-        self
-    }
-
-    /// [`Self::arriving_through_the_session`], but for the turn's first put-back: its task dies as
-    /// it asks it, before the session has it.
+    /// With a turn's task that dies as it asks its first put-back, before the session has it.
     fn dying_at_the_put_back(mut self) -> Self {
-        self.arriving = true;
         self.dies_at_the_put_back = true;
         self
     }
@@ -254,6 +245,13 @@ impl Setup {
     /// With a registry attached to an MCP client of `servers`, as a session's build attaches it.
     pub(crate) fn following(mut self, servers: &[&str]) -> Self {
         self.following = servers.iter().map(|server| server.to_string()).collect();
+        self
+    }
+
+    /// With a registry attached to `stub`'s client, its server connected, as a session's build
+    /// attaches it.
+    pub(crate) fn connected_to(mut self, stub: &McpStub) -> Self {
+        self.connected = Some(Arc::clone(&stub.manager));
         self
     }
 
@@ -490,7 +488,9 @@ impl Setup {
                 })
                 .collect()
         };
-        let mcp = if servers.is_empty() {
+        let mcp = if let Some(manager) = &self.connected {
+            Some(Arc::clone(manager))
+        } else if servers.is_empty() {
             None
         } else {
             Some(
@@ -527,7 +527,10 @@ impl Setup {
         if let Some(row) = row {
             agent.cells().session_id.set(row);
         }
-        if let Some(manager) = mcp.as_ref().filter(|_| !self.following.is_empty()) {
+        if let Some(manager) = mcp
+            .as_ref()
+            .filter(|_| !self.following.is_empty() || self.connected.is_some())
+        {
             for (server, eager, deferred) in &self.listed {
                 publish(manager, server, eager, deferred).await;
             }
@@ -649,19 +652,23 @@ impl Setup {
             reports_sender.clone(),
             store.clone(),
         ));
-        let mut agent = agent
-            .with_journal_for_test(journal)
-            .with_runs_for_test(runs);
-        if self.dies_at_the_put_back {
-            agent = agent.with_arrivals_for_test(Arc::new(DiesAtThePutBack {
+        // The engine asks the session what arrives, as every process builds it: an engine that
+        // reads the store itself sees an interrupt no process told the session of, and takes a
+        // boundary's items outside the order of the session's channel.
+        let engine_arrivals: Arc<dyn meka_agent::Arrivals> = if self.dies_at_the_put_back {
+            Arc::new(DiesAtThePutBack {
                 arrivals: Arc::clone(&arrivals),
                 armed: AtomicBool::new(true),
-            }));
-        } else if self.arriving {
-            agent = agent
-                .with_arrivals_for_test(Arc::clone(&arrivals) as Arc<dyn meka_agent::Arrivals>);
-        }
-        let agent = Arc::new(agent);
+            })
+        } else {
+            Arc::clone(&arrivals) as Arc<dyn meka_agent::Arrivals>
+        };
+        let agent = Arc::new(
+            agent
+                .with_journal_for_test(journal)
+                .with_runs_for_test(runs)
+                .with_arrivals_for_test(engine_arrivals),
+        );
         let intake = Intake::open(store.clone(), row)
             .await
             .expect("the intake opens");
@@ -693,8 +700,6 @@ impl Setup {
             delete_when_idle: false,
             run_grace: RUN_GRACE,
             follows_the_client: true,
-            // Read by the engine only when it asks the session what arrives: otherwise it reads
-            // the store.
             interrupts,
             write_order,
             tee: Tee::new(
@@ -733,6 +738,80 @@ impl Setup {
         }
     }
 }
+
+/// The stub MCP server of `crates/meka-mcp/tests/fixtures` serving `state` as the server `stub`,
+/// connected through the connector's door as every host connects one, on the client a process
+/// prepares for a `config.toml` that names it: its tools callable at `read` and declared from the
+/// first request. The requests it is sent are logged, one a line. A real child process, so a test
+/// over it runs on the real clock.
+pub(crate) struct McpStub {
+    directory: tempfile::TempDir,
+    pub(crate) manager: Arc<meka_mcp::McpClientManager>,
+}
+
+impl McpStub {
+    /// The stub serving `state`, run by `python3`.
+    pub(crate) async fn connected(state: serde_json::Value) -> Self {
+        Self::connected_running(state, |stub_args, _| ("python3".to_string(), stub_args)).await
+    }
+
+    /// [`Self::connected`], the server's command and arguments being what `command` makes of the
+    /// stub's own arguments and its state file.
+    pub(crate) async fn connected_running(
+        mut state: serde_json::Value,
+        command: impl FnOnce(Vec<String>, &std::path::Path) -> (String, Vec<String>),
+    ) -> Self {
+        let directory = tempfile::tempdir().expect("a directory");
+        state["log"] = serde_json::Value::String(directory.path().join(LOG).display().to_string());
+        let state_file = directory.path().join("state.json");
+        std::fs::write(&state_file, state.to_string()).expect("the stub's state");
+        let fixture = format!(
+            "{}/../meka-mcp/tests/fixtures/mcp_stub_server.py",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let (command, args) = command(vec![fixture, state_file.display().to_string()], &state_file);
+        let config = directory.path().join("config");
+        std::fs::create_dir_all(&config).expect("a directory");
+        std::fs::write(
+            config.join("config.toml"),
+            format!(
+                "[[mcp.servers]]\nname = \"stub\"\ntransport = \"stdio\"\ncommand = {command:?}\n\
+                 args = {args:?}\npermission = \"read\"\ndeferral = \"eager\"\n"
+            ),
+        )
+        .expect("the config");
+        let resolved = meka_base::config::ResolvedConfig::resolve(
+            meka_base::config::CliOverrides::default(),
+            &meka_base::config::Environment::default(),
+            &meka_base::paths::Directories::new(Some(config), Some(directory.path().join("data"))),
+        );
+        let manager =
+            crate::assembly::prepare_mcp_client(&resolved, Store::for_test().await.token_store())
+                .await
+                .expect("a client");
+        let entry = manager.server_entry("stub").expect("its entry");
+        meka_mcp::testing::connect_one(entry, Arc::clone(&manager), Duration::from_secs(20)).await;
+        Self { directory, manager }
+    }
+
+    /// The methods of the requests the stub was sent, each with its params, in order.
+    pub(crate) fn requests(&self) -> Vec<(String, serde_json::Value)> {
+        std::fs::read_to_string(self.directory.path().join(LOG))
+            .unwrap_or_default()
+            .lines()
+            .map(|line| {
+                let request: serde_json::Value = serde_json::from_str(line).expect("a request");
+                (
+                    request["method"].as_str().unwrap_or_default().to_string(),
+                    request["params"].clone(),
+                )
+            })
+            .collect()
+    }
+}
+
+/// The file in an [`McpStub`]'s directory its requests are logged in.
+const LOG: &str = "requests.jsonl";
 
 /// The session's side of what arrives, but for the first put-back, at which the turn's task dies
 /// before the session is asked: the put-back is left unmade.
@@ -2672,13 +2751,16 @@ async fn a_conversation_the_settle_could_not_read_is_read_first_by_the_next_turn
 
 // The turn's end, the snapshot, and the turns that die in odd places.
 
-/// An interrupt for `row`'s session, as a peer sends one.
-async fn interrupt(store: &Store, row: Uuid) {
-    store
+/// An interrupt for the session, as a peer sends one: written to the store, and told to the
+/// session as the process's read for turns in flight tells it, since the engine learns of an
+/// interrupt from its session alone.
+async fn interrupt(session: &Opened) {
+    let enqueued = session
+        .store
         .inbox_store()
         .enqueue(
             meka_store::inbox::NewInboxItem::from_parts(
-                row,
+                session.row.expect("the row"),
                 meka_base::conversation::InboxClass::Interrupt,
                 Some("test".to_string()),
                 "stop and read this",
@@ -2687,6 +2769,7 @@ async fn interrupt(store: &Store, row: Uuid) {
         )
         .await
         .expect("enqueued");
+    session.handle.interrupts_waiting(vec![enqueued.id]);
 }
 
 /// What the subscription is handed up to the first event `until` is true of, that one included.
@@ -2900,13 +2983,12 @@ async fn a_join_hands_the_opening_messages_place_to_the_message_it_joined() {
     let session = Setup::new(vec![holding(&first), held(&second)])
         .open()
         .await;
-    let row = session.row.expect("the row");
     let mut early = watch(&session.handle).await;
     within(session.handle.start(says("start")))
         .await
         .expect("admitted");
     requests_reach(&session.provider, 1).await;
-    interrupt(&session.store, row).await;
+    interrupt(&session).await;
     let seen = seen_until(&mut early, |event| says_words(event, "partial")).await;
     let joined = seen
         .iter()
@@ -3131,13 +3213,12 @@ async fn a_dropped_part_leaves_the_snapshot() {
     .tools(vec![Arc::new(Echo)])
     .open()
     .await;
-    let row = session.row.expect("the row");
     let mut early = watch(&session.handle).await;
     within(session.handle.start(says("go")))
         .await
         .expect("admitted");
     requests_reach(&session.provider, 1).await;
-    interrupt(&session.store, row).await;
+    interrupt(&session).await;
     let seen = seen_until(&mut early, |event| says_words(event, "partial")).await;
     let dropped: Vec<PartRef> = seen
         .iter()
@@ -5351,7 +5432,6 @@ async fn a_prompt_an_interrupt_joins_tells_its_outcomes_once() {
     let second = CancellationToken::new();
     let session = Setup::new(vec![holding(&first), held(&second)])
         .with_background()
-        .arriving_through_the_session()
         .open()
         .await;
     let row = session.row.expect("the row");
@@ -5401,7 +5481,6 @@ async fn a_refused_turn_tells_its_outcomes_put_back() {
     let session = Setup::new(Vec::new())
         .with_background()
         .blind()
-        .arriving_through_the_session()
         .open()
         .await;
     let row = session.row.expect("the row");
@@ -5429,7 +5508,6 @@ async fn a_round_whose_save_fails_tells_its_outcomes_put_back() {
     let session = Setup::new(rounds)
         .tools(vec![Arc::clone(&gate) as Arc<dyn meka_tools::Tool>])
         .with_background()
-        .arriving_through_the_session()
         .trapped(Trap::at(Spot::RoundsSave, Act::Refuse))
         .open()
         .await;
@@ -5459,7 +5537,6 @@ async fn a_turn_killed_after_its_take_tells_its_outcomes_put_back() {
     let session = Setup::new(rounds)
         .tools(vec![Arc::clone(&gate) as Arc<dyn meka_tools::Tool>])
         .with_background()
-        .arriving_through_the_session()
         .open()
         .await;
     let row = session.row.expect("the row");
@@ -5553,7 +5630,6 @@ async fn a_turn_dying_inside_its_rounds_save_tells_claim_then_put_back() {
     let session = Setup::new(rounds)
         .tools(vec![Arc::clone(&gate) as Arc<dyn meka_tools::Tool>])
         .with_background()
-        .arriving_through_the_session()
         .trapped(Trap::at(Spot::RoundsSave, Act::WriteThenDie))
         .open()
         .await;
@@ -5590,7 +5666,6 @@ async fn an_outcome_a_round_takes_is_told_before_its_row() {
     let session = Setup::new(rounds)
         .tools(vec![Arc::clone(&gate) as Arc<dyn meka_tools::Tool>])
         .with_background()
-        .arriving_through_the_session()
         .open()
         .await;
     let row = session.row.expect("the row");
@@ -5623,7 +5698,6 @@ async fn an_outcome_claimed_for_an_opening_whose_task_dies_before_it_reads_the_a
 {
     let session = Setup::new(vec![text_round("noted")])
         .with_background()
-        .arriving_through_the_session()
         .open()
         .await;
     let row = session.row.expect("the row");
@@ -5652,7 +5726,6 @@ async fn an_outcome_claimed_for_an_opening_whose_task_dies_before_it_reads_the_a
 async fn an_opening_that_cannot_start_claims_nothing() {
     let session = Setup::new(Vec::new())
         .with_background()
-        .arriving_through_the_session()
         .gated_by_a_server_down()
         .open()
         .await;
@@ -5872,7 +5945,7 @@ async fn the_items_of_a_turn_that_failed_after_its_first_reply_was_cut_are_put_o
     let mut events = watch(&session.handle).await;
     session.handle.wake();
     requests_reach(&session.provider, 1).await;
-    interrupt(&session.store, row).await;
+    interrupt(&session).await;
     let (_, ended) = until_ended(&mut events).await;
     assert_eq!(ended.ending.status, TurnStatus::Failed);
     assert!(ended.prompt_withdrawn, "the prompt was withdrawn");
@@ -7649,14 +7722,15 @@ fn changes_of(seen: &[Arc<Event>], id: Uuid) -> Vec<(Option<InboxState>, InboxSt
         .collect()
 }
 
-/// A delivery is told delivered even when the turn takes its prompt back at once, before the
-/// session has taken the delivery's report: each change is told as its write left the item, and
-/// the take-back says it was delivered. The turn's first request is cut by an interrupt, which the
-/// cut delivers with nothing kept, and its next one fails, so its prompt is taken back.
+/// A delivery is told delivered even when the turn takes its prompt back at once: each change is
+/// told as its write left the item, and the take-back says it was delivered. The turn's first
+/// request is cut by an interrupt, which the cut delivers with nothing kept, and its next one
+/// fails, so its prompt is taken back. The session takes the delivery's report before it answers
+/// the boundary's take that leads to the take-back, both on its one channel, so no hold can put
+/// the take-back's write ahead of that report.
 #[tokio::test(start_paused = true)]
 async fn a_delivery_is_told_delivered_when_the_turn_takes_its_prompt_back_at_once() {
     let gate = CancellationToken::new();
-    let trap = Trap::at(Spot::ResetsSave, Act::Tell);
     let session = Setup::new(vec![
         vec![
             MockEvent::ThinkingProgress {
@@ -7670,7 +7744,6 @@ async fn a_delivery_is_told_delivered_when_the_turn_takes_its_prompt_back_at_onc
         }],
         text_round("read it"),
     ])
-    .trapped(Arc::clone(&trap))
     .open()
     .await;
     let row = session.row.expect("the row");
@@ -7681,15 +7754,9 @@ async fn a_delivery_is_told_delivered_when_the_turn_takes_its_prompt_back_at_onc
     )
     .await;
     let mut events = watch(&session.handle).await;
-    let (reached, go_on) = session.handle.hold_at_for_test(HeldAt::ItemsReport);
     session.handle.wake();
     requests_reach(&session.provider, 1).await;
-    interrupt(&session.store, row).await;
-    within(reached)
-        .await
-        .expect("the session holds at the delivery's report");
-    within(trap.reached.notified()).await;
-    drop(go_on);
+    interrupt(&session).await;
     let (seen, ended) = until_ended(&mut events).await;
     assert!(ended.prompt_withdrawn, "the prompt was taken back");
     let changes = changes_of(&seen, peer);
@@ -8240,4 +8307,215 @@ async fn an_observer_that_misses_nothing_is_handed_a_flood_whole() {
         .filter(|words| seen.iter().any(|event| says_words(event, words)))
         .collect();
     assert_eq!(said.len(), FLOOD, "every word reached it");
+}
+
+// A connected MCP server.
+
+/// A session whose client shows elicitations and does not come back to answer.
+const SHOWS_ELICITATIONS: ClientAnswers = ClientAnswers {
+    approvals: true,
+    elicitations: true,
+    on_return: false,
+    shows_reasoning: false,
+};
+
+/// An observer that shows elicitations of both kinds.
+fn showing_elicitations() -> Observer {
+    Observer {
+        elicits: Some(crate::observer::ElicitationKinds::BOTH),
+        ..Observer::default()
+    }
+}
+
+/// The stub serving `search`, which asks a form's question before it answers, and sends progress
+/// on each request of the call when `progress` says so.
+async fn asking_stub(progress: bool) -> McpStub {
+    McpStub::connected(serde_json::json!({
+        "tools": ["search"],
+        "progress": progress,
+        "elicit": {
+            "message": "Name?",
+            "schema": {"type": "object", "properties": {"name": {"type": "string"}}},
+        },
+    }))
+    .await
+}
+
+/// An acceptance of a form, as an observer answers one.
+fn accepted() -> PromptAnswer {
+    PromptAnswer::Elicitation(meka_base::ports::ElicitationResponse::Accept {
+        content: Some(serde_json::json!({"name": "Ada"})),
+    })
+}
+
+/// A call to a connected server shows the progress the server sends on the call's result part, to
+/// an observer of the session. The server's question holds the call in flight until the progress
+/// is seen: rmcp handles a notification on a task of its own, unordered against the call's answer,
+/// so a call answered at once could end before its progress is handled.
+#[tokio::test]
+async fn a_call_to_a_connected_mcp_server_shows_its_progress_on_the_calls_result_part() {
+    let stub = asking_stub(true).await;
+    let session = Setup::new(vec![
+        tool_round(vec![call("c1", "mcp__stub__search", serde_json::json!({}))]),
+        text_round("done"),
+    ])
+    .connected_to(&stub)
+    .asking(SHOWS_ELICITATIONS)
+    .open()
+    .await;
+    let (mut events, _) = attach(&session.handle, showing_elicitations()).await;
+    within(session.handle.start(says("search")))
+        .await
+        .expect("admitted");
+    let mut result = None;
+    let mut progressed = false;
+    let mut asked = None;
+    loop {
+        let event = next(&mut events).await.event;
+        match &*event {
+            Event::Part(PartEvent::Started {
+                part,
+                kind: PartKind::ToolResult { call },
+            }) if call == "c1" => result = Some(*part),
+            Event::Part(PartEvent::Delta {
+                part,
+                delta: PartDelta::Progress { server, tool, .. },
+            }) => {
+                assert_eq!(Some(*part), result, "on the call's result part");
+                assert_eq!((server.as_str(), tool.as_str()), ("stub", "search"));
+                progressed = true;
+            }
+            Event::Prompt(PromptEvent::Opened(prompt)) => asked = Some(prompt.id),
+            Event::Turn(TurnEvent::Ended(_)) => break,
+            _ => {}
+        }
+        if progressed && let Some(prompt) = asked.take() {
+            within(session.handle.answer(events.id(), prompt, accepted()))
+                .await
+                .expect("answered");
+        }
+    }
+    assert!(progressed, "the call's progress was shown");
+}
+
+/// A call sent to the background shows no progress: its call returned when it detached, and an id
+/// that names it would name a later call the provider gives the same id. The later call here,
+/// `gate`, takes the id while the run's second request is in flight, behind the question the
+/// server asks the run; the log says when the run's progress was handled.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_call_to_a_connected_mcp_server_in_the_background_shows_no_progress() {
+    let logs = meka_base::streams::capture::capture_logs(tracing::Level::INFO);
+    let stub = asking_stub(true).await;
+    let gate = Arc::new(Gate {
+        reached: Arc::new(Notify::new()),
+        open: Arc::new(Notify::new()),
+    });
+    let session = Setup::new(vec![
+        tool_round(vec![call(
+            "c1",
+            "mcp__stub__search",
+            serde_json::json!({"background": true}),
+        )]),
+        tool_round(vec![call("c1", "gate", serde_json::json!({}))]),
+        text_round("done"),
+    ])
+    .tools(vec![Arc::clone(&gate) as Arc<dyn meka_tools::Tool>])
+    .with_background()
+    .connected_to(&stub)
+    .asking(SHOWS_ELICITATIONS)
+    .open()
+    .await;
+    let (mut events, _) = attach(&session.handle, showing_elicitations()).await;
+    within(session.handle.start(says("search")))
+        .await
+        .expect("admitted");
+    let mut seen = seen_until(&mut events, |event| {
+        matches!(event, Event::Prompt(PromptEvent::Opened(_)))
+    })
+    .await;
+    let Some(Event::Prompt(PromptEvent::Opened(prompt))) = seen.last().map(|event| &**event) else {
+        panic!("the run's question opened: {seen:?}");
+    };
+    assert_eq!(prompt.turn_id, None, "the run's, not the turn's");
+    within(gate.reached.notified()).await;
+    within(session.handle.answer(events.id(), prompt.id, accepted()))
+        .await
+        .expect("answered");
+    assert!(
+        meka_mcp::testing::eventually(Duration::from_secs(20), async || {
+            logs.logged().matches("search progress: ").count() >= 2
+        })
+        .await,
+        "the progress of both the run's requests was handled: {}",
+        logs.logged()
+    );
+    gate.open.notify_one();
+    let (rest, _) = until_ended(&mut events).await;
+    seen.extend(rest);
+    assert!(
+        !seen.iter().any(|event| matches!(
+            &**event,
+            Event::Part(PartEvent::Delta {
+                delta: PartDelta::Progress { .. },
+                ..
+            })
+        )),
+        "no progress shown: {seen:?}"
+    );
+}
+
+/// A connected server's form elicitation opens the session's prompt, naming the server, its
+/// question and the turn whose call asks; the answer given reaches the server.
+#[tokio::test]
+async fn a_connected_mcp_server_s_form_elicitation_opens_the_sessions_prompt() {
+    let stub = asking_stub(false).await;
+    let session = Setup::new(vec![
+        tool_round(vec![call("c1", "mcp__stub__search", serde_json::json!({}))]),
+        text_round("done"),
+    ])
+    .connected_to(&stub)
+    .asking(SHOWS_ELICITATIONS)
+    .open()
+    .await;
+    let (mut events, _) = attach(&session.handle, showing_elicitations()).await;
+    let turn = within(session.handle.start(says("search")))
+        .await
+        .expect("admitted")
+        .turn_id;
+    let seen = seen_until(&mut events, |event| {
+        matches!(
+            event,
+            Event::Prompt(PromptEvent::Opened(_)) | Event::Turn(TurnEvent::Ended(_))
+        )
+    })
+    .await;
+    let Some(Event::Prompt(PromptEvent::Opened(prompt))) = seen.last().map(|event| &**event) else {
+        panic!("the server's question opened a prompt: {seen:?}");
+    };
+    assert_eq!(prompt.turn_id, Some(turn));
+    assert_eq!(Some(prompt.asked_by), session.row);
+    assert!(
+        matches!(&prompt.kind, crate::event::PromptKind::Elicitation {
+            server,
+            message,
+            kind: meka_base::ports::ElicitationKind::Form { .. },
+        } if server == "stub" && message == "Name?"),
+        "{:?}",
+        prompt.kind
+    );
+    within(session.handle.answer(events.id(), prompt.id, accepted()))
+        .await
+        .expect("answered");
+    let (_, ended) = until_ended(&mut events).await;
+    assert_eq!(ended.ending.status, TurnStatus::Succeeded);
+    let answered: Vec<serde_json::Value> = stub
+        .requests()
+        .into_iter()
+        .filter(|(method, params)| method == "tools/call" && params.get("inputResponses").is_some())
+        .map(|(_, params)| params["inputResponses"]["answer"].clone())
+        .collect();
+    assert_eq!(answered, vec![
+        serde_json::json!({"action": "accept", "content": {"name": "Ada"}})
+    ]);
 }

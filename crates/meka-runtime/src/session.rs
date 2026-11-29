@@ -613,8 +613,6 @@ pub(crate) enum HeldAt {
     Enqueued,
     /// After a turn's items are put off, before what that wrote is published.
     PutOff,
-    /// Before a report of items a write changed without a row is taken.
-    ItemsReport,
     /// As a withdrawal finds the write order held, before it waits for it.
     OrderHeld,
     /// As a tool's cancel of a run is taken, before it is served.
@@ -3155,10 +3153,6 @@ impl Session {
     // The channel.
 
     async fn take(&mut self, report: Report) {
-        #[cfg(any(test, feature = "testing"))]
-        if matches!(report, Report::Items { .. }) {
-            self.held_at(HeldAt::ItemsReport).await;
-        }
         for taken in self.intake.take(report).await {
             match taken {
                 Taken::Publish(event) => {

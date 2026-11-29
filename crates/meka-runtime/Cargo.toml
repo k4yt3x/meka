@@ -56,7 +56,6 @@ meka-tools = { path = "../meka-tools", features = ["testing"] }
 rusqlite = { workspace = true }
 tempfile = { workspace = true }
 tokio = { workspace = true, features = ["test-util"] }
-tracing-subscriber = { workspace = true }
 
 [lints]
 workspace = true

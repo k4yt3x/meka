@@ -41,37 +41,6 @@ pub(crate) async fn within<T>(future: impl Future<Output = T>) -> T {
         .expect("the runtime does not wait forever")
 }
 
-/// What `tracing` logs on this thread while the guard [`logged`] gives is held.
-#[derive(Clone, Default)]
-pub(crate) struct Logged(Arc<std::sync::Mutex<Vec<u8>>>);
-
-impl std::io::Write for Logged {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        meka_base::sync::lock(&self.0).extend_from_slice(bytes);
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
-/// Capture what `tracing` logs on this thread until the guard is dropped.
-pub(crate) fn logged() -> (Logged, tracing::subscriber::DefaultGuard) {
-    let logged = Logged::default();
-    let writer = logged.clone();
-    let subscriber = tracing_subscriber::fmt()
-        .with_writer(move || writer.clone())
-        .with_ansi(false)
-        .finish();
-    (logged, tracing::subscriber::set_default(subscriber))
-}
-
-/// What [`logged`] has captured, as text.
-pub(crate) fn text(logged: &Logged) -> String {
-    String::from_utf8_lossy(&meka_base::sync::lock(&logged.0)).into_owned()
-}
-
 /// An installation in a temporary directory: one configured profile, a store file, and a working
 /// directory for the sessions it opens.
 pub(crate) struct Install {
@@ -972,25 +941,26 @@ async fn answers_that_cannot_be_read_are_warned_of_where_a_session_opens_alone()
         approvals: true,
         ..ClientAnswers::default()
     };
-    let (logged, _guard) = logged();
+    let logs = meka_base::streams::capture::capture_logs(tracing::Level::INFO);
 
     assert_eq!(
         recorded_answers(Some(&row(&store, id).await)),
         declared_nothing
     );
     assert!(
-        !text(&logged).contains("failed to parse the capabilities"),
+        !logs.logged().contains("failed to parse the capabilities"),
         "{}",
-        text(&logged)
+        logs.logged()
     );
     let parts = within(opened(&runtime, id, OpenOptions::default()))
         .await
         .expect("opens");
     assert_eq!(parts.answers, declared_nothing);
     assert!(
-        text(&logged).contains(&format!("failed to parse the capabilities of session {id}")),
+        logs.logged()
+            .contains(&format!("failed to parse the capabilities of session {id}")),
         "{}",
-        text(&logged)
+        logs.logged()
     );
 }
 
@@ -4479,7 +4449,7 @@ async fn a_process_for_a_command_starts_reads_and_writes_nothing_a_host_s_proces
     assert!(config.validate().is_err(), "no host starts on this file");
     assert!(config.retention.is_some() && !config.mcp_servers.is_empty());
 
-    let (logs, _guard) = logged();
+    let logs = meka_base::streams::capture::capture_logs(tracing::Level::INFO);
     let runtime = Runtime::for_commands(config, store.clone());
     assert!(runtime.assembly().mcp_manager.is_none(), "an MCP client");
     assert!(runtime.process.sweeper.is_none(), "a sweeper");
@@ -4512,7 +4482,7 @@ async fn a_process_for_a_command_starts_reads_and_writes_nothing_a_host_s_proces
         before,
         "config.toml is as it was"
     );
-    let logged = text(&logs);
+    let logged = logs.logged();
     assert!(!logged.contains(" WARN "), "nothing is warned of: {logged}");
     within(store.list_projects())
         .await

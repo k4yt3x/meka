@@ -12,7 +12,8 @@ use meka_store::memory::{IfExists, MemoryFilter, MemoryView, MemoryWrite};
 use super::{Doors, ExportedMemoryFile, Memories, Skills};
 use crate::{
     assembly::{Assembly, SharedDeps},
-    process::tests::{logged, text, within},
+    process::tests::within,
+    session::tests::McpStub,
 };
 
 /// An installation in a temporary directory: `config.toml` with one profile and a read-only skills
@@ -842,23 +843,23 @@ async fn the_skills_door_writes_and_lists_with_skills_switched_off() {
 async fn with_skills_off_the_door_walks_the_roots_at_its_first_read_and_once() {
     let installation = Installation::with_skills(false).await;
     installation.plant(&installation.skills_root(), "broken", "not a skill at all");
-    let (logs, _guard) = logged();
+    let logs = meka_base::streams::capture::capture_logs(tracing::Level::INFO);
     let skills = installation.skills();
     assert!(
-        !text(&logs).contains("skipping skill 'broken'"),
+        !logs.logged().contains("skipping skill 'broken'"),
         "made, the door walked no root: {}",
-        text(&logs)
+        logs.logged()
     );
     let listed = skills.list().await;
     assert!(listed.skip_reason("broken").is_some(), "{listed:?}");
-    assert_eq!(text(&logs).matches("skipping skill 'broken'").count(), 1);
+    assert_eq!(logs.logged().matches("skipping skill 'broken'").count(), 1);
     let again = skills.clone().list().await;
     assert!(again.skip_reason("broken").is_some(), "{again:?}");
     assert_eq!(
-        text(&logs).matches("skipping skill 'broken'").count(),
+        logs.logged().matches("skipping skill 'broken'").count(),
         1,
         "{}",
-        text(&logs)
+        logs.logged()
     );
 }
 
@@ -1847,18 +1848,16 @@ async fn an_mcp_server_the_client_lacks_is_unknown_to_its_tools_its_reconnect_an
     }
 }
 
-/// An installation whose one MCP server is the stub fixture on `state`, and the doors over it with
-/// that server connected; the requests the stub was sent are logged in `log`, one a line.
+/// The doors over an installation whose MCP client is the stub fixture's, its server connected.
 struct Stub {
-    _state: tempfile::TempDir,
+    stub: McpStub,
     _installation: Installation,
     doors: Doors,
-    log: PathBuf,
 }
 
 impl Stub {
     async fn connected(state: serde_json::Value) -> Self {
-        Self::connected_running(state, |stub_args, _| ("python3".to_string(), stub_args)).await
+        Self::over(McpStub::connected(state).await).await
     }
 
     /// [`Self::connected`], with the stub run under a shell as
@@ -1869,81 +1868,39 @@ impl Stub {
         on_term: meka_mcp::testing::OnTerm,
     ) -> (Self, meka_mcp::testing::StopsTheShells) {
         let mut shells = None;
-        let stub = Self::connected_running(state, |stub_args, state_file| {
+        let stub = McpStub::connected_running(state, |stub_args, state_file| {
             let (args, guard) = meka_mcp::testing::behind_a_shell(stub_args, state_file, on_term);
             shells = Some(guard);
             ("sh".to_string(), args)
         })
         .await;
-        (stub, shells.expect("set as the server's command was"))
+        (
+            Self::over(stub).await,
+            shells.expect("set as the server's command was"),
+        )
     }
 
-    /// [`Self::connected`], the server's command and arguments being what `command` makes of the
-    /// stub's own arguments and its state file.
-    async fn connected_running(
-        mut state: serde_json::Value,
-        command: impl FnOnce(Vec<String>, &std::path::Path) -> (String, Vec<String>),
-    ) -> Self {
-        let directory = tempfile::tempdir().expect("a directory");
-        let log = directory.path().join("requests.jsonl");
-        state["log"] = serde_json::Value::String(log.display().to_string());
-        let state_file = directory.path().join("state.json");
-        std::fs::write(&state_file, state.to_string()).expect("the stub's state");
-        let fixture = format!(
-            "{}/../meka-mcp/tests/fixtures/mcp_stub_server.py",
-            env!("CARGO_MANIFEST_DIR")
-        );
-        let (command, args) = command(vec![fixture, state_file.display().to_string()], &state_file);
-        let installation = Installation::with(
-            true,
-            &format!(
-                "[[mcp.servers]]\nname = \"stub\"\ntransport = \"stdio\"\ncommand = {command:?}\n\
-                 args = {args:?}\n"
-            ),
-        )
-        .await;
-        let manager = crate::assembly::prepare_mcp_client(
-            &installation.assembly.config,
-            installation.assembly.store.token_store(),
-        )
-        .await
-        .expect("a client");
-        let entry = manager.server_entry("stub").expect("its entry");
-        meka_mcp::testing::connect_one(
-            entry,
-            Arc::clone(&manager),
-            std::time::Duration::from_secs(20),
-        )
-        .await;
+    /// The doors over an installation whose MCP client is `stub`'s.
+    async fn over(stub: McpStub) -> Self {
+        let installation = Installation::new().await;
         let doors = Doors::new(&SharedDeps::over(
             Assembly {
-                mcp_manager: Some(manager),
+                mcp_manager: Some(Arc::clone(&stub.manager)),
                 ..installation.assembly.clone()
             },
             false,
             None,
         ));
         Self {
-            _state: directory,
+            stub,
             _installation: installation,
             doors,
-            log,
         }
     }
 
     /// The methods of the requests the stub was sent, each with its params, in order.
     fn requests(&self) -> Vec<(String, serde_json::Value)> {
-        std::fs::read_to_string(&self.log)
-            .unwrap_or_default()
-            .lines()
-            .map(|line| {
-                let request: serde_json::Value = serde_json::from_str(line).expect("a request");
-                (
-                    request["method"].as_str().unwrap_or_default().to_string(),
-                    request["params"].clone(),
-                )
-            })
-            .collect()
+        self.stub.requests()
     }
 }
 
@@ -2331,7 +2288,7 @@ async fn a_listing_of_a_pending_server_s_tools_is_refused_as_one_that_failed() {
     )
     .await;
     let doors = installation.doors_with_an_idle_client().await;
-    let (logged, _guard) = logged();
+    let logs = meka_base::streams::capture::capture_logs(tracing::Level::INFO);
     let error = doors
         .mcp
         .tools("slow")
@@ -2353,11 +2310,11 @@ async fn a_listing_of_a_pending_server_s_tools_is_refused_as_one_that_failed() {
     );
     assert_eq!(error.kind(), meka_base::error::ErrorKind::Provider);
     assert!(
-        text(&logged).contains(&format!(
+        logs.logged().contains(&format!(
             "failed to list the tools of MCP server 'slow': {reason}"
         )),
         "{}",
-        text(&logged)
+        logs.logged()
     );
 }
 
@@ -2688,15 +2645,15 @@ async fn a_logged_out_account_is_told_once() {
     let installation = Installation::new().await;
     Reporting::installed(&installation, None, true);
     let accounts = Doors::new(&installation.served()).accounts;
-    let (logged, _guard) = logged();
+    let logs = meka_base::streams::capture::capture_logs(tracing::Level::INFO);
     match accounts.identity("a").await {
         Err(MekaError::AccountLoginRequired { .. }) => {}
         other => panic!("refused as logged out: {other:?}"),
     }
     assert!(
-        !text(&logged).contains("failed to fetch identity"),
+        !logs.logged().contains("failed to fetch identity"),
         "{}",
-        text(&logged)
+        logs.logged()
     );
     installation
         .assembly
@@ -2707,9 +2664,9 @@ async fn a_logged_out_account_is_told_once() {
         .expect("a credential");
     accounts.identity("a").await.expect("an identity");
     assert!(
-        text(&logged).contains("failed to fetch identity"),
+        logs.logged().contains("failed to fetch identity"),
         "{}",
-        text(&logged)
+        logs.logged()
     );
 }
 

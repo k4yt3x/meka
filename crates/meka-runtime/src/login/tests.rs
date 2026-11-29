@@ -23,7 +23,7 @@ use crate::{
     apply::InstallationEdit,
     assembly::{HostServing, Unservable},
     event::ReadFrom,
-    process::tests::{Install, Scripts, logged, text, within},
+    process::tests::{Install, Scripts, within},
 };
 
 // Fixtures.
@@ -1251,7 +1251,7 @@ async fn an_account_s_browser_login_commits_and_nothing_secret_is_answered_or_lo
     ));
     let runtime = soon(install.runtime(&Scripts::new())).await;
     let mut process = runtime.subscribe(ReadFrom::Now);
-    let (logs, _guard) = logged();
+    let logs = meka_base::streams::capture::capture_logs(tracing::Level::INFO);
     let subject = LoginSubject::Account("claude".to_string());
     let mut said = Vec::new();
     let mut states = Vec::new();
@@ -1285,7 +1285,7 @@ async fn an_account_s_browser_login_commits_and_nothing_secret_is_answered_or_lo
         soon(stored_token(&runtime, "claude")).await.as_deref(),
         Some("SECRET-ACCESS")
     );
-    let logged = text(&logs);
+    let logged = logs.logged();
     for failed in [
         "the browser login for 'claude' failed",
         "the token exchange for 'claude' failed",

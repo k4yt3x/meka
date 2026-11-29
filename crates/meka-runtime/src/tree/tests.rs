@@ -785,7 +785,7 @@ async fn a_run_claimed_before_its_end_is_heard_is_told_once() {
         &run,
         rounds,
         vec![Arc::clone(&gate) as Arc<dyn meka_tools::Tool>],
-        |setup| setup.serving_nothing().arriving_through_the_session(),
+        |setup| setup.serving_nothing(),
     )
     .await;
     let held = hold_run_ends(&session).await;
@@ -836,12 +836,7 @@ async fn a_put_back_after_the_run_end_was_heard_is_told_last() {
         &run,
         rounds,
         vec![Arc::clone(&gate) as Arc<dyn meka_tools::Tool>],
-        |setup| {
-            setup
-                .serving_nothing()
-                .arriving_through_the_session()
-                .trapped(Arc::clone(&saves))
-        },
+        |setup| setup.serving_nothing().trapped(Arc::clone(&saves)),
     )
     .await;
     let held = hold_run_ends(&session).await;
@@ -1073,7 +1068,6 @@ async fn a_call_stopped_while_it_starts_runs_stopped() {
     let session = Setup::new(vec![sent_away("c1", "slow"), text_round("started")])
         .tools(vec![Arc::clone(&slow) as Arc<dyn meka_tools::Tool>])
         .with_background()
-        .arriving_through_the_session()
         .open()
         .await;
     let mut events = watch(&session.handle).await;
@@ -2434,6 +2428,75 @@ async fn an_interrupt_left_elsewhere_reaches_a_sub_agent() {
     .await
     .expect("the sub-agent's request is cut for the interrupt");
     until_child_ended(&mut events, child).await;
+}
+
+/// A steer another process leaves for a sub-agent whose turn runs in the background, its parent
+/// idle, is taken at the sub-agent's next round boundary, which reads the store, though nothing
+/// told the sub-agent's session of it: the request after that round carries it, behind the round's
+/// results.
+#[tokio::test(start_paused = true)]
+async fn a_steer_left_elsewhere_reaches_a_sub_agent_at_its_next_round() {
+    let install = Install::with("\n[background]\nenabled = true\n");
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let (root, _) = a_root(&install, &scripts, &runtime, vec![
+        tool_round(vec![spawning("s1", "look around", true)]),
+        text_round("spawned"),
+    ])
+    .await;
+    // The sub-agent's first round holds until the steer is written, so the boundary after its
+    // tool is the first that can take it.
+    let written = tokio_util::sync::CancellationToken::new();
+    let child_script = scripts.give_child(vec![
+        held_before(
+            &written,
+            tool_round(vec![call(
+                "call-0",
+                "does_not_exist",
+                serde_json::json!({}),
+            )]),
+        ),
+        text_round("heard"),
+    ]);
+    let mut events = watch(&root).await;
+    within(root.start(says("delegate")))
+        .await
+        .expect("admitted");
+    let child = started_child(&mut events).await;
+    until_ended(&mut events).await;
+    requests_reach(&child_script, 1).await;
+
+    runtime
+        .store_for_test()
+        .inbox_store()
+        .enqueue(
+            meka_store::inbox::NewInboxItem::from_parts(
+                child,
+                meka_base::conversation::InboxClass::Steer,
+                None,
+                "narrow it to 2026".to_string(),
+            )
+            .expect("an item"),
+        )
+        .await
+        .expect("left");
+    written.cancel();
+    until_child_ended(&mut events, child).await;
+    let requests = child_script.streams();
+    assert_eq!(requests.len(), 2, "the tool round and the request after it");
+    assert!(
+        matches!(
+            requests[1]
+                .messages
+                .last()
+                .and_then(|message| message.content.first()),
+            Some(ContentBlock::ToolResult { .. })
+        ),
+        "the results lead the message"
+    );
+    let blocks = last_user_text_blocks(&requests[1].messages);
+    assert_eq!(blocks.len(), 1, "one steer, one block: {blocks:?}");
+    assert!(blocks[0].ends_with("]\nnarrow it to 2026"), "{}", blocks[0]);
 }
 
 /// A stop of the root's turn stops the turn of the sub-agent inside its call, and both are
@@ -7646,6 +7709,46 @@ async fn a_followup_narrows_the_network_to_the_parents_setting_now() {
     );
 }
 
+/// A follow-up keeps a network the spawn narrowed below its root's: a sub-agent spawned at `none`
+/// under a root at `host` is followed up at `none`, since its root's setting is a ceiling and not
+/// the network it runs at.
+#[tokio::test(start_paused = true)]
+async fn a_followup_keeps_a_network_the_spawn_narrowed_below_the_parents() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let (root, root_id) = a_root(&install, &scripts, &runtime, vec![
+        spawn_round(
+            "s1",
+            serde_json::json!({"prompt": "wait", "network": "none"}),
+        ),
+        text_round("spawned"),
+    ])
+    .await;
+    let child_script = scripts.give_child(vec![text_round("spawned"), text_round("again")]);
+    let answers = answered_in_a_turn(&root).await;
+    let child = agent_named(the_one(&answers));
+    let (root, _) = opened_again(
+        &scripts,
+        &runtime,
+        root,
+        root_id,
+        OpenOptions::default(),
+        vec![follow_up_round("f1", child), text_round("followed up")],
+    )
+    .await;
+    let answers = answered_in_a_turn(&root).await;
+
+    let answer = the_one(&answers);
+    assert!(states_no_network(answer), "{answer}");
+    let asked = tools_asked(&child_script, 1);
+    assert!(
+        !asked.iter().any(|name| name == "web_fetch")
+            && asked.iter().any(|name| name == "file_read"),
+        "{asked:?}"
+    );
+}
+
 /// A restriction the configuration has gained since a sub-agent was spawned still reaches it on a
 /// follow-up, and so does its spawner's lack of memory: the spawn terms are a floor on restriction,
 /// not a license to ignore what the operator has since decided. The narrowing is made in memory:
@@ -9306,4 +9409,35 @@ fn a_sub_agent_s_retry_is_silent_when_its_own_stream_s_is() {
         drops.may_retry_silently(),
         "its parent's keeping is not its"
     );
+}
+
+/// A sub-agent's asker names its root as the session its prompts reach, and so does the asker of a
+/// sub-agent's own sub-agent: one person answers a whole tree, so an MCP server's question while
+/// calls of the root's and of its sub-agents' are in flight on it has one route.
+#[tokio::test(start_paused = true)]
+async fn a_sub_agents_asker_names_its_root_as_the_session_its_prompts_reach() {
+    let slot = Arc::new(std::sync::OnceLock::new());
+    let session = Setup::new(vec![text_round("hello")])
+        .asking(ClientAnswers::default())
+        .asker_into(Arc::clone(&slot))
+        .open()
+        .await;
+    let mut events = watch(&session.handle).await;
+    within(session.handle.start(says("hello")))
+        .await
+        .expect("admitted");
+    until_ended(&mut events).await;
+    let root = session.row.expect("the row");
+    let asking = Arc::clone(slot.get().expect("the session's asker"));
+    assert_eq!(asking.prompts_reach(), Some(root));
+
+    let children = SessionChildren::new(
+        WeakRuntime::gone_for_test(),
+        asking,
+        tokio::sync::mpsc::unbounded_channel().0,
+    );
+    let child = children.wiring(Uuid::new_v4(), &session.store);
+    assert_eq!(child.asking.prompts_reach(), Some(root));
+    let grandchild = child.children.wiring(Uuid::new_v4(), &session.store);
+    assert_eq!(grandchild.asking.prompts_reach(), Some(root));
 }
