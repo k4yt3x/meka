@@ -214,12 +214,12 @@ fn a_long_description_is_not_truncated_on_the_way_in() {
         900,
         "the stored description was truncated on read, so the next write would persist the cut"
     );
-    assert!(!skills[0].description.ends_with("..."));
+    assert!(!skills[0].description.ends_with('…'));
 
     // The index is still bounded; that is the render path's job.
     let shown = crate::entry::elide_description_for_index(&skills[0].description);
-    assert!(shown.chars().count() <= 503, "{}", shown.chars().count());
-    assert!(shown.ends_with("..."));
+    assert!(shown.chars().count() <= 501, "{}", shown.chars().count());
+    assert!(shown.ends_with('…'));
 }
 
 /// A `SKILL.md` Meka did not author cannot inject lines into the index, and the parse keeps

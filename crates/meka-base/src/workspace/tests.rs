@@ -558,10 +558,20 @@ fn a_private_directory_is_an_existing_directory_that_is_not_a_system_mask() {
 #[tokio::test]
 async fn a_released_write_lock_is_pruned_and_a_held_one_is_kept() {
     let locks = WriteLocks::default();
-    let held = locks.lock_path(Path::new("/held")).await;
-    let released = locks.lock_path(Path::new("/released")).await;
+    let stop = tokio_util::sync::CancellationToken::new();
+    let held = locks
+        .lock_path(Path::new("/held"), &stop)
+        .await
+        .expect("held");
+    let released = locks
+        .lock_path(Path::new("/released"), &stop)
+        .await
+        .expect("released");
     drop(released);
-    let _next = locks.lock_path(Path::new("/next")).await;
+    let _next = locks
+        .lock_path(Path::new("/next"), &stop)
+        .await
+        .expect("next");
 
     let mut keys: Vec<PathBuf> = crate::sync::lock(&locks.by_path).keys().cloned().collect();
     keys.sort();

@@ -756,7 +756,7 @@ pub(super) fn degrade_rejected_content(
     reason: &str,
     tier: DegradeTier,
 ) -> Option<Vec<Message>> {
-    let reason = elide(
+    let reason = meka_base::text::cut_chars(
         &meka_base::conversation::scrub_for_harness_note(reason),
         REJECTION_REASON_CHARS,
     );
@@ -904,7 +904,7 @@ pub(super) fn neutralize_tool_exchanges(
                 format!(
                     "`{}` with {}",
                     name,
-                    elide(
+                    meka_base::text::cut_chars(
                         &meka_base::conversation::call_arguments_text(input, unparsed.as_ref()),
                         QUOTED_ARGUMENTS_CHARS
                     )
@@ -966,13 +966,6 @@ pub(super) fn neutralize_tool_exchanges(
         .collect();
 
     changed.then_some(degraded)
-}
-pub(super) fn elide(text: &str, limit: usize) -> String {
-    if text.chars().count() <= limit {
-        return text.to_string();
-    }
-    let kept: String = text.chars().take(limit).collect();
-    format!("{kept}…")
 }
 /// Whether a failed provider call is one the turn may answer by degrading its own content.
 ///

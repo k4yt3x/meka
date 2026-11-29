@@ -230,6 +230,149 @@ async fn one_edit_holds_the_path_until_it_is_done_with_it() {
     );
 }
 
+/// An editor that takes a read and answers it only when the test says so, as one showing a dialog
+/// holds `fs/read_text_file` for as long as the dialog stays open.
+#[derive(Default)]
+struct StalledEditor {
+    reading: tokio::sync::Notify,
+    answer: tokio::sync::Notify,
+}
+
+#[async_trait]
+impl meka_base::ports::Files for StalledEditor {
+    async fn read(
+        &self,
+        _path: &Path,
+        _line: Option<u32>,
+        _limit: Option<u32>,
+    ) -> Delegation<String> {
+        self.reading.notify_one();
+        self.answer.notified().await;
+        Delegation::Local
+    }
+
+    async fn write(&self, _path: &Path, _content: &str) -> Delegation<()> {
+        Delegation::Local
+    }
+
+    fn accepts_writes(&self) -> bool {
+        false
+    }
+}
+
+/// A call waiting for a path's write lock, through any door that takes one, answers its own stop
+/// at once while the call holding the lock waits on an editor nobody bounds, and the holder goes on
+/// unaffected. The clock is paused so the bound on the wait passes only once nothing else can run.
+#[tokio::test(start_paused = true)]
+async fn a_stopped_call_waiting_for_a_path_s_lock_returns_and_leaves_the_holder_alone() {
+    let temp_dir = tempfile::tempdir().expect("tempdir");
+    let file_path = temp_dir.path().join("notes.md");
+    std::fs::write(&file_path, "alpha\n").expect("write");
+    let tracker = tracker_for_test();
+    mark_read(&tracker, &file_path).await;
+    let scope = meka_base::workspace::WriteScope::unconfined();
+    let site =
+        || crate::session::ToolSite::for_test().with_cwd(meka_base::workspace::cwd_for_test());
+    let path_arg = file_path.to_str().expect("path").to_string();
+    let editor = Arc::new(StalledEditor::default());
+
+    let edit = EditFileTool {
+        scope: scope.clone(),
+        read_tracker: tracker.clone(),
+        site: site(),
+    };
+    let holder = tokio::spawn({
+        let input =
+            serde_json::json!({"path": path_arg, "old_string": "alpha", "new_string": "ALPHA"});
+        let context = crate::ToolContext {
+            files: editor.clone(),
+            ..crate::ToolContext::for_test(CancellationToken::new())
+        };
+        async move { edit.execute(input, context).await }
+    });
+    // The edit holds the path's lock across its read of the editor's buffer.
+    editor.reading.notified().await;
+
+    // Every door that takes a path's write lock, each waiting behind the edit. The store follows
+    // the paused clock, so a wait on its connection's thread does not pass for idle time.
+    let store = meka_store::Store::with_clock_for_test(
+        meka_base::clock::Clock::following_tokio_for_test(chrono::Utc::now()),
+    )
+    .await;
+    let session_id = store
+        .create_session(None, "test-profile".to_string())
+        .await
+        .expect("a session");
+    store
+        .save_scratchpad_entry(session_id, "draft", "beta\n")
+        .await
+        .expect("seed the entry");
+    let waiters: [(&str, Arc<dyn crate::Tool>, serde_json::Value); 3] = [
+        (
+            "file_edit",
+            Arc::new(EditFileTool {
+                scope: scope.clone(),
+                read_tracker: tracker.clone(),
+                site: site(),
+            }),
+            serde_json::json!({"path": path_arg, "old_string": "alpha", "new_string": "beta"}),
+        ),
+        (
+            "file_write",
+            Arc::new(WriteFileTool {
+                scope: scope.clone(),
+                read_tracker: tracker.clone(),
+                site: site(),
+            }),
+            serde_json::json!({"path": path_arg, "content": "beta\n", "force": true}),
+        ),
+        (
+            "scratchpad_save_file",
+            Arc::new(crate::scratchpad::ScratchpadSaveFileTool {
+                scope: scope.clone(),
+                store: store.clone(),
+                parent_session_id: None,
+                inherited_names: Vec::new(),
+                read_tracker: tracker.clone(),
+                site: site()
+                    .with_session_id(crate::session::SharedSessionId::new(Some(session_id))),
+            }),
+            serde_json::json!({"name": "draft", "path": path_arg, "force": true}),
+        ),
+    ];
+    for (name, tool, input) in waiters {
+        let stop = CancellationToken::new();
+        let waiter = tokio::spawn({
+            let context = crate::ToolContext::for_test(stop.clone());
+            async move { tool.execute(input, context).await }
+        });
+        stop.cancel();
+        let stopped = tokio::time::timeout(std::time::Duration::from_secs(60), waiter)
+            .await
+            .unwrap_or_else(|_| panic!("{name}, stopped, returns while the lock is still held"))
+            .expect("join the stopped call");
+        assert!(
+            matches!(stopped, Err(MekaError::Interrupted)),
+            "{name}: {stopped:?}"
+        );
+    }
+    assert!(
+        !holder.is_finished(),
+        "the holder still waits on its editor"
+    );
+
+    editor.answer.notify_one();
+    let edited = holder
+        .await
+        .expect("join the holder")
+        .expect("the holder's edit");
+    assert!(!edited.is_error, "{}", edited.text_content());
+    assert_eq!(
+        std::fs::read_to_string(&file_path).expect("read back"),
+        "ALPHA\n"
+    );
+}
+
 /// `file_read` at `read` refuses Meka's own config directory; only `unrestricted` reads it. The
 /// sandbox and the write fence had this rule and the in-process read tools did not, so a
 /// prompt-injected turn at `read` could read the credential store and `web_fetch` it out.
@@ -2457,6 +2600,7 @@ async fn a_symlinked_ancestor_cannot_create_directories_outside_the_workspace() 
         &cwd,
         &scope,
         work.join("L/deep/nested/f.txt").to_str().expect("utf-8"),
+        &CancellationToken::new(),
     )
     .await
     .expect_err("a write through a symlinked ancestor must be refused");
@@ -3521,6 +3665,7 @@ async fn a_write_outside_the_workspace_is_refused() {
         &cwd,
         &scope,
         work.join("in.txt").to_str().unwrap(),
+        &CancellationToken::new(),
     )
     .await
     .expect("a write inside the root is admitted");
@@ -3530,6 +3675,7 @@ async fn a_write_outside_the_workspace_is_refused() {
         &cwd,
         &scope,
         base.join("out.txt").to_str().unwrap(),
+        &CancellationToken::new(),
     )
     .await
     .expect_err("a write outside every root must be refused");
@@ -3558,6 +3704,7 @@ async fn a_refused_write_creates_no_directories() {
         &cwd,
         &scope,
         outside.join("f.txt").to_str().unwrap(),
+        &CancellationToken::new(),
     )
     .await
     .expect_err("refused");
@@ -3579,9 +3726,15 @@ async fn a_parent_traversal_out_of_the_workspace_is_refused() {
     let cwd = meka_base::workspace::SharedCwd::new(work.clone());
     let scope = meka_base::workspace::WriteScope::confined(vec![work]);
 
-    let refused = resolve_write_target("file_write", &cwd, &scope, "../escaped.txt")
-        .await
-        .expect_err("`..` must not leave the workspace");
+    let refused = resolve_write_target(
+        "file_write",
+        &cwd,
+        &scope,
+        "../escaped.txt",
+        &CancellationToken::new(),
+    )
+    .await
+    .expect_err("`..` must not leave the workspace");
     assert!(refused.to_string().contains("outside the workspace"));
     // The message was the whole assertion, which a fence that refused *everything* would also
     // satisfy. Two more: the escape left no trace on disk, and the sibling path one component
@@ -3590,9 +3743,15 @@ async fn a_parent_traversal_out_of_the_workspace_is_refused() {
         !base.join("escaped.txt").exists(),
         "a refused traversal must not have created its target"
     );
-    resolve_write_target("file_write", &cwd, &scope, "../work/allowed.txt")
-        .await
-        .expect("a `..` that lands back inside the workspace is fine");
+    resolve_write_target(
+        "file_write",
+        &cwd,
+        &scope,
+        "../work/allowed.txt",
+        &CancellationToken::new(),
+    )
+    .await
+    .expect("a `..` that lands back inside the workspace is fine");
 }
 
 /// A symlink inside the workspace pointing out of it is refused on the canonical pass.
@@ -3618,6 +3777,7 @@ async fn a_symlinked_escape_is_refused_after_canonicalization() {
         &cwd,
         &scope,
         work.join("link/f.txt").to_str().unwrap(),
+        &CancellationToken::new(),
     )
     .await
     .expect_err("a symlink resolving outside the root must be refused");
@@ -3645,6 +3805,7 @@ async fn an_unconfined_level_admits_a_write_anywhere() {
         &cwd,
         &meka_base::workspace::WriteScope::unconfined(),
         base.join("out.txt").to_str().unwrap(),
+        &CancellationToken::new(),
     )
     .await
     .expect("unrestricted must not confine");
@@ -3787,7 +3948,7 @@ async fn a_write_to_a_directory_never_puts_its_temp_file_outside_the_boundary() 
         .collect();
 
     // The root itself, named the way a model would reach it.
-    let refused = resolve_write_target("file_write", &cwd, &scope, ".")
+    let refused = resolve_write_target("file_write", &cwd, &scope, ".", &CancellationToken::new())
         .await
         .expect_err("a directory is not a writable target");
     assert!(

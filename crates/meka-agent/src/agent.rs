@@ -175,8 +175,9 @@ pub struct Agent {
     /// Ceiling on this session's concurrent background tasks, from `[background] max_tasks`. Zero
     /// when the feature is off, which is also what refuses a call that somehow arrives anyway.
     background_max_tasks: usize,
-    /// Counters surfaced by `/status`. Shared with the Claude providers, which increment the
-    /// redaction-related fields when oversized request bodies trigger image-block redaction.
+    /// Counters surfaced by `/status`, written by this agent alone: a provider is cached per
+    /// profile and cannot tell whose session a request was, so it reports an image redaction on
+    /// its notice and [`Self::forward_notice`] counts it here.
     session_stats: Arc<meka_base::stats::SessionStats>,
     /// Where this conversation's most recent provider request id waits for the next request to
     /// name it. Per-`Agent`, so a sub-agent reports its own last response rather than its

@@ -17,6 +17,10 @@ use crate::util::build_image_tool_output;
 pub(super) struct RenderImageTool {
     pub(crate) site: crate::session::ToolSite,
     pub(crate) store: Store,
+    /// See [`crate::scratchpad::load_visible_entry`]: a sub-agent's parent, whose entries in
+    /// `inherited_names` it may render. `None` and empty on the root agent's registry.
+    pub(crate) parent_session_id: Option<uuid::Uuid>,
+    pub(crate) inherited_names: Vec<String>,
 }
 
 #[async_trait]
@@ -77,13 +81,15 @@ impl Tool for RenderImageTool {
                             tool_name: "image_render".to_string(),
                             message: "no active session".to_string(),
                         })?;
-                self.store
-                    .load_scratchpad_entry(session_id, name)
-                    .await?
-                    .ok_or_else(|| MekaError::ToolExecution {
-                        tool_name: "image_render".to_string(),
-                        message: format!("scratchpad entry '{name}' not found"),
-                    })?
+                crate::scratchpad::load_visible_entry(
+                    &self.store,
+                    session_id,
+                    self.parent_session_id,
+                    &self.inherited_names,
+                    name,
+                    "image_render",
+                )
+                .await?
             }
             (None, Some(text)) => text.to_string(),
         };

@@ -180,7 +180,7 @@ impl Tool for TaskListTool {
                                 .to_string()
                         },
                     ),
-                    crate::background::excerpt(&task.label, LABEL_EXCERPT_CHARS),
+                    crate::background::shown_label_within(task, LABEL_EXCERPT_CHARS),
                     humantime_serde::re::humantime::format_duration(
                         std::time::Duration::from_secs(
                             task.elapsed(now).num_seconds().max(0) as u64
@@ -194,8 +194,13 @@ impl Tool for TaskListTool {
                     // the agent means not at all.
                     match (&task.outcome, &task.scratchpad_entry) {
                         (_, Some(name)) => format!("in scratchpad entry '{name}'"),
+                        // Sanitized as the task's report sanitizes it: a command's or a
+                        // sub-agent's output, shown to the user and read by the model.
                         (Some(outcome), None) if task.status.is_terminal() => {
-                            crate::background::excerpt(outcome, OUTCOME_EXCERPT_CHARS)
+                            meka_base::text::excerpt(
+                                &meka_base::text::sanitize_text(outcome),
+                                OUTCOME_EXCERPT_CHARS,
+                            )
                         }
                         _ => "-".to_string(),
                     },
@@ -334,7 +339,7 @@ impl Tool for TaskCancelTool {
             format!(
                 "Asked task {} ({}) to stop. It will report back once it has.",
                 task.short_id(),
-                task.label
+                crate::background::shown_label(&task)
             ),
             false,
         ))

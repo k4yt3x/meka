@@ -283,10 +283,12 @@ pub fn started_notice(short_id: &str, label: &str) -> String {
 /// derived from the tool's primary argument, which for `shell_execute` is a shell command line the
 /// *model* wrote, so it is no more trusted than the output it names.
 pub fn shown_label(task: &BackgroundTask) -> String {
-    elide(
-        &meka_base::text::sanitize_text(&task.label),
-        LABEL_MAX_CHARS,
-    )
+    shown_label_within(task, LABEL_MAX_CHARS)
+}
+
+/// [`shown_label`], cut to `max_chars` for a column narrower than a label's own bound.
+pub fn shown_label_within(task: &BackgroundTask, max_chars: usize) -> String {
+    meka_base::text::excerpt(&meka_base::text::sanitize_text(&task.label), max_chars)
 }
 
 /// The tasks a report's `task_ids` name among `known`, in the report's order. A converted row
@@ -475,26 +477,6 @@ pub fn spill_entry_name(task_id: &str, tool_name: &str) -> String {
 /// How long a task ran, or has been running at `now`, as every surface states a duration.
 pub fn format_elapsed(task: &BackgroundTask, now: chrono::DateTime<Utc>) -> String {
     meka_base::text::format_elapsed(task.elapsed(now).to_std().unwrap_or_default())
-}
-
-/// A single-line excerpt of `text`, whitespace collapsed and clipped to `limit`. For listing a
-/// finished task's result without reprinting it.
-pub(crate) fn excerpt(text: &str, limit: usize) -> String {
-    elide(text, limit)
-}
-
-/// Shorten `text` to `limit` characters on a whitespace boundary.
-fn elide(text: &str, limit: usize) -> String {
-    let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    if collapsed.chars().count() <= limit {
-        return collapsed;
-    }
-    let clipped: String = collapsed.chars().take(limit).collect();
-    let trimmed = match clipped.rfind(char::is_whitespace) {
-        Some(space) => &clipped[..space],
-        None => clipped.as_str(),
-    };
-    format!("{}…", trimmed.trim_end())
 }
 
 /// Name of the tool the `[Background]` index exists to drive. Without it the index would be a menu

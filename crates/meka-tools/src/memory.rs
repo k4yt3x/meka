@@ -1382,7 +1382,7 @@ fn render_hits(
             } else {
                 format!(
                     "… {} …",
-                    memory::render_for_model(&meka_base::text::clip_chars(
+                    memory::render_for_model(&meka_base::text::cut_chars(
                         &hit.excerpt,
                         INLINE_BODY_MAX_CHARS
                     ))

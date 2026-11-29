@@ -12,8 +12,9 @@
 //! needs. [`Tool::required_permission`] is per-tool and cannot vary by argument, so the check has
 //! to live in the body either way.
 //!
-//! Sub-agents deliberately get none of these tools. A sub-agent's session is ephemeral, so a
-//! schedule keyed to it would outlive the only conversation that could run it.
+//! Sub-agents deliberately get none of these tools. A sub-agent's session opens no turns of its
+//! own, only the ones its parent's calls run, so a schedule keyed to it would come due with nothing
+//! to open the turn it asks for.
 
 use std::sync::Arc;
 

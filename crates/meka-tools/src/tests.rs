@@ -936,6 +936,50 @@ fn a_refusal_names_the_required_level() {
     assert!(!text.contains("denied"), "{text}");
 }
 
+/// The model has just called the tool, so its own failure reads as the message under the one
+/// label, not as a log line that names the tool and the error's kind again.
+#[test]
+fn a_tool_s_own_failure_reads_as_its_message_alone() {
+    let output = ToolOutput::from_error(&meka_base::error::MekaError::ToolExecution {
+        tool_name: "file_read".to_string(),
+        message: "missing or blank 'path' parameter".to_string(),
+    });
+    assert!(output.is_error);
+    assert_eq!(
+        output.text_content(),
+        "Tool error: missing or blank 'path' parameter"
+    );
+}
+
+/// An MCP tool's failure names the server once, the way a person names it in the config, and
+/// leaves the tool out, since the model has just called it.
+#[test]
+fn an_mcp_tool_s_failure_names_its_server_once() {
+    let output = ToolOutput::from_error(&meka_base::error::MekaError::McpToolExecution {
+        server_name: "exa".to_string(),
+        tool_name: "web_search_exa".to_string(),
+        message: "rate limited".to_string(),
+    });
+    assert!(output.is_error);
+    assert_eq!(
+        output.text_content(),
+        "Tool error: MCP server 'exa': rate limited"
+    );
+}
+
+/// Every other failure is not the tool's own, so its kind is news to the model and stays.
+#[test]
+fn any_other_failure_reads_as_its_display_under_the_label() {
+    let output = ToolOutput::from_error(&meka_base::error::MekaError::Database(
+        "disk I/O error".to_string(),
+    ));
+    assert!(output.is_error);
+    assert_eq!(
+        output.text_content(),
+        "Tool error: database error: disk I/O error"
+    );
+}
+
 #[test]
 fn did_you_mean_matches_on_the_final_segment() {
     let registered = ["mcp__mekabridge__send_file", "file_read"];

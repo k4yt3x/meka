@@ -84,7 +84,7 @@ fn a_description_read_from_disk_cannot_inject_lines_or_escapes() {
     let long = "x".repeat(MAX_DESCRIPTION_CHARS * 2);
     let rendered = elide_description_for_index(&sanitize_stored_description(&long));
     assert!(
-        rendered.chars().count() <= MAX_DESCRIPTION_CHARS + 3,
+        rendered.chars().count() <= MAX_DESCRIPTION_CHARS + 1,
         "{}",
         rendered.len()
     );

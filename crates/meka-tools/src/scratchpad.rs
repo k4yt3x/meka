@@ -394,6 +394,31 @@ fn is_inherited(inherited_names: &[String], name: &str) -> bool {
     inherited_names.iter().any(|candidate| candidate == name)
 }
 
+/// The entry `name` as the session sees it: its own, else its parent's when the parent lent it
+/// that name, refused by `tool_name` when neither holds it. The one read every tool that takes an
+/// entry by name goes through, so an entry `scratchpad_list` shows as inherited is one each of
+/// them can open; a session's own entry shadows a lent one of the same name.
+pub(crate) async fn load_visible_entry(
+    store: &Store,
+    session_id: Uuid,
+    parent_session_id: Option<Uuid>,
+    inherited_names: &[String],
+    name: &str,
+    tool_name: &str,
+) -> Result<String> {
+    let mut content = store.load_scratchpad_entry(session_id, name).await?;
+    if content.is_none()
+        && let Some(parent_session_id) = parent_session_id
+        && is_inherited(inherited_names, name)
+    {
+        content = store.load_scratchpad_entry(parent_session_id, name).await?;
+    }
+    content.ok_or_else(|| MekaError::ToolExecution {
+        tool_name: tool_name.to_string(),
+        message: format!("scratchpad entry '{name}' not found"),
+    })
+}
+
 #[async_trait]
 impl Tool for ScratchpadWriteTool {
     fn definition(&self) -> ToolDefinition {
@@ -536,22 +561,15 @@ impl Tool for ScratchpadReadTool {
 
         let session_id = resolve_session_id(&self.site.session_id, "scratchpad_read")?;
 
-        let mut content = self.store.load_scratchpad_entry(session_id, name).await?;
-
-        // Sub-agent inheritance: fall back to the parent's scratchpad if the child miss matches an
-        // allowlisted name. Read-only: writes still target the child session, so the parent's
-        // audit trail is untouched.
-        if content.is_none()
-            && let Some(parent_sid) = self.parent_session_id
-            && self.inherited_names.iter().any(|n| n == name)
-        {
-            content = self.store.load_scratchpad_entry(parent_sid, name).await?;
-        }
-
-        let content = content.ok_or_else(|| MekaError::ToolExecution {
-            tool_name: "scratchpad_read".to_string(),
-            message: format!("scratchpad entry '{name}' not found"),
-        })?;
+        let content = load_visible_entry(
+            &self.store,
+            session_id,
+            self.parent_session_id,
+            &self.inherited_names,
+            name,
+            "scratchpad_read",
+        )
+        .await?;
 
         if let Some(pattern) = optional_str(&input, "regex", "scratchpad_read")? {
             return search_lines(&content, pattern, "scratchpad_read");
@@ -872,7 +890,7 @@ impl Tool for ScratchpadListTool {
             rows.extend(
                 parent_entries
                     .into_iter()
-                    .filter(|entry| self.inherited_names.iter().any(|n| n == &entry.name))
+                    .filter(|entry| is_inherited(&self.inherited_names, &entry.name))
                     .map(|entry| (entry, "inherited")),
             );
         }
@@ -1008,22 +1026,18 @@ impl Tool for ScratchpadMergeTool {
             }
         }
 
-        // Resolve each source. Inheritance-aware: child first, then parent if the name is
-        // allowlisted; same fallback path as ScratchpadReadTool. Any missing source aborts the
-        // merge, so the target is never partially written.
+        // Any missing source aborts the merge, so the target is never partially written.
         let mut loaded: Vec<(String, String)> = Vec::with_capacity(sources.len());
         for name in &sources {
-            let mut content = self.store.load_scratchpad_entry(session_id, name).await?;
-            if content.is_none()
-                && let Some(parent_sid) = self.parent_session_id
-                && self.inherited_names.iter().any(|n| n == name)
-            {
-                content = self.store.load_scratchpad_entry(parent_sid, name).await?;
-            }
-            let content = content.ok_or_else(|| MekaError::ToolExecution {
-                tool_name: "scratchpad_merge".to_string(),
-                message: format!("scratchpad entry '{name}' not found"),
-            })?;
+            let content = load_visible_entry(
+                &self.store,
+                session_id,
+                self.parent_session_id,
+                &self.inherited_names,
+                name,
+                "scratchpad_merge",
+            )
+            .await?;
             loaded.push((name.clone(), content));
         }
 
@@ -1425,26 +1439,22 @@ impl Tool for ScratchpadSaveFileTool {
     async fn execute(
         &self,
         input: serde_json::Value,
-        _context: crate::ToolContext,
+        context: crate::ToolContext,
     ) -> Result<ToolOutput> {
         let name = &super::util::require_str(&input, "name", "scratchpad_save_file")?;
         let path = super::util::require_str(&input, "path", "scratchpad_save_file")?;
 
         let session_id = resolve_session_id(&self.site.session_id, "scratchpad_save_file")?;
 
-        // Inherited-fallback read: mirror ScratchpadReadTool. Lets a sub- agent flush a parent's
-        // allowlisted entry to disk without having to first copy it into its own scratchpad.
-        let mut content = self.store.load_scratchpad_entry(session_id, name).await?;
-        if content.is_none()
-            && let Some(parent_sid) = self.parent_session_id
-            && self.inherited_names.iter().any(|n| n == name)
-        {
-            content = self.store.load_scratchpad_entry(parent_sid, name).await?;
-        }
-        let content = content.ok_or_else(|| MekaError::ToolExecution {
-            tool_name: "scratchpad_save_file".to_string(),
-            message: format!("scratchpad entry '{name}' not found"),
-        })?;
+        let content = load_visible_entry(
+            &self.store,
+            session_id,
+            self.parent_session_id,
+            &self.inherited_names,
+            name,
+            "scratchpad_save_file",
+        )
+        .await?;
 
         // Shared with `file_write` rather than mirrored, because the two must agree on the file
         // they name and on the lock they take, and a copy of the resolution here agreed on neither.
@@ -1455,6 +1465,7 @@ impl Tool for ScratchpadSaveFileTool {
             &self.site.cwd,
             &self.scope,
             &path,
+            &context.cancellation,
         )
         .await?;
 

@@ -102,8 +102,14 @@ pub struct Memory {
 impl Memory {
     /// Whether the memory's expiry has passed as of `now`.
     pub fn is_expired(&self, now: SystemTime) -> bool {
-        self.expires_at.is_some_and(|expires| expires <= now)
+        expiry_has_passed(self.expires_at, now)
     }
+}
+
+/// Whether an expiry of `expires_at` has passed as of `now`, for a reader that holds the expiry
+/// without its memory (a prompt's index settling it again at a later time).
+pub fn expiry_has_passed(expires_at: Option<SystemTime>, now: SystemTime) -> bool {
+    expires_at.is_some_and(|expires| expires <= now)
 }
 
 /// How a memory reaches the model's context.

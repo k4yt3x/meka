@@ -600,12 +600,9 @@ pub trait GateTools: Send + Sync + std::fmt::Debug {
 }
 /// One line of a probe's result, short enough to sit inside a warning.
 pub fn elide_for_message(text: &str) -> String {
-    const LIMIT: usize = 120;
+    const MESSAGE_LINE_MAX_CHARS: usize = 120;
     let first = text.trim().lines().next().unwrap_or_default();
-    match first.char_indices().nth(LIMIT) {
-        Some((cut, _)) => format!("{}…", &first[..cut]),
-        None => first.to_string(),
-    }
+    crate::text::cut_chars(first, MESSAGE_LINE_MAX_CHARS)
 }
 /// Trim and cap a probe's result. Trimming matters for correctness, not tidiness: most commands
 /// emit a trailing newline, and comparing untrimmed output would be fine, but a command whose

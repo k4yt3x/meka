@@ -769,9 +769,20 @@ impl ToolOutput {
 
     /// What the model reads when a tool fails. One spelling for the dispatcher, which converts an
     /// `Err` from `execute`, and for a tool stating the same refusal through
-    /// [`Tool::refusal_at_level`] before it runs.
+    /// [`Tool::refusal_at_level`] before it runs. A tool's own failure is its message alone, since
+    /// the model has just called that tool and the error's `Display`, written for a log, names it.
     pub fn from_error(error: &meka_base::error::MekaError) -> Self {
-        Self::text(format!("Tool error: {error}"), true)
+        use meka_base::error::MekaError;
+        let text = match error {
+            MekaError::ToolExecution { message, .. } => format!("Tool error: {message}"),
+            MekaError::McpToolExecution {
+                server_name,
+                message,
+                ..
+            } => format!("Tool error: MCP server '{server_name}': {message}"),
+            other => format!("Tool error: {other}"),
+        };
+        Self::text(text, true)
     }
 
     /// Attach the structured metadata hosts render to an existing output, e.g. the pre/post text

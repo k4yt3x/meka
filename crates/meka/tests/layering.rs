@@ -1010,10 +1010,6 @@ const WALL_CLOCK_READERS: &[(&str, &str)] = &[
         "display: the `Date:` line and the retention horizon the model reads",
     ),
     (
-        "crates/meka-agent/src/prompt/world.rs",
-        "display: an expiry in a memory's change line",
-    ),
-    (
         "crates/meka-provider/src/credential.rs",
         "token expiry arithmetic; the provider layer holds no clock",
     ),

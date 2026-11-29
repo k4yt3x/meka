@@ -213,6 +213,7 @@ pub(super) async fn resolve_write_target(
     cwd: &meka_base::workspace::SharedCwd,
     scope: &meka_base::workspace::WriteScope,
     path: &str,
+    stop: &tokio_util::sync::CancellationToken,
 ) -> Result<(std::path::PathBuf, tokio::sync::OwnedMutexGuard<()>)> {
     let file_path = resolve_for_fence(cwd, path);
     // Every refusal is worded with the path as the model spelled it: one that named where a link
@@ -290,7 +291,7 @@ pub(super) async fn resolve_write_target(
         });
     }
 
-    let guard = scope.lock_path(&target).await;
+    let guard = scope.lock_path(&target, stop).await?;
     Ok((target, guard))
 }
 
@@ -1442,7 +1443,10 @@ impl Tool for EditFileTool {
         // both), and the second write silently discards the first while both results report
         // success. The freshness machinery cannot catch this on its own: it compares against a
         // stamp taken before either write.
-        let _write_guard = self.scope.lock_path(&canonical).await;
+        let _write_guard = self
+            .scope
+            .lock_path(&canonical, &context.cancellation)
+            .await?;
 
         // Bound the guard to a `let` rather than matching on it directly: a temporary in a match
         // scrutinee lives for the whole match, which would hold the lock across the `of_path` await
@@ -1718,8 +1722,14 @@ impl Tool for WriteFileTool {
         let content = super::util::require_str_allowing_empty(&input, "content", "file_write")?;
         let force = super::util::optional_bool(&input, "force", "file_write")?.unwrap_or(false);
 
-        let (target, _write_guard) =
-            resolve_write_target("file_write", &self.site.cwd, &self.scope, &path).await?;
+        let (target, _write_guard) = resolve_write_target(
+            "file_write",
+            &self.site.cwd,
+            &self.scope,
+            &path,
+            &context.cancellation,
+        )
+        .await?;
 
         // Snapshot the existing content (if any) so hosts can render a proper diff. `None` means
         // the file did not exist (this is a create); we use the `not_found` ErrorKind to

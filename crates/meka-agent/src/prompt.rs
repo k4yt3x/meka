@@ -376,9 +376,26 @@ impl WorldSnapshot {
     /// the model every memory it had was deleted, naming each one, and then announce the same
     /// memories as saved on the next turn that reads successfully: two false claims about its own
     /// memory, either of which it would act on.
-    pub(crate) fn carry_memories_from(&mut self, previous: &WorldSnapshot) {
-        self.memories.clone_from(&previous.memories);
-        self.inline_overflow.clone_from(&previous.inline_overflow);
+    ///
+    /// Each carried entry's expiry is settled again at this snapshot's [`Self::read_at`], and the
+    /// band laid out again against `inline_max_bytes`, since a full render tells ages and expiries
+    /// against that time: an entry left as the earlier read settled it would list a rule as in
+    /// force on the same line that says it expired.
+    pub(crate) fn carry_memories_from(
+        &mut self,
+        previous: &WorldSnapshot,
+        inline_max_bytes: usize,
+    ) {
+        let now = std::time::SystemTime::from(self.read_at);
+        self.memories = previous
+            .memories
+            .iter()
+            .map(|entry| MemoryIndexEntry {
+                expired: meka_base::memory::expiry_has_passed(entry.expires, now),
+                ..entry.clone()
+            })
+            .collect();
+        self.inline_overflow = inline_overflow(&self.memories, inline_max_bytes);
     }
 
     /// Lay the inline band out against `[memory] inline_max_bytes` rather than its default; see
@@ -536,7 +553,7 @@ impl WorldSnapshot {
                 .map(|schedule| ScheduledIndexEntry {
                     short_id: schedule.short_id().to_string(),
                     timing: schedule.timing.describe(),
-                    summary: elide(&schedule.prompt, SCHEDULE_SUMMARY_MAX_CHARS),
+                    summary: meka_base::text::excerpt(&schedule.prompt, SCHEDULE_SUMMARY_MAX_CHARS),
                     withheld: None,
                 })
                 .collect(),
@@ -577,15 +594,6 @@ impl WorldSnapshot {
         }
         self
     }
-}
-
-/// Shorten `text` to `limit` characters, collapsing whitespace and cutting on a word boundary.
-fn elide(text: &str, limit: usize) -> String {
-    let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    if collapsed.chars().count() <= limit {
-        return collapsed;
-    }
-    meka_base::text::clip_at_word_boundary(&collapsed, limit)
 }
 
 /// The `[Tool discovery]` index over the deferred half of `catalog`, or an empty string when

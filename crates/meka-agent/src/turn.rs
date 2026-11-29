@@ -1125,7 +1125,7 @@ impl Agent {
         // compaction that removes the messages carrying it.
         if !memories_readable && let Some(previous) = self.last_rendered_world.read().await.as_ref()
         {
-            current.carry_memories_from(previous);
+            current.carry_memories_from(previous, self.memories.inline_max_bytes());
         }
         current
     }

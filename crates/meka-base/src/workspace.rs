@@ -1950,12 +1950,22 @@ pub struct WriteLocks {
 }
 
 impl WriteLocks {
-    /// Acquire the write lock for `canonical`, creating it on first use.
+    /// Acquire the write lock for `canonical`, creating it on first use, or answer
+    /// [`MekaError::Interrupted`](crate::error::MekaError::Interrupted) when `stop` fires first.
+    ///
+    /// The wait is raced against the waiting call's own stop because the holder can wait on
+    /// something no one bounds (an editor answering `fs/write_text_file`): unraced, a stopped call
+    /// would hang behind it, and its session's turn with it. A lock free at once is taken whether
+    /// or not `stop` has fired, so a call that never waits behaves as it would without the race.
     ///
     /// Entries whose only remaining owner is the map are dropped on the way past, which keeps it
     /// bounded by the number of files being written *concurrently* rather than by every file the
     /// session has ever touched.
-    pub(crate) async fn lock_path(&self, canonical: &Path) -> tokio::sync::OwnedMutexGuard<()> {
+    pub(crate) async fn lock_path(
+        &self,
+        canonical: &Path,
+        stop: &tokio_util::sync::CancellationToken,
+    ) -> crate::error::Result<tokio::sync::OwnedMutexGuard<()>> {
         let lock = {
             let mut by_path = crate::sync::lock(&self.by_path);
             by_path.retain(|_, held| Arc::strong_count(held) > 1);
@@ -1965,7 +1975,11 @@ impl WriteLocks {
                     .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))),
             )
         };
-        lock.lock_owned().await
+        tokio::select! {
+            biased;
+            guard = lock.lock_owned() => Ok(guard),
+            () = stop.cancelled() => Err(crate::error::MekaError::Interrupted),
+        }
     }
 }
 
@@ -2009,9 +2023,15 @@ impl WriteScope {
         &self.directories
     }
 
-    /// The write lock for `canonical`, from the map every scope built for this host shares.
-    pub async fn lock_path(&self, canonical: &Path) -> tokio::sync::OwnedMutexGuard<()> {
-        self.locks.lock_path(canonical).await
+    /// The write lock for `canonical`, from the map every scope built for this host shares, or
+    /// `Interrupted` when the calling work's `stop` fires while it waits; see
+    /// [`WriteLocks::lock_path`].
+    pub async fn lock_path(
+        &self,
+        canonical: &Path,
+        stop: &tokio_util::sync::CancellationToken,
+    ) -> crate::error::Result<tokio::sync::OwnedMutexGuard<()>> {
+        self.locks.lock_path(canonical, stop).await
     }
 
     /// The roots a write must land under at `level`, or `None` when that level imposes no

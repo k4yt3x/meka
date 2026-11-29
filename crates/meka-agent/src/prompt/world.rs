@@ -123,7 +123,7 @@ pub(super) fn render_background_section(tasks: &[meka_base::task::BackgroundTask
         out.push_str(&format!(
             "- **{}**: {}\n",
             task.short_id(),
-            elide(&task.label, meka_tools::background::LABEL_MAX_CHARS)
+            meka_tools::background::shown_label(task)
         ));
     }
     let hidden = tasks.len().saturating_sub(BACKGROUND_INDEX_MAX_ENTRIES);
@@ -279,8 +279,8 @@ pub(super) fn render_unreadable_skills(skipped: &[meka_base::skills::SkippedSkil
     for entry in skipped.iter().take(SKIP_MAX_ENTRIES) {
         out.push_str(&format!(
             "- **{}**: {}\n",
-            elide(&entry.name, SKIP_NAME_MAX_CHARS),
-            elide(&entry.reason, SKIP_REASON_MAX_CHARS)
+            meka_base::text::excerpt(&entry.name, SKIP_NAME_MAX_CHARS),
+            meka_base::text::excerpt(&entry.reason, SKIP_REASON_MAX_CHARS)
         ));
     }
     let hidden = skipped.len().saturating_sub(SKIP_MAX_ENTRIES);
@@ -576,7 +576,7 @@ pub(super) fn render_standing_memories(
 /// One inline memory shown whole: its bullet, then its body indented under it.
 fn standing_block(entry: &MemoryIndexEntry, now: std::time::SystemTime) -> String {
     let mut block = standing_line(entry, now);
-    // Deliberately *not* `elide`, which collapses whitespace: it exists for one-line index
+    // Deliberately *not* `text::excerpt`, which collapses whitespace: it exists for one-line index
     // entries, and a standing directive is very often a short list of rules. Flattening
     // "Answer in kind.\nNever apologize." into one run-on line is a legibility loss in exactly
     // the case this band was built for.
@@ -728,11 +728,11 @@ pub(super) const SKIP_REASON_MAX_CHARS: usize = 120;
 
 /// Per-entry cap on a skipped directory's name.
 ///
-/// Both fields go through [`elide`], which is doing more than shortening here: it collapses
-/// whitespace, and these are the one part of the section Meka did not author. A directory name is
-/// whatever the filesystem accepted, which on Unix is any byte but `/` and NUL, so an unelided one
-/// could carry newlines straight into the block and break the one-line-per-entry shape the reader
-/// and the budget both assume.
+/// Both fields go through [`meka_base::text::excerpt`], which is doing more than shortening here:
+/// it collapses whitespace, and these are the one part of the section Meka did not author. A
+/// directory name is whatever the filesystem accepted, which on Unix is any byte but `/` and NUL,
+/// so an unelided one could carry newlines straight into the block and break the one-line-per-entry
+/// shape the reader and the budget both assume.
 pub(super) const SKIP_NAME_MAX_CHARS: usize = 80;
 
 /// Only what moved since the model was last told, phrased so the new text supersedes the old.
@@ -901,8 +901,8 @@ pub(super) fn render_world_state_diff(current: &WorldSnapshot, previous: &WorldS
                 .map(|entry| {
                     format!(
                         "{} ({})",
-                        elide(&entry.name, SKIP_NAME_MAX_CHARS),
-                        elide(&entry.reason, SKIP_REASON_MAX_CHARS)
+                        meka_base::text::excerpt(&entry.name, SKIP_NAME_MAX_CHARS),
+                        meka_base::text::excerpt(&entry.reason, SKIP_REASON_MAX_CHARS)
                     )
                 })
                 .collect::<Vec<_>>()
@@ -1029,6 +1029,7 @@ pub(super) fn render_world_state_diff(current: &WorldSnapshot, previous: &WorldS
                 entry,
                 !demoted_now.contains(&entry.name),
                 mark_global && entry.project.is_empty(),
+                current.read_at.into(),
             );
             (entry.name.clone(), line, counted)
         })
@@ -1090,8 +1091,12 @@ pub(super) fn render_world_state_diff(current: &WorldSnapshot, previous: &WorldS
                     .any(|(name, ..)| *name == entry.name)
         })
         .map(|entry| {
-            let (line, counted) =
-                memory_change_line(entry, true, mark_global && entry.project.is_empty());
+            let (line, counted) = memory_change_line(
+                entry,
+                true,
+                mark_global && entry.project.is_empty(),
+                current.read_at.into(),
+            );
             (entry.name.clone(), line, counted)
         })
         .collect();
@@ -1315,7 +1320,9 @@ pub(super) fn join_names<'a>(names: impl Iterator<Item = &'a String>) -> String 
 
 /// One memory's entry in a diff line: name, priority and description, then its tags and standing,
 /// and its whole body indented beneath when `with_body` and the band renders it. Also the bytes
-/// the diff's budget charges the entry for, which is the line without the body.
+/// the diff's budget charges the entry for, which is the line without the body. The expiry is said
+/// against `now`, the snapshot's time, which is what settled `expired` and what its index line
+/// says it against.
 ///
 /// The line carries what *changed*, not just that something did. A full `[Memory]` render only
 /// happens when there is no previous snapshot, so for the rest of a session this delta is the only
@@ -1328,6 +1335,7 @@ fn memory_change_line(
     entry: &MemoryIndexEntry,
     with_body: bool,
     mark_global: bool,
+    now: std::time::SystemTime,
 ) -> (String, usize) {
     // Elided like every other rendered description: descriptions are deliberately unbounded at
     // the write door, and the diff is the only channel after the first turn, so one long
@@ -1352,7 +1360,7 @@ fn memory_change_line(
     if let Some(expires) = entry.expires {
         line.push_str(&format!(
             " ({})",
-            meka_base::memory::render_expiry(expires, std::time::SystemTime::now())
+            meka_base::memory::render_expiry(expires, now)
         ));
     }
     let counted = line.len();

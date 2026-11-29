@@ -89,6 +89,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking:** Over ACP, closing a session that is not open answers `{}`, not an error.
 - **Breaking:** ACP refuses an `additionalDirectories` entry that is missing, a file or masked.
 - ACP records and lists `additionalDirectories` in their canonical spelling, as it does `cwd`.
+- A memory or skill description cut short in an index ends in `…`, not `...`.
 
 ### Removed
 
@@ -112,6 +113,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A stdio MCP server ignoring a closed stdin is terminated when Meka closes it, not left behind.
 - Over ACP, a prompt whose session is closed, or canceled after its turn ends, answers `cancelled`.
 - Retrying a detached turn whose `202` was lost replays that `202` instead of starting another.
+- A failed tool call reads `Tool error: <message>`, without the tool name and the error kind.
+- After a failed memory read, a compacted context lists no memory that has since expired.
+- A sub-agent's `image_render` can show a scratchpad entry its parent lent it.
+- Stopping a call that waits for another call's write to the same file ends it at once.
+- `task_list`, `task_cancel` and the `[Background]` index show a label without control characters.
 
 ### Security
 

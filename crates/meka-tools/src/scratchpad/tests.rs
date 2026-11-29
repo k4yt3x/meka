@@ -2469,6 +2469,7 @@ async fn scratchpad_save_file_contends_with_write_file_for_the_same_path() {
         &tool.site.cwd,
         &tool.scope,
         target.to_str().expect("path"),
+        &CancellationToken::new(),
     )
     .await
     .expect("take the write lock");

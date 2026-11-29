@@ -1516,6 +1516,8 @@ impl ToolRegistry {
         self.register_builtin(Arc::new(render_image::RenderImageTool {
             store: store.clone(),
             site: site.clone(),
+            parent_session_id,
+            inherited_names: inherited_scratchpad_names.clone(),
         }));
         if let Some((schedule_config, schedules)) = schedule
             && schedule_config.enabled
@@ -1622,18 +1624,14 @@ impl ToolRegistry {
         }));
     }
 
-    /// Register the always-on half of the `context_*` family.
+    /// Register the always-on half of the `context_*` family, from [`Self::build_default`] alone.
     ///
-    /// Outside [`Self::build_default`] for the same reason `agent_spawn` is: the counters these
-    /// read are owned by the `Agent`, which does not exist when the registry is built. The caller
-    /// makes them, hands them here, and points the agent at the same handles.
+    /// Apart from [`Self::register_session_scoped_tools`] because sub-agents get neither tool. A
+    /// sub-agent's window is its own, but the compaction it would be asking for happens inside a
+    /// turn its parent is waiting on, and the parent owns that conversation.
     ///
     /// `context_replace` is not here either: it is registered at construction, on every registry,
     /// so the checkpoint's request carries the same catalog the turn does.
-    ///
-    /// Sub-agents get neither. A sub-agent's window is its own, but the compaction it would be
-    /// asking for happens inside a turn its parent is waiting on, and the parent owns that
-    /// conversation.
     pub(crate) fn register_context_tools(
         &self,
         gauge: context::ContextGauge,
@@ -1799,7 +1797,7 @@ impl ToolRegistry {
 
     /// Build a tool registry for a sub-agent. Sub-agents get the same session-scoped tools as the
     /// parent (tool_load, skill_*, memory_*, image_render, checklist_*, scratchpad_*) scoped to
-    /// their own ephemeral child session, through `cells` that are the sub-agent's own.
+    /// their own child session, through `cells` that are the sub-agent's own.
     ///
     /// `agent_spawn` is deliberately not registered here, but sub-agents *can* nest: the caller
     /// adds it afterwards when the recursion budget allows (`AgentSpawnTool::execute`), because

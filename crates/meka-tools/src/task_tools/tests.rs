@@ -235,6 +235,67 @@ async fn task_list_shows_a_finished_task_s_result() {
     assert!(text.contains("42 passed"), "{text}");
 }
 
+/// A label is the model's own command line and a result is a command's output, so the listing and
+/// a cancel's answer show both as a task's report does: with no control or bidi character, and a
+/// label no longer than its bound.
+#[tokio::test]
+async fn task_list_and_task_cancel_show_a_label_and_a_result_sanitized() {
+    let (context, session_id) = context().await;
+    let hostile = format!("printf '\u{1b}[2J\u{202e}' && {}", "word ".repeat(40));
+    let finished = seed(&context, session_id, &hostile).await;
+    context
+        .store
+        .background_store()
+        .finish_background_task(
+            &finished.id,
+            TaskStatus::Completed,
+            Some("done\u{1b}[31m\u{202e}".to_string()),
+            None,
+        )
+        .await
+        .expect("finish");
+    let running = seed(&context, session_id, &hostile).await;
+    let clean = |text: &str| !text.contains('\u{1b}') && !text.contains('\u{202e}');
+
+    let listing = TaskListTool {
+        context: TaskContext {
+            store: context.store.clone(),
+            site: context.site.clone(),
+        },
+    };
+    let listed = listing
+        .execute(
+            serde_json::json!({}),
+            crate::ToolContext::for_test(CancellationToken::new()),
+        )
+        .await
+        .expect("ok")
+        .text_content();
+    assert!(listed.contains("done"), "{listed}");
+    assert!(clean(&listed), "{listed:?}");
+
+    let canceling = TaskCancelTool {
+        tasks: store_tasks(&context, BackgroundTasks::default()),
+        context,
+    };
+    let answered = canceling
+        .execute(
+            serde_json::json!({"id": &running.id[..8]}),
+            crate::ToolContext::for_test(CancellationToken::new()),
+        )
+        .await
+        .expect("ok")
+        .text_content();
+    assert!(
+        answered.contains(&crate::background::shown_label(&running)),
+        "{answered}"
+    );
+    assert!(
+        clean(&answered) && answered.chars().count() < hostile.chars().count(),
+        "{answered:?}"
+    );
+}
+
 /// A running task has no result yet, so listing must not invent one.
 #[tokio::test]
 async fn task_list_shows_no_result_for_a_running_task() {

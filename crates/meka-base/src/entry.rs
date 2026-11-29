@@ -140,10 +140,7 @@ pub fn sanitize_stored_description(description: &str) -> String {
 /// index still needs the bound so one pathological entry cannot crowd out the rest; it just belongs
 /// on the render path, where being lossy costs nothing.
 pub fn elide_description_for_index(description: &str) -> String {
-    match description.char_indices().nth(MAX_DESCRIPTION_CHARS) {
-        Some((cut, _)) => format!("{}...", &description[..cut]),
-        None => description.to_string(),
-    }
+    crate::text::cut_chars(description, MAX_DESCRIPTION_CHARS)
 }
 
 /// Priority assigned when frontmatter omits the field. The midpoint of [`MIN_PRIORITY`] ..=

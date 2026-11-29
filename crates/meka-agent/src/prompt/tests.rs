@@ -178,7 +178,7 @@ fn a_standing_memory_renders_its_body_not_just_its_description() {
     );
 
     // A directive's line structure survives. Most standing rules are a short list of rules,
-    // and the whitespace-collapsing `elide` used for one-line index entries would turn them
+    // and the whitespace-collapsing `text::excerpt` used for one-line index entries would turn them
     // into one run-on line even well inside the budget.
     let multiline = world_state_for_memories(&[standing_memory(
         "rules",
@@ -214,7 +214,7 @@ fn a_conforming_inline_tier_renders_every_body_whole() {
         rendered.matches(&"y".repeat(2_000)).count(),
         12,
         "{}",
-        meka_base::text::clip_chars(&rendered, 400)
+        meka_base::text::cut_chars(&rendered, 400)
     );
     assert!(
         rendered.contains(&long_body),
@@ -223,12 +223,12 @@ fn a_conforming_inline_tier_renders_every_body_whole() {
     assert!(
         !rendered.contains("Inline memories total"),
         "{}",
-        meka_base::text::clip_chars(&rendered, 400)
+        meka_base::text::cut_chars(&rendered, 400)
     );
     assert!(
         !rendered.contains('\u{2026}'),
         "no body is marked as cut: {}",
-        meka_base::text::clip_chars(&rendered, 400)
+        meka_base::text::cut_chars(&rendered, 400)
     );
 }
 
@@ -2144,7 +2144,7 @@ fn a_diff_that_cuts_a_memory_names_it_rather_than_pointing_at_the_index() {
         diff.matches(&body).count(),
         8,
         "every standing body is restated whole: {}",
-        meka_base::text::clip_chars(&diff, 600)
+        meka_base::text::cut_chars(&diff, 600)
     );
     let unnamed: Vec<&Memory> = written
         .iter()
@@ -2198,13 +2198,13 @@ fn a_thousand_demoted_inline_memories_are_counted_not_listed_entry_by_entry() {
         rendered.matches("  Be terse.").count(),
         8,
         "{}",
-        meka_base::text::clip_chars(&rendered, 600)
+        meka_base::text::cut_chars(&rendered, 600)
     );
     let listed = rendered.matches("**rule-").count();
     assert!(
         (8..=8 + MEMORY_INDEX_MAX_ENTRIES).contains(&listed),
         "{listed} listed:\n{}",
-        meka_base::text::clip_chars(&rendered, 600)
+        meka_base::text::cut_chars(&rendered, 600)
     );
     // The count carries the index footer's tail: what the unnamed ones are about, and the
     // tool that reaches them.
@@ -2230,12 +2230,12 @@ fn a_thousand_demoted_inline_memories_are_counted_not_listed_entry_by_entry() {
     assert!(
         diff.contains("Every inline memory fits the budget again."),
         "{}",
-        meka_base::text::clip_chars(&diff, 400)
+        meka_base::text::cut_chars(&diff, 400)
     );
     assert!(
         diff.contains("Inline memories shown in full again: rule-0008 (p0:"),
         "{}",
-        meka_base::text::clip_chars(&diff, 400)
+        meka_base::text::cut_chars(&diff, 400)
     );
     assert!(
         diff.contains("not restated here; `memory_read` them") && diff.contains(" more"),
@@ -2460,7 +2460,7 @@ fn a_bulk_memory_change_is_counted_rather_than_listed_entry_by_entry() {
         assert!(
             diff.contains("more"),
             "a list that stops without saying so reads as the whole list: {}",
-            meka_base::text::clip_chars(&diff, 400)
+            meka_base::text::cut_chars(&diff, 400)
         );
         assert!(
             diff.len() < 16 * 1024,
@@ -2999,7 +2999,7 @@ fn a_turn_that_could_not_read_the_store_says_nothing_about_memory() {
     // The turn the store was unreadable: an empty index, carried back to what the model was
     // last told.
     let mut blind = WorldSnapshot::new(&catalog, &no_skills(), &[], &[], &[], chrono::Utc::now());
-    blind.carry_memories_from(&told);
+    blind.carry_memories_from(&told, meka_base::config::MEMORY_INLINE_MAX_BYTES_DEFAULT);
     let diff = render_world_state(&blind, Some(&told));
     assert!(
         !diff.contains("deleted") && !diff.contains("house-rules"),
@@ -3027,6 +3027,68 @@ fn a_turn_that_could_not_read_the_store_says_nothing_about_memory() {
     assert!(
         render_world_state(&emptied, Some(&told)).contains("house-rules"),
         "a store that genuinely emptied must still be reported"
+    );
+}
+
+/// A carried index is told as of the turn that carries it, since that turn's time is what its
+/// lines say ages and expiries against: a rule whose expiry fell between the two reads leaves the
+/// band and is counted, the body it made room for is shown whole, and the diff says it expired.
+#[test]
+fn a_carried_memory_index_is_settled_at_the_time_of_the_turn_that_carries_it() {
+    let catalog = catalog_of(&[MEMORY_INDEX_TOOL, MEMORY_WRITE_TOOL, MEMORY_SEARCH_TOOL]);
+    let told_at = chrono::Utc::now();
+    let carried_at = told_at + chrono::Duration::hours(2);
+    let mut freeze = standing_memory("freeze", "deploy freeze", &"f".repeat(100));
+    freeze.expires_at = Some((told_at + chrono::Duration::hours(1)).into());
+    let thaw = standing_memory("thaw", "the thaw", &"t".repeat(100));
+    let told = WorldSnapshot::new(&catalog, &no_skills(), &[freeze, thaw], &[], &[], told_at)
+        .with_inline_max_bytes(150);
+    let shown = render_world_state(&told, None);
+    assert!(
+        shown.contains(&"f".repeat(100)) && !shown.contains(&"t".repeat(100)),
+        "the premise: the rule in force fills the budget and the other is listed: {shown}"
+    );
+
+    let mut blind = WorldSnapshot::new(&catalog, &no_skills(), &[], &[], &[], carried_at)
+        .with_inline_max_bytes(150);
+    blind.carry_memories_from(&told, 150);
+
+    let section = render_world_state(&blind, None);
+    let section = memory_section_of(&section);
+    assert!(!section.contains("**freeze**"), "{section}");
+    assert!(!section.contains(&"f".repeat(100)), "{section}");
+    assert!(section.contains(&"t".repeat(100)), "{section}");
+    assert!(
+        section.contains("1 expired memory is not listed; `memory_search` reaches it."),
+        "{section}"
+    );
+    let diff = render_world_state(&blind, Some(&told));
+    assert!(
+        diff.contains("- Memories expired, no longer in force: `freeze`"),
+        "{diff}"
+    );
+}
+
+/// A changed memory's line says its expiry against the snapshot's time, as its index line does,
+/// so the two never disagree about one deadline, whatever the clock the process runs on says.
+#[test]
+fn a_changed_memory_s_line_says_its_expiry_against_the_snapshot_s_time() {
+    let catalog = catalog_of(&[MEMORY_INDEX_TOOL, MEMORY_WRITE_TOOL, MEMORY_SEARCH_TOOL]);
+    let read_at = chrono::Utc::now() - chrono::Duration::days(10);
+    let mut window = sample_memory("window", 4, "the migration window", 1);
+    window.expires_at =
+        Some((read_at + chrono::Duration::days(5) + chrono::Duration::hours(1)).into());
+    let before = WorldSnapshot::new(&catalog, &no_skills(), &[], &[], &[], read_at);
+    let after = WorldSnapshot::new(&catalog, &no_skills(), &[window], &[], &[], read_at);
+
+    let diff = render_world_state(&after, Some(&before));
+    assert!(
+        diff.contains("window (p4: the migration window) (expires in 5 days)"),
+        "{diff}"
+    );
+    assert!(
+        render_world_state(&after, None).contains("expires in 5 days"),
+        "the premise: the index line says the same"
     );
 }
 
@@ -3141,6 +3203,28 @@ fn background_section_lists_running_tasks() {
     assert!(context.contains("[Background]"), "{context}");
     assert!(context.contains("7f3a1c22"), "{context}");
     assert!(context.contains("cargo test --all"), "{context}");
+}
+
+/// A task's label is the model's own command line, so the index shows it as every other surface
+/// shows a label: sanitized and cut where a word ends.
+#[test]
+fn background_section_shows_a_label_as_every_surface_shows_it() {
+    let task = running_task(
+        "7f3a1c22",
+        &format!("printf '\u{1b}[2J\u{202e}' && {}", "word ".repeat(40)),
+    );
+    let section = render_background_section(std::slice::from_ref(&task));
+    assert!(
+        section.contains(&format!(
+            "- **7f3a1c22**: {}\n",
+            meka_tools::background::shown_label(&task)
+        )),
+        "{section}"
+    );
+    assert!(
+        !section.contains('\u{1b}') && !section.contains('\u{202e}'),
+        "{section:?}"
+    );
 }
 
 #[test]

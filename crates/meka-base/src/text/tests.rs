@@ -1,7 +1,8 @@
 use super::{
-    Column, Precision, TABLE_WIDTH, TOOL_SUMMARY_MAX_CHARS, clip_at_word_boundary, elide_to_width,
-    format_fields, format_size, format_table, format_timestamp, id_prefix_for_matching, prose_cell,
-    quote_lines, short_description, take_columns, unknown_account, unknown_name, wrap_to_width,
+    Column, Precision, TABLE_WIDTH, TOOL_SUMMARY_MAX_CHARS, clip_at_word_boundary, cut_chars,
+    elide_to_width, excerpt, format_fields, format_size, format_table, format_timestamp,
+    id_prefix_for_matching, prose_cell, quote_lines, short_description, take_columns,
+    unknown_account, unknown_name, wrap_to_width,
 };
 
 /// Every line a reader may break at is quoted, so a payload cannot start one of its own
@@ -615,6 +616,25 @@ fn clip_at_word_boundary_drops_a_partial_code_span() {
 fn clip_at_word_boundary_does_not_split_a_word() {
     let out = clip_at_word_boundary("alpha beta gamma delta", 12);
     assert_eq!(out, "alpha beta…");
+}
+
+/// An excerpt is one line, cut where a word ends: a word the cut lands just after is kept, one it
+/// lands inside is dropped, and text that fits comes back without the marker.
+#[test]
+fn an_excerpt_is_one_line_cut_where_a_word_ends() {
+    assert_eq!(excerpt("alpha\n  beta\tgamma", 10), "alpha beta…");
+    assert_eq!(excerpt("alpha beta gamma", 13), "alpha beta…");
+    assert_eq!(excerpt("one\n\ntwo", 80), "one two");
+}
+
+/// A hard cut counts characters, never bytes, keeps the text's lines, and says it dropped
+/// something only when it did.
+#[test]
+fn a_hard_cut_counts_characters_and_keeps_lines() {
+    let cut = cut_chars(&"é".repeat(610), 600);
+    assert_eq!(cut, format!("{}…", "é".repeat(600)));
+    assert_eq!(cut_chars("line one\nline two", 12), "line one\nlin…");
+    assert_eq!(cut_chars("short", 600), "short");
 }
 
 #[test]

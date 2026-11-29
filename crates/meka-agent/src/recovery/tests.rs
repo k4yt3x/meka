@@ -1108,22 +1108,33 @@ fn rejection_may_blame_content_admits_a_spent_retry_budget_but_not_a_streamed_on
     );
 }
 
+/// A provider echoing the request body back in its rejection reaches the degrade note cut to
+/// [`REJECTION_REASON_CHARS`].
 #[test]
-fn elide_caps_a_provider_echoing_the_request_body() {
-    let long = "x".repeat(REJECTION_REASON_CHARS * 2);
-    let elided = elide(&long, REJECTION_REASON_CHARS);
-    assert_eq!(elided.chars().count(), REJECTION_REASON_CHARS + 1);
-    assert!(elided.ends_with('…'));
-    assert_eq!(elide("short", REJECTION_REASON_CHARS), "short");
-}
-
-/// Multi-byte input must not be sliced mid-character.
-#[test]
-fn elide_respects_char_boundaries() {
-    let long = "é".repeat(REJECTION_REASON_CHARS + 10);
-    assert_eq!(
-        elide(&long, REJECTION_REASON_CHARS).chars().count(),
-        REJECTION_REASON_CHARS + 1
+fn a_degrade_note_caps_a_provider_echoing_the_request_body() {
+    let attached =
+        Message::user_with_images("look at this".to_string(), vec![ImageSource::Base64 {
+            media_type: "image/png".to_string(),
+            data: "QUJD".to_string(),
+        }]);
+    let echoed = "x".repeat(REJECTION_REASON_CHARS * 2);
+    let degraded =
+        degrade_rejected_content(&[attached], &echoed, DegradeTier::Attachments).expect("degraded");
+    let note = degraded[0]
+        .content
+        .iter()
+        .find_map(|block| match block {
+            ContentBlock::HarnessNote { note } => Some(note.clone()),
+            _ => None,
+        })
+        .expect("the image's note");
+    assert!(
+        note.contains(&format!("{}…", "x".repeat(REJECTION_REASON_CHARS))),
+        "{note}"
+    );
+    assert!(
+        !note.contains(&"x".repeat(REJECTION_REASON_CHARS + 1)),
+        "{note}"
     );
 }
 

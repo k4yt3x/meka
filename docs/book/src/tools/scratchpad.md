@@ -140,9 +140,11 @@ sub-agent read-only access to exactly those:
 agent_spawn(prompt: "summarize the failures", inherit_scratchpad: ["build_log"])
 ```
 
-The sub-agent's `scratchpad_read` falls back to the parent for an inherited name, and its
-`scratchpad_list` shows the entry with origin `inherited`. `scratchpad_write`, `scratchpad_edit` and
-`scratchpad_delete` targeting one return an error, so a sub-agent cannot rewrite what it was lent.
+Every tool of the sub-agent's that reads an entry by name (`scratchpad_read`, a `scratchpad_merge`
+source, `scratchpad_save_file` and `image_render`) falls back to the parent for an inherited name,
+and its `scratchpad_list` shows the entry with origin `inherited`. `scratchpad_write`,
+`scratchpad_edit` and `scratchpad_delete` targeting one return an error, so a sub-agent cannot
+rewrite what it was lent.
 
 This is how a large captured output reaches a sub-agent without being re-inlined into the prompt.
 When you expect to delegate a result later, name it at the source with the `scratchpad` parameter

@@ -508,16 +508,29 @@ pub fn wrap_to_width(text: &str, max_columns: usize, max_rows: usize) -> Vec<Str
 /// (the prompt's `WorldSnapshot`), so the extra characters are paid roughly once per session.
 pub const TOOL_SUMMARY_MAX_CHARS: usize = 250;
 
-/// Cap `text` at `limit` characters, **keeping its line structure**.
+/// Cut `text` hard at `max_chars` characters, appending `…` if and only if something was dropped,
+/// **keeping its line structure**.
 ///
-/// The counterpart to the cut that collapses whitespace, for a one-line label: this one is for text
-/// that is prose. Collapsing whitespace is right for an index entry and wrong for a standing
-/// directive written as a list of rules, or for the body excerpt `memory_search` returns.
-pub fn clip_chars(text: &str, limit: usize) -> String {
-    match text.char_indices().nth(limit) {
+/// The counterpart to [`excerpt`], for text that is prose or quoted rather than a one-line label.
+/// Collapsing whitespace is right for a label and wrong for a standing directive written as a list
+/// of rules, for the body excerpt `memory_search` returns, or for a provider's rejection quoted
+/// back to the model.
+pub fn cut_chars(text: &str, max_chars: usize) -> String {
+    match text.char_indices().nth(max_chars) {
         Some((cut, _)) => format!("{}…", &text[..cut]),
         None => text.to_string(),
     }
+}
+
+/// `text` as one line of at most `max_chars` characters: whitespace collapsed, then cut on a word
+/// boundary by [`clip_at_word_boundary`], with `…` if and only if something was dropped. For a
+/// label or a summary that stands for text the reader can open in full elsewhere.
+pub fn excerpt(text: &str, max_chars: usize) -> String {
+    let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if collapsed.chars().count() <= max_chars {
+        return collapsed;
+    }
+    clip_at_word_boundary(&collapsed, max_chars)
 }
 
 /// Clip `text` to at most `limit` characters and append `…`.
