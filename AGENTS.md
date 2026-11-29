@@ -216,6 +216,7 @@ CI's exact gate, from the workspace's root, whose default members are every crat
 cargo +nightly fmt --all --check
 cargo sort -w --check
 cargo clippy --locked --all-targets -- -D warnings
+cargo clippy --locked --release -- -D warnings  # what ships: `--all-targets` turns `testing` on
 RUSTDOCFLAGS="-D warnings" cargo doc --locked --no-deps --document-private-items
 cargo test --locked                 # CI adds --features mock-provider; debug builds carry it anyway
 cargo check --locked --all-targets  # on the MSRV in Cargo.toml's rust-version

@@ -87,6 +87,11 @@ jobs:
       - name: Run clippy
         run: cargo clippy --locked --all-targets -- -D warnings
 
+      # `--all-targets` builds the dev-dependencies, which turn each crate's `testing` feature on
+      # for its product code too, so the step above never lints the configuration that ships.
+      - name: Run clippy on what ships
+        run: cargo clippy --locked --release -- -D warnings
+
       - name: Build documentation
         env:
           RUSTDOCFLAGS: "-D warnings"
