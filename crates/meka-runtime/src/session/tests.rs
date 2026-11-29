@@ -1920,10 +1920,13 @@ async fn commands_called_while_the_session_opens_are_served_in_the_order_called(
 }
 
 /// A stop called right after a start, neither awaited, finds the start ahead of it and stops that
-/// turn before its request is sent.
+/// turn. The round holds, so the stop alone ends the turn: whether the request has gone out by the
+/// time the stop is served is a race of the turn's task with the session's.
 #[tokio::test(start_paused = true)]
-async fn a_stop_called_right_after_a_start_stops_that_turn_before_its_request() {
-    let session = Setup::new(vec![text_round("never asked")]).open().await;
+async fn a_stop_called_right_after_a_start_stops_that_turn() {
+    let session = Setup::new(vec![holding(&CancellationToken::new())])
+        .open()
+        .await;
     let mut events = watch(&session.handle).await;
     let start = session.handle.start(says("stop me"));
     let stop = session.handle.stop(None);
@@ -1935,7 +1938,6 @@ async fn a_stop_called_right_after_a_start_stops_that_turn_before_its_request() 
         (ended.ending.status, ended.ending.reason),
         (TurnStatus::Canceled, Some(CancelReason::Client))
     );
-    assert!(session.provider.streams().is_empty(), "no request was sent");
 }
 
 // Stops.
@@ -5141,26 +5143,24 @@ async fn a_release_says_how_many_runs_it_gave_up_on() {
     assert_eq!((released.runs_stopped, released.runs_given_up), (1, 1));
 }
 
-/// A session whose run went to the background in its first turn and whose second turn holds: the
-/// run's task, and an outcome that was ready before the releases a test sends.
-async fn releasing_mid_turn() -> (Opened, String, String) {
-    let reached = Arc::new(Notify::new());
-    let waits = WaitsToBeStopped {
-        reached: Arc::clone(&reached),
-        stopped: Arc::new(Notify::new()),
-    };
+/// A session whose run of `tool`, reached, went to the background in its first turn and whose
+/// second turn holds: the run's task, and an outcome that was ready before the releases a test
+/// sends.
+async fn releasing_mid_turn(
+    tool: Arc<dyn meka_tools::Tool>,
+    reached: &Notify,
+) -> (Opened, String, String) {
+    let name = tool.definition().name;
     let session = Setup::new(vec![
         tool_round(vec![call(
             "c1",
-            "wait",
+            &name,
             serde_json::json!({"background": true}),
         )]),
         text_round("started"),
         held(&CancellationToken::new()),
     ])
-    .tools(vec![Arc::new(meka_tools::DetachableForTest(Arc::new(
-        waits,
-    )))])
+    .tools(vec![Arc::new(meka_tools::DetachableForTest(tool))])
     .with_background()
     .open()
     .await;
@@ -5198,7 +5198,12 @@ fn handed_back(released: &Released) -> Vec<&str> {
 /// A release asked while a turn runs hands back what was ready, and not the run it stopped.
 #[tokio::test(start_paused = true)]
 async fn a_release_asked_while_a_turn_runs_hands_back_what_was_ready_and_not_the_run_it_stops() {
-    let (session, running, ready) = releasing_mid_turn().await;
+    let reached = Arc::new(Notify::new());
+    let waits = WaitsToBeStopped {
+        reached: Arc::clone(&reached),
+        stopped: Arc::new(Notify::new()),
+    };
+    let (session, running, ready) = releasing_mid_turn(Arc::new(waits), &reached).await;
     let released = within(session.handle.release(Undelivered::HandBack))
         .await
         .expect("released");
@@ -5207,10 +5212,17 @@ async fn a_release_asked_while_a_turn_runs_hands_back_what_was_ready_and_not_the
 }
 
 /// A second release that asks for the outcomes while the session already closes is answered, as
-/// the first is, with what was ready, and not the run the first stopped.
+/// the first is, with what was ready, and not the run the first stopped. The run does not end at
+/// its stop, so the session closes at the run's grace and no sooner: a session whose turn and runs
+/// have ended closes with a release it has not read yet answered as one that came after.
 #[tokio::test(start_paused = true)]
 async fn a_second_release_asking_for_the_outcomes_leaves_out_the_run_the_first_stopped() {
-    let (session, running, ready) = releasing_mid_turn().await;
+    let reached = Arc::new(Notify::new());
+    let gate = Gate {
+        reached: Arc::clone(&reached),
+        open: Arc::new(Notify::new()),
+    };
+    let (session, running, ready) = releasing_mid_turn(Arc::new(gate), &reached).await;
     let first = session.handle.release(Undelivered::Stay);
     let second = session.handle.release(Undelivered::HandBack);
     for released in [within(first).await, within(second).await] {

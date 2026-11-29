@@ -2490,10 +2490,12 @@ async fn stopping_for_leaving_asks_the_roots_alone_and_a_sub_agent_stops_with_it
     assert_eq!(turn.reason, Some(CancelReason::Parent));
 }
 
-/// A sub-agent whose call's future is dropped, as the turn running it is aborted, has its turn
-/// stopped as its parent's, recorded, and closes.
+/// A sub-agent whose call's future is dropped, as the turn running it is aborted, does not outlive
+/// the call though its turn does not heed its stop: the turn is given up on at once and recorded as
+/// a dead one's, and the sub-agent closes. A turn that heeds the stop races the give-up, and is
+/// recorded as stopped by its parent only where it closes its row first.
 #[tokio::test(start_paused = true)]
-async fn a_sub_agent_whose_parent_turn_is_aborted_is_stopped_and_closed() {
+async fn a_sub_agent_whose_parent_turn_is_aborted_is_given_up_on_and_closed() {
     let install = Install::new();
     let scripts = Scripts::new();
     let runtime = install.runtime(&scripts).await;
@@ -2502,8 +2504,7 @@ async fn a_sub_agent_whose_parent_turn_is_aborted_is_stopped_and_closed() {
         text_round("never"),
     ])
     .await;
-    let gate = tokio_util::sync::CancellationToken::new();
-    let child_script = scripts.give_child(vec![held_until(&gate)]);
+    let child_script = scripts.give_child(vec![stalled_for_a_day()]);
     let mut events = watch(&root).await;
     within(root.start(says("delegate")))
         .await
@@ -2514,8 +2515,7 @@ async fn a_sub_agent_whose_parent_turn_is_aborted_is_stopped_and_closed() {
     root.abort_turn_for_test();
     until_child_ended(&mut events, child).await;
     let turn = last_turn_of(&runtime, child).await;
-    assert_eq!(turn.status, Some(TurnStatus::Canceled));
-    assert_eq!(turn.reason, Some(CancelReason::Parent));
+    assert_eq!((turn.status, turn.reason), (Some(TurnStatus::Failed), None));
     assert!(lock_is_free(&runtime.store_for_test(), child).await);
 }
 
@@ -6158,6 +6158,15 @@ fn permissions_enabling(enabled: &str, more: &str) -> String {
     CONFIG.replace(&levels, &format!("enabled = [{enabled}]\n{more}"))
 }
 
+/// Whether `answer` states a network of `none` held at a sandboxed level. The line names the shell
+/// beside `web_fetch` wherever the shell's backend holds the setting. The restricted token, which a
+/// Windows host without AppContainer resolves to, has no say over a command's network, so there the
+/// line names `web_fetch` alone.
+fn states_no_network(answer: &str) -> bool {
+    answer.contains("Network: none (shell and web_fetch)\n")
+        || cfg!(windows) && answer.contains("Network: none (web_fetch)\n")
+}
+
 /// What opens a root at `level` in `directory`, holding `roots` beside it.
 fn opening(level: Permission, directory: &Path, roots: Vec<PathBuf>) -> OpenOptions {
     OpenOptions {
@@ -7392,10 +7401,7 @@ async fn a_worker_at_network_none_loses_web_fetch_and_the_result_says_so() {
             && asked.iter().any(|name| name == "file_read"),
         "{asked:?}"
     );
-    assert!(
-        answer.contains("Network: none (shell and web_fetch)\n"),
-        "{answer}"
-    );
+    assert!(states_no_network(answer), "{answer}");
     assert_eq!(
         terms_of(&store, agent_named(answer))
             .await
@@ -7554,10 +7560,7 @@ async fn a_followup_narrows_the_network_to_the_parents_setting_now() {
     let answers = answered_in_a_turn(&root).await;
 
     let answer = the_one(&answers);
-    assert!(
-        answer.contains("Network: none (shell and web_fetch)\n"),
-        "{answer}"
-    );
+    assert!(states_no_network(answer), "{answer}");
     assert!(
         tools_asked(&child_script, 0)
             .iter()
