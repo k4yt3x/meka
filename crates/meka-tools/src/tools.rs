@@ -632,8 +632,8 @@ pub(crate) enum ReadStamp {
         mtime: Option<std::time::SystemTime>,
         len: u64,
     },
-    /// Served by the frontend's hosted filesystem (see [`meka_base::ports::Files`]), which is
-    /// the editor's document and not the bytes on disk.
+    /// Served by the client through [`meka_base::ports::Files`], which is the editor's document and
+    /// not the bytes on disk.
     ///
     /// Fingerprints what was served, because that is the only thing the disk cannot answer for. An
     /// editor serves its buffer for any file it owns, saved or not, so a disk comparison here is
@@ -658,7 +658,7 @@ impl ReadStamp {
             .map(|metadata| Self::from_metadata(&metadata))
     }
 
-    /// The stamp for text the frontend served, or that Meka wrote back through it.
+    /// The stamp for text the client served, or that Meka wrote back through it.
     pub(crate) fn of_delegated(text: &str) -> Self {
         use std::hash::{Hash, Hasher};
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
@@ -726,7 +726,7 @@ pub struct ToolOutput {
     /// What the spill pass is to make of a result over the inline bound; the default spills it
     /// under the tool's name.
     pub spill_hint: SpillHint,
-    /// Tool-specific structured side-channel for frontends that know how to render it (e.g. ACP's
+    /// Tool-specific structured side-channel for hosts that know how to render it (e.g. ACP's
     /// `diff` content block). Tools that don't produce extra structure leave this as `None`; the
     /// regular `content` text remains the source of truth for the model.
     pub metadata: Option<meka_base::ports::ToolOutputMetadata>,
@@ -774,8 +774,8 @@ impl ToolOutput {
         Self::text(format!("Tool error: {error}"), true)
     }
 
-    /// Attach structured frontend metadata to an existing output, e.g. the pre/post text from a
-    /// successful `file_edit`. Chains after any other builder so the call site reads as
+    /// Attach the structured metadata hosts render to an existing output, e.g. the pre/post text
+    /// from a successful `file_edit`. Chains after any other builder so the call site reads as
     /// `ToolOutput::text(...).with_metadata(diff)`.
     #[must_use]
     pub(crate) fn with_metadata(mut self, metadata: meka_base::ports::ToolOutputMetadata) -> Self {

@@ -5210,7 +5210,7 @@ fn a_retry_does_not_send_the_reasoning_twice() {
 /// A blocking turn keeps its retry, whatever the session's reasoning capability says.
 ///
 /// The capability is permission to *receive* reasoning, not evidence of having received it: a
-/// blocking turn installs no stream, so the deltas never leave the frontend and the response is
+/// blocking turn installs no stream, so the deltas never leave the host and the response is
 /// assembled from whole blocks, which a failed attempt never produces. Refusing the retry there
 /// spends a recoverable turn for nothing -- on essentially every transient failure, since reasoning
 /// is the first thing a turn produces.
@@ -6044,8 +6044,8 @@ fn a_row_that_records_no_cwd_omits_it() {
 }
 
 /// Answering a prompt on an evicted session does not revive it. A pending request can only live in
-/// a resident frontend, so a non-resident session has nothing to resolve; reconstructing it to
-/// learn that took its cross-process lock for `idle_timeout` and pinned it in memory, which let a
+/// a resident session, so a non-resident session has nothing to resolve; reconstructing it to learn
+/// that took its cross-process lock for `idle_timeout` and pinned it in memory, which let a
 /// `sessions:w` holder lock an operator out of every session with bogus request ids.
 #[test]
 fn answering_a_prompt_on_an_evicted_session_does_not_revive_it() {
@@ -12519,9 +12519,9 @@ fn a_running_sub_agents_feed_streams_its_tool_calls_and_its_terminal() {
     );
 }
 
-/// The feed is there whichever way the parent's turn began. A streaming `POST /turns` installs
-/// the client's stream on the parent's frontend, and a worker spawned under it is registered the
-/// way one spawned under an inbox message is.
+/// The feed is there whichever way the parent's turn began. A streaming `POST /turns` attaches the
+/// client's stream to the parent's session, and a worker spawned under it is registered the way one
+/// spawned under an inbox message is.
 #[test]
 fn a_sub_agents_feed_opens_under_its_parents_streaming_turn() {
     let workspace = tempfile::tempdir().expect("tempdir");

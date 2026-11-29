@@ -373,9 +373,9 @@ pub struct SharedPermission {
     /// Whether a call needing more than the level is submitted for approval rather than refused.
     ///
     /// One cell shared down the tree: a sub-agent built by [`Self::with_ceiling`] holds its
-    /// parent's, because the parent's frontend is where a sub-agent's requests are answered
-    /// and a sub-agent whose switch disagreed with its parent's would prompt a user who had
-    /// turned prompts off.
+    /// parent's, because a sub-agent's requests are answered by the observers who answer its
+    /// parent's, and a sub-agent whose switch disagreed with its parent's would prompt a user who
+    /// had turned prompts off.
     approvals: Arc<AtomicBool>,
 }
 

@@ -435,8 +435,8 @@ async fn a_detached_call_that_cannot_start_is_refused_before_approval_is_asked()
     // Deliberately no `enable_background`: the ceiling is zero, as on a default installation.
     let (mut agent, _store) =
         agent_with_registry_for_test(Arc::new(MockProvider::from_rounds(vec![])), registry).await;
-    let frontend = Arc::new(meka_base::ports::testing::Recorder::new());
-    agent.cells.record_for_test(&frontend);
+    let recorder = Arc::new(meka_base::ports::testing::Recorder::new());
+    agent.cells.record_for_test(&recorder);
     // Above the level (`read`) with the switch on, so the call would be asked about.
     agent.cells.permission.set_approvals(true);
     agent.cells.session_id.set(Uuid::new_v4());
@@ -458,15 +458,15 @@ async fn a_detached_call_that_cannot_start_is_refused_before_approval_is_asked()
     assert!(output.is_error, "{body}");
     assert!(body.contains("background calls are disabled"), "{body}");
     assert!(
-        frontend.permission_requests().is_empty(),
+        recorder.permission_requests().is_empty(),
         "nobody is asked to approve a call that is refused anyway: {:?}",
-        frontend.permission_requests()
+        recorder.permission_requests()
     );
 }
 
-/// A failed call changed nothing, whatever it reports: the change a tool attached to a
-/// failure is dropped at the result door, so no frontend draws it; a success keeps its own,
-/// and a failed command keeps how it ended, which is a fact about the failure.
+/// A failed call changed nothing, whatever it reports: the change a tool attached to a failure is
+/// dropped at the result door, so no host draws it; a success keeps its own, and a failed command
+/// keeps how it ended, which is a fact about the failure.
 #[tokio::test]
 async fn a_failed_call_carries_no_change() {
     struct Fixture {
@@ -580,8 +580,8 @@ async fn a_call_the_level_alone_refuses_is_not_asked_about() {
         )]);
     let (mut agent, _store) =
         agent_with_registry_for_test(Arc::new(MockProvider::from_rounds(vec![])), registry).await;
-    let frontend = Arc::new(meka_base::ports::testing::Recorder::new());
-    agent.cells.record_for_test(&frontend);
+    let recorder = Arc::new(meka_base::ports::testing::Recorder::new());
+    agent.cells.record_for_test(&recorder);
     // `read` with the switch on: the tool requires `unrestricted`, so this call is asked about
     // unless something ahead of the prompt has the answer.
     agent.cells.permission.set_approvals(true);
@@ -603,9 +603,9 @@ async fn a_call_the_level_alone_refuses_is_not_asked_about() {
     assert!(output.is_error, "{body}");
     assert!(body.contains("`[shell].sandbox = false`"), "{body}");
     assert!(
-        frontend.permission_requests().is_empty(),
+        recorder.permission_requests().is_empty(),
         "nobody is asked to approve a call the level refuses anyway: {:?}",
-        frontend.permission_requests()
+        recorder.permission_requests()
     );
 }
 
@@ -1002,8 +1002,8 @@ async fn an_unchanged_checklist_is_not_re_announced_and_an_emptied_one_is() {
     )
     .await;
     register_checklist_tools(&agent, &store);
-    let frontend = Arc::new(meka_base::ports::testing::Recorder::new());
-    agent.cells.record_for_test(&frontend);
+    let recorder = Arc::new(meka_base::ports::testing::Recorder::new());
+    agent.cells.record_for_test(&recorder);
 
     let call = |name: &str, input: serde_json::Value| Message {
         role: Role::Assistant,
@@ -1017,7 +1017,7 @@ async fn an_unchanged_checklist_is_not_re_announced_and_an_emptied_one_is() {
         provider_fields: None,
     };
     let rendered = || {
-        frontend
+        recorder
             .events()
             .iter()
             .filter(|event| matches!(event, EngineEvent::ChecklistUpdated { .. }))
@@ -1046,7 +1046,7 @@ async fn an_unchanged_checklist_is_not_re_announced_and_an_emptied_one_is() {
         "the emptied list is announced, so a surface can clear it"
     );
     assert!(matches!(
-        frontend.events().last(),
+        recorder.events().last(),
         Some(EngineEvent::ChecklistUpdated { items }) if items.is_empty()
     ));
 }
@@ -1085,9 +1085,9 @@ impl meka_tools::Tool for Echo {
     }
 }
 
-/// An agent in a session of its own with [`Echo`] registered, whose provider makes `calls`
-/// (each an id, a tool's name and its arguments) in one round and then answers, and whose
-/// frontend records what it is told.
+/// An agent in a session of its own with [`Echo`] registered, whose provider makes `calls` (each an
+/// id, a tool's name and its arguments) in one round and then answers, and the recorder that keeps
+/// what it is told.
 async fn agent_making_calls(
     calls: &[(&str, &str, serde_json::Value)],
 ) -> (
@@ -1124,14 +1124,14 @@ async fn agent_making_calls(
         registry,
     )
     .await;
-    let frontend = Arc::new(meka_base::ports::testing::Recorder::new());
-    agent.cells.record_for_test(&frontend);
+    let recorder = Arc::new(meka_base::ports::testing::Recorder::new());
+    agent.cells.record_for_test(&recorder);
     let session_id = store
         .create_session(None, "test-profile".to_string())
         .await
         .expect("a session");
     agent.cells.session_id.set(session_id);
-    (agent, store, frontend)
+    (agent, store, recorder)
 }
 
 /// Run a turn on `agent` and answer the conversation it leaves.
@@ -1155,7 +1155,7 @@ async fn run_a_turn(agent: &Agent) -> Conversation {
 #[tokio::test]
 async fn a_round_announces_each_call_s_end_as_its_result_records_it() {
     let size = 5 * meka_base::text::MIB;
-    let (agent, _store, frontend) = agent_making_calls(&[
+    let (agent, _store, recorder) = agent_making_calls(&[
         ("call-1", "echo", serde_json::json!({"size": size})),
         (
             "call-2",
@@ -1180,7 +1180,7 @@ async fn a_round_announces_each_call_s_end_as_its_result_records_it() {
             _ => None,
         })
         .collect();
-    let announced: Vec<(String, Vec<ToolResultContent>)> = frontend
+    let announced: Vec<(String, Vec<ToolResultContent>)> = recorder
         .events()
         .into_iter()
         .filter_map(|event| match event {
@@ -1217,7 +1217,7 @@ async fn a_round_announces_each_call_s_end_as_its_result_records_it() {
 /// tool's output still goes where its call asked.
 #[tokio::test]
 async fn a_round_s_call_whose_tool_keeps_its_result_inline_is_not_redirected() {
-    let (mut agent, store, _frontend) = agent_making_calls(&[
+    let (mut agent, store, _recorder) = agent_making_calls(&[
         (
             "call-1",
             "scratchpad_write",
@@ -1286,7 +1286,7 @@ async fn a_round_s_call_whose_tool_keeps_its_result_inline_is_not_redirected() {
 /// call changed after them all.
 #[tokio::test]
 async fn a_round_announces_its_ends_in_the_order_written_and_the_checklist_after_them() {
-    let (agent, store, frontend) = agent_making_calls(&[
+    let (agent, store, recorder) = agent_making_calls(&[
         ("call-1", "echo", serde_json::json!({"say": "first"})),
         (
             "call-2",
@@ -1299,7 +1299,7 @@ async fn a_round_announces_its_ends_in_the_order_written_and_the_checklist_after
     register_checklist_tools(&agent, &store);
     run_a_turn(&agent).await;
 
-    let events = frontend.events();
+    let events = recorder.events();
     let ended: Vec<(usize, &str)> = events
         .iter()
         .enumerate()

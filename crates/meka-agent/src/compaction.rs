@@ -650,7 +650,7 @@ impl Agent {
         self.in_ledger(|ledger| ledger.add_compaction(usage));
     }
 
-    /// The compaction itself, opened and closed on the frontend under `id`.
+    /// The compaction itself, which the session's observers see open and close under `id`.
     async fn compact_announced(
         &self,
         session_id: Uuid,
@@ -660,9 +660,9 @@ impl Agent {
         id: uuid::Uuid,
         permission: Option<meka_base::permission::Permission>,
     ) -> Result<CompactionRecord> {
-        // Opened on the frontend before any request is made, since the checkpoint turn is up to
-        // eight round trips long and a client with a compaction entry shows it running; whichever
-        // way this ends, the event that closes it names the same id.
+        // Announced to the session's observers before any request is made, since the checkpoint
+        // turn is up to eight round trips long and a client with a compaction entry shows it
+        // running; whichever way this ends, the event that closes it names the same id.
         let id = id.to_string();
         let trigger = request.trigger;
         self.cells
@@ -722,7 +722,7 @@ impl Agent {
     }
 
     /// [`Self::compact_session`] past its opening: everything from the checkpoint turn to the
-    /// persisted boundary, announced on the frontend under `compaction_id`.
+    /// persisted boundary, announced to the session's observers under `compaction_id`.
     #[allow(
         clippy::too_many_arguments,
         reason = "the compaction's session, conversation, request, stop, id, level and progress"
@@ -1091,8 +1091,8 @@ impl Agent {
             );
         }
 
-        // Announced after everything is persisted and the counters are settled, so a frontend
-        // acting on it (an SSE client reading the context again) cannot observe a half-applied
+        // Announced after everything is persisted and the counters are settled, so an observer
+        // acting on it (an SSE client reading the context again) cannot see a half-applied
         // compaction. Every trigger reaches here, including the automatic ones nobody asked for,
         // which are exactly the ones a remote client would otherwise never learn about.
         // Read back rather than reusing the counter above: when the cache was `GENERATION_UNKNOWN`
@@ -1176,7 +1176,7 @@ impl Agent {
         request: &CompactRequest,
         messages: &Conversation,
         cancellation: CancellationToken,
-        // The compaction the checkpoint is for, which names each call a frontend is shown.
+        // The compaction the checkpoint is for, which names each call the observers are shown.
         compaction_id: &str,
         // Accumulated in the caller's buffer rather than returned, so a checkpoint that writes a
         // memory and *then* fails or is canceled still reports what landed on disk.
@@ -1340,9 +1340,9 @@ impl Agent {
             for (tool_use_id, name, input, unparsed) in tool_uses {
                 // The call that hands the summary in is the compaction's own: it comes through a
                 // door of its own, is shown under no id, and what it is answered with is neither
-                // told to a frontend nor put aside.
+                // told to the observers nor put aside.
                 let hands_in_the_summary = name == "context_replace";
-                // The id a frontend shows the call under, counted over the calls it shows.
+                // The id a host shows the call under, counted over the calls it shows.
                 let shown_as = if hands_in_the_summary {
                     tool_use_id.clone()
                 } else {

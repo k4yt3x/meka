@@ -849,8 +849,8 @@ impl Agent {
 /// What a round boundary carries behind the round's own blocks, as [`Agent::take_arrivals`] read
 /// it: the finished background outcomes first, then the inbox items, so the person's words come
 /// last. The outcomes are claimed already, by the compare-and-swap every claimer makes, and
-/// rendered once, so the text the conversation holds is the text the frontend is shown; the items
-/// are stamped with the round's save ([`Agent::save_carrying`]).
+/// rendered once, so the text the conversation holds is the text every host shows; the items are
+/// stamped with the round's save ([`Agent::save_carrying`]).
 pub(super) struct BoundaryArrivals {
     items: Vec<meka_base::inbox::InboxItem>,
     outcomes: Vec<meka_base::task::BackgroundTask>,
@@ -901,10 +901,9 @@ impl BoundaryArrivals {
             .collect()
     }
 
-    /// Tell the frontend what arrived, once the blocks are in the conversation, in the order
+    /// Tell `events` what arrived, once the blocks are in the conversation, in the order
     /// [`Self::blocks`] puts them there: what reported, then the items where they landed. That the
-    /// items were read is announced when the provider reads them
-    /// ([`EngineEvent::InboxDelivered`]).
+    /// items were read is announced when the provider reads them ([`EngineEvent::InboxDelivered`]).
     pub(super) async fn announce(self, events: &Arc<dyn meka_base::ports::Events>) {
         if let Some(text) = self.report {
             events
@@ -1019,8 +1018,8 @@ struct TurnRun {
 /// by the turn when the attempt fails.
 #[derive(Debug, Default)]
 pub(super) struct StreamProgress {
-    /// Set the instant anything user-visible is forwarded to the frontend, so a failure after it
-    /// is never retried: the user has seen output the retry would re-send.
+    /// Set the instant anything user-visible is told through `Events`, so a failure after it is
+    /// never retried: the user has seen output the retry would re-send.
     pub(crate) content_started: bool,
     /// What had streamed when the attempt failed, if anything had: what the provider returned,
     /// which the record keeps whatever the stream did afterwards.
@@ -2469,7 +2468,7 @@ impl Agent {
             self.take_context_compacted(),
         );
         // Streaming and blocking paths converge on a `Completion`. The blocking provider call
-        // surfaces notices in it (no event channel); they are forwarded to the frontend here so the
+        // surfaces notices in it (no event channel); they are told through `Events` here so the
         // user sees the same advisories the streaming path emits inline via `StreamEvent::Notice`.
         let call_result = if self.options.streaming {
             self.run_streaming(
@@ -2567,17 +2566,17 @@ impl Agent {
 
     /// Show a whole reply the way the streaming path showed it as it arrived.
     ///
-    /// The blocking path returns the message whole, with no event channel to have put anything
-    /// on while it was being written. Every frontend renders assistant text from
-    /// `AssistantTextDelta` and nothing else carries it, so without this a turn that succeeded
-    /// shows the user nothing at all. Emitted per round, matching the streaming path, so text the
-    /// model writes before a tool call still precedes the indicator `execute_tool_calls` emits for
-    /// it, and ahead of the thinking-only nudge, so a round that reasoned without answering still
-    /// shows its reasoning as it does when streaming.
+    /// The blocking path returns the message whole, with no event channel to have put anything on
+    /// while it was being written. Every host renders assistant text from `AssistantTextDelta` and
+    /// nothing else carries it, so without this a turn that succeeded shows the user nothing at
+    /// all. Emitted per round, matching the streaming path, so text the model writes before a tool
+    /// call still precedes the indicator `execute_tool_calls` emits for it, and ahead of the
+    /// thinking-only nudge, so a round that reasoned without answering still shows its reasoning as
+    /// it does when streaming.
     ///
     /// Reasoning goes through the same shape, delta then block, which is what makes
-    /// `ThinkingDelta`'s promise hold on this path too: a frontend reading the deltas gets one
-    /// covering the whole block rather than nothing at all.
+    /// `ThinkingDelta`'s promise hold on this path too: a host reading the deltas gets one covering
+    /// the whole block rather than nothing at all.
     async fn show_whole_reply(&self, assistant_message: &Message) {
         for block in &assistant_message.content {
             match block {
@@ -2615,7 +2614,7 @@ impl Agent {
         }
     }
 
-    /// Tell the frontend each call in `unrun` will not run.
+    /// Tell `Events` each call in `unrun` will not run.
     async fn drop_unrun(&self, unrun: Vec<(String, bool)>) {
         for (id, started) in unrun {
             self.cells
@@ -3006,7 +3005,7 @@ impl Agent {
         }
     }
 
-    /// Hand a provider advisory to the frontend, counting what it reports against this session.
+    /// Hand a provider advisory to `Events`, counting what it reports against this session.
     ///
     /// Counted here rather than by the provider, which is cached per profile and cannot tell whose
     /// session the request was. The one door for the turn's two attempt paths and both compaction
@@ -3296,10 +3295,10 @@ impl Agent {
     /// for Claude, a mid-stream `event: error` of a retryable type. Each attempt runs
     /// [`Self::run_streaming_attempt`] fresh (new channel, new spawned task, all accumulator state
     /// reinitialized); retries only fire when that attempt reports `content_started == false`, i.e.
-    /// nothing has been forwarded to the frontend yet this attempt; retrying after the user has
-    /// already seen partial output would duplicate or corrupt what's on screen. Nothing is
-    /// persisted to the session DB until the whole turn's result is resolved (see `run_turn`),
-    /// so a discarded attempt never leaves a partial write behind.
+    /// nothing has been told through `Events` yet this attempt; retrying after the user has already
+    /// seen partial output would duplicate or corrupt what's on screen. Nothing is persisted to the
+    /// session DB until the whole turn's result is resolved (see `run_turn`), so a discarded
+    /// attempt never leaves a partial write behind.
     #[allow(
         clippy::too_many_arguments,
         reason = "one argument per request field, as the request has"
@@ -3319,8 +3318,8 @@ impl Agent {
         loop {
             // Reported back out as well as read here, because `run_turn` needs the same fact for
             // the same reason: whatever it does with a failure, it must not re-send a request whose
-            // output the user has already seen. What an attempt announced outlasts it, since a
-            // frontend still shows a call the attempt began.
+            // output the user has already seen. What an attempt announced outlasts it, since a host
+            // still shows a call the attempt began.
             *progress = StreamProgress {
                 announced: std::mem::take(&mut progress.announced),
                 ..StreamProgress::default()
@@ -3378,8 +3377,8 @@ impl Agent {
     }
 
     /// A single streaming attempt: spawns `provider.stream(...)`, drains its `StreamEvent`s into a
-    /// `Message`. `content_started` is set the instant anything user-visible is forwarded to the
-    /// frontend; see [`Self::run_streaming`], which reads it back to decide whether a failure is
+    /// `Message`. `content_started` is set the instant anything user-visible is told through
+    /// `Events`; see [`Self::run_streaming`], which reads it back to decide whether a failure is
     /// safe to retry.
     #[allow(
         clippy::too_many_arguments,
@@ -3533,9 +3532,9 @@ impl Agent {
                     //
                     // Close out any thinking before logging: a failed turn emits no `TurnFinished`
                     // and `ThinkingComplete` only comes from a `content_block_stop` this stream
-                    // never reached, so a frontend drawing a live indicator would hold its line
-                    // open, and the log below would print onto that row. Sent unconditionally
-                    // because every frontend ignores it when nothing is drawn.
+                    // never reached, so a host drawing a live indicator would hold its line open,
+                    // and the log below would print onto that row. Sent unconditionally because
+                    // every host ignores it when nothing is drawn.
                     self.cells.events.emit(EngineEvent::ThinkingEnded).await;
                     tracing::debug!("stream error: {error}");
                     failed = true;
@@ -3608,8 +3607,8 @@ impl Agent {
                 progress.content_started = true;
                 progress.started(id);
             }
-            // A thinking indicator is transient, erased by the frontend, not output the turn
-            // produced: counting it would make an interrupted think look like a partial answer.
+            // A thinking indicator is transient, erased by the host, not output the turn produced:
+            // counting it would make an interrupted think look like a partial answer.
             _ => {}
         }
         self.cells.events.emit(event).await;
@@ -3622,8 +3621,8 @@ impl Agent {
 /// Whether there is anything to *show* is the question the screen's
 /// `meka_tui::model::rows::draw_row` asks of the same block on replay, so a resumed transcript
 /// cannot gain or lose a block against the live turn. Nothing to render still ends the thought, so
-/// a frontend showing a live indicator can close it instead of holding the line open for an event
-/// that may never come.
+/// a host showing a live indicator can close it instead of holding the line open for an event that
+/// may never come.
 fn thought_end(words: String) -> EngineEvent {
     if words.trim().is_empty() {
         EngineEvent::ThinkingEnded

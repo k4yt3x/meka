@@ -181,10 +181,10 @@ fn redact_oldest_images_until(
 /// `build` takes a `messages` slice and returns the serialized JSON. It is called once on the
 /// messages as given and, if oversized, a second time on the redacted set.
 ///
-/// Returns the serialized body plus an optional [`meka_base::ports::Notice`]: on a redaction
-/// pass, the notice describes what was dropped, for the agent to forward to the frontend and count
-/// against the session through the [`meka_base::stats::Redaction`] it carries. On the happy path
-/// the notice is `None`.
+/// Returns the serialized body plus an optional [`meka_base::ports::Notice`]: on a redaction pass,
+/// the notice describes what was dropped, for the agent to tell through `Events` and count against
+/// the session through the [`meka_base::stats::Redaction`] it carries. On the happy path the notice
+/// is `None`.
 pub(super) fn fit_body_to_budget<F>(
     messages: &[Message],
     max_request_bytes: usize,

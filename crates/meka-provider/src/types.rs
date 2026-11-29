@@ -385,7 +385,7 @@ pub enum StreamEvent {
     Usage(TokenUsage),
     /// User-visible advisory from the provider layer (e.g. "redacted N old images to fit the
     /// 32 MiB request limit"). The agent translates this into
-    /// [`meka_base::ports::EngineEvent::Notice`] so every frontend renders it consistently.
+    /// [`meka_base::ports::EngineEvent::Notice`] so every host renders it consistently.
     /// Distinct from `Error`: the request itself is proceeding successfully; the notice
     /// describes a side-effect the user should know about.
     Notice(Notice),

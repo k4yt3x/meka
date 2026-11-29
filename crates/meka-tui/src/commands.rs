@@ -20,7 +20,7 @@ use meka_runtime::{
 };
 
 use super::{
-    frontend::{McpServerRow, UiEvent, UiSender},
+    channel::{McpServerRow, UiEvent, UiSender},
     held::{Posted, refusal},
     model::Item,
 };
@@ -277,7 +277,7 @@ pub(crate) async fn answer(command: SlashCommand, asking: Asking) -> Vec<Posted>
                     name: server.name,
                 })
                 .collect();
-            super::frontend::send(&sender, UiEvent::McpServers(rows));
+            super::channel::send(&sender, UiEvent::McpServers(rows));
             Vec::new()
         }
         // The CLI says these at `info!` and prints nothing; here silence would be
@@ -533,7 +533,7 @@ impl meka_base::oauth::LoginPrompt for ScreenLogin {
         let url = meka_base::sync::lock(&self.url).clone().unwrap_or_default();
         let seconds = self.seconds.load(std::sync::atomic::Ordering::Relaxed);
         let (responder, receiver) = tokio::sync::oneshot::channel();
-        super::frontend::send(&self.sender, UiEvent::LoginQuestion {
+        super::channel::send(&self.sender, UiEvent::LoginQuestion {
             prompt: meka_base::ports::ElicitationPrompt {
                 server_name: self.server.clone(),
                 kind: meka_base::ports::ElicitationKind::Form {

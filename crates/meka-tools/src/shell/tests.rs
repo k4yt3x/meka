@@ -180,9 +180,9 @@ fn signal_naming_is_consistent_between_a_real_kill_and_a_timeout() {
     );
 }
 
-/// A command a signal ended has no exit code for a frontend to state beside it, and its text
-/// still ends on the line that gives it one: the closing words carry that line, so a frontend
-/// showing the output it streamed can end as the text does.
+/// A command a signal ended has no exit code for a host to state beside it, and its text still ends
+/// on the line that gives it one: the closing words carry that line, so a host showing the output
+/// it streamed can end as the text does.
 #[cfg(unix)]
 #[tokio::test]
 async fn a_command_a_signal_ended_carries_the_line_its_text_ends_on() {
@@ -216,9 +216,8 @@ async fn a_command_a_signal_ended_carries_the_line_its_text_ends_on() {
     );
 }
 
-/// `shell_execute` reports its exit status structurally, not only inside the prose the model
-/// reads, so a frontend rendering a terminal can show the real code instead of guessing from
-/// the error flag.
+/// `shell_execute` reports its exit status structurally, not only inside the prose the model reads,
+/// so a host rendering a terminal can show the real code instead of guessing from the error flag.
 #[tokio::test]
 async fn execute_command_reports_its_exit_code_as_metadata() {
     let tool = tool_for_test(shared_permission_for_test(), false);
@@ -533,7 +532,7 @@ async fn a_command_that_prints_past_the_bound_is_stopped_and_its_output_kept() {
     assert_eq!(
         reason,
         Some(output_bound_reason()),
-        "a frontend showing the output it streamed is told why the command ended"
+        "a host showing the output it streamed is told why the command ended"
     );
 }
 
@@ -691,7 +690,7 @@ async fn a_pipe_held_open_by_a_grandchild_does_not_lose_the_output_already_read(
     };
     assert!(
         closing.contains("kept the output pipe open") && text.ends_with(&closing),
-        "a frontend showing what it streamed is handed the note the text ends on: {closing}"
+        "a host showing what it streamed is handed the note the text ends on: {closing}"
     );
 }
 

@@ -148,7 +148,7 @@ pub struct ProfileConfig {
     /// tier of its own; see `meka_provider::resolve_effort_level`.
     pub effort: Option<String>,
     /// Whether this profile's model accepts image input. Defaults to `true`; set `false` to stop
-    /// the ACP frontend from advertising / accepting images for a text-only model.
+    /// ACP from advertising / accepting images for a text-only model.
     pub vision: Option<bool>,
     /// How the wire carries deferred tools, `native` or `append`; see
     /// [`crate::config::DeferredTools`]. Unset takes the endpoint's answer: `native` on the

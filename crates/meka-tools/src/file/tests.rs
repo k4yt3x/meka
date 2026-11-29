@@ -500,7 +500,7 @@ async fn edit_file_runs_locally_when_client_cannot_serve_path() {
     let file_path = temp_dir.path().join("skill.md");
     std::fs::write(&file_path, "before\n").expect("write");
 
-    let frontend = Arc::new(ScriptedFiles::unservable());
+    let client = Arc::new(ScriptedFiles::unservable());
     let tracker = tracker_for_test();
     mark_read(&tracker, &file_path).await;
     let tool = EditFileTool {
@@ -516,7 +516,7 @@ async fn edit_file_runs_locally_when_client_cannot_serve_path() {
                 "new_string": "after",
             }),
             crate::ToolContext {
-                files: frontend.clone(),
+                files: client.clone(),
                 ..crate::ToolContext::for_test(CancellationToken::new())
             },
         )
@@ -588,7 +588,7 @@ async fn a_delegated_read_is_not_invalidated_by_the_user_saving() {
     let canonical = meka_base::workspace::canonical_for_test(&file_path);
 
     // Read through the editor, which is holding unsaved changes.
-    let frontend = Arc::new(ScriptedFiles::serving("unsaved buffer\n"));
+    let client = Arc::new(ScriptedFiles::serving("unsaved buffer\n"));
     let tracker = tracker_for_test();
     record_delegated_read(&tracker, canonical.clone(), "unsaved buffer\n").await;
 
@@ -608,7 +608,7 @@ async fn a_delegated_read_is_not_invalidated_by_the_user_saving() {
                 "new_string": "BUFFER"
             }),
             crate::ToolContext {
-                files: frontend.clone(),
+                files: client.clone(),
                 ..crate::ToolContext::for_test(CancellationToken::new())
             },
         )
@@ -633,7 +633,7 @@ async fn a_delegated_write_is_not_invalidated_by_the_user_saving() {
     std::fs::write(&file_path, "saved bytes\n").expect("write");
     let canonical = meka_base::workspace::canonical_for_test(&file_path);
 
-    let frontend = Arc::new(ScriptedFiles::serving("alpha in the buffer\n"));
+    let client = Arc::new(ScriptedFiles::serving("alpha in the buffer\n"));
     let tracker = tracker_for_test();
     record_delegated_read(&tracker, canonical.clone(), "alpha in the buffer\n").await;
     let tool = EditFileTool {
@@ -649,7 +649,7 @@ async fn a_delegated_write_is_not_invalidated_by_the_user_saving() {
                 "new_string": "beta"
             }),
             crate::ToolContext {
-                files: frontend.clone(),
+                files: client.clone(),
                 ..crate::ToolContext::for_test(CancellationToken::new())
             },
         )
@@ -669,7 +669,7 @@ async fn a_delegated_write_is_not_invalidated_by_the_user_saving() {
                 "new_string": "gamma"
             }),
             crate::ToolContext {
-                files: frontend.clone(),
+                files: client.clone(),
                 ..crate::ToolContext::for_test(CancellationToken::new())
             },
         )
@@ -694,7 +694,7 @@ async fn a_delegated_regex_read_searches_and_stamps_the_editors_copy() {
     let file_path = temp_dir.path().join("open-in-editor.md");
     std::fs::write(&file_path, "on disk only\n").expect("write");
 
-    let frontend = Arc::new(ScriptedFiles::serving("needle in the buffer\n"));
+    let client = Arc::new(ScriptedFiles::serving("needle in the buffer\n"));
     let tracker = tracker_for_test();
     let read = ReadFileTool {
         read_tracker: tracker.clone(),
@@ -707,9 +707,9 @@ async fn a_delegated_regex_read_searches_and_stamps_the_editors_copy() {
                 "regex": "needle"
             }),
             crate::ToolContext {
-                files: frontend.clone(),
+                files: client.clone(),
                 ..crate::ToolContext {
-                    files: frontend.clone(),
+                    files: client.clone(),
                     ..crate::ToolContext::for_test(CancellationToken::new())
                 }
             },
@@ -723,7 +723,7 @@ async fn a_delegated_regex_read_searches_and_stamps_the_editors_copy() {
     );
 
     // Someone rewrites the document between the search and the edit.
-    frontend.set_buffer("needle, and a paragraph the agent has never seen\n");
+    client.set_buffer("needle, and a paragraph the agent has never seen\n");
 
     let edit = EditFileTool {
         scope: meka_base::workspace::WriteScope::unconfined(),
@@ -738,9 +738,9 @@ async fn a_delegated_regex_read_searches_and_stamps_the_editors_copy() {
                 "new_string": "pin"
             }),
             crate::ToolContext {
-                files: frontend.clone(),
+                files: client.clone(),
                 ..crate::ToolContext {
-                    files: frontend.clone(),
+                    files: client.clone(),
                     ..crate::ToolContext::for_test(CancellationToken::new())
                 }
             },
@@ -772,13 +772,13 @@ async fn a_delegated_read_is_invalidated_by_the_document_changing() {
     std::fs::write(&file_path, "alpha\n").expect("write");
     let canonical = meka_base::workspace::canonical_for_test(&file_path);
 
-    let frontend = Arc::new(ScriptedFiles::serving("alpha\n"));
+    let client = Arc::new(ScriptedFiles::serving("alpha\n"));
     let tracker = tracker_for_test();
     record_delegated_read(&tracker, canonical.clone(), "alpha\n").await;
 
     // Someone rewrites the document: the user typing into the buffer, or the editor reloading
     // a file that a shell command or another agent rewrote underneath it.
-    frontend.set_buffer("alpha, plus a paragraph the agent has never seen\n");
+    client.set_buffer("alpha, plus a paragraph the agent has never seen\n");
 
     let tool = EditFileTool {
         scope: meka_base::workspace::WriteScope::unconfined(),
@@ -793,7 +793,7 @@ async fn a_delegated_read_is_invalidated_by_the_document_changing() {
                 "new_string": "beta"
             }),
             crate::ToolContext {
-                files: frontend.clone(),
+                files: client.clone(),
                 ..crate::ToolContext::for_test(CancellationToken::new())
             },
         )
@@ -818,7 +818,7 @@ async fn edit_file_writes_back_through_the_route_it_read_from() {
     std::fs::write(&file_path, "stale disk bytes\n").expect("write");
     let canonical = meka_base::workspace::canonical_for_test(&file_path);
 
-    let frontend = Arc::new(ScriptedFiles::serving("unsaved buffer\n"));
+    let client = Arc::new(ScriptedFiles::serving("unsaved buffer\n"));
     let tracker = tracker_for_test();
     record_read(&tracker, canonical.clone()).await;
     let tool = EditFileTool {
@@ -834,7 +834,7 @@ async fn edit_file_writes_back_through_the_route_it_read_from() {
                 "new_string": "edited buffer",
             }),
             crate::ToolContext {
-                files: frontend.clone(),
+                files: client.clone(),
                 ..crate::ToolContext::for_test(CancellationToken::new())
             },
         )
@@ -843,7 +843,7 @@ async fn edit_file_writes_back_through_the_route_it_read_from() {
 
     assert!(!result.is_error);
     assert_eq!(
-        frontend.delegated_writes.lock().expect("lock").as_slice(),
+        client.delegated_writes.lock().expect("lock").as_slice(),
         &[canonical],
         "the edit must be applied where it was read from"
     );
@@ -869,7 +869,7 @@ async fn consecutive_edits_compose_when_the_client_takes_no_writes() {
     std::fs::write(&file_path, "one\ntwo\n").expect("write");
     let canonical = meka_base::workspace::canonical_for_test(&file_path);
 
-    let frontend = Arc::new(ScriptedFiles {
+    let client = Arc::new(ScriptedFiles {
         read: Delegation::Served("one\ntwo\n".to_string()),
         write: Delegation::Local,
         buffer: std::sync::Mutex::new(Some("one\ntwo\n".to_string())),
@@ -891,7 +891,7 @@ async fn consecutive_edits_compose_when_the_client_takes_no_writes() {
                     "new_string": new_string,
                 }),
                 crate::ToolContext {
-                    files: frontend.clone(),
+                    files: client.clone(),
                     ..crate::ToolContext::for_test(CancellationToken::new())
                 },
             )
@@ -920,7 +920,7 @@ async fn a_write_is_judged_against_disk_when_the_client_takes_no_writes() {
     let file_path = temp_dir.path().join("open.md");
     std::fs::write(&file_path, "as read\n").expect("write");
     let tracker = tracker_for_test();
-    let frontend = Arc::new(ScriptedFiles {
+    let client = Arc::new(ScriptedFiles {
         read: Delegation::Served("as read\n".to_string()),
         write: Delegation::Local,
         buffer: std::sync::Mutex::new(Some("as read\n".to_string())),
@@ -933,7 +933,7 @@ async fn a_write_is_judged_against_disk_when_the_client_takes_no_writes() {
     .execute(
         serde_json::json!({"path": file_path.to_str().expect("path")}),
         crate::ToolContext {
-            files: frontend.clone(),
+            files: client.clone(),
             ..crate::ToolContext::for_test(CancellationToken::new())
         },
     )
@@ -954,7 +954,7 @@ async fn a_write_is_judged_against_disk_when_the_client_takes_no_writes() {
                 "content": "from a stale copy\n",
             }),
             crate::ToolContext {
-                files: frontend,
+                files: client,
                 ..crate::ToolContext::for_test(CancellationToken::new())
             },
         )
@@ -978,7 +978,7 @@ async fn write_file_routes_on_the_read_probe_not_the_write_error() {
     let file_path = temp_dir.path().join("skills").join("new-skill.md");
     std::fs::create_dir_all(file_path.parent().expect("parent")).expect("mkdir");
 
-    let frontend = Arc::new(ScriptedFiles {
+    let client = Arc::new(ScriptedFiles {
         read: Delegation::Failed(meka_base::ports::FilesError::unservable_path(
             "fs/read_text_file failed: Resource not found",
         )),
@@ -1001,7 +1001,7 @@ async fn write_file_routes_on_the_read_probe_not_the_write_error() {
                 "content": "# skill\n",
             }),
             crate::ToolContext {
-                files: frontend.clone(),
+                files: client.clone(),
                 ..crate::ToolContext::for_test(CancellationToken::new())
             },
         )
@@ -1014,7 +1014,7 @@ async fn write_file_routes_on_the_read_probe_not_the_write_error() {
         "# skill\n"
     );
     assert!(
-        frontend.delegated_writes.lock().expect("lock").is_empty(),
+        client.delegated_writes.lock().expect("lock").is_empty(),
         "the write must not be attempted once the probe disowned the path"
     );
     assert!(
@@ -1966,7 +1966,7 @@ async fn a_windowed_delegated_read_discloses_the_cut_and_stamps_the_whole_docume
     std::fs::write(&file_path, "on disk, not the buffer\n").expect("write");
 
     let buffer: String = (1..=100).map(|n| format!("line {n}\n")).collect();
-    let frontend = Arc::new(ScriptedFiles::serving(&buffer));
+    let client = Arc::new(ScriptedFiles::serving(&buffer));
     let tracker = tracker_for_test();
 
     let read = ReadFileTool {
@@ -1981,9 +1981,9 @@ async fn a_windowed_delegated_read_discloses_the_cut_and_stamps_the_whole_docume
                 "end": 59,
             }),
             crate::ToolContext {
-                files: frontend.clone(),
+                files: client.clone(),
                 ..crate::ToolContext {
-                    files: frontend.clone(),
+                    files: client.clone(),
                     ..crate::ToolContext::for_test(CancellationToken::new())
                 }
             },
@@ -2012,9 +2012,9 @@ async fn a_windowed_delegated_read_discloses_the_cut_and_stamps_the_whole_docume
                 "new_string": "line ninety",
             }),
             crate::ToolContext {
-                files: frontend.clone(),
+                files: client.clone(),
                 ..crate::ToolContext {
-                    files: frontend.clone(),
+                    files: client.clone(),
                     ..crate::ToolContext::for_test(CancellationToken::new())
                 }
             },

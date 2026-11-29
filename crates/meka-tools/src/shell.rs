@@ -889,8 +889,8 @@ fn wait_failed(error: std::io::Error) -> MekaError {
 }
 
 /// The result of a command Meka killed, at its timeout or at the output bound: the reason, then
-/// everything it printed up to the kill. A frontend rendering a terminal shows "terminated" rather
-/// than an exit code.
+/// everything it printed up to the kill. A host rendering a terminal shows "terminated" rather than
+/// an exit code.
 fn killed_command_output(drained: &DrainedOutput, reason: &str) -> ToolOutput {
     led_by_reason(drained, reason).with_metadata(killed_exit_metadata(
         reason,
@@ -966,8 +966,9 @@ fn unconfinable_command() -> MekaError {
 /// what they have, and the result says so.
 const DRAIN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
-/// Forwards a running command's output to the frontend as it is produced. The sink of both drains,
-/// so stdout and stderr land in one stream in arrival order, which is what a terminal shows.
+/// Forwards a running command's output to the caller's `Events` as it is produced. The sink of both
+/// drains, so stdout and stderr land in one stream in arrival order, which is what a terminal
+/// shows.
 ///
 /// A read can end inside a multi-byte character, so what each stream has read and not yet relayed
 /// waits here for the read that completes it rather than being relayed as replacement characters.
@@ -1092,11 +1093,10 @@ impl From<meka_base::process::Drained> for DrainedOutput {
     }
 }
 
-/// Structured exit status for frontends that render a terminal. `ExitStatus::code()` is `None`
-/// exactly when a signal ended the process, so the two are read as alternatives rather than both
-/// being guessed from the same number. `reason` is what the result's text opens with when Meka cut
-/// the output of a command that then exited on its own, and `closing` what it adds after the
-/// output.
+/// Structured exit status for hosts that render a terminal. `ExitStatus::code()` is `None` exactly
+/// when a signal ended the process, so the two are read as alternatives rather than both being
+/// guessed from the same number. `reason` is what the result's text opens with when Meka cut the
+/// output of a command that then exited on its own, and `closing` what it adds after the output.
 fn command_exit_metadata(
     status: &std::process::ExitStatus,
     reason: Option<&str>,

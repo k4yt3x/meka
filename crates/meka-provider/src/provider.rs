@@ -513,10 +513,10 @@ pub(crate) fn normalize_base_url(url: &str) -> String {
 pub trait Provider: Send + Sync {
     /// Single round-trip request. Returns the assistant message, stop-reason, token-usage metadata,
     /// and any user-visible notices that arose during the request (e.g. the redaction hint from
-    /// `anthropic::shared::build_body_within_budget`). The caller is expected to forward each
-    /// notice to the active frontend; an empty `Vec` means nothing to surface. No streaming;
-    /// the agent awaits the full response, and `cancellation` is what ends that wait early: the
-    /// request is dropped where it stands, which aborts it on the wire.
+    /// `anthropic::shared::build_body_within_budget`). The caller is expected to tell each notice
+    /// through its `Events`; an empty `Vec` means nothing to surface. No streaming; the agent
+    /// awaits the full response, and `cancellation` is what ends that wait early: the request is
+    /// dropped where it stands, which aborts it on the wire.
     async fn complete(
         &self,
         request: CompletionRequest<'_>,
@@ -885,7 +885,8 @@ pub struct Completion {
     pub usage: TokenUsage,
     /// The response's own fields nothing else holds; see [`StreamEvent::ResponseFields`].
     pub response_fields: Option<meka_base::conversation::ProviderFields>,
-    /// Advisories the provider raised while building or sending the request, for the frontend.
+    /// Advisories the provider raised while building or sending the request, to be told through
+    /// `Events`.
     pub notices: Vec<Notice>,
 }
 

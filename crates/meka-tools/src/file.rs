@@ -40,7 +40,7 @@ async fn record_read(tracker: &ReadTracker, canonical: std::path::PathBuf) {
     }
 }
 
-/// Record a read the frontend served, fingerprinting the text it gave us.
+/// Record a read the client served, fingerprinting the text it gave us.
 ///
 /// Not a disk stamp, because the two describe different documents. An editor serves its own copy of
 /// every file it owns, saved or not, so a disk comparison is wrong in both directions: it fires
@@ -77,7 +77,7 @@ pub(super) async fn record_write(
 /// read still stands.
 ///
 /// Every comparison is like against like. A [`ReadStamp::Disk`] record is checked against the disk;
-/// a [`ReadStamp::Delegated`] one against the text the frontend has just served. Crossing them is
+/// a [`ReadStamp::Delegated`] one against the text the client has just served. Crossing them is
 /// what makes the check useless on an editor-hosted file: the editor serves its own copy of
 /// everything it owns, saved or not, so disk state answers a different question than the one asked.
 ///
@@ -1721,8 +1721,8 @@ impl Tool for WriteFileTool {
         let (target, _write_guard) =
             resolve_write_target("file_write", &self.site.cwd, &self.scope, &path).await?;
 
-        // Snapshot the existing content (if any) so frontends can render a proper diff. `None`
-        // means the file did not exist (this is a create); we use the `not_found` ErrorKind to
+        // Snapshot the existing content (if any) so hosts can render a proper diff. `None` means
+        // the file did not exist (this is a create); we use the `not_found` ErrorKind to
         // distinguish from a permissions error so the latter surfaces normally.
         //
         // When the client offers `fs.read_text_file`, ask the editor for its view first; buffers

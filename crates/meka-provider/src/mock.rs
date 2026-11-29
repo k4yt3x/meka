@@ -149,9 +149,9 @@ pub enum MockEvent {
     FailInvalidRequest {
         message: String,
     },
-    /// A provider-side advisory forwarded to the frontend mid-stream. Exists so a test can put a
-    /// notice *before* a failure and assert the retry still fires: notices are the one event the
-    /// agent forwards without marking the turn as having produced output.
+    /// A provider-side advisory forwarded to `Events` mid-stream. Exists so a test can put a notice
+    /// *before* a failure and assert the retry still fires: notices are the one event the agent
+    /// forwards without marking the turn as having produced output.
     Notice {
         message: String,
     },
@@ -592,8 +592,8 @@ impl Provider for MockProvider {
                 // has no indicator to feed.
                 MockEvent::ThinkingProgress { .. } => {}
                 // Folded into a block like the real providers return it. `run_turn`'s non-streaming
-                // branch reads these back out to reach the frontend, so a script that scripts
-                // thinking has to produce one here or that path has nothing to render.
+                // branch reads these back out to tell them through `Events`, so a script that
+                // scripts thinking has to produce one here or that path has nothing to render.
                 MockEvent::ThinkingComplete { opaque } => {
                     // Flush first, for the same reason `ToolUseStart` does: a block's position
                     // relative to the text around it is what a replayed turn preserves.

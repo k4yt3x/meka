@@ -68,7 +68,7 @@ fn a_sticky_answer_covers_every_later_call_to_the_tool() {
 async fn a_scoped_call_token_overrides_the_ambient_one() {
     assert!(
         current_call_cancellation().is_none(),
-        "an ordinary turn has no per-call token, so the frontend falls back to the session's"
+        "an ordinary turn has no per-call token, so the asker falls back to the session's"
     );
 
     let call = tokio_util::sync::CancellationToken::new();

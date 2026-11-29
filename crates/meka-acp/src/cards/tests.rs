@@ -734,7 +734,7 @@ fn a_call_is_sent_under_an_id_no_other_card_holds() {
     assert_ne!(
         later.open("toolu_1"),
         first,
-        "a later frontend mints its own"
+        "a later translator mints its own"
     );
 }
 

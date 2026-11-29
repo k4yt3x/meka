@@ -108,9 +108,9 @@ fn symlinked(name: &str) -> String {
 fn not_a_valid_skill(name: &str, reason: &str) -> String {
     format!("skill '{name}' exists but is not a valid skill ({reason}); refusing to overwrite it")
 }
-/// The text of a skill's file as a frontend draws it changed, when the file is a regular one: a
-/// link is not read, since what it points at is not the skill's, and a file that cannot be read has
-/// no text to show.
+/// The text of a skill's file as a host draws it changed, when the file is a regular one: a link is
+/// not read, since what it points at is not the skill's, and a file that cannot be read has no text
+/// to show.
 fn stored_text(file: &Path) -> Option<String> {
     std::fs::symlink_metadata(file)
         .ok()
@@ -403,7 +403,7 @@ impl OpenedSkill {
     }
 }
 /// What [`write_skill`] wrote: the skill as its file parses back, with the file's text before and
-/// after, which a frontend draws as the change.
+/// after, which a host draws as the change.
 #[derive(Debug, Clone)]
 pub struct WrittenSkill {
     pub skill: Skill,
@@ -413,8 +413,8 @@ pub struct WrittenSkill {
     pub text: String,
 }
 /// What [`delete_skill`] removed: the directory, the skill file inside it, and that file's text as
-/// it was, which a frontend draws as the change. The text is `None` when the file could not be
-/// read, since a skill Meka cannot read is still one it must be able to remove.
+/// it was, which a host draws as the change. The text is `None` when the file could not be read,
+/// since a skill Meka cannot read is still one it must be able to remove.
 #[derive(Debug, Clone)]
 pub struct DeletedSkill {
     pub dir: PathBuf,
@@ -778,8 +778,8 @@ async fn blocking<T: Send + 'static>(
 /// symlink, and the text parses back as a skill that declares its name and keeps its description
 /// within the spec's ceiling. A replacement then clears every other file of the directory.
 ///
-/// The existing file is not parsed, only kept as the text a frontend draws the change from:
-/// replacing a skill whose `SKILL.md` does not parse is how one is repaired.
+/// The existing file is not parsed, only kept as the text a host draws the change from: replacing a
+/// skill whose `SKILL.md` does not parse is how one is repaired.
 fn write_whole(
     root: &Path,
     name: &str,

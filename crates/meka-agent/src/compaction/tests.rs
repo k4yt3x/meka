@@ -484,8 +484,8 @@ async fn a_compaction_records_its_checkpoint_and_its_summary_as_announced() {
         calls: Arc::new(std::sync::Mutex::new(Vec::new())),
     })]);
     let (mut agent, store) = agent_with_registry_and_checkpoint(provider, registry).await;
-    let frontend = Arc::new(meka_base::ports::testing::Recorder::new());
-    agent.cells.record_for_test(&frontend);
+    let recorder = Arc::new(meka_base::ports::testing::Recorder::new());
+    agent.cells.record_for_test(&recorder);
     let mut messages = conversation();
     agent.cells().session_id.set(
         store
@@ -503,7 +503,7 @@ async fn a_compaction_records_its_checkpoint_and_its_summary_as_announced() {
         .await
         .expect("compaction");
 
-    let announced = frontend
+    let announced = recorder
         .events()
         .into_iter()
         .find_map(|event| match event {
@@ -3449,7 +3449,7 @@ async fn approvals_are_honored_inside_the_checkpoint() {
         ],
         replace_round("summary after a refusal", None),
     ]));
-    let frontend = Arc::new(Recorder::with_permission(PermissionOutcome::Deny));
+    let recorder = Arc::new(Recorder::with_permission(PermissionOutcome::Deny));
     // A registry that actually holds `memory_write`, so the call resolves and reaches the
     // gate. Against an empty registry it would fall through to "not available during a
     // checkpoint" and the test would assert nothing.
@@ -3458,7 +3458,7 @@ async fn approvals_are_honored_inside_the_checkpoint() {
         calls: Default::default(),
     })]);
     let (mut agent, store) = agent_with_registry_and_checkpoint(provider, registry).await;
-    agent.cells.record_for_test(&frontend);
+    agent.cells.record_for_test(&recorder);
     agent.cells.permission = SharedPermission::new(
         meka_base::permission::Permission::None,
         meka_base::permission::EnabledPermissions::ALL,
@@ -3478,7 +3478,7 @@ async fn approvals_are_honored_inside_the_checkpoint() {
     // submits, so a refused write costs a note rather than the whole summary.
     assert_eq!(outcome.source, CompactionSource::Checkpoint);
     assert_eq!(
-        frontend.permission_requests(),
+        recorder.permission_requests(),
         vec!["memory_write".to_string()],
         "the write must be gated, and `context_replace` must not be"
     );
@@ -3601,10 +3601,10 @@ async fn a_checkpoint_call_the_level_alone_refuses_is_not_asked_about() {
         replace_round("summary after a refusal", None),
     ]));
     // Would allow, so a prompt that reached it would run the tool and hit the panic above.
-    let frontend = Arc::new(Recorder::with_permission(PermissionOutcome::Allow));
+    let recorder = Arc::new(Recorder::with_permission(PermissionOutcome::Allow));
     let registry = meka_tools::ToolRegistry::for_test(vec![Arc::new(RefusedAtLevel)]);
     let (mut agent, store) = agent_with_registry_and_checkpoint(provider, registry).await;
-    agent.cells.record_for_test(&frontend);
+    agent.cells.record_for_test(&recorder);
     agent.cells.permission = SharedPermission::new(
         meka_base::permission::Permission::Read,
         meka_base::permission::EnabledPermissions::ALL,
@@ -3622,9 +3622,9 @@ async fn a_checkpoint_call_the_level_alone_refuses_is_not_asked_about() {
 
     assert_eq!(outcome.source, CompactionSource::Checkpoint);
     assert!(
-        frontend.permission_requests().is_empty(),
+        recorder.permission_requests().is_empty(),
         "nobody is asked about a call the level refuses anyway: {:?}",
-        frontend.permission_requests()
+        recorder.permission_requests()
     );
 }
 
@@ -3656,8 +3656,8 @@ async fn a_checkpoint_tells_each_call_as_it_finishes() {
         calls: Arc::new(std::sync::Mutex::new(Vec::new())),
     })]);
     let (mut agent, store) = agent_with_registry_and_checkpoint(provider, registry).await;
-    let frontend = Arc::new(meka_base::ports::testing::Recorder::new());
-    agent.cells.record_for_test(&frontend);
+    let recorder = Arc::new(meka_base::ports::testing::Recorder::new());
+    agent.cells.record_for_test(&recorder);
     let mut messages = conversation();
     agent.cells().session_id.set(
         store
@@ -3675,7 +3675,7 @@ async fn a_checkpoint_tells_each_call_as_it_finishes() {
         .await;
     assert!(result.is_err(), "{result:?}");
 
-    let events = frontend.events();
+    let events = recorder.events();
     let compaction = events
         .iter()
         .find_map(|event| match event {

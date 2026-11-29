@@ -790,8 +790,8 @@ pub(super) async fn complete<B: ClaudeBackend>(
 }
 
 /// One streaming Claude call, with the same retry-once policy as [`complete`]. A redaction notice
-/// goes out as the first stream event so the frontend renders it before any provider text; the
-/// agent's `run_streaming` turns it into a `EngineEvent::Notice`.
+/// goes out as the first stream event so a host renders it before any provider text; the agent's
+/// `run_streaming` turns it into a `EngineEvent::Notice`.
 pub(super) async fn stream<B: ClaudeBackend>(
     backend: &B,
     request: CompletionRequest<'_>,

@@ -2,8 +2,8 @@
 //! over the session it holds on the runtime ([`held`]).
 //!
 //! The screen draws what the session tells ([`model`]), reads the keyboard and the mouse, asks the
-//! holder for what the person typed, and takes what the holder posts ([`frontend`]) between
-//! frames.
+//! holder for what the person typed, and takes what the holder posts to its channel ([`channel`])
+//! between frames.
 
 // A test panics on failure by design, so the workspace's `[workspace.lints.clippy]` panic lints
 // are relaxed for test builds alone.
@@ -22,8 +22,8 @@
     )
 )]
 
+pub(crate) mod channel;
 pub(crate) mod commands;
-pub(crate) mod frontend;
 pub(crate) mod held;
 pub(crate) mod input;
 pub(crate) mod model;
@@ -47,7 +47,7 @@ use meka_runtime::{
 };
 
 use self::{
-    frontend::UiEvent,
+    channel::UiEvent,
     held::{Asked, Held, Post, Refused, Typed},
 };
 
@@ -227,7 +227,7 @@ async fn go(
     let (sender, receiver) = tokio::sync::mpsc::unbounded_channel::<UiEvent>();
     let post: Post = {
         let sender = sender.clone();
-        Arc::new(move |posted| frontend::send(&sender, UiEvent::Posted(posted)))
+        Arc::new(move |posted| channel::send(&sender, UiEvent::Posted(posted)))
     };
     let (mut held, snapshot) = match Held::open(runtime.clone(), asked, post).await {
         Ok(held) => held,

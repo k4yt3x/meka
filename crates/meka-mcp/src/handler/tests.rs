@@ -229,9 +229,9 @@ fn input_required(value: serde_json::Value) -> InputRequiredResult {
     serde_json::from_value(value).expect("an input_required result")
 }
 
-/// A round carrying only state is retried with the state and nothing else; one asking for what
-/// Meka does not declare fails the call; an elicitation on a call with no frontend is
-/// declined, not failed; and the cap counts requests sent.
+/// A round carrying only state is retried with the state and nothing else; one asking for what Meka
+/// does not declare fails the call; an elicitation on a call with no one to ask is declined, not
+/// failed; and the cap counts requests sent.
 #[tokio::test]
 async fn rounds_carry_state_refuse_undeclared_asks_and_stop_at_the_cap() {
     let mut rounds = Rounds::new("srv", None, far_deadline());
@@ -321,7 +321,7 @@ impl Capturing {
     fn shown(&self) -> meka_base::ports::ElicitationPrompt {
         meka_base::sync::lock(&self.0)
             .take()
-            .expect("a prompt was put to the frontend")
+            .expect("a prompt was put to the asker")
     }
 }
 
@@ -340,10 +340,10 @@ impl Asks for Capturing {
     }
 }
 
-/// The bound on an elicitation is the frontend's own: one that says it waits only so long has
-/// the prompt declined for the person when that passes, however long it would itself hold it.
+/// The bound on an elicitation is the asker's own: one that says it waits only so long has the
+/// prompt declined for the person when that passes, however long it would itself hold it.
 #[tokio::test]
-async fn an_elicitation_is_bounded_by_the_frontends_own_patience() {
+async fn an_elicitation_is_bounded_by_the_asker_s_own_patience() {
     struct Impatient;
 
     #[async_trait::async_trait]
@@ -377,7 +377,7 @@ async fn an_elicitation_is_bounded_by_the_frontends_own_patience() {
     let result = elicit("srv", &asked_by(&Arc::new(Impatient)), form, None).await;
     assert!(
         started.elapsed() < std::time::Duration::from_secs(2),
-        "the frontend's bound ends the wait"
+        "the asker's bound ends the wait"
     );
     assert!(
         matches!(result.action, ElicitationAction::Decline),
@@ -390,34 +390,34 @@ async fn an_elicitation_is_bounded_by_the_frontends_own_patience() {
 /// call's own when that comes first, so what the client is told it has is what it has.
 #[tokio::test]
 async fn an_elicitation_never_outlives_the_call_that_asked() {
-    let frontend = Arc::new(Capturing::default());
+    let asks = Arc::new(Capturing::default());
     let form: ElicitRequestParams = serde_json::from_value(serde_json::json!({
         "mode": "form", "message": "Name?",
         "requestedSchema": {"type": "object", "properties": {"name": {"type": "string"}}}
     }))
     .expect("a form request");
     let call_deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
-    elicit("srv", &asked_by(&frontend), form, Some(call_deadline)).await;
+    elicit("srv", &asked_by(&asks), form, Some(call_deadline)).await;
     assert!(
-        frontend.shown().deadline <= call_deadline,
+        asks.shown().deadline <= call_deadline,
         "the prompt ends with the call"
     );
 }
 
-/// A form elicitation reaches the frontend as the form it is, message and schema intact, and
-/// a URL one as the URL to open; neither as the placeholder an unknown kind gets.
+/// A form elicitation reaches the asker as the form it is, message and schema intact, and a URL one
+/// as the URL to open; neither as the placeholder an unknown kind gets.
 #[tokio::test]
-async fn an_elicitation_reaches_the_frontend_as_the_kind_it_is() {
+async fn an_elicitation_reaches_the_asker_as_the_kind_it_is() {
     use meka_base::ports::ElicitationKind;
 
-    let frontend = Arc::new(Capturing::default());
+    let asks = Arc::new(Capturing::default());
     let form: ElicitRequestParams = serde_json::from_value(serde_json::json!({
         "mode": "form", "message": "Name?",
         "requestedSchema": {"type": "object", "properties": {"name": {"type": "string"}}}
     }))
     .expect("a form request");
-    elicit("srv", &asked_by(&frontend), form, None).await;
-    let prompt = frontend.shown();
+    elicit("srv", &asked_by(&asks), form, None).await;
+    let prompt = asks.shown();
     assert_eq!(prompt.server_name, "srv");
     assert_eq!(prompt.message, "Name?");
     match prompt.kind {
@@ -432,8 +432,8 @@ async fn an_elicitation_reaches_the_frontend_as_the_kind_it_is() {
         "elicitationId": "e1"
     }))
     .expect("a url request");
-    elicit("srv", &asked_by(&frontend), url, None).await;
-    let prompt = frontend.shown();
+    elicit("srv", &asked_by(&asks), url, None).await;
+    let prompt = asks.shown();
     assert_eq!(prompt.message, "Sign in");
     assert!(
         matches!(prompt.kind, ElicitationKind::Url { ref url } if url == "https://example.test/login"),
@@ -474,9 +474,9 @@ fn a_browser_is_sent_to_web_urls_alone() {
     );
 }
 
-/// A URL elicitation that names anything but a web URL is declined where it arrives, ahead
-/// of every host: no frontend is asked, since each would show it, relay it or open it, and
-/// a warning names the server.
+/// A URL elicitation that names anything but a web URL is declined where it arrives, ahead of every
+/// host: no host is asked, since each would show it, relay it or open it, and a warning names the
+/// server.
 #[tokio::test]
 async fn a_url_elicitation_that_names_no_web_url_is_declined_unasked() {
     #[derive(Default)]
@@ -521,10 +521,10 @@ async fn a_url_elicitation_that_names_no_web_url_is_declined_unasked() {
         "vscode://extension/install",
         "calc.exe",
     ] {
-        let frontend = Arc::new(Recording::default());
+        let recording = Arc::new(Recording::default());
         let caller = Caller {
-            events: frontend.clone(),
-            asks: frontend.clone(),
+            events: recording.clone(),
+            asks: recording.clone(),
         };
         let request: ElicitRequestParams = serde_json::from_value(serde_json::json!({
             "mode": "url", "message": "Sign in", "url": url, "elicitationId": "e1"
@@ -537,10 +537,10 @@ async fn a_url_elicitation_that_names_no_web_url_is_declined_unasked() {
             result.action
         );
         assert!(
-            !frontend.asked.load(std::sync::atomic::Ordering::Relaxed),
+            !recording.asked.load(std::sync::atomic::Ordering::Relaxed),
             "{url}: nothing is put to the person"
         );
-        let notices = meka_base::sync::lock(&frontend.notices);
+        let notices = meka_base::sync::lock(&recording.notices);
         assert!(
             matches!(
                 notices.as_slice(),
@@ -552,8 +552,8 @@ async fn a_url_elicitation_that_names_no_web_url_is_declined_unasked() {
     }
 }
 
-/// A URL prompt's acceptance reaches the server with no content, whatever the frontend sent
-/// back with it, and a form's keeps what the person filled in.
+/// A URL prompt's acceptance reaches the server with no content, whatever the asker sent back with
+/// it, and a form's keeps what the person filled in.
 #[tokio::test]
 async fn a_url_acceptance_carries_no_content_to_the_server() {
     struct Filling;

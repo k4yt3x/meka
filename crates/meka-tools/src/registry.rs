@@ -1000,8 +1000,8 @@ impl ToolRegistry {
         }));
     }
 
-    /// Register `file_read`, `file_edit` and `file_write` over `site`, as the core tools are, for
-    /// a test above that routes their reads and writes through its frontend.
+    /// Register `file_read`, `file_edit` and `file_write` over `site`, as the core tools are, for a
+    /// test above that routes their reads and writes through its own `Files`.
     #[cfg(any(test, feature = "testing"))]
     pub fn register_file_tools_for_test(&self, site: crate::session::ToolSite) {
         let scope = meka_base::workspace::WriteScope::new(
@@ -1661,8 +1661,8 @@ impl ToolRegistry {
     /// so the checkpoint offers what it can ask about.
     ///
     /// Read *out of* the live registry rather than built fresh, so a tool the user disabled in
-    /// `[tools]` stays unavailable here, and every tool keeps the session's cwd, permission and
-    /// frontend already baked into it.
+    /// `[tools]` stays unavailable here, and every tool keeps the session's cwd and permission
+    /// already baked into it.
     pub fn checkpoint_tools(&self, permission: Permission, approvals: bool) -> Vec<Arc<dyn Tool>> {
         let mut tools: Vec<Arc<dyn Tool>> = CHECKPOINT_TOOL_NAMES
             .iter()

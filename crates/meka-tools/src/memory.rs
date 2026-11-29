@@ -274,9 +274,9 @@ impl Tool for MemoryWriteTool {
         };
 
         // Read before the write, since the write is what creates the row, and kept whole: the
-        // confirmation needs to know whether there was a body to keep rather than merely a row,
-        // or it would claim to have kept the body of a memory that had none, and the change
-        // reported to the frontend needs what the memory said.
+        // confirmation needs to know whether there was a body to keep rather than merely a row, or
+        // it would claim to have kept the body of a memory that had none, and the change reported
+        // to the hosts needs what the memory said.
         let existing = self
             .memories
             .get(name, &view_of(&self.project))
@@ -1554,8 +1554,8 @@ impl Tool for MemoryDeleteTool {
                 render_backlinks(name, &backlinks)
             ));
         }
-        // The frontend's one chance to show what the note said: the row is gone and no history
-        // table holds it.
+        // A host's one chance to show what the note said: the row is gone and no history table
+        // holds it.
         Ok(ToolOutput::text(text, false).with_metadata(
             meka_base::ports::ToolOutputMetadata::Diff {
                 path: None,

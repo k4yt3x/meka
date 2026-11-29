@@ -86,9 +86,9 @@ impl ServedBy {
 /// `PATCH /v1/sessions/{id}` and ACP's `session/set_config_option` all land there.
 pub struct Agent {
     /// The live state of the session this agent drives, shared by handle with every tool and with
-    /// the host: permission, working directory, the published profile, the gauges, the
-    /// frontend. The agent reads and writes through the cells rather than copies of them, so a
-    /// change made anywhere reaches everywhere.
+    /// the host: permission, working directory, the published profile, the gauges, the ports. The
+    /// agent reads and writes through the cells rather than copies of them, so a change made
+    /// anywhere reaches everywhere.
     cells: SessionCells,
     /// What the shell holds for `cells.network`, which its backend may narrow; fixed with the
     /// cells, since neither the setting nor the backend changes within a session.
@@ -114,7 +114,7 @@ pub struct Agent {
     /// ([`AgentPorts::runs`]).
     runs: Arc<dyn Runs>,
     options: AgentOptions,
-    /// Last checklist state pushed to the frontend, so a `checklist_*` call that changes nothing
+    /// Last checklist state told through `Events`, so a `checklist_*` call that changes nothing
     /// doesn't re-render the list. Private to this `Agent`; sub-agents route through `Agent::new`
     /// and so get their own.
     last_rendered_checklist: tokio::sync::RwLock<Option<meka_base::checklist::ChecklistState>>,
@@ -464,8 +464,8 @@ impl Agent {
         self.cells.profile.context_window()
     }
 
-    /// Point the occupancy gauge at a cell a test can read, the way a host's frontend gauge does
-    /// through [`meka_tools::session::SessionCells`].
+    /// Point the occupancy gauge at a cell a test can read, the way a host's gauge does through
+    /// [`meka_tools::session::SessionCells`].
     #[cfg(test)]
     pub(crate) fn set_context_tokens_for_test(&mut self, cell: Arc<std::sync::atomic::AtomicU64>) {
         self.cells.context_tokens = cell;
@@ -499,7 +499,7 @@ impl Agent {
         })
     }
 
-    /// Publish what is in context now: to the cell the gauges read, to the frontend as a
+    /// Publish what is in context now: to the cell the gauges read, to the session's `Events` as a
     /// measurement, and to the session row, so a resume seeds its gauge from this measurement
     /// rather than an estimate. The write is best-effort: the gauge is what decides, and a row that
     /// missed a write reads one measurement stale, which the next turn corrects.
@@ -1291,14 +1291,14 @@ pub mod testing {
     ) {
         let provider = Arc::new(provider);
         let (mut agent, store) = agent_for_test(Arc::clone(&provider) as Arc<dyn Provider>).await;
-        let frontend = Arc::new(meka_base::ports::testing::Recorder::new());
-        agent.cells.record_for_test(&frontend);
+        let recorder = Arc::new(meka_base::ports::testing::Recorder::new());
+        agent.cells.record_for_test(&recorder);
         let session_id = store
             .create_session(None, "test-profile".to_string())
             .await
             .expect("create session");
         agent.cells().session_id.set(session_id);
-        (agent, provider, store, session_id, frontend)
+        (agent, provider, store, session_id, recorder)
     }
 
     #[cfg(test)]

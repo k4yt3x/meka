@@ -650,9 +650,9 @@ impl Agent {
             );
         }
 
-        // Published for the frontend as well as passed to the tool: a delegated `fs/*` or
-        // elicitation must race the token the work runs under, not the session's current turn.
-        // See `meka_base::ports::scope_call_cancellation`.
+        // Published for the call's `Asks` and `Files` as well as passed to the tool: a delegated
+        // `fs/*` or elicitation must race the token the work runs under, not the session's current
+        // turn. See `meka_base::ports::scope_call_cancellation`.
         let context = |cancellation: CancellationToken| meka_tools::ToolContext {
             session_id: Some(session_id),
             tool_call_id: Some(tool_call_id.to_string()),
@@ -795,9 +795,9 @@ impl Agent {
             Ok(output) => said_even_when_empty(&tool.definition().name, meka_tools::ToolOutput {
                 is_output: !tool.keeps_result_inline()
                     && (!output.is_error || tool.reports_failure_as_output()),
-                // A failed call changed nothing, whatever it reports, and every frontend's
-                // completion event is built from what leaves here. How a command ended is a fact
-                // about the failure itself and stays.
+                // A failed call changed nothing, whatever it reports, and every host's completion
+                // event is built from what leaves here. How a command ended is a fact about the
+                // failure itself and stays.
                 metadata: match output.metadata {
                     Some(meka_base::ports::ToolOutputMetadata::Diff { .. }) if output.is_error => {
                         None

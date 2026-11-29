@@ -630,12 +630,12 @@ impl TurnRecovery {
         Ok(())
     }
 
-    /// Append `reply` and the nudge that answers it as one unit, with what arrived
-    /// while the reply was written riding behind the nudge: a nudge round is a round boundary like
-    /// a tool round's results, and reads what arrived the same way. Memory moves only once the
-    /// pair is on disk, for the reason the thinking-only nudge gives, and the nudge is announced
-    /// after, with `said`, the line a frontend says of it, ahead of what rode behind it, in the
-    /// order the message holds them.
+    /// Append `reply` and the nudge that answers it as one unit, with what arrived while the reply
+    /// was written riding behind the nudge: a nudge round is a round boundary like a tool round's
+    /// results, and reads what arrived the same way. Memory moves only once the pair is on disk,
+    /// for the reason the thinking-only nudge gives, and the nudge is announced after, with `said`,
+    /// the line a host says of it, ahead of what rode behind it, in the order the message holds
+    /// them.
     #[allow(clippy::too_many_arguments)]
     async fn append_nudge(
         &mut self,
@@ -793,7 +793,7 @@ fn is_attachment(item: &ToolResultContent) -> bool {
 /// the tool has already run, side effects and all, so erasing the record invites the model to run
 /// it again. Instead the `tool_result` keeps its `tool_use_id` and is marked `is_error`, which is
 /// exactly the shape Meka already uses for a tool that failed outright, so the model needs no new
-/// concept to understand it and no frontend needs new rendering.
+/// concept to understand it and no host needs new rendering.
 pub(super) fn strip_non_text_content(messages: &[Message], reason: &str) -> Option<Vec<Message>> {
     let mut changed = false;
     let degraded: Vec<Message> = messages
@@ -873,7 +873,7 @@ pub(super) fn strip_non_text_content(messages: &[Message], reason: &str) -> Opti
 /// Two more things fall out of the same choice. The turn still ends in a `tool_use`, so the
 /// reasoning the provider issued for it stays valid and is left alone. And the result keeps
 /// `is_error` with a text body, which is byte-identical in shape to any ordinary tool failure, so
-/// the model needs no new concept and no frontend needs new rendering.
+/// the model needs no new concept and no host needs new rendering.
 ///
 /// The arguments move into the result rather than staying on the call: size is the way a `tool_use`
 /// earns a rejection, so leaving it in place would leave the tier unable to reach the thing that
@@ -1082,8 +1082,8 @@ pub(super) fn should_retry_provider_error(
             ))
         }
         // A mid-stream transport failure (SSE decode error, dropped connection, idle timeout) is
-        // transient: retry it with backoff, but only before any output reached the frontend, so a
-        // retry can't double-emit. Mirrors codex's `retry_transport` behavior.
+        // transient: retry it with backoff, but only before any output was told through `Events`,
+        // so a retry can't double-emit. Mirrors codex's `retry_transport` behavior.
         MekaError::StreamError(_)
             if !content_started && retries < meka_provider::retry::MAX_PROVIDER_RETRIES =>
         {

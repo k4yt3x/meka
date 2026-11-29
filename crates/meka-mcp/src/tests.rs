@@ -2861,12 +2861,12 @@ async fn a_legacy_subscription_is_made_again_on_the_next_connection() {
     assert!(stub.entry.subscriptions.uris().is_empty());
 }
 
-/// A modern server asks for input in its answer rather than with a request of its own, and
-/// the call's own frontend answers: an accepting one puts the content in the retry, a
-/// declining one its decline, and the server's state goes back as it came.
+/// A modern server asks for input in its answer rather than with a request of its own, and the
+/// call's own asker answers: an accepting one puts the content in the retry, a declining one its
+/// decline, and the server's state goes back as it came.
 #[cfg(unix)]
 #[tokio::test]
-async fn an_input_required_answer_is_fulfilled_through_the_call_s_frontend() {
+async fn an_input_required_answer_is_fulfilled_through_the_call_s_asker() {
     let stub = StubServer::prepare(serde_json::json!({
         "tools": ["search"],
         "elicit": {"message": "Name?", "schema": {
@@ -2939,10 +2939,10 @@ async fn a_server_that_never_stops_asking_is_cut_off_at_the_round_cap() {
 }
 
 /// Progress is found by the token rmcp mints, the one the server echoes: a token chosen here
-/// matches no notification, and the frontend never sees the line.
+/// matches no notification, and the call's events never see the line.
 #[cfg(unix)]
 #[tokio::test]
-async fn a_progress_notification_reaches_the_call_s_frontend() {
+async fn a_progress_notification_reaches_the_call_s_events() {
     let stub = StubServer::prepare(serde_json::json!({
         "tools": ["search"], "progress": true
     }))
@@ -2964,15 +2964,15 @@ async fn a_progress_notification_reaches_the_call_s_frontend() {
                         && update.tool_use_id == "tu-1"
             )))
         .await,
-        "no progress reached the frontend: {:?}",
+        "no progress reached the call's events: {:?}",
         recorder.events()
     );
 }
 
 /// A call with no live view open on it, one in the background, is still named to the server but
-/// shows its progress under no call. rmcp handles a notification on a task of its own,
-/// unordered against the call's answer, so the test waits for the log line that says the
-/// progress was handled for this call before it looks for what the frontend got.
+/// shows its progress under no call. rmcp handles a notification on a task of its own, unordered
+/// against the call's answer, so the test waits for the log line that says the progress was handled
+/// for this call before it looks for what the call's events got.
 #[cfg(unix)]
 #[tokio::test]
 async fn a_call_with_no_live_view_shows_no_progress() {

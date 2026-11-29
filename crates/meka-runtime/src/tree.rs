@@ -1459,9 +1459,9 @@ impl ChildEngineEvents {
             // Everything else (text deltas, thinking, tool results, checklists, token usage,
             // session lifecycle) is sub-agent chrome the user shouldn't see.
             //
-            // [`EngineEvent::ToolCallOutputDelta`] and [`EngineEvent::ToolCallComposing`] must
-            // stay in here rather than being forwarded. Both are keyed by the sub-agent's own
-            // `tool_use_id`, which names no tool call the client has been told about, so a frontend
+            // [`EngineEvent::ToolCallOutputDelta`] and [`EngineEvent::ToolCallComposing`] must stay
+            // in here rather than being forwarded. Both are keyed by the sub-agent's own
+            // `tool_use_id`, which names no tool call the client has been told about, so a host
             // that holds state per call would accumulate an entry that nothing ever completes and
             // frees. Composing is the worse of the two: the event that closes it is this level's
             // `ToolCallStarted`, which the arm above turns into a `SubAgentActivity` -- so the id

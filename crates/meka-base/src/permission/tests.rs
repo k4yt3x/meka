@@ -158,8 +158,8 @@ fn tightening_a_parent_bounds_a_running_worker() {
     );
 }
 
-/// The approvals switch is one cell down the tree: a sub-agent asks exactly when its parent
-/// would, because the parent's frontend is where the answer comes from.
+/// The approvals switch is one cell down the tree: a sub-agent asks exactly when its parent would,
+/// because the observers who answer the parent answer it too.
 #[test]
 fn a_worker_shares_its_parents_approvals_switch() {
     let parent = SharedPermission::new(Permission::Read, EnabledPermissions::ALL);

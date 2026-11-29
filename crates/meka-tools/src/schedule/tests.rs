@@ -462,8 +462,8 @@ async fn cancel_reports_a_miss_rather_than_failing() {
     assert!(text.contains("No schedule matching"), "{text}");
 }
 
-/// Canceling a schedule whose fire still waits tells the frontend the item was taken back, so
-/// a host that announced the fire can say what became of it.
+/// Canceling a schedule whose fire still waits tells the caller's `Events` the item was taken back,
+/// so a host that announced the fire can say what became of it.
 #[tokio::test]
 async fn cancel_announces_the_waiting_fire_it_withdraws() {
     let (_tool, session_id, manager) = harness().await;
@@ -519,7 +519,7 @@ async fn cancel_announces_the_waiting_fire_it_withdraws() {
         panic!("the fire is queued");
     };
 
-    let frontend = Arc::new(meka_base::ports::testing::Recorder::new());
+    let recorder = Arc::new(meka_base::ports::testing::Recorder::new());
     let cancel = ScheduleCancelTool {
         schedules: Arc::new(StoreSchedules::new(manager.clone())),
         context: ScheduleContext {
@@ -529,14 +529,14 @@ async fn cancel_announces_the_waiting_fire_it_withdraws() {
     };
     let text = cancel
         .execute(serde_json::json!({"id": schedule.id}), crate::ToolContext {
-            events: frontend.clone(),
+            events: recorder.clone(),
             ..crate::ToolContext::for_test(CancellationToken::new())
         })
         .await
         .expect("cancels")
         .text_content();
     assert!(text.contains("Canceled schedule"), "{text}");
-    let withdrawn: Vec<Uuid> = frontend
+    let withdrawn: Vec<Uuid> = recorder
         .events()
         .into_iter()
         .filter_map(|event| match event {

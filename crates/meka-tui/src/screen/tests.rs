@@ -528,7 +528,7 @@ async fn held_on_for_test(
     let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
     let post: super::super::held::Post = {
         let sender = sender.clone();
-        std::sync::Arc::new(move |posted| frontend::send(&sender, UiEvent::Posted(posted)))
+        std::sync::Arc::new(move |posted| channel::send(&sender, UiEvent::Posted(posted)))
     };
     let (held, snapshot) = Held::open(opened.runtime, asked, post)
         .await

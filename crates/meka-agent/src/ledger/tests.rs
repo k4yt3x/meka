@@ -277,7 +277,7 @@ async fn undelivered(store: &Store, session_id: Uuid) -> usize {
 /// the ledger holds for it.
 #[tokio::test]
 async fn a_turn_is_announced_only_once_its_row_is_written() {
-    let (mut agent, _provider, store, session_id, _frontend) =
+    let (mut agent, _provider, store, session_id, _recorder) =
         agent_with_session(vec![text_round("answered")]).await;
     let looks = Arc::new(LooksForTheRow {
         store: store.clone(),
@@ -314,7 +314,7 @@ async fn a_turn_is_announced_only_once_its_row_is_written() {
 /// it says no more than it ever did: its start, and nothing of its end, which its driver closes.
 #[tokio::test]
 async fn an_opening_left_with_nothing_closes_its_row_from_the_ledger_and_says_no_more() {
-    let (agent, provider, store, session_id, frontend) =
+    let (agent, provider, store, session_id, recorder) =
         agent_with_session(vec![text_round("never asked")]).await;
     let inbox = store.inbox_store();
     let item = inbox
@@ -344,7 +344,7 @@ async fn an_opening_left_with_nothing_closes_its_row_from_the_ledger_and_says_no
     assert!(matches!(error, MekaError::EmptyPrompt), "{error:?}");
     assert!(provider.streams().is_empty());
 
-    let events = frontend.events();
+    let events = recorder.events();
     assert!(
         matches!(events.as_slice(), [EngineEvent::TurnStarted { .. }]),
         "its start and nothing more: {events:?}"
@@ -395,7 +395,7 @@ async fn a_turn_whose_task_dies_mid_request_is_closed_as_failed_with_what_its_fi
         "quick",
         serde_json::json!({}),
     )]));
-    let (mut agent, provider, store, session_id, _frontend) = agent_with_session(vec![
+    let (mut agent, provider, store, session_id, _recorder) = agent_with_session(vec![
         finished,
         held_reply(&gate),
         text_round("on the conversation read again"),
@@ -405,8 +405,8 @@ async fn a_turn_whose_task_dies_mid_request_is_closed_as_failed_with_what_its_fi
         .tool_registry
         .register_for_test(Arc::new(Quick))
         .expect("register");
-    let frontend = Signaling::on(began_the_reply);
-    agent.cells.events = frontend.clone();
+    let signaling = Signaling::on(began_the_reply);
+    agent.cells.events = signaling.clone();
     let agent = Arc::new(agent);
     let ledger = TurnLedger::default();
     let turn = spawn_turn(
@@ -414,7 +414,7 @@ async fn a_turn_whose_task_dies_mid_request_is_closed_as_failed_with_what_its_fi
         Conversation::new(),
         prompt("run it").ledger(ledger.clone()),
     );
-    frontend.arrived.notified().await;
+    signaling.arrived.notified().await;
     kill(turn).await;
 
     let settled = agent
@@ -513,7 +513,7 @@ async fn a_turn_whose_task_dies_mid_tool_round_keeps_the_prompt_its_accepted_req
         "unending",
         serde_json::json!({}),
     )]));
-    let (agent, provider, store, session_id, _frontend) =
+    let (agent, provider, store, session_id, _recorder) =
         agent_with_session(vec![calling, text_round("on the conversation read again")]).await;
     let reached = Arc::new(Notify::new());
     agent
@@ -579,18 +579,18 @@ async fn a_turn_whose_task_dies_mid_tool_round_keeps_the_prompt_its_accepted_req
 #[tokio::test]
 async fn a_turn_whose_task_dies_before_its_request_is_answered_offers_its_items_again() {
     let gate = CancellationToken::new();
-    let (mut agent, _provider, store, session_id, _frontend) = agent_with_session(vec![
+    let (mut agent, _provider, store, session_id, _recorder) = agent_with_session(vec![
         held_reply(&gate),
         text_round("on the conversation read again"),
     ])
     .await;
-    let frontend = Signaling::on(began_the_reply);
-    agent.cells.events = frontend.clone();
+    let signaling = Signaling::on(began_the_reply);
+    agent.cells.events = signaling.clone();
     let agent = Arc::new(agent);
     let ledger = TurnLedger::default();
     let (input, item) = an_inbox_turn(&store, session_id, &ledger).await;
     let turn = spawn_turn(&agent, Conversation::new(), input);
-    frontend.arrived.notified().await;
+    signaling.arrived.notified().await;
     kill(turn).await;
 
     let settled = agent
@@ -626,13 +626,13 @@ async fn a_turn_whose_task_dies_before_its_request_is_answered_offers_its_items_
 #[tokio::test]
 async fn a_turn_whose_task_dies_with_its_prompt_unsaved_puts_back_the_outcomes_riding_it() {
     let gate = CancellationToken::new();
-    let (mut agent, _provider, store, session_id, _frontend) = agent_with_session(vec![
+    let (mut agent, _provider, store, session_id, _recorder) = agent_with_session(vec![
         held_reply(&gate),
         text_round("on the conversation read again"),
     ])
     .await;
-    let frontend = Signaling::on(began_the_reply);
-    agent.cells.events = frontend.clone();
+    let signaling = Signaling::on(began_the_reply);
+    agent.cells.events = signaling.clone();
     let agent = Arc::new(agent);
     let claimed = claimed_outcome(&store, session_id).await;
     store
@@ -650,7 +650,7 @@ async fn a_turn_whose_task_dies_with_its_prompt_unsaved_puts_back_the_outcomes_r
             .riding(claimed)
             .ledger(ledger.clone()),
     );
-    frontend.arrived.notified().await;
+    signaling.arrived.notified().await;
     kill(turn).await;
     assert_eq!(
         undelivered(&store, session_id).await,
@@ -765,7 +765,7 @@ async fn a_turn_whose_task_dies_on_its_way_in_puts_back_the_outcomes_it_was_to_c
 /// nothing and writes nothing.
 #[tokio::test]
 async fn settling_a_dead_turn_the_engine_saw_to_its_end_answers_nothing_and_writes_nothing() {
-    let (agent, _provider, store, session_id, _frontend) =
+    let (agent, _provider, store, session_id, _recorder) =
         agent_with_session(vec![text_round("answered")]).await;
     let ledger = TurnLedger::default();
     agent
@@ -830,7 +830,7 @@ fn streamed_words(event: &EngineEvent) -> bool {
 #[tokio::test]
 async fn a_turn_whose_task_dies_after_an_interrupt_appended_its_items_takes_nothing_back() {
     let gate = CancellationToken::new();
-    let (mut agent, _provider, store, session_id, _frontend) = agent_with_session(vec![
+    let (mut agent, _provider, store, session_id, _recorder) = agent_with_session(vec![
         vec![
             MockEvent::Text {
                 text: "the words so far".to_string(),
@@ -846,13 +846,13 @@ async fn a_turn_whose_task_dies_after_an_interrupt_appended_its_items_takes_noth
         text_round("on the conversation read again"),
     ])
     .await;
-    let frontend = Signaling::on(streamed_words);
-    agent.cells.events = frontend.clone();
+    let signaling = Signaling::on(streamed_words);
+    agent.cells.events = signaling.clone();
     let agent = Arc::new(agent);
     let ledger = TurnLedger::default();
     let (input, _item) = an_inbox_turn(&store, session_id, &ledger).await;
     let turn = spawn_turn(&agent, Conversation::new(), input);
-    frontend.arrived.notified().await;
+    signaling.arrived.notified().await;
     let interrupt = store
         .inbox_store()
         .enqueue(
@@ -868,7 +868,7 @@ async fn a_turn_whose_task_dies_after_an_interrupt_appended_its_items_takes_noth
         .expect("enqueue")
         .id;
     // The request the interrupt led to has begun its reply: the arrived message is on disk.
-    frontend.arrived.notified().await;
+    signaling.arrived.notified().await;
     kill(turn).await;
 
     let settled = agent
@@ -1100,7 +1100,7 @@ async fn appended_saying(store: &Store, session_id: Uuid, words: &str) -> usize 
 /// saved a second time, and the outcome it carries is delivered with it, not offered again.
 #[tokio::test]
 async fn a_turn_whose_task_dies_inside_its_prompts_save_keeps_the_one_copy_the_store_took() {
-    let (agent, provider, store, session_id, _frontend) =
+    let (agent, provider, store, session_id, _recorder) =
         agent_with_session(vec![text_round("never asked")]).await;
     let dying = Dying::on(&store, DiesIn::FirstSave);
     let agent = agent.with_journal_for_test(dying.clone());
@@ -1146,7 +1146,7 @@ async fn a_turn_whose_task_dies_inside_its_prompts_save_keeps_the_one_copy_the_s
 /// log with its items offered a second time.
 #[tokio::test]
 async fn a_turn_whose_task_dies_inside_its_prompts_save_takes_back_the_prompt_the_store_took() {
-    let (agent, _provider, store, session_id, _frontend) =
+    let (agent, _provider, store, session_id, _recorder) =
         agent_with_session(vec![text_round("never asked")]).await;
     let dying = Dying::on(&store, DiesIn::FirstSave);
     let agent = agent.with_journal_for_test(dying.clone());
@@ -1194,10 +1194,10 @@ async fn a_dead_turn_whose_close_had_begun_settles_to_the_ending_it_holds_counti
     let gate = CancellationToken::new();
     let mut spending = vec![MockEvent::Usage { input_tokens: 70 }];
     spending.extend(held_reply(&gate));
-    let (mut agent, _provider, store, session_id, _frontend) =
+    let (mut agent, _provider, store, session_id, _recorder) =
         agent_with_session(vec![spending]).await;
-    let frontend = Signaling::on(began_the_reply);
-    agent.cells.events = frontend.clone();
+    let signaling = Signaling::on(began_the_reply);
+    agent.cells.events = signaling.clone();
     let dying = Dying::on(&store, DiesIn::Close);
     let agent = Arc::new(agent.with_journal_for_test(dying.clone()));
     let ledger = TurnLedger::default();
@@ -1206,7 +1206,7 @@ async fn a_dead_turn_whose_close_had_begun_settles_to_the_ending_it_holds_counti
         Conversation::new(),
         prompt("run it").ledger(ledger.clone()),
     );
-    frontend.arrived.notified().await;
+    signaling.arrived.notified().await;
     kill(turn).await;
     // The engine's own close, killed inside the write of the turn's ending: as a task dies that
     // reached its end.
@@ -1254,7 +1254,7 @@ async fn a_dead_turn_whose_close_had_begun_settles_to_the_ending_it_holds_counti
 /// builder came last, and puts them back.
 #[tokio::test]
 async fn a_turn_dropped_before_its_first_poll_puts_back_the_outcomes_riding_it() {
-    let (agent, _provider, store, session_id, _frontend) = agent_with_session(Vec::new()).await;
+    let (agent, _provider, store, session_id, _recorder) = agent_with_session(Vec::new()).await;
     let ridden_then_ledgered = TurnLedger::default();
     let ledgered_then_ridden = TurnLedger::default();
     let identified = TurnLedger::default();
@@ -1303,7 +1303,7 @@ async fn a_turn_dropped_before_its_first_poll_puts_back_the_outcomes_riding_it()
 /// and is closed as failed either way: an update of a row that never landed matches nothing.
 #[tokio::test]
 async fn a_turn_whose_task_dies_inside_its_rows_write_is_closed_as_failed() {
-    let (agent, provider, store, session_id, _frontend) =
+    let (agent, provider, store, session_id, _recorder) =
         agent_with_session(vec![text_round("never asked")]).await;
     let dying = Dying::on(&store, DiesIn::TurnsRow);
     let agent = agent.with_journal_for_test(dying.clone());
@@ -1363,9 +1363,9 @@ async fn a_turn_that_compacts_after_its_prompt(
         .expect("the first turn runs");
     let session_id = agent.session_id().expect("a session");
     agent.set_context_window_for_test(1_000);
-    let frontend = Signaling::on(began_the_reply);
-    agent.cells.events = frontend.clone();
-    (Arc::new(agent), frontend, store, session_id, first)
+    let signaling = Signaling::on(began_the_reply);
+    agent.cells.events = signaling.clone();
+    (Arc::new(agent), signaling, store, session_id, first)
 }
 
 /// A turn whose task dies after a compaction rewrote the log under its prompt has the prompt on
@@ -1374,13 +1374,13 @@ async fn a_turn_that_compacts_after_its_prompt(
 #[tokio::test]
 async fn a_turn_whose_task_dies_after_a_compaction_rewrote_its_prompt_leaves_the_prompt_be() {
     let gate = CancellationToken::new();
-    let (agent, frontend, store, session_id, first) =
+    let (agent, signaling, store, session_id, first) =
         a_turn_that_compacts_after_its_prompt(text_round("a summary"), &gate).await;
     let ledger = TurnLedger::default();
     let (input, item) =
         an_inbox_turn_saying(&store, session_id, &ledger, &"a long steer ".repeat(800)).await;
     let turn = spawn_turn(&agent, first, input);
-    frontend.arrived.notified().await;
+    signaling.arrived.notified().await;
     kill(turn).await;
     assert!(
         ledger.prompt().is_some_and(|prompt| prompt.rewritten),
@@ -1417,7 +1417,7 @@ async fn a_turn_whose_task_dies_after_a_compaction_rewrote_its_prompt_leaves_the
 #[tokio::test]
 async fn a_turn_whose_task_dies_after_a_failed_compaction_takes_back_the_prompt_it_stood_on() {
     let gate = CancellationToken::new();
-    let (agent, frontend, store, session_id, first) = a_turn_that_compacts_after_its_prompt(
+    let (agent, signaling, store, session_id, first) = a_turn_that_compacts_after_its_prompt(
         vec![MockEvent::Fail {
             message: "the summarizer is down".to_string(),
         }],
@@ -1428,7 +1428,7 @@ async fn a_turn_whose_task_dies_after_a_failed_compaction_takes_back_the_prompt_
     let (input, item) =
         an_inbox_turn_saying(&store, session_id, &ledger, &"a long steer ".repeat(800)).await;
     let turn = spawn_turn(&agent, first, input);
-    frontend.arrived.notified().await;
+    signaling.arrived.notified().await;
     kill(turn).await;
     let events = store.load_events(session_id).await.expect("events");
     assert!(
@@ -1472,21 +1472,21 @@ fn manual() -> meka_tools::session::CompactRequest {
 /// An agent on a session with one turn behind it, the conversation that turn left, and a summary
 /// to come that spends 700.
 async fn one_turn_to_compact() -> (Agent, Store, Uuid, Arc<Recorder>, Conversation) {
-    let (agent, _provider, store, session_id, frontend) =
+    let (agent, _provider, store, session_id, recorder) =
         agent_with_session(vec![text_round("answered"), a_summary_spending(700)]).await;
     let mut conversation = Conversation::new();
     agent
         .run_turn(&mut conversation, prompt("hello"), TurnCancellation::new())
         .await
         .expect("the turn runs");
-    (agent, store, session_id, frontend, conversation)
+    (agent, store, session_id, recorder, conversation)
 }
 
 /// A compaction between turns run in a ledger its caller keeps is recorded there, its opening and
 /// the ending its row records, and says what it spent as a turn that finished says its own.
 #[tokio::test]
 async fn compact_between_turns_records_in_the_caller_s_ledger() {
-    let (agent, store, session_id, frontend, mut conversation) = one_turn_to_compact().await;
+    let (agent, store, session_id, recorder, mut conversation) = one_turn_to_compact().await;
     let (ledger, id) = (TurnLedger::default(), Uuid::new_v4());
 
     agent
@@ -1519,7 +1519,7 @@ async fn compact_between_turns_records_in_the_caller_s_ledger() {
         (Some(TurnStatus::Succeeded), 700)
     );
     assert!(
-        frontend.events().iter().any(
+        recorder.events().iter().any(
             |event| matches!(event, EngineEvent::TokenUsage(usage) if usage.input_tokens == 700)
         ),
         "its spend is said"
@@ -1554,7 +1554,7 @@ impl Events for StallsOnTheSpend {
 /// nothing twice.
 #[tokio::test]
 async fn a_compaction_whose_task_dies_after_its_close_settles_to_the_ending_it_recorded() {
-    let (mut agent, store, session_id, _frontend, mut conversation) = one_turn_to_compact().await;
+    let (mut agent, store, session_id, _recorder, mut conversation) = one_turn_to_compact().await;
     let said = Arc::new(Notify::new());
     agent.cells.events = Arc::new(StallsOnTheSpend {
         said: Arc::clone(&said),

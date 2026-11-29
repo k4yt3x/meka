@@ -1451,7 +1451,7 @@ fn system_prompt_describes_permission_model() {
     for surface in ["Shift+Tab", "/permission", "POST ", "endpoint"] {
         assert!(
             !prompt.contains(surface),
-            "the prompt must not name {surface}: how the level changes is the frontend's, \
+            "the prompt must not name {surface}: how the level changes is the host's, \
                  not the model's, to know"
         );
     }

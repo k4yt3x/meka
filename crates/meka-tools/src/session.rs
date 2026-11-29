@@ -207,7 +207,7 @@ pub struct SessionCells {
     pub checklist: meka_base::checklist::SharedChecklist,
     /// What the session runs on, published so a switch reaches everything holding this.
     pub profile: meka_provider::PublishedProfile,
-    /// Tokens in context after the last provider round; a frontend gauge holds the same cell.
+    /// Tokens in context after the last provider round; a host's gauge holds the same cell.
     pub context_tokens: Arc<std::sync::atomic::AtomicU64>,
     /// Tokens a whole read has charged for what it returned since that round, which the provider
     /// has not yet measured; every other tool's result is bounded by the spill and lands in the

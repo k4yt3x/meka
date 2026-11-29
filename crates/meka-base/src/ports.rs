@@ -164,11 +164,11 @@ impl Files for Unattended {
 /// The allow and deny answers a user gave for the rest of the session, keyed on the tool name
 /// alone.
 ///
-/// One definition for every frontend that offers a sticky answer (`always` and `never` at the
-/// screen, `allow_always` and `reject_always` on ACP, `allow_always` and `deny_always` over HTTP),
-/// so what such an answer covers cannot drift between hosts: every later call to that tool,
-/// whatever its arguments, until the session ends. Held in memory with the frontend and never
-/// persisted.
+/// One definition for every host that offers a sticky answer (`always` and `never` at the screen,
+/// `allow_always` and `reject_always` on ACP, `allow_always` and `deny_always` over HTTP), so what
+/// such an answer covers cannot drift between hosts: every later call to that tool, whatever its
+/// arguments, until the session ends. Held in memory by the session's task, beside its open
+/// prompts, and never persisted.
 #[derive(Debug, Default)]
 pub struct StickyApprovals {
     remembered: Mutex<StickySets>,
@@ -212,18 +212,18 @@ impl StickyApprovals {
 /// anything absolute -- so Meka does not model any editor's rule. It asks, and this is the answer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DelegateFailure {
-    /// The frontend will not serve this path at all (ACP `ResourceNotFound`). It holds no buffer
-    /// for the file and never will, so the local filesystem is not a degraded substitute for the
+    /// The client will not serve this path at all (ACP `ResourceNotFound`). It holds no buffer for
+    /// the file and never will, so the local filesystem is not a degraded substitute for the
     /// delegate here -- it is the same bytes, and the only route.
     UnservablePath,
-    /// Anything else: transport, timeout, an internal error inside the client. The frontend may
-    /// well own this file and hold unsaved changes for it, so falling back to the local filesystem
-    /// could read stale bytes or overwrite the user's unsaved work.
+    /// Anything else: transport, timeout, an internal error inside the client. The client may well
+    /// own this file and hold unsaved changes for it, so falling back to the local filesystem could
+    /// read stale bytes or overwrite the user's unsaved work.
     Transient,
     /// The user stopped the turn while the round-trip was outstanding, so no answer is coming.
     ///
     /// Routes like [`Self::Transient`] -- the local filesystem is not a substitute for an answer
-    /// the frontend never gave -- but reads differently to a caller: nothing failed, and the tool
+    /// the client never gave -- but reads differently to a caller: nothing failed, and the tool
     /// should end as an interruption rather than report the client broken.
     Canceled,
 }
@@ -232,24 +232,21 @@ tokio::task_local! {
     /// The cancellation token of the *call* running on this task, when that is not the session's
     /// current turn.
     ///
-    /// A frontend that races client round-trips against cancellation has only one token to hand:
-    /// the session's, rewritten at every turn start. That is right for a tool call inside the turn
-    /// and wrong for one the agent detached with `background: true`, which owns a token of its own
-    /// and is documented to outlive the turn that started it. Reading the session cell made a
-    /// `session/cancel` on any *later* turn abandon a detached call's `fs/*` request without
-    /// sending it, so the task failed with "interrupted" -- the opposite of the promise in
-    /// `docs/book/src/usage/background.md`.
+    /// The runtime's asker reads it to tell whose work an ask or a file round trip is: a tool call
+    /// inside the turn stops with the turn, and one the agent detached with `background: true` owns
+    /// a token of its own and is documented to outlive the turn that started it
+    /// (`docs/book/src/usage/background.md`), so a `session/cancel` on a later turn leaves its
+    /// `fs/*` request alone.
     ///
-    /// A task-local rather than a parameter because the frontend is a shared `Arc` behind a trait
-    /// whose delegation methods take no token, and threading one through would touch every impl and
-    /// call site to serve one caller. Mirrors the sub-agent flag on
-    /// `meka_provider::Attribution`, which solves the same "which unit of work is this task"
-    /// problem the same way.
+    /// A task-local rather than a parameter because the [`Files`] port is a shared `Arc` whose
+    /// methods take no token, and threading one through would touch every impl and call site to
+    /// serve one caller. Mirrors the sub-agent flag on `meka_provider::Attribution`, which solves
+    /// the same "which unit of work is this task" problem the same way.
     static CALL_CANCELLATION: tokio_util::sync::CancellationToken;
 }
 
-/// Run `future` with `token` as the cancellation any frontend delegation on this task should
-/// honor.
+/// Run `future` with `token` as the cancellation any ask or delegated file operation on this task
+/// should honor.
 pub async fn scope_call_cancellation<F: std::future::Future>(
     token: tokio_util::sync::CancellationToken,
     future: F,
@@ -262,17 +259,17 @@ pub fn current_call_cancellation() -> Option<tokio_util::sync::CancellationToken
     CALL_CANCELLATION.try_with(Clone::clone).ok()
 }
 
-/// What a frontend answered when asked to serve a file operation. The three answers route
+/// What [`Files`] answered when asked to serve a file operation. The three answers route
 /// differently in the file tools, so they are three variants rather than an `Option<Result>` whose
 /// `None` reads as "nothing happened".
 #[derive(Debug, Clone)]
 pub enum Delegation<T> {
-    /// The frontend served it.
+    /// The client served it.
     Served(T),
-    /// The frontend was asked and failed; the [`DelegateFailure`] says whether the local
-    /// filesystem may stand in.
+    /// The client was asked and failed; the [`DelegateFailure`] says whether the local filesystem
+    /// may stand in.
     Failed(FilesError),
-    /// The frontend has no file delegate, so the local filesystem is the only route.
+    /// No client serves the session's files, so the local filesystem is the only route.
     Local,
 }
 
@@ -288,7 +285,7 @@ pub struct FilesError {
 
 impl FilesError {
     /// Construct a [`DelegateFailure::Transient`] error -- the conservative default, since it is
-    /// the classification that never routes around the frontend.
+    /// the classification that never routes around the client.
     pub fn new(message: impl Into<String>) -> Self {
         Self {
             message: message.into(),
@@ -314,8 +311,8 @@ impl FilesError {
         }
     }
 
-    /// Whether the local filesystem is a safe route for this path: true only when the frontend
-    /// said it cannot serve the path at all.
+    /// Whether the local filesystem is a safe route for this path: true only when the client said
+    /// it cannot serve the path at all.
     pub fn is_unservable_path(&self) -> bool {
         self.failure == DelegateFailure::UnservablePath
     }
@@ -383,8 +380,8 @@ pub enum EngineEvent {
         permission: crate::permission::Permission,
     },
     /// The turn ended, however it ended, with what its row records. Emitted for every turn that
-    /// began, after `TurnFinished` on a turn that succeeded; a frontend that renders a turn's
-    /// terminal reads it here rather than inferring one.
+    /// began, after `TurnFinished` on a turn that succeeded; a host that renders a turn's terminal
+    /// reads it here rather than inferring one.
     TurnEnded {
         turn_id: Uuid,
         ending: crate::turn::TurnEnding,
@@ -426,20 +423,20 @@ pub enum EngineEvent {
         text: String,
     },
     /// Finished background work Meka wrote into the turn in the user's role, at a round boundary
-    /// behind that round's own blocks: the tasks, for a frontend that says what reported, and
-    /// `text`, what the model reads, for one that mirrors the conversation. A session with no turn
-    /// running is reported to by a turn of its own instead, which the host announces.
+    /// behind that round's own blocks: the tasks, for a host that says what reported, and `text`,
+    /// what the model reads, for one that mirrors the conversation. A session with no turn running
+    /// is reported to by a turn of its own instead, which the host announces.
     BackgroundReported {
         tasks: Vec<crate::task::BackgroundTask>,
         text: String,
     },
-    /// A user-role message carrying words entered the conversation whole: the message a turn
-    /// opens with, whoever opened it, or the one an interrupt appends after a cut answer. Emitted
-    /// where the message is appended, so every door's opening is announced once and the turn it
-    /// belongs to is the one running. `message` is what the conversation holds, for a frontend
-    /// that mirrors it; `outcomes` are the rows behind any report block and `late` how late each
-    /// fire among its blocks was, those with lateness worth saying, for a frontend that says what
-    /// happened as a stage direction instead.
+    /// A user-role message carrying words entered the conversation whole: the message a turn opens
+    /// with, whoever opened it, or the one an interrupt appends after a cut answer. Emitted where
+    /// the message is appended, so every door's opening is announced once and the turn it belongs
+    /// to is the one running. `message` is what the conversation holds, for a host that mirrors it;
+    /// `outcomes` are the rows behind any report block and `late` how late each fire among its
+    /// blocks was, those with lateness worth saying, for a host that says what happened as a stage
+    /// direction instead.
     MessageAppended {
         message: crate::conversation::Message,
         outcomes: Vec<crate::task::BackgroundTask>,
@@ -468,19 +465,19 @@ pub enum EngineEvent {
     /// A thinking block closed without any text to show for it.
     ///
     /// Emitted instead of [`Self::ThinkingBlock`] when the block carried no readable content, which
-    /// is every block under Claude's `redact-thinking` beta or display updates. Frontends drawing a
+    /// is every block under Claude's `redact-thinking` beta or display updates. Hosts drawing a
     /// transient indicator use it to close that indicator out at the moment the block actually
-    /// ends, rather than leaving the line open until some later event happens to arrive -- a
-    /// turn that errors or is interrupted emits no further events at all, and the error text
-    /// would land on the indicator's line.
+    /// ends, rather than leaving the line open until some later event happens to arrive -- a turn
+    /// that errors or is interrupted emits no further events at all, and the error text would land
+    /// on the indicator's line.
     ThinkingEnded,
     /// A streamed chunk of reasoning, as text to show. Multiple deltas concatenate into one block,
     /// which [`Self::ThinkingBlock`] then closes.
     ///
     /// Emitted for **every** block that carries readable text, including the ones a non-streaming
     /// provider hands back whole, which are forwarded here as a single delta. That invariant is
-    /// what lets each frontend pick a lane once and hold it: a consumer either renders the deltas
-    /// or renders the block, and never has to remember which of the two a given block produced.
+    /// what lets each host pick a lane once and hold it: a consumer either renders the deltas or
+    /// renders the block, and never has to remember which of the two a given block produced.
     ThinkingDelta(String),
     /// A thought as it ended, as text to show: the thinking block whole when the provider's
     /// `ThinkingComplete` stream event closes it, or what a block still open has shown when another
@@ -516,12 +513,12 @@ pub enum EngineEvent {
     /// consumer holding state per `id` has to close it on the turn's terminal event as well.
     ToolCallComposing { id: String, name: String },
     /// A tool call is about to be dispatched. `id` is the `tool_use_id` assigned by the provider;
-    /// frontends use it to correlate this announcement with the matching
-    /// [`Self::ToolCallCompleted`]. `display_summary` is the agent-resolved primary argument for
-    /// display (e.g. the path for `file_read`, the command for `shell_execute`), pre-computed via
-    /// `meka_tools::resolve_primary_param` so every frontend shows the same argument. `None`
-    /// means "no obvious primary arg". Render the bare tool name. `unparsed` is what the model
-    /// sent when it was not a JSON object, in which case `input` is `{}` and the call is refused.
+    /// hosts use it to correlate this announcement with the matching [`Self::ToolCallCompleted`].
+    /// `display_summary` is the agent-resolved primary argument for display (e.g. the path for
+    /// `file_read`, the command for `shell_execute`), pre-computed via
+    /// `meka_tools::resolve_primary_param` so every host shows the same argument. `None` means "no
+    /// obvious primary arg". Render the bare tool name. `unparsed` is what the model sent when it
+    /// was not a JSON object, in which case `input` is `{}` and the call is refused.
     ToolCallStarted {
         id: String,
         name: String,
@@ -544,8 +541,8 @@ pub enum EngineEvent {
     /// translates it to `session/update: tool_call_update` with `status: completed | failed`.
     ToolCallCompleted {
         id: String,
-        /// Tool name (matches the [`Self::ToolCallStarted`] `name`). Lets a frontend format the
-        /// output per tool, e.g. wrapping `shell_execute` output in a console code block.
+        /// Tool name (matches the [`Self::ToolCallStarted`] `name`). Lets a host format the output
+        /// per tool, e.g. wrapping `shell_execute` output in a console code block.
         name: String,
         is_error: bool,
         /// What the call's result holds once its round has settled it, as the conversation records
@@ -553,8 +550,8 @@ pub enum EngineEvent {
         /// large to keep inline the large output naming the entry that holds it whole.
         content: Vec<crate::conversation::ToolResultContent>,
         /// Tool-specific structured side-channel. The file, memory and skill tools that change an
-        /// entry populate [`ToolOutputMetadata::Diff`] so a frontend can draw the change. `None`
-        /// for tools that have nothing extra.
+        /// entry populate [`ToolOutputMetadata::Diff`] so a host can draw the change. `None` for
+        /// tools that have nothing extra.
         metadata: Option<ToolOutputMetadata>,
         /// What the call's result records for a screen to draw, made once where the result is
         /// recorded, so a screen draws the call live as a replay of the log draws it.
@@ -565,10 +562,10 @@ pub enum EngineEvent {
     /// run is silent for its whole duration otherwise, since [`Self::ToolCallCompleted`] can't fire
     /// until the process exits.
     ///
-    /// A delta, not a snapshot, so the emitter doesn't have to hold the whole output. Frontends
-    /// that render a replace-the-content protocol (ACP `tool_call_update`) accumulate it
-    /// themselves, which is also where throttling belongs -- the emitter fires per read syscall
-    /// and has no idea what a given transport costs.
+    /// A delta, not a snapshot, so the emitter doesn't have to hold the whole output. Hosts that
+    /// render a replace-the-content protocol (ACP `tool_call_update`) accumulate it themselves,
+    /// which is also where throttling belongs -- the emitter fires per read syscall and has no idea
+    /// what a given transport costs.
     ///
     /// stdout and stderr arrive interleaved in production order, the way a terminal shows them.
     /// The model-facing result assembled at completion still separates the two streams.
@@ -596,8 +593,8 @@ pub enum EngineEvent {
     /// follows it moves once per provider round and on every turn, failed ones included.
     ContextMeasured { used: u64, window: u64 },
     /// User-visible advisory raised by Meka itself or by the provider layer (e.g. image redaction
-    /// when the request body would exceed the API limit). The terminal frontends render it in the
-    /// color its [`NoticeLevel`] asks for; ACP sends it as a `notice` to a client that
+    /// when the request body would exceed the API limit). The screen and the one-shot render it in
+    /// the color its [`NoticeLevel`] asks for; ACP sends it as a `notice` to a client that
     /// advertised `session.notices`, and otherwise as an `AgentMessageChunk` with a `[Meka] ` or
     /// `[Meka warn] ` prefix so the editor's transcript records the side-effect; the HTTP and
     /// one-shot JSON surfaces carry it as a [`NoticeView`]. [`Unattended`] drops it.
@@ -651,9 +648,9 @@ pub enum EngineEvent {
     },
 }
 
-/// Structured side-channel a tool can attach to its `meka_tools::ToolOutput` for frontends that
-/// know how to render it. Frontends that don't understand a variant ignore it (the regular
-/// `content` text is still the source of truth for the model and the screen).
+/// Structured side-channel a tool can attach to its `meka_tools::ToolOutput` for hosts that know
+/// how to render it. Hosts that don't understand a variant ignore it (the regular `content` text is
+/// still the source of truth for the model and the screen).
 #[derive(Debug, Clone)]
 pub enum ToolOutputMetadata {
     /// What a call changed, as the whole text before and after: a file, a skill file, or a memory
@@ -666,15 +663,15 @@ pub enum ToolOutputMetadata {
         old_text: Option<String>,
         new_text: Option<String>,
     },
-    /// How a `shell_execute` child ended. The exit code is already spelled out in the tool text
-    /// for the model, but a frontend rendering a terminal needs it as a number, and parsing it back
-    /// out of the prose would be a guess. `exit_code == None` with a `signal` means the process was
+    /// How a `shell_execute` child ended. The exit code is already spelled out in the tool text for
+    /// the model, but a host rendering a terminal needs it as a number, and parsing it back out of
+    /// the prose would be a guess. `exit_code == None` with a `signal` means the process was
     /// killed; both `None` means it never got far enough to have either (timeout, spawn failure).
     /// `reason` and `closing` are what the result's text says around the command's own output,
-    /// which a frontend showing the output it streamed, rather than the result's text, has nowhere
-    /// else to read: `reason` why Meka ended the command or cut its output, when it did, which
-    /// the text opens with; `closing` what the text adds after the output, the line for an exit
-    /// other than 0 and the note that the output's pipe was left open, as the text carries them.
+    /// which a host showing the output it streamed, rather than the result's text, has nowhere else
+    /// to read: `reason` why Meka ended the command or cut its output, when it did, which the text
+    /// opens with; `closing` what the text adds after the output, the line for an exit other than 0
+    /// and the note that the output's pipe was left open, as the text carries them.
     CommandExit {
         exit_code: Option<i32>,
         signal: Option<String>,
@@ -726,7 +723,7 @@ pub struct PermissionRequest {
     /// The most user-meaningful argument for display in the prompt (e.g. the file path for
     /// `file_read`, the command for `shell_execute`). Resolved via
     /// `meka_tools::resolve_primary_param`. Still the right shape for a client that wants one
-    /// line: the ACP frontend builds its permission title from it.
+    /// line: ACP builds its permission title from it.
     pub primary_param: Option<String>,
     /// Every argument the tool was called with, plus `background` when the call would detach.
     ///
@@ -735,13 +732,13 @@ pub struct PermissionRequest {
     ///
     /// `primary_param` alone is not enough to authorize a call. It resolves to the *destination*
     /// for every write-shaped tool -- `path` for `file_write` and `file_edit`, `url` for
-    /// `web_fetch`, `name` for `scratchpad_write` -- so a prompt built from it asks the user
-    /// to approve a write without showing them what is being written. A frontend that gates on
-    /// human judgment should render this instead.
+    /// `web_fetch`, `name` for `scratchpad_write` -- so a prompt built from it asks the user to
+    /// approve a write without showing them what is being written. A host that gates on human
+    /// judgment should render this instead.
     pub input: serde_json::Value,
-    /// Per-turn cancellation token. ACP frontends race their `session/request_permission`
-    /// round-trip against this so a `session/cancel` during an approval prompt resolves promptly
-    /// instead of hanging until the client replies.
+    /// Per-turn cancellation token. The session closes the prompt as stopped when it fires, so a
+    /// `session/cancel` during an approval prompt resolves it promptly instead of hanging until
+    /// the client replies.
     pub cancellation: tokio_util::sync::CancellationToken,
     /// The tool call the prompt is about, as [`PromptedCall`] names it; `None` where no call is in
     /// scope. A sub-agent's names one of its own calls, which only its own stream shows; who asks
@@ -749,13 +746,13 @@ pub struct PermissionRequest {
     pub tool_call: Option<PromptedCall>,
 }
 
-/// The tool call a prompt is about, by the id a frontend shows it under.
+/// The tool call a prompt is about, by the id a host shows it under.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PromptedCall {
-    /// A call the frontend was told of before the prompt, by a `ToolCallStarted`.
+    /// A call the session's observers were told of before the prompt, by a `ToolCallStarted`.
     Announced(String),
-    /// A call the frontend was never told of: a compaction checkpoint's, which the compaction
-    /// reports once it ends, under the id [`checkpoint_call_id`] gives it.
+    /// A call the session's observers were never told of: a compaction checkpoint's, which the
+    /// compaction reports once it ends, under the id [`checkpoint_call_id`] gives it.
     Unannounced(String),
 }
 
@@ -797,14 +794,14 @@ pub fn approval_answered(tool_name: &str, allowed: bool, for_the_session: bool) 
 pub enum PermissionOutcome {
     Allow,
     Deny,
-    /// The enclosing turn was canceled while the request was in flight. The ACP frontend surfaces
-    /// this as `{outcome: canceled}`; the screen collapses it to a deny-shaped tool error.
+    /// The enclosing turn was canceled while the request was in flight. The call ends on a result
+    /// that says the request was canceled, not that it was denied.
     Canceled,
 }
 
-/// Severity hint for a provider-emitted [`Notice`]. Frontends can map these to per-level styling
-/// (a dim hint for `Info`, a warn-colored line for `Warn`). `Info` carries the image-redaction
-/// notice; `Warn` carries recoverable conditions the user should see.
+/// Severity hint for a provider-emitted [`Notice`]. Hosts can map these to per-level styling (a dim
+/// hint for `Info`, a warn-colored line for `Warn`). `Info` carries the image-redaction notice;
+/// `Warn` carries recoverable conditions the user should see.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NoticeLevel {
     Info,
@@ -847,8 +844,8 @@ pub enum NoticeKind {
     StageDirection,
 }
 
-/// User-visible advisory surfaced during a request. Frontends format the message themselves; the
-/// one structured payload is for the agent, not for display.
+/// User-visible advisory surfaced during a request. Hosts format the message themselves; the one
+/// structured payload is for the agent, not for display.
 #[derive(Debug, Clone)]
 pub struct Notice {
     pub level: NoticeLevel,
@@ -922,9 +919,9 @@ impl Notice {
         )
     }
 
-    /// What every frontend says when a turn goes on past the model's answer because checklist
-    /// items are open. A notice rather than a log line: without it a turn that keeps working after
-    /// its answer looks like a hang, on the screen and on the feed alike.
+    /// What every host says when a turn goes on past the model's answer because checklist items are
+    /// open. A notice rather than a log line: without it a turn that keeps working after its answer
+    /// looks like a hang, on the screen and on the feed alike.
     pub fn checklist_nudged(open: usize, nudge: u32, limit: u32) -> Self {
         Self::stage_direction(
             NoticeLevel::Info,
@@ -935,8 +932,8 @@ impl Notice {
         )
     }
 
-    /// What every frontend says when a cap ends a turn with checklist items still open: the cap
-    /// on nudges in a row, or with `this_turn`, the one on nudges in the turn.
+    /// What every host says when a cap ends a turn with checklist items still open: the cap on
+    /// nudges in a row, or with `this_turn`, the one on nudges in the turn.
     pub fn checklist_left_open(open: usize, nudges: u32, this_turn: bool) -> Self {
         Self::stage_direction(
             NoticeLevel::Warn,
@@ -948,9 +945,9 @@ impl Notice {
         )
     }
 
-    /// What every frontend says when it declines an MCP elicitation on the user's behalf. `reason`
-    /// is the host's: no prompt to show, a mode the client did not advertise, a schema the
-    /// protocol cannot express.
+    /// What every host says when it declines an MCP elicitation on the user's behalf. `reason` is
+    /// the host's: no prompt to show, a mode the client did not advertise, a schema the protocol
+    /// cannot express.
     pub fn elicitation_declined(server_name: &str, reason: &str) -> Self {
         Self::warn(format!(
             "MCP elicitation from '{server_name}' declined: {reason}"
@@ -958,14 +955,14 @@ impl Notice {
     }
 }
 
-/// User-facing payload the frontend renders.
+/// User-facing payload a host renders.
 #[derive(Debug)]
 pub struct ElicitationPrompt {
     pub server_name: String,
     pub kind: ElicitationKind,
     pub message: String,
     /// When the prompt is declined for the person unanswered: the MCP client's own bound, so a
-    /// frontend that waits or counts down does so to the instant the client holds it to.
+    /// host that waits or counts down does so to the instant the client holds it to.
     pub deadline: tokio::time::Instant,
     /// The sub-agent whose MCP call is asking, which a surface heads the prompt with: a host sets
     /// it from the prompt's asker for what it draws. `None` for the root's own call, and in every
@@ -1046,7 +1043,7 @@ impl ElicitationResponse {
     }
 }
 
-/// Single progress update forwarded to the frontend.
+/// Single progress update forwarded to the calling session's [`Events`].
 #[derive(Clone, Debug)]
 pub struct ProgressUpdate {
     pub server_name: String,

@@ -703,10 +703,10 @@ fn the_completion_list_sits_on_a_whole_padding_row() {
     );
 }
 
-/// `a` at the approval prompt allows the tool until the session ends: the second call to it is
-/// not put to the user, and both writes land. Driven through the terminal because the answer
-/// travels from the screen back to the frontend, and only the real channel proves it gets there
-/// as a sticky decision rather than a bare yes.
+/// `a` at the approval prompt allows the tool until the session ends: the second call to it is not
+/// put to the user, and both writes land. Driven through the terminal because the answer travels
+/// from the screen back to the session, and only the real channel proves it gets there as a sticky
+/// decision rather than a bare yes.
 #[test]
 fn an_always_answer_at_the_approval_prompt_covers_the_next_call_to_the_tool() {
     let install = screen_install("read", "", "");

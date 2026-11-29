@@ -2658,8 +2658,8 @@ fn build_body_within_budget_returns_notice_on_redaction() {
     assert_eq!(call_count.get(), 2, "build closure called twice");
 }
 
-/// On the happy path (no redaction needed), the function returns `None` for the notice. Locks
-/// the contract: frontends never see a no-op advisory.
+/// On the happy path (no redaction needed), the function returns `None` for the notice. Locks the
+/// contract: hosts never see a no-op advisory.
 #[test]
 fn build_body_within_budget_no_notice_when_within_budget() {
     let messages = vec![assistant_text("hi")];

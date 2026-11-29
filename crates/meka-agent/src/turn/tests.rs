@@ -230,8 +230,8 @@ async fn a_fire_lands_after_the_rounds_tool_results_and_is_delivered_on_the_next
     let registry =
         meka_tools::ToolRegistry::for_test(vec![Arc::clone(&tool) as Arc<dyn meka_tools::Tool>]);
     let mut agent = build_test_agent(Arc::clone(&provider) as Arc<dyn Provider>, registry, &store);
-    let frontend = Arc::new(meka_base::ports::testing::Recorder::new());
-    agent.cells.record_for_test(&frontend);
+    let recorder = Arc::new(meka_base::ports::testing::Recorder::new());
+    agent.cells.record_for_test(&recorder);
     let mut messages = Conversation::new();
     agent
         .run_turn(
@@ -314,7 +314,7 @@ async fn a_fire_lands_after_the_rounds_tool_results_and_is_delivered_on_the_next
         InboxState::Delivered
     );
 
-    let events = frontend.events();
+    let events = recorder.events();
     let appended = events
         .iter()
         .position(|event| {
@@ -346,7 +346,7 @@ async fn a_fire_lands_after_the_rounds_tool_results_and_is_delivered_on_the_next
 /// the origin its requests report.
 #[tokio::test]
 async fn a_turn_opened_on_a_fire_reads_it_in_its_opening_as_the_schedule_s() {
-    let (agent, provider, store, session_id, frontend) =
+    let (agent, provider, store, session_id, recorder) =
         agent_with_session(vec![text_round("on it")]).await;
     let inbox = store.inbox_store();
     let fire_id = store
@@ -404,7 +404,7 @@ async fn a_turn_opened_on_a_fire_reads_it_in_its_opening_as_the_schedule_s() {
         inbox.get(fire_id).await.expect("get").expect("row").state(),
         InboxState::Delivered
     );
-    let events = frontend.events();
+    let events = recorder.events();
     assert!(
         events.iter().any(|event| matches!(
             event,
@@ -472,7 +472,7 @@ async fn a_turn_opened_on_a_fire_and_a_message_is_a_peer_s() {
 /// worked, and a followup waits for the turn's end.
 #[tokio::test]
 async fn a_driver_s_turn_opens_on_the_items_it_was_handed_and_no_later_arrival() {
-    let (agent, provider, store, session_id, _frontend) =
+    let (agent, provider, store, session_id, _recorder) =
         agent_with_session(vec![text_round("the first"), text_round("and the second")]).await;
     let inbox = store.inbox_store();
     let first = store
@@ -574,7 +574,7 @@ async fn a_driver_s_turn_opens_on_the_items_it_was_handed_and_no_later_arrival()
 /// then, which the driver that handed it in is told.
 #[tokio::test]
 async fn a_fire_joined_before_its_turn_opens_is_opened_on_as_it_is_by_then() {
-    let (agent, provider, store, session_id, _frontend) =
+    let (agent, provider, store, session_id, _recorder) =
         agent_with_session(vec![text_round("on it")]).await;
     let inbox = store.inbox_store();
     let first = store
@@ -639,7 +639,7 @@ async fn a_fire_joined_before_its_turn_opens_is_opened_on_as_it_is_by_then() {
 /// nothing, and the second fire waits for a turn opened on it.
 #[tokio::test]
 async fn a_fire_queued_after_the_one_handed_in_was_withdrawn_is_another_fire() {
-    let (agent, provider, store, session_id, _frontend) =
+    let (agent, provider, store, session_id, _recorder) =
         agent_with_session(vec![text_round("never asked")]).await;
     let inbox = store.inbox_store();
     let first = store
@@ -693,7 +693,7 @@ async fn a_fire_queued_after_the_one_handed_in_was_withdrawn_is_another_fire() {
 /// failed at nothing. Its row says what its driver says of it, a turn somebody stopped.
 #[tokio::test]
 async fn an_opening_emptied_behind_a_compaction_is_recorded_as_a_stopped_turn() {
-    let (mut agent, provider, store, session_id, _frontend) = agent_with_session(vec![
+    let (mut agent, provider, store, session_id, _recorder) = agent_with_session(vec![
         text_round("the first answer"),
         text_round("a summary"),
     ])
@@ -955,7 +955,7 @@ async fn an_inbox_turn_that_fails_before_anything_is_appended_resets_its_items()
 /// shown above the reply.
 #[tokio::test]
 async fn a_turn_announces_the_message_it_opens_with() {
-    let (agent, _provider, _store, _session, frontend) =
+    let (agent, _provider, _store, _session, recorder) =
         agent_with_session(vec![text_round("reply")]).await;
     let mut messages = Conversation::new();
     agent
@@ -966,7 +966,7 @@ async fn a_turn_announces_the_message_it_opens_with() {
         )
         .await
         .expect("turn");
-    let events = frontend.events();
+    let events = recorder.events();
     let position = |wanted: fn(&EngineEvent) -> bool| {
         events
             .iter()
@@ -1016,7 +1016,7 @@ async fn a_turn_announces_the_message_it_opens_with() {
 /// round boundary, and its row records the stop's own reason rather than one of the engine's.
 #[tokio::test]
 async fn a_turn_stopped_as_abandoned_records_abandoned() {
-    let (agent, _provider, store, session, _frontend) =
+    let (agent, _provider, store, session, _recorder) =
         agent_with_session(vec![text_round("first"), text_round("second")]).await;
     let mut messages = Conversation::new();
     let cancellation = crate::TurnCancellation::new();
@@ -1103,7 +1103,7 @@ fn a_derived_cancellation_means_its_parent_s_reason() {
 /// is a schedule's, words nobody typed, and a typed prompt is a person's.
 #[tokio::test]
 async fn a_turns_requests_report_the_origin_its_door_stated() {
-    let (agent, provider, store, session, _frontend) =
+    let (agent, provider, store, session, _recorder) =
         agent_with_session(vec![text_round("ok"), text_round("ok")]).await;
     store
         .schedule_store()
@@ -1164,7 +1164,7 @@ async fn a_turns_requests_report_the_origin_its_door_stated() {
 /// second, and the row learns both numbers when that one closes.
 #[tokio::test]
 async fn a_turn_canceled_before_its_first_request_still_took_its_number() {
-    let (agent, provider, store, session, _frontend) =
+    let (agent, provider, store, session, _recorder) =
         agent_with_session(vec![text_round("ok")]).await;
     let mut messages = Conversation::new();
     let canceled = crate::TurnCancellation::new();
@@ -1206,7 +1206,7 @@ async fn a_turn_canceled_before_its_first_request_still_took_its_number() {
 async fn a_turns_position_is_on_every_request_and_on_the_row() {
     // A call to a tool that does not exist: the agent answers it with an error result and
     // comes straight back, which is the second request of the same turn.
-    let (agent, provider, store, session, _frontend) = agent_with_session(vec![
+    let (agent, provider, store, session, _recorder) = agent_with_session(vec![
         vec![
             MockEvent::ToolUseStart {
                 id: "call-0".to_string(),
@@ -1672,7 +1672,7 @@ async fn recorded_replies(
 #[tokio::test]
 async fn every_reply_records_how_it_stopped() {
     use meka_provider::mock::MockStopReason;
-    let (agent, _provider, store, session_id, _frontend) = agent_with_session(vec![
+    let (agent, _provider, store, session_id, _recorder) = agent_with_session(vec![
         vec![
             MockEvent::ToolUseStart {
                 id: "call-1".to_string(),
@@ -1733,7 +1733,7 @@ async fn every_reply_records_how_it_stopped() {
 #[tokio::test]
 async fn an_empty_reply_is_recorded_as_it_came_and_a_refusal_carries_only_the_models_words() {
     use meka_provider::mock::MockStopReason;
-    let (agent, _provider, store, session_id, frontend) = agent_with_session(vec![
+    let (agent, _provider, store, session_id, recorder) = agent_with_session(vec![
         vec![MockEvent::MessageEnd {
             stop_reason: MockStopReason::Refusal,
         }],
@@ -1762,7 +1762,7 @@ async fn an_empty_reply_is_recorded_as_it_came_and_a_refusal_carries_only_the_mo
     });
     let replies = recorded_replies(&store, session_id).await;
     assert!(replies[0].0.content.is_empty(), "{replies:?}");
-    let events = frontend.events();
+    let events = recorder.events();
     assert!(
         events
             .iter()
@@ -1792,7 +1792,7 @@ async fn an_empty_reply_is_recorded_as_it_came_and_a_refusal_carries_only_the_mo
 #[tokio::test]
 async fn an_empty_reply_a_stop_lands_behind_is_recorded() {
     use meka_provider::mock::MockStopReason;
-    let (agent, _provider, store, session_id, frontend) = agent_with_session(vec![vec![
+    let (agent, _provider, store, session_id, recorder) = agent_with_session(vec![vec![
         MockEvent::Usage { input_tokens: 7 },
         MockEvent::MessageEnd {
             stop_reason: MockStopReason::EndTurn,
@@ -1831,12 +1831,12 @@ async fn an_empty_reply_a_stop_lands_behind_is_recorded() {
         Some(StopReason::EndTurn)
     );
     assert!(
-        frontend
+        recorder
             .events()
             .iter()
             .any(|event| matches!(event, EngineEvent::NoAnswer)),
         "{:?}",
-        frontend.events()
+        recorder.events()
     );
 }
 
@@ -1846,7 +1846,7 @@ async fn an_empty_reply_a_stop_lands_behind_is_recorded() {
 #[tokio::test]
 async fn what_a_failed_stream_held_is_never_shown_and_leaves_the_retry() {
     use meka_provider::mock::MockStopReason;
-    let (agent, _provider, _store, _session_id, frontend) = agent_with_session(vec![
+    let (agent, _provider, _store, _session_id, recorder) = agent_with_session(vec![
         vec![MockEvent::FailStreamHolding {
             message: "connection reset".to_string(),
             held: vec![
@@ -1879,13 +1879,13 @@ async fn what_a_failed_stream_held_is_never_shown_and_leaves_the_retry() {
         .await
         .expect("the retry carries the turn");
     assert!(
-        !frontend.events().iter().any(|event| matches!(
+        !recorder.events().iter().any(|event| matches!(
             event,
             EngineEvent::ToolCallComposing { id, .. }
                 | EngineEvent::ToolCallStarted { id, .. } if id == "call-held"
         )),
         "{:?}",
-        frontend.events()
+        recorder.events()
     );
     assert!(
         messages
@@ -2064,7 +2064,7 @@ fn an_overtaken_thought_ends_once_and_then_for_what_it_drew_since() {
 /// What a reply of `events` drew of its reasoning and its answer, one word per event, and the
 /// blocks it recorded.
 async fn drawn_and_recorded(events: Vec<MockEvent>) -> (Vec<String>, Vec<ContentBlock>) {
-    let (agent, _provider, _store, _session_id, frontend) = agent_with_session(vec![events]).await;
+    let (agent, _provider, _store, _session_id, recorder) = agent_with_session(vec![events]).await;
     let mut messages = Conversation::new();
     agent
         .run_turn(
@@ -2074,7 +2074,7 @@ async fn drawn_and_recorded(events: Vec<MockEvent>) -> (Vec<String>, Vec<Content
         )
         .await
         .expect("the turn");
-    let drawn = frontend
+    let drawn = recorder
         .events()
         .into_iter()
         .filter(|event| {
@@ -2203,7 +2203,7 @@ async fn a_part_that_opens_inside_a_thought_is_drawn_after_the_thought_ends() {
 #[tokio::test]
 async fn a_stopped_reply_is_recorded_whole_and_its_context_holds_no_unrun_call() {
     use meka_provider::mock::MockStopReason;
-    let (agent, _provider, store, session_id, _frontend) = agent_with_session(vec![vec![
+    let (agent, _provider, store, session_id, _recorder) = agent_with_session(vec![vec![
         MockEvent::ThinkingDelta {
             text: "pondering".to_string(),
         },
@@ -2289,7 +2289,7 @@ fn a_reply_with_a_call_then(last: MockEvent) -> Vec<MockEvent> {
 #[tokio::test]
 async fn a_round_cut_at_the_limit_is_said_after_its_calls() {
     use meka_provider::mock::MockStopReason;
-    let (agent, _provider, _store, _session_id, frontend) = agent_with_session(vec![
+    let (agent, _provider, _store, _session_id, recorder) = agent_with_session(vec![
         a_reply_with_a_call_then(MockEvent::MessageEnd {
             stop_reason: MockStopReason::MaxTokens,
         }),
@@ -2315,7 +2315,7 @@ async fn a_round_cut_at_the_limit_is_said_after_its_calls() {
         )
         .await
         .expect("the turn runs");
-    let events = frontend.events();
+    let events = recorder.events();
     let stopped: Vec<usize> = events
         .iter()
         .enumerate()
@@ -2340,7 +2340,7 @@ async fn a_round_cut_at_the_limit_is_said_after_its_calls() {
 #[tokio::test]
 async fn a_whole_reply_s_refusal_is_shown() {
     use meka_provider::mock::MockStopReason;
-    let (mut agent, _provider, _store, _session_id, frontend) = agent_with_session(vec![vec![
+    let (mut agent, _provider, _store, _session_id, recorder) = agent_with_session(vec![vec![
         MockEvent::Refusal {
             text: "I can't help with that.".to_string(),
         },
@@ -2360,12 +2360,12 @@ async fn a_whole_reply_s_refusal_is_shown() {
         .expect("the turn runs");
     assert_eq!(outcome.stop_reason, StopReason::Refusal);
     assert!(
-        frontend.events().iter().any(|event| matches!(
+        recorder.events().iter().any(|event| matches!(
             event,
             EngineEvent::AssistantTextDelta(text) if text == "I can't help with that."
         )),
         "{:?}",
-        frontend.events()
+        recorder.events()
     );
 }
 
@@ -2375,7 +2375,7 @@ async fn a_whole_reply_s_refusal_is_shown() {
 #[tokio::test]
 async fn a_prompt_withdrawn_on_a_stop_goes_though_a_reply_was_recorded() {
     use meka_provider::mock::MockStopReason;
-    let (agent, _provider, store, session_id, _frontend) = agent_with_session(vec![vec![
+    let (agent, _provider, store, session_id, _recorder) = agent_with_session(vec![vec![
         MockEvent::ThinkingDelta {
             text: "pondering".to_string(),
         },
@@ -2423,7 +2423,7 @@ async fn a_prompt_withdrawn_on_a_stop_goes_though_a_reply_was_recorded() {
 /// words.
 #[tokio::test]
 async fn a_failed_reply_is_recorded_whole_and_its_context_holds_no_unrun_call() {
-    let (agent, _provider, store, session_id, _frontend) =
+    let (agent, _provider, store, session_id, _recorder) =
         agent_with_session(vec![a_reply_with_a_call_then(MockEvent::Fail {
             message: "the stream broke".to_string(),
         })])
@@ -2463,7 +2463,7 @@ async fn a_failed_reply_is_recorded_whole_and_its_context_holds_no_unrun_call() 
 /// the request that carries the message holds the reasoning without the call.
 #[tokio::test]
 async fn an_interrupted_reply_is_recorded_whole_and_the_next_request_holds_no_unrun_call() {
-    let (agent, provider, store, session_id, _frontend) = agent_with_session(vec![
+    let (agent, provider, store, session_id, _recorder) = agent_with_session(vec![
         a_reply_with_a_call_then(MockEvent::Sleep { ms: 5000 }),
         text_round("carrying on with your message"),
     ])
@@ -2511,8 +2511,8 @@ async fn an_interrupted_reply_is_recorded_whole_and_the_next_request_holds_no_un
     );
 }
 
-fn notices(frontend: &meka_base::ports::testing::Recorder) -> Vec<String> {
-    frontend
+fn notices(recorder: &meka_base::ports::testing::Recorder) -> Vec<String> {
+    recorder
         .events()
         .iter()
         .filter_map(|event| match event {
@@ -2527,7 +2527,7 @@ fn notices(frontend: &meka_base::ports::testing::Recorder) -> Vec<String> {
 /// would silence the ceiling check until the next uncut round.
 #[tokio::test]
 async fn a_cut_stream_leaves_the_last_occupancy_standing() {
-    let (agent, _provider, store, session_id, _frontend) = agent_with_session(vec![
+    let (agent, _provider, store, session_id, _recorder) = agent_with_session(vec![
         vec![
             MockEvent::Usage { input_tokens: 500 },
             MockEvent::Text {
@@ -2589,7 +2589,7 @@ async fn a_cut_stream_leaves_the_last_occupancy_standing() {
 /// was cut to the floor. Only a stream cut before it measured keeps the last figure.
 #[tokio::test]
 async fn an_uncut_round_that_reports_no_usage_still_clears_the_reservation() {
-    let (agent, _provider, _store, _session_id, _frontend) =
+    let (agent, _provider, _store, _session_id, _recorder) =
         agent_with_session(vec![text_round("unmeasured")]).await;
     agent
         .cells()
@@ -2616,7 +2616,7 @@ async fn an_uncut_round_that_reports_no_usage_still_clears_the_reservation() {
 /// model no longer holds and a repeated mistake gets no hint.
 #[tokio::test]
 async fn a_rewrite_forgets_the_files_read_and_the_advisories_shown() {
-    let (agent, _provider, _store, _session_id, _frontend) =
+    let (agent, _provider, _store, _session_id, _recorder) =
         agent_with_session(vec![text_round("ok")]).await;
     agent
         .tool_registry()
@@ -2643,7 +2643,7 @@ async fn a_rewrite_forgets_the_files_read_and_the_advisories_shown() {
 /// carries on with a request that ends on the message.
 #[tokio::test]
 async fn an_interrupt_cuts_a_streaming_answer_and_the_turn_goes_on_with_it() {
-    let (agent, provider, store, session_id, frontend) = agent_with_session(vec![
+    let (agent, provider, store, session_id, recorder) = agent_with_session(vec![
         a_stalled_answer("the first half", " and the rest, never sent"),
         text_round("carrying on with your message"),
     ])
@@ -2720,11 +2720,11 @@ async fn an_interrupt_cuts_a_streaming_answer_and_the_turn_goes_on_with_it() {
         "{stored:?}"
     );
     assert!(
-        notices(&frontend)
+        notices(&recorder)
             .iter()
             .any(|text| text == "Interrupted the answer to read a message from 'test'."),
         "the cut is announced: {:?}",
-        notices(&frontend)
+        notices(&recorder)
     );
 }
 
@@ -2735,7 +2735,7 @@ async fn an_interrupt_cuts_a_streaming_answer_and_the_turn_goes_on_with_it() {
 async fn a_steer_that_arrives_during_the_nudged_reply_rides_the_nudge() {
     use meka_provider::mock::MockStopReason;
 
-    let (agent, provider, store, session_id, _frontend) = agent_with_session(vec![
+    let (agent, provider, store, session_id, _recorder) = agent_with_session(vec![
         checklist_call_round(
             "add-1",
             "checklist_add",
@@ -2808,7 +2808,7 @@ async fn a_steer_that_arrives_during_the_nudged_reply_rides_the_nudge() {
 async fn a_steer_that_arrives_during_the_final_reply_continues_the_turn() {
     use meka_provider::mock::MockStopReason;
 
-    let (agent, provider, store, session_id, _frontend) = agent_with_session(vec![
+    let (agent, provider, store, session_id, _recorder) = agent_with_session(vec![
         vec![
             MockEvent::Sleep { ms: 400 },
             MockEvent::Text {
@@ -2883,7 +2883,7 @@ async fn a_steer_that_arrives_during_the_final_reply_continues_the_turn() {
 async fn an_interrupt_during_a_nudge_round_rides_the_nudge() {
     use meka_provider::mock::MockStopReason;
 
-    let (agent, _provider, store, session_id, _frontend) = agent_with_session(vec![
+    let (agent, _provider, store, session_id, _recorder) = agent_with_session(vec![
         checklist_call_round(
             "add-1",
             "checklist_add",
@@ -2970,7 +2970,7 @@ async fn an_interrupt_during_a_nudge_round_rides_the_nudge() {
 /// opening.
 #[tokio::test]
 async fn an_interrupt_before_the_provider_answers_joins_the_prompt_it_cut() {
-    let (agent, provider, store, session_id, _frontend) = agent_with_session(vec![
+    let (agent, provider, store, session_id, _recorder) = agent_with_session(vec![
         vec![
             MockEvent::Sleep { ms: 5000 },
             MockEvent::Text {
@@ -3059,7 +3059,7 @@ async fn an_interrupt_before_the_provider_answers_joins_the_prompt_it_cut() {
 /// would.
 #[tokio::test]
 async fn an_interrupt_that_cannot_save_its_prompt_puts_its_outcomes_back() {
-    let (mut agent, _provider, store, session_id, _frontend) = agent_with_session(vec![
+    let (mut agent, _provider, store, session_id, _recorder) = agent_with_session(vec![
         vec![
             MockEvent::Sleep { ms: 5000 },
             MockEvent::Text {
@@ -3171,7 +3171,7 @@ async fn claimed_outcome(store: &Store, session_id: Uuid) -> Vec<meka_base::task
 /// vision, puts back the outcomes it was to carry, so a turn that can carry them reads them.
 #[tokio::test]
 async fn a_turn_refused_before_it_opens_puts_its_outcomes_back() {
-    let (mut agent, provider, store, session_id, _frontend) =
+    let (mut agent, provider, store, session_id, _recorder) =
         agent_with_session(vec![text_round("seen")]).await;
     agent.enable_background_for_test(2);
     let mut messages = Conversation::new();
@@ -3212,7 +3212,7 @@ async fn a_turn_refused_before_it_opens_puts_its_outcomes_back() {
 /// back the outcomes the prompt carries: no stored message holds them.
 #[tokio::test]
 async fn a_failed_turn_whose_prompt_cannot_be_saved_puts_its_outcomes_back() {
-    let (mut agent, _provider, store, session_id, _frontend) =
+    let (mut agent, _provider, store, session_id, _recorder) =
         agent_with_session(vec![vec![MockEvent::Fail {
             message: "the provider broke".to_string(),
         }]])
@@ -3249,7 +3249,7 @@ async fn a_failed_turn_whose_prompt_cannot_be_saved_puts_its_outcomes_back() {
 /// dropped and the turn goes on as the streaming path does when nothing had streamed.
 #[tokio::test]
 async fn an_interrupt_drops_a_blocking_reply_still_being_generated_and_goes_on() {
-    let (mut agent, provider, store, session_id, _frontend) = agent_with_session(vec![
+    let (mut agent, provider, store, session_id, _recorder) = agent_with_session(vec![
         vec![
             MockEvent::Sleep { ms: 3000 },
             MockEvent::Text {
@@ -3350,7 +3350,7 @@ async fn an_interrupt_during_a_tool_round_waits_for_its_results() {
 /// when it then fails, and the interrupt that joined the prompt is offered again with it.
 #[tokio::test]
 async fn a_withdrawn_prompt_takes_the_interrupt_that_joined_it_back_too() {
-    let (agent, _provider, store, session_id, _frontend) = agent_with_session(vec![
+    let (agent, _provider, store, session_id, _recorder) = agent_with_session(vec![
         vec![
             MockEvent::Sleep { ms: 5000 },
             MockEvent::Text {
@@ -3430,7 +3430,7 @@ async fn a_withdrawn_prompt_takes_the_interrupt_that_joined_it_back_too() {
 #[tokio::test]
 async fn a_prompt_an_interrupt_landed_an_outcome_on_is_kept_when_the_turn_fails() {
     use meka_base::task::{BackgroundTask, TaskStatus};
-    let (mut agent, _provider, store, session_id, _frontend) = agent_with_session(vec![
+    let (mut agent, _provider, store, session_id, _recorder) = agent_with_session(vec![
         vec![
             MockEvent::Sleep { ms: 5000 },
             MockEvent::Text {
@@ -3552,7 +3552,7 @@ async fn a_prompt_an_interrupt_landed_an_outcome_on_is_kept_when_the_turn_fails(
 /// says nothing: no message, no request, no row.
 #[tokio::test]
 async fn a_turn_whose_items_were_all_withdrawn_while_it_started_sends_nothing() {
-    let (agent, provider, store, session_id, _frontend) =
+    let (agent, provider, store, session_id, _recorder) =
         agent_with_session(vec![text_round("unreachable")]).await;
     let inbox = store.inbox_store();
     let id = inbox
@@ -3615,7 +3615,7 @@ async fn a_profile_without_vision_is_refused_a_turn_over_a_history_with_images()
             },
         ]
     };
-    let (agent, provider, store, session_id, _frontend) =
+    let (agent, provider, store, session_id, _recorder) =
         agent_with_session(vec![answer("seen"), answer("seen again")]).await;
     let mut messages = Conversation::new();
     agent
@@ -3673,7 +3673,7 @@ async fn a_profile_without_vision_is_refused_a_turn_over_a_history_with_images()
 #[tokio::test]
 async fn an_interrupt_does_not_spend_the_degrade_tier_it_cut() {
     use meka_provider::mock::MockStopReason;
-    let (agent, provider, store, session_id, _frontend) = agent_with_session(vec![
+    let (agent, provider, store, session_id, _recorder) = agent_with_session(vec![
         // Refused: the attachments tier strips the image and retries.
         vec![MockEvent::FailInvalidRequest {
             message: REJECTION.to_string(),
@@ -4780,8 +4780,8 @@ async fn a_withdrawal_that_cannot_be_saved_leaves_the_prompt_where_it_was() {
     ]]));
     let (mut agent, store) =
         agent_at_for_test(Arc::clone(&provider) as Arc<dyn Provider>, &path).await;
-    let frontend = Arc::new(meka_base::ports::testing::Recorder::new());
-    agent.cells.record_for_test(&frontend);
+    let recorder = Arc::new(meka_base::ports::testing::Recorder::new());
+    agent.cells.record_for_test(&recorder);
     let session_id = store
         .create_session(None, "test-profile".to_string())
         .await
@@ -4818,7 +4818,7 @@ async fn a_withdrawal_that_cannot_be_saved_leaves_the_prompt_where_it_was() {
         "as it stays in the store"
     );
     assert!(
-        !frontend
+        !recorder
             .events()
             .iter()
             .any(|event| matches!(event, EngineEvent::PromptWithdrawn)),
@@ -5462,9 +5462,9 @@ async fn a_withdrawn_prompt_gives_its_announcement_back_to_the_next_turn() {
 /// the absence of the act, and the host reads it as such.
 #[tokio::test]
 async fn a_withdrawal_is_announced_once_and_a_kept_prompt_not_at_all() {
-    let (agent, frontend) = agent_recording_for_test(unreachable_provider(2)).await;
-    let announced = |frontend: &meka_base::ports::testing::Recorder| {
-        frontend
+    let (agent, recorder) = agent_recording_for_test(unreachable_provider(2)).await;
+    let announced = |recorder: &meka_base::ports::testing::Recorder| {
+        recorder
             .events()
             .iter()
             .filter(|event| matches!(event, meka_base::ports::EngineEvent::PromptWithdrawn))
@@ -5481,10 +5481,10 @@ async fn a_withdrawal_is_announced_once_and_a_kept_prompt_not_at_all() {
         .await
         .expect_err("the provider is unreachable");
     assert_eq!(
-        announced(&frontend),
+        announced(&recorder),
         0,
         "a kept prompt is not announced as withdrawn: {:?}",
-        frontend.events()
+        recorder.events()
     );
 
     agent
@@ -5498,10 +5498,10 @@ async fn a_withdrawal_is_announced_once_and_a_kept_prompt_not_at_all() {
         .await
         .expect_err("the provider is unreachable");
     assert_eq!(
-        announced(&frontend),
+        announced(&recorder),
         1,
         "the withdrawal is announced exactly once: {:?}",
-        frontend.events()
+        recorder.events()
     );
 }
 
@@ -5642,16 +5642,16 @@ async fn a_fire_that_got_as_far_as_a_tool_call_keeps_everything() {
     );
 }
 
-/// [`agent_for_test`] with a frontend that records what the turn emitted.
+/// [`agent_for_test`] with a recorder that keeps what the turn emitted.
 async fn agent_recording_for_test(
     provider: Arc<dyn Provider>,
 ) -> (Agent, Arc<meka_base::ports::testing::Recorder>) {
-    let frontend = Arc::new(meka_base::ports::testing::Recorder::new());
+    let recorder = Arc::new(meka_base::ports::testing::Recorder::new());
     let (mut agent, _store) =
         agent_with_registry_for_test(provider, meka_tools::ToolRegistry::for_test(Vec::new()))
             .await;
-    agent.cells.record_for_test(&frontend);
-    (agent, frontend)
+    agent.cells.record_for_test(&recorder);
+    (agent, recorder)
 }
 
 /// A round that only reasoned is nudged for an answer, and on the blocking path the reasoning
@@ -5674,7 +5674,7 @@ async fn a_thinking_only_round_shows_its_thinking_without_streaming() {
             text: "the answer".to_string(),
         }],
     ]));
-    let (mut agent, frontend) =
+    let (mut agent, recorder) =
         agent_recording_for_test(Arc::clone(&provider) as Arc<dyn Provider>).await;
     agent.options.streaming = false;
 
@@ -5688,13 +5688,13 @@ async fn a_thinking_only_round_shows_its_thinking_without_streaming() {
         .await
         .expect("turn succeeds");
 
-    let events = frontend.events();
+    let events = recorder.events();
     assert!(
         events.iter().any(|event| matches!(
             event,
             EngineEvent::ThinkingBlock { content } if content == "weighing the options"
         )),
-        "the thinking-only round's reasoning reaches the frontend: {events:?}"
+        "the thinking-only round's reasoning reaches the recorder: {events:?}"
     );
     assert!(
         events.iter().any(|event| matches!(
@@ -5707,10 +5707,10 @@ async fn a_thinking_only_round_shows_its_thinking_without_streaming() {
 
 /// `--no-stream` must still show the answer.
 ///
-/// Every frontend renders assistant text from `AssistantTextDelta`, and the blocking path
-/// produces the whole message at once with no event channel to put one on. Nothing else carries
-/// the text: `TurnFinished` is a signal, and the message goes straight into the conversation
-/// log. So a turn that works perfectly prints nothing at all.
+/// Every host renders assistant text from `AssistantTextDelta`, and the blocking path produces the
+/// whole message at once with no event channel to put one on. Nothing else carries the text:
+/// `TurnFinished` is a signal, and the message goes straight into the conversation log. So a turn
+/// that works perfectly prints nothing at all.
 #[tokio::test]
 async fn a_turn_that_does_not_stream_still_shows_what_the_model_said() {
     use meka_provider::mock::{MockEvent, MockProvider};
@@ -5718,7 +5718,7 @@ async fn a_turn_that_does_not_stream_still_shows_what_the_model_said() {
     let provider = Arc::new(MockProvider::from_rounds(vec![vec![MockEvent::Text {
         text: "the answer".to_string(),
     }]]));
-    let (mut agent, frontend) =
+    let (mut agent, recorder) =
         agent_recording_for_test(Arc::clone(&provider) as Arc<dyn Provider>).await;
     agent.options.streaming = false;
 
@@ -5732,7 +5732,7 @@ async fn a_turn_that_does_not_stream_still_shows_what_the_model_said() {
         .await
         .expect("turn succeeds");
 
-    let events = frontend.events();
+    let events = recorder.events();
     let shown: String = events
         .iter()
         .filter_map(|event| match event {
@@ -5742,7 +5742,7 @@ async fn a_turn_that_does_not_stream_still_shows_what_the_model_said() {
         .collect();
     assert_eq!(
         shown, "the answer",
-        "nothing reached the frontend: {events:?}"
+        "nothing reached the recorder: {events:?}"
     );
 }
 
@@ -6625,7 +6625,7 @@ async fn a_call_left_open_at_a_clean_end_is_shown_and_answered_not_dropped() {
             },
         ],
     ]));
-    let (agent, frontend) =
+    let (agent, recorder) =
         agent_recording_for_test(Arc::clone(&provider) as Arc<dyn Provider>).await;
     let mut messages = Conversation::new();
     agent
@@ -6636,7 +6636,7 @@ async fn a_call_left_open_at_a_clean_end_is_shown_and_answered_not_dropped() {
         )
         .await
         .expect("the turn ends");
-    let about_the_call: Vec<&str> = frontend
+    let about_the_call: Vec<&str> = recorder
         .events()
         .iter()
         .filter_map(|event| match event {
@@ -6733,7 +6733,7 @@ async fn a_call_a_retried_stream_did_not_bring_again_is_dropped_as_composing() {
             },
         ],
     ]));
-    let (agent, frontend) =
+    let (agent, recorder) =
         agent_recording_for_test(Arc::clone(&provider) as Arc<dyn Provider>).await;
 
     let mut messages = Conversation::new();
@@ -6746,7 +6746,7 @@ async fn a_call_a_retried_stream_did_not_bring_again_is_dropped_as_composing() {
         .await
         .expect("the retry carries the turn");
 
-    let dropped: Vec<(String, bool)> = frontend
+    let dropped: Vec<(String, bool)> = recorder
         .events()
         .into_iter()
         .filter_map(|event| match event {
@@ -6756,7 +6756,7 @@ async fn a_call_a_retried_stream_did_not_bring_again_is_dropped_as_composing() {
         .collect();
     assert_eq!(dropped, [("call_a".to_string(), false)]);
     assert!(
-        frontend.events().iter().any(
+        recorder.events().iter().any(
             |event| matches!(event, EngineEvent::ToolCallCompleted { id, .. } if id == "call_b")
         ),
         "the call the retry brought runs"
@@ -6794,7 +6794,7 @@ async fn a_retried_attempt_reporting_the_same_redaction_is_counted_and_shown_onc
             },
         ],
     ]));
-    let (agent, frontend) =
+    let (agent, recorder) =
         agent_recording_for_test(Arc::clone(&provider) as Arc<dyn Provider>).await;
 
     let mut messages = Conversation::new();
@@ -6811,7 +6811,7 @@ async fn a_retried_attempt_reporting_the_same_redaction_is_counted_and_shown_onc
     assert_eq!(snapshot.redactions, 1);
     assert_eq!(snapshot.redacted_images, 1);
     assert_eq!(snapshot.redacted_bytes, 4);
-    let shown = frontend
+    let shown = recorder
         .events()
         .iter()
         .filter(|event| matches!(event, EngineEvent::Notice(notice) if notice.redaction.is_some()))
@@ -7138,7 +7138,7 @@ async fn a_redaction_reported_without_a_stream_is_counted_too() {
             text: "done".to_string(),
         },
     ]]));
-    let (mut agent, _frontend) =
+    let (mut agent, _recorder) =
         agent_recording_for_test(Arc::clone(&provider) as Arc<dyn Provider>).await;
     agent.options.streaming = false;
 
@@ -7459,8 +7459,8 @@ async fn a_rejected_thinking_signature_is_answered_by_the_conversation_without_i
         ],
     ]));
     let (mut agent, store) = agent_for_test(provider.clone()).await;
-    let frontend = Arc::new(meka_base::ports::testing::Recorder::new());
-    agent.cells.record_for_test(&frontend);
+    let recorder = Arc::new(meka_base::ports::testing::Recorder::new());
+    agent.cells.record_for_test(&recorder);
     let mut messages = Conversation::new();
     for prompt in ["first", "second"] {
         let outcome = agent
@@ -7483,9 +7483,9 @@ async fn a_rejected_thinking_signature_is_answered_by_the_conversation_without_i
     assert!(carries_claude_thinking(&streams[1].messages));
     assert!(!carries_claude_thinking(&streams[2].messages));
     assert!(
-        notices(&frontend).contains(&THINKING_RETRY_NOTICE.to_string()),
+        notices(&recorder).contains(&THINKING_RETRY_NOTICE.to_string()),
         "the retry says so: {:?}",
-        notices(&frontend)
+        notices(&recorder)
     );
     assert_eq!(
         streams[2].messages.last().map(Message::text_content),
@@ -7558,9 +7558,9 @@ async fn ask(
         .await
 }
 
-/// Whether `frontend` was told how to go on after a switch from `previous`.
-fn told_to_switch_back(frontend: &meka_base::ports::testing::Recorder, previous: &str) -> bool {
-    notices(frontend).contains(&switch_rejected_notice(previous))
+/// Whether `recorder` was told how to go on after a switch from `previous`.
+fn told_to_switch_back(recorder: &meka_base::ports::testing::Recorder, previous: &str) -> bool {
+    notices(recorder).contains(&switch_rejected_notice(previous))
 }
 
 /// The first request after a switch carries a conversation another profile produced, so its
@@ -7569,7 +7569,7 @@ fn told_to_switch_back(frontend: &meka_base::ports::testing::Recorder, previous:
 #[tokio::test]
 async fn a_rejection_right_after_a_switch_is_not_degraded_and_says_how_to_go_on() {
     for switched in [true, false] {
-        let (agent, provider, _store, _session_id, frontend) = agent_with_session(vec![
+        let (agent, provider, _store, _session_id, recorder) = agent_with_session(vec![
             text_round("first answer"),
             rejected(),
             text_round("without the image"),
@@ -7600,10 +7600,10 @@ async fn a_rejection_right_after_a_switch_is_not_degraded_and_says_how_to_go_on(
             "switched {switched}: a degraded retry only without the switch"
         );
         assert_eq!(
-            told_to_switch_back(&frontend, "test-profile"),
+            told_to_switch_back(&recorder, "test-profile"),
             switched,
             "{:?}",
-            notices(&frontend)
+            notices(&recorder)
         );
     }
 }
@@ -7613,7 +7613,7 @@ async fn a_rejection_right_after_a_switch_is_not_degraded_and_says_how_to_go_on(
 /// turn's attachment, and nothing is said of switching back.
 #[tokio::test]
 async fn a_switch_after_a_compaction_that_kept_no_turn_is_no_switch() {
-    let (agent, provider, _store, _session_id, frontend) = agent_with_session(vec![
+    let (agent, provider, _store, _session_id, recorder) = agent_with_session(vec![
         text_round("first answer"),
         text_round("a summary"),
         rejected(),
@@ -7656,9 +7656,9 @@ async fn a_switch_after_a_compaction_that_kept_no_turn_is_no_switch() {
         "the retry that answered went without the image"
     );
     assert!(
-        !told_to_switch_back(&frontend, "test-profile"),
+        !told_to_switch_back(&recorder, "test-profile"),
         "{:?}",
-        notices(&frontend)
+        notices(&recorder)
     );
 }
 
@@ -7666,7 +7666,7 @@ async fn a_switch_after_a_compaction_that_kept_no_turn_is_no_switch() {
 /// provider names is known on both sides.
 #[tokio::test]
 async fn a_model_change_within_one_process_is_a_switch() {
-    let (agent, _provider, _store, _session_id, frontend) = agent_with_session_over(
+    let (agent, _provider, _store, _session_id, recorder) = agent_with_session_over(
         MockProvider::from_rounds(vec![text_round("first answer")]).naming_model("model-a"),
     )
     .await;
@@ -7690,9 +7690,9 @@ async fn a_model_change_within_one_process_is_a_switch() {
         .expect_err("rejected");
     assert_eq!(changed.streams().len(), 1, "no degraded retry");
     assert!(
-        told_to_switch_back(&frontend, "test-profile"),
+        told_to_switch_back(&recorder, "test-profile"),
         "{:?}",
-        notices(&frontend)
+        notices(&recorder)
     );
 }
 
@@ -7700,7 +7700,7 @@ async fn a_model_change_within_one_process_is_a_switch() {
 /// a switch takes the reprieve and then degrades, as it would without the switch.
 #[tokio::test(start_paused = true)]
 async fn an_outage_right_after_a_switch_takes_the_reprieve_then_degrades() {
-    let (agent, _provider, _store, _session_id, frontend) =
+    let (agent, _provider, _store, _session_id, recorder) =
         agent_with_session(vec![text_round("first answer")]).await;
     let mut messages = Conversation::new();
     ask(&agent, &mut messages, "first", Vec::new())
@@ -7731,9 +7731,9 @@ async fn an_outage_right_after_a_switch_takes_the_reprieve_then_degrades() {
         "the retry that answered went without the image"
     );
     assert!(
-        !told_to_switch_back(&frontend, "test-profile"),
+        !told_to_switch_back(&recorder, "test-profile"),
         "{:?}",
-        notices(&frontend)
+        notices(&recorder)
     );
 }
 
@@ -7741,7 +7741,7 @@ async fn an_outage_right_after_a_switch_takes_the_reprieve_then_degrades() {
 /// failure reaches its parent, on whose screen a notice to compact would compact the parent.
 #[tokio::test]
 async fn a_sub_agent_s_rejection_right_after_a_switch_says_nothing() {
-    let (mut agent, provider, _store, _session_id, frontend) = agent_with_session(vec![
+    let (mut agent, provider, _store, _session_id, recorder) = agent_with_session(vec![
         text_round("first answer"),
         rejected(),
         text_round("without the image"),
@@ -7768,9 +7768,9 @@ async fn a_sub_agent_s_rejection_right_after_a_switch_says_nothing() {
         .expect_err("rejected");
     assert_eq!(provider.streams().len(), 2, "no degraded retry");
     assert!(
-        !told_to_switch_back(&frontend, "test-profile"),
+        !told_to_switch_back(&recorder, "test-profile"),
         "{:?}",
-        notices(&frontend)
+        notices(&recorder)
     );
 }
 
@@ -7779,7 +7779,7 @@ async fn a_sub_agent_s_rejection_right_after_a_switch_says_nothing() {
 /// rejection degrades the turn's attachment.
 #[tokio::test]
 async fn a_reply_from_a_profile_no_longer_configured_is_no_switch() {
-    let (agent, _provider, store, session_id, _frontend) =
+    let (agent, _provider, store, session_id, _recorder) =
         agent_with_session(vec![text_round("first answer")]).await;
     let mut messages = Conversation::new();
     ask(&agent, &mut messages, "first", Vec::new())
@@ -7791,7 +7791,7 @@ async fn a_reply_from_a_profile_no_longer_configured_is_no_switch() {
         rejected(),
         text_round("without the image"),
     ]));
-    let frontend = Arc::new(meka_base::ports::testing::Recorder::new());
+    let recorder = Arc::new(meka_base::ports::testing::Recorder::new());
     let renamed = crate::testing::build_test_agent_on(
         meka_tools::session::SessionMaterials {
             providers: Arc::new(meka_provider::ProviderRegistry::for_test(
@@ -7807,8 +7807,8 @@ async fn a_reply_from_a_profile_no_longer_configured_is_no_switch() {
             vision: true,
             max_output_tokens: None,
         },
-        frontend.clone(),
-        frontend.clone(),
+        recorder.clone(),
+        recorder.clone(),
         meka_tools::ToolRegistry::for_test(Vec::new()),
     );
     renamed.cells().session_id.set(session_id);
@@ -7819,9 +7819,9 @@ async fn a_reply_from_a_profile_no_longer_configured_is_no_switch() {
         .expect("the degraded retry answers");
     assert_eq!(provider.streams().len(), 2, "a degraded retry");
     assert!(
-        !told_to_switch_back(&frontend, "test-profile"),
+        !told_to_switch_back(&recorder, "test-profile"),
         "{:?}",
-        notices(&frontend)
+        notices(&recorder)
     );
 }
 
@@ -7830,7 +7830,7 @@ async fn a_reply_from_a_profile_no_longer_configured_is_no_switch() {
 /// conversation.
 #[tokio::test]
 async fn a_rejection_right_after_a_resume_under_another_profile_is_not_degraded() {
-    let (agent, _provider, store, session_id, _frontend) =
+    let (agent, _provider, store, session_id, _recorder) =
         agent_with_session(vec![text_round("first answer")]).await;
     let mut messages = Conversation::new();
     agent
@@ -7844,7 +7844,7 @@ async fn a_rejection_right_after_a_resume_under_another_profile_is_not_degraded(
     drop(agent);
 
     let provider = Arc::new(MockProvider::from_rounds(vec![rejected(), rejected()]));
-    let frontend = Arc::new(meka_base::ports::testing::Recorder::new());
+    let recorder = Arc::new(meka_base::ports::testing::Recorder::new());
     let resumed = crate::testing::build_test_agent_on(
         meka_tools::session::SessionMaterials::for_test(store.clone()),
         meka_provider::ResolvedProfile {
@@ -7854,8 +7854,8 @@ async fn a_rejection_right_after_a_resume_under_another_profile_is_not_degraded(
             vision: true,
             max_output_tokens: None,
         },
-        frontend.clone(),
-        frontend.clone(),
+        recorder.clone(),
+        recorder.clone(),
         meka_tools::ToolRegistry::for_test(Vec::new()),
     );
     resumed.cells().session_id.set(session_id);
@@ -7872,9 +7872,9 @@ async fn a_rejection_right_after_a_resume_under_another_profile_is_not_degraded(
         .expect_err("rejected");
     assert_eq!(provider.streams().len(), 1, "no degraded retry");
     assert!(
-        told_to_switch_back(&frontend, "test-profile"),
+        told_to_switch_back(&recorder, "test-profile"),
         "{:?}",
-        notices(&frontend)
+        notices(&recorder)
     );
 }
 
@@ -8466,7 +8466,7 @@ async fn the_rewind_hint_is_earned_by_a_tier_that_did_not_help() {
             refused(),
             refused(),
         ]));
-        let (agent, frontend) = agent_recording_for_test(provider).await;
+        let (agent, recorder) = agent_recording_for_test(provider).await;
         agent
             .run_turn(
                 &mut Conversation::new(),
@@ -8476,7 +8476,7 @@ async fn the_rewind_hint_is_earned_by_a_tier_that_did_not_help() {
             )
             .await
             .expect_err("every attempt was refused");
-        frontend.events().iter().any(
+        recorder.events().iter().any(
             |event| matches!(event, EngineEvent::Notice(notice) if notice.text.contains("rewind")),
         )
     }
@@ -8904,7 +8904,7 @@ async fn a_silent_thinking_block_announces_that_it_ended() {
             stop_reason: MockStopReason::EndTurn,
         },
     ]]));
-    let (agent, frontend) = agent_recording_for_test(provider).await;
+    let (agent, recorder) = agent_recording_for_test(provider).await;
 
     let mut messages = Conversation::new();
     agent
@@ -8916,7 +8916,7 @@ async fn a_silent_thinking_block_announces_that_it_ended() {
         .await
         .expect("turn succeeds");
 
-    let events = frontend.events();
+    let events = recorder.events();
     assert!(
         events
             .iter()
@@ -8960,7 +8960,7 @@ async fn a_turn_records_the_opaque_reasoning_it_was_handed() {
             stop_reason: MockStopReason::EndTurn,
         },
     ]]));
-    let (agent, _frontend) = agent_recording_for_test(provider).await;
+    let (agent, _recorder) = agent_recording_for_test(provider).await;
 
     let mut messages = Conversation::new();
     agent
@@ -9000,8 +9000,8 @@ async fn a_turn_records_the_opaque_reasoning_it_was_handed() {
 /// A stream that dies has to close out any thinking in flight.
 ///
 /// The failing turn emits no `TurnFinished`, and `ThinkingComplete` only arrives from a
-/// `content_block_stop` the stream never reached, so without this the frontend's live
-/// indicator keeps its line open and the error message prints onto that row.
+/// `content_block_stop` the stream never reached, so without this the screen's live indicator keeps
+/// its line open and the error message prints onto that row.
 #[tokio::test]
 async fn a_failed_stream_closes_out_thinking() {
     use meka_provider::mock::{MockEvent, MockProvider};
@@ -9009,7 +9009,7 @@ async fn a_failed_stream_closes_out_thinking() {
     let provider = Arc::new(MockProvider::from_rounds(vec![vec![MockEvent::Fail {
         message: "Overloaded".to_string(),
     }]]));
-    let (agent, frontend) = agent_recording_for_test(provider).await;
+    let (agent, recorder) = agent_recording_for_test(provider).await;
 
     let mut messages = Conversation::new();
     let outcome = agent
@@ -9021,7 +9021,7 @@ async fn a_failed_stream_closes_out_thinking() {
         .await;
     assert!(outcome.is_err(), "the turn is supposed to fail here");
 
-    let events = frontend.events();
+    let events = recorder.events();
     assert!(
         events
             .iter()
@@ -9030,9 +9030,9 @@ async fn a_failed_stream_closes_out_thinking() {
     );
 }
 
-/// The other direction: a block with readable text renders as a block, and must not also
-/// report an empty ending, since the frontend erases the indicator for one and keeps it for
-/// the other, so emitting both would erase a line and then commit nothing.
+/// The other direction: a block with readable text renders as a block, and must not also report an
+/// empty ending, since the screen erases the indicator for one and keeps it for the other, so
+/// emitting both would erase a line and then commit nothing.
 #[tokio::test]
 async fn a_thinking_block_with_text_reports_only_the_block() {
     use meka_provider::mock::{MockEvent, MockProvider, MockStopReason};
@@ -9053,7 +9053,7 @@ async fn a_thinking_block_with_text_reports_only_the_block() {
             stop_reason: MockStopReason::EndTurn,
         },
     ]]));
-    let (agent, frontend) = agent_recording_for_test(provider).await;
+    let (agent, recorder) = agent_recording_for_test(provider).await;
 
     let mut messages = Conversation::new();
     agent
@@ -9065,7 +9065,7 @@ async fn a_thinking_block_with_text_reports_only_the_block() {
         .await
         .expect("turn succeeds");
 
-    let events = frontend.events();
+    let events = recorder.events();
     assert!(
         events
             .iter()
@@ -9112,7 +9112,7 @@ async fn a_tool_call_announces_composition_before_dispatch() {
             },
         ],
     ]));
-    let (agent, frontend) = agent_recording_for_test(provider).await;
+    let (agent, recorder) = agent_recording_for_test(provider).await;
 
     let mut messages = Conversation::new();
     agent
@@ -9124,7 +9124,7 @@ async fn a_tool_call_announces_composition_before_dispatch() {
         .await
         .expect("turn succeeds");
 
-    let events = frontend.events();
+    let events = recorder.events();
     let composing = events
         .iter()
         .position(|event| {
@@ -9511,11 +9511,11 @@ async fn an_outcome_whose_round_fails_to_save_is_offered_again() {
     assert_eq!(undelivered.len(), 1, "the outcome is offered again");
 }
 
-/// An outcome that lands while a turn runs reaches the model at the turn's next round
-/// boundary, behind that round's results and in the same user message, as a steer does: the
-/// request after the round carries it and the round on disk holds it, the row is stamped so
-/// no turn of its own follows, the frontend is told what reported, and a boundary nothing had
-/// reached by carries nothing.
+/// An outcome that lands while a turn runs reaches the model at the turn's next round boundary,
+/// behind that round's results and in the same user message, as a steer does: the request after the
+/// round carries it and the round on disk holds it, the row is stamped so no turn of its own
+/// follows, the turn's `Events` is told what reported, and a boundary nothing had reached by
+/// carries nothing.
 #[tokio::test]
 async fn a_background_outcome_lands_at_the_next_round_boundary_of_a_running_turn() {
     use meka_provider::mock::{MockEvent, MockProvider, MockStopReason};
@@ -9550,8 +9550,8 @@ async fn a_background_outcome_lands_at_the_next_round_boundary_of_a_running_turn
     registry.enable_background_for_test();
     let mut agent = build_test_agent(Arc::clone(&provider) as Arc<dyn Provider>, registry, &store);
     agent.enable_background_for_test(2);
-    let frontend = Arc::new(meka_base::ports::testing::Recorder::new());
-    agent.cells.record_for_test(&frontend);
+    let recorder = Arc::new(meka_base::ports::testing::Recorder::new());
+    agent.cells.record_for_test(&recorder);
 
     let mut messages = Conversation::new();
     agent
@@ -9623,7 +9623,7 @@ async fn a_background_outcome_lands_at_the_next_round_boundary_of_a_running_turn
         })
         .count();
     assert_eq!(persisted, 1, "the round on disk holds the report");
-    let reported: Vec<(usize, String)> = frontend
+    let reported: Vec<(usize, String)> = recorder
         .events()
         .into_iter()
         .filter_map(|event| match event {
@@ -9637,7 +9637,7 @@ async fn a_background_outcome_lands_at_the_next_round_boundary_of_a_running_turn
     assert_eq!(reported[0].0, 1);
     assert_eq!(
         reported[0].1, injected[0],
-        "the frontend is shown the text the model read"
+        "the recorder is shown the text the model read"
     );
 }
 
@@ -9704,7 +9704,7 @@ fn a_fire_is_read_as_its_schedule_s_block() {
 /// its block is: behind the report that leads.
 #[tokio::test]
 async fn a_message_appended_whole_is_announced_with_its_fires_lateness() {
-    let (agent, _provider, _store, session_id, frontend) = agent_with_session(Vec::new()).await;
+    let (agent, _provider, _store, session_id, recorder) = agent_with_session(Vec::new()).await;
     let now = chrono::Utc::now();
     let arrivals = BoundaryArrivals::new(
         vec![
@@ -9738,7 +9738,7 @@ async fn a_message_appended_whole_is_announced_with_its_fires_lateness() {
         provider_fields: None,
     };
     agent.announce_arrived(arrived, &arrivals).await;
-    let late: Vec<Vec<meka_base::ports::LateFire>> = frontend
+    let late: Vec<Vec<meka_base::ports::LateFire>> = recorder
         .events()
         .into_iter()
         .filter_map(|event| match event {
@@ -9801,11 +9801,11 @@ async fn arrivals_are_announced_in_the_order_their_blocks_are_stored() {
             _ => "other",
         })
         .collect();
-    let frontend = Arc::new(meka_base::ports::testing::Recorder::new());
+    let recorder = Arc::new(meka_base::ports::testing::Recorder::new());
     arrivals
-        .announce(&(frontend.clone() as Arc<dyn meka_base::ports::Events>))
+        .announce(&(recorder.clone() as Arc<dyn meka_base::ports::Events>))
         .await;
-    let announced: Vec<&str> = frontend
+    let announced: Vec<&str> = recorder
         .events()
         .iter()
         .map(|event| match event {
@@ -10418,7 +10418,7 @@ async fn the_degrade_notice_says_where_the_original_went() {
             },
         ],
     ]));
-    let (agent, frontend) = agent_recording_for_test(provider).await;
+    let (agent, recorder) = agent_recording_for_test(provider).await;
     agent
         .run_turn(
             &mut Conversation::new(),
@@ -10429,7 +10429,7 @@ async fn the_degrade_notice_says_where_the_original_went() {
         .await
         .expect("the degrade got the turn through");
 
-    let notices: Vec<String> = frontend
+    let notices: Vec<String> = recorder
         .events()
         .iter()
         .filter_map(|event| match event {
@@ -10744,8 +10744,8 @@ async fn execution_context_tracks_the_profile_and_host_without_unavailable_task_
 
 // ---- The checklist's hold on the turn ----
 
-fn checklist_notices(frontend: &meka_base::ports::testing::Recorder) -> Vec<String> {
-    frontend
+fn checklist_notices(recorder: &meka_base::ports::testing::Recorder) -> Vec<String> {
+    recorder
         .events()
         .iter()
         .filter_map(|event| match event {
@@ -10839,8 +10839,8 @@ async fn a_reply_that_leaves_an_item_open_is_nudged_until_the_item_is_disposed_o
     ]));
     let (mut agent, store) = agent_for_test(provider).await;
     register_checklist_tools(&agent, &store);
-    let frontend = Arc::new(meka_base::ports::testing::Recorder::new());
-    agent.cells.record_for_test(&frontend);
+    let recorder = Arc::new(meka_base::ports::testing::Recorder::new());
+    agent.cells.record_for_test(&recorder);
     let mut messages = Conversation::new();
 
     let outcome = agent
@@ -10864,7 +10864,7 @@ async fn a_reply_that_leaves_an_item_open_is_nudged_until_the_item_is_disposed_o
         "Done.",
         "the turn ended on the reply after the edit"
     );
-    assert_eq!(checklist_notices(&frontend), vec![
+    assert_eq!(checklist_notices(&recorder), vec![
         "Checklist: 1 open item, continuing, nudge 1 of 3".to_string()
     ]);
     assert!(agent.cells.checklist.get().items.is_empty());
@@ -10892,8 +10892,8 @@ async fn the_cap_ends_a_turn_that_answers_the_nudge_three_times_without_a_tool()
     ]));
     let (mut agent, store) = agent_for_test(provider).await;
     register_checklist_tools(&agent, &store);
-    let frontend = Arc::new(meka_base::ports::testing::Recorder::new());
-    agent.cells.record_for_test(&frontend);
+    let recorder = Arc::new(meka_base::ports::testing::Recorder::new());
+    agent.cells.record_for_test(&recorder);
     let mut messages = Conversation::new();
 
     let outcome = agent
@@ -10915,7 +10915,7 @@ async fn the_cap_ends_a_turn_that_answers_the_nudge_three_times_without_a_tool()
         messages.as_slice().last().expect("a reply").text_content(),
         "six"
     );
-    assert_eq!(checklist_notices(&frontend), vec![
+    assert_eq!(checklist_notices(&recorder), vec![
         "Checklist: 1 open item, continuing, nudge 1 of 3".to_string(),
         "Checklist: 1 open item, continuing, nudge 2 of 3".to_string(),
         "Checklist: 1 open item, continuing, nudge 1 of 3".to_string(),
@@ -10950,8 +10950,8 @@ async fn a_deferred_item_does_not_hold_the_turn() {
     ]));
     let (mut agent, store) = agent_for_test(provider).await;
     register_checklist_tools(&agent, &store);
-    let frontend = Arc::new(meka_base::ports::testing::Recorder::new());
-    agent.cells.record_for_test(&frontend);
+    let recorder = Arc::new(meka_base::ports::testing::Recorder::new());
+    agent.cells.record_for_test(&recorder);
     let mut messages = Conversation::new();
 
     agent
@@ -10964,7 +10964,7 @@ async fn a_deferred_item_does_not_hold_the_turn() {
         .expect("the turn ends");
 
     assert_eq!(nudges_in(&messages), 0, "{:?}", messages.as_slice());
-    assert!(checklist_notices(&frontend).is_empty());
+    assert!(checklist_notices(&recorder).is_empty());
     assert_eq!(agent.cells.checklist.get().items.len(), 1);
 }
 
@@ -11005,8 +11005,8 @@ async fn an_item_deferred_on_a_task_waits_for_its_report_not_its_exit() {
         .expect("a session");
     agent.cells.session_id.set(session_id);
     register_checklist_tools(&agent, &store);
-    let frontend = Arc::new(meka_base::ports::testing::Recorder::new());
-    agent.cells.record_for_test(&frontend);
+    let recorder = Arc::new(meka_base::ports::testing::Recorder::new());
+    agent.cells.record_for_test(&recorder);
     let task_id = "1a2b3c4d-0000-4000-8000-000000000000";
     store
         .background_store()
@@ -11121,8 +11121,8 @@ async fn an_outcome_turn_is_nudged_for_the_item_deferred_on_its_task() {
         .expect("a session");
     agent.cells.session_id.set(session_id);
     register_checklist_tools(&agent, &store);
-    let frontend = Arc::new(meka_base::ports::testing::Recorder::new());
-    agent.cells.record_for_test(&frontend);
+    let recorder = Arc::new(meka_base::ports::testing::Recorder::new());
+    agent.cells.record_for_test(&recorder);
     let task_id = "1a2b3c4d-0000-4000-8000-000000000000";
     store
         .background_store()
@@ -11201,7 +11201,7 @@ async fn a_report_turn_reads_the_item_deferred_on_its_task_as_open_again() {
     use meka_base::task::TaskStatus;
     use meka_provider::mock::MockStopReason;
 
-    let (agent, store, session_id, _frontend) = checklist_agent_with_session(vec![
+    let (agent, store, session_id, _recorder) = checklist_agent_with_session(vec![
         checklist_call_round(
             "add-1",
             "checklist_add",
@@ -11331,9 +11331,9 @@ async fn checklist_agent_with_session(
         .expect("a session");
     agent.cells.session_id.set(session_id);
     register_checklist_tools(&agent, &store);
-    let frontend = Arc::new(meka_base::ports::testing::Recorder::new());
-    agent.cells.record_for_test(&frontend);
-    (agent, store, session_id, frontend)
+    let recorder = Arc::new(meka_base::ports::testing::Recorder::new());
+    agent.cells.record_for_test(&recorder);
+    (agent, store, session_id, recorder)
 }
 
 fn nudge_text(messages: &Conversation) -> String {
@@ -11368,7 +11368,7 @@ async fn a_task_that_ends_before_the_deferral_in_the_same_turn_is_still_one_to_w
 
     let mut deferral = vec![MockEvent::Sleep { ms: 300 }];
     deferral.extend(defer_round("edit-1", 1, "1a2b3c4d"));
-    let (agent, store, session_id, _frontend) = checklist_agent_with_session(vec![
+    let (agent, store, session_id, _recorder) = checklist_agent_with_session(vec![
         checklist_call_round(
             "add-1",
             "checklist_add",
@@ -11440,7 +11440,7 @@ async fn a_task_that_ends_after_the_deferral_and_before_the_turns_end_holds_noth
     use meka_base::task::TaskStatus;
     use meka_provider::mock::MockStopReason;
 
-    let (agent, store, session_id, frontend) = checklist_agent_with_session(vec![
+    let (agent, store, session_id, recorder) = checklist_agent_with_session(vec![
         checklist_call_round(
             "add-1",
             "checklist_add",
@@ -11511,7 +11511,7 @@ async fn a_task_that_ends_after_the_deferral_and_before_the_turns_end_holds_noth
         "exited but unreported, it holds nothing: {:?}",
         messages.as_slice()
     );
-    assert!(checklist_notices(&frontend).is_empty());
+    assert!(checklist_notices(&recorder).is_empty());
 
     let task = claim_task(&store, TASK_A).await;
     agent
@@ -11523,7 +11523,7 @@ async fn a_task_that_ends_after_the_deferral_and_before_the_turns_end_holds_noth
         .await
         .expect("the reporting turn ends");
     assert_eq!(nudges_in(&messages), 1);
-    assert_eq!(checklist_notices(&frontend), vec![
+    assert_eq!(checklist_notices(&recorder), vec![
         "Checklist: 1 open item, continuing, nudge 1 of 3".to_string()
     ]);
     assert!(agent.cells.checklist.get().items.is_empty());
@@ -11537,7 +11537,7 @@ async fn re_deferring_on_the_task_that_reported_is_refused_and_a_new_reason_move
     use meka_base::task::TaskStatus;
     use meka_provider::mock::MockStopReason;
 
-    let (agent, store, session_id, frontend) = checklist_agent_with_session(vec![
+    let (agent, store, session_id, recorder) = checklist_agent_with_session(vec![
         checklist_call_round(
             "add-1",
             "checklist_add",
@@ -11615,7 +11615,7 @@ async fn re_deferring_on_the_task_that_reported_is_refused_and_a_new_reason_move
     );
     assert!(nudge_text(&messages).contains("task 1a2b3c4d failed, so this item is open again"));
     assert_eq!(nudges_in(&messages), 1);
-    assert_eq!(checklist_notices(&frontend), vec![
+    assert_eq!(checklist_notices(&recorder), vec![
         "Checklist: 1 open item, continuing, nudge 1 of 3".to_string()
     ]);
     let item = &agent.cells.checklist.get().items[0];
@@ -11636,7 +11636,7 @@ async fn an_item_on_a_task_that_was_canceled_or_interrupted_reopens_on_the_promp
         (Some(TaskStatus::Canceled), "was canceled"),
         (None, "was interrupted"),
     ] {
-        let (agent, store, session_id, _frontend) = checklist_agent_with_session(vec![
+        let (agent, store, session_id, _recorder) = checklist_agent_with_session(vec![
             checklist_call_round(
                 "add-1",
                 "checklist_add",
@@ -11707,7 +11707,7 @@ async fn only_the_items_on_the_tasks_that_reported_reopen() {
     use meka_base::task::TaskStatus;
     use meka_provider::mock::MockStopReason;
 
-    let (agent, store, session_id, _frontend) = checklist_agent_with_session(vec![
+    let (agent, store, session_id, _recorder) = checklist_agent_with_session(vec![
         checklist_call_round(
             "add-1",
             "checklist_add",
@@ -11781,7 +11781,7 @@ async fn a_batch_of_reports_reopens_every_item_on_them() {
     use meka_base::task::TaskStatus;
     use meka_provider::mock::MockStopReason;
 
-    let (agent, store, session_id, _frontend) = checklist_agent_with_session(vec![
+    let (agent, store, session_id, _recorder) = checklist_agent_with_session(vec![
         checklist_call_round(
             "add-1",
             "checklist_add",
@@ -11865,7 +11865,7 @@ async fn a_tool_round_between_every_two_nudges_does_not_buy_more_than_nine_in_a_
     rounds.push(answer_round("Done.", MockStopReason::EndTurn));
     // One more than the turn may use: a loop that got here would take it.
     rounds.push(answer_round("Still done.", MockStopReason::EndTurn));
-    let (agent, _store, _session_id, frontend) = checklist_agent_with_session(rounds).await;
+    let (agent, _store, _session_id, recorder) = checklist_agent_with_session(rounds).await;
     let mut messages = Conversation::new();
     agent
         .run_turn(
@@ -11877,7 +11877,7 @@ async fn a_tool_round_between_every_two_nudges_does_not_buy_more_than_nine_in_a_
         .await
         .expect("the turn ends");
     assert_eq!(nudges_in(&messages), CHECKLIST_NUDGES_PER_TURN as usize);
-    let notices = checklist_notices(&frontend);
+    let notices = checklist_notices(&recorder);
     assert_eq!(
         notices.len(),
         CHECKLIST_NUDGES_PER_TURN as usize + 1,
@@ -11910,7 +11910,7 @@ async fn a_tool_round_between_every_two_nudges_does_not_buy_more_than_nine_in_a_
 /// owed to the surface that was not there when they were added.
 #[tokio::test]
 async fn a_list_read_back_is_announced_only_when_it_has_items_to_show() {
-    let (agent, store, _session_id, frontend) = checklist_agent_with_session(Vec::new()).await;
+    let (agent, store, _session_id, recorder) = checklist_agent_with_session(Vec::new()).await;
     drop(store);
     let mut emptied = Conversation::new();
     emptied.append(Message::user("plan"));
@@ -11962,7 +11962,7 @@ async fn a_list_read_back_is_announced_only_when_it_has_items_to_show() {
     });
     agent.hydrate_checklist(&emptied).await;
     let announced = || {
-        frontend
+        recorder
             .events()
             .iter()
             .filter(|event| matches!(event, EngineEvent::ChecklistUpdated { .. }))
@@ -11995,8 +11995,8 @@ async fn a_token_limit_stop_is_not_nudged() {
     ]));
     let (mut agent, store) = agent_for_test(provider).await;
     register_checklist_tools(&agent, &store);
-    let frontend = Arc::new(meka_base::ports::testing::Recorder::new());
-    agent.cells.record_for_test(&frontend);
+    let recorder = Arc::new(meka_base::ports::testing::Recorder::new());
+    agent.cells.record_for_test(&recorder);
     let mut messages = Conversation::new();
 
     let outcome = agent
@@ -12013,7 +12013,7 @@ async fn a_token_limit_stop_is_not_nudged() {
         ..
     }));
     assert_eq!(nudges_in(&messages), 0);
-    assert!(checklist_notices(&frontend).is_empty());
+    assert!(checklist_notices(&recorder).is_empty());
 }
 
 /// A turn starts from what the log records, not from what the cell happened to hold: a
@@ -12035,8 +12035,8 @@ async fn a_turn_reads_the_checklist_back_from_the_conversation_it_starts_on() {
     ]));
     let (mut agent, store) = agent_for_test(provider).await;
     register_checklist_tools(&agent, &store);
-    let frontend = Arc::new(meka_base::ports::testing::Recorder::new());
-    agent.cells.record_for_test(&frontend);
+    let recorder = Arc::new(meka_base::ports::testing::Recorder::new());
+    agent.cells.record_for_test(&recorder);
     // The log of an earlier process: an item added, the turn ended; the cell knows nothing.
     let mut messages = Conversation::from_events(vec![
         Event::Append(Message::user("plan")),
@@ -12356,7 +12356,7 @@ async fn a_turn_refused_for_a_required_mcp_server_writes_no_row_and_says_nothing
     )
     .await
     .expect("prepare");
-    let frontend = Arc::new(meka_base::ports::testing::Recorder::new());
+    let recorder = Arc::new(meka_base::ports::testing::Recorder::new());
     let agent = crate::testing::build_test_agent_on(
         meka_tools::session::SessionMaterials {
             mcp_manager: Some(Arc::downgrade(&manager)),
@@ -12369,8 +12369,8 @@ async fn a_turn_refused_for_a_required_mcp_server_writes_no_row_and_says_nothing
             vision: true,
             max_output_tokens: None,
         },
-        frontend.clone(),
-        frontend.clone(),
+        recorder.clone(),
+        recorder.clone(),
         meka_tools::ToolRegistry::for_test(Vec::new()),
     );
     let mut messages = Conversation::new();
@@ -12392,9 +12392,9 @@ async fn a_turn_refused_for_a_required_mcp_server_writes_no_row_and_says_nothing
         "no session row was written for it"
     );
     assert!(
-        frontend.events().is_empty(),
+        recorder.events().is_empty(),
         "nothing was announced: {:?}",
-        frontend.events()
+        recorder.events()
     );
     assert!(provider.streams().is_empty(), "nothing was asked");
     assert!(messages.is_empty());
@@ -12404,7 +12404,7 @@ async fn a_turn_refused_for_a_required_mcp_server_writes_no_row_and_says_nothing
 /// admission: the session's turns and events are as they were before it was asked.
 #[tokio::test]
 async fn a_turn_refused_for_the_images_its_history_holds_writes_no_row_and_says_nothing() {
-    let (agent, provider, store, session_id, frontend) =
+    let (agent, provider, store, session_id, recorder) =
         agent_with_session(vec![text_round("seen")]).await;
     let mut messages = Conversation::new();
     agent
@@ -12423,7 +12423,7 @@ async fn a_turn_refused_for_the_images_its_history_holds_writes_no_row_and_says_
         .await
         .expect("turns")
         .len();
-    let events_before = frontend.events().len();
+    let events_before = recorder.events().len();
 
     let refused = agent
         .run_turn(
@@ -12448,10 +12448,10 @@ async fn a_turn_refused_for_the_images_its_history_holds_writes_no_row_and_says_
         "no row for the refused turn"
     );
     assert_eq!(
-        frontend.events().len(),
+        recorder.events().len(),
         events_before,
         "nothing was announced: {:?}",
-        &frontend.events()[events_before..]
+        &recorder.events()[events_before..]
     );
     assert_eq!(provider.streams().len(), 1, "nothing was asked");
 }
@@ -12467,8 +12467,8 @@ async fn a_prompt_carrying_an_image_on_a_profile_that_reads_none_is_refused_befo
     ]));
     let (mut agent, _store) =
         agent_for_test(Arc::clone(&provider) as Arc<dyn meka_provider::Provider>).await;
-    let frontend = Arc::new(meka_base::ports::testing::Recorder::new());
-    agent.cells.record_for_test(&frontend);
+    let recorder = Arc::new(meka_base::ports::testing::Recorder::new());
+    agent.cells.record_for_test(&recorder);
     agent.set_provider(text_only_profile(provider.clone(), false));
     let refused_as = |refused: &MekaError| {
         matches!(refused, MekaError::Config(message)
@@ -12494,9 +12494,9 @@ async fn a_prompt_carrying_an_image_on_a_profile_that_reads_none_is_refused_befo
         "no session row was written for it"
     );
     assert!(
-        frontend.events().is_empty(),
+        recorder.events().is_empty(),
         "nothing was announced: {:?}",
-        frontend.events()
+        recorder.events()
     );
     assert!(provider.streams().is_empty(), "nothing was asked");
     assert!(messages.is_empty());
@@ -12512,8 +12512,8 @@ async fn an_image_sent_among_a_prompts_parts_is_refused_on_a_profile_that_reads_
     ]));
     let (mut agent, _store) =
         agent_for_test(Arc::clone(&provider) as Arc<dyn meka_provider::Provider>).await;
-    let frontend = Arc::new(meka_base::ports::testing::Recorder::new());
-    agent.cells.record_for_test(&frontend);
+    let recorder = Arc::new(meka_base::ports::testing::Recorder::new());
+    agent.cells.record_for_test(&recorder);
     agent.set_provider(text_only_profile(provider.clone(), false));
     let input = crate::TurnInput::sent(
         vec![
@@ -12547,6 +12547,6 @@ async fn an_image_sent_among_a_prompts_parts_is_refused_on_a_profile_that_reads_
         None,
         "no session row was written for it"
     );
-    assert!(frontend.events().is_empty(), "{:?}", frontend.events());
+    assert!(recorder.events().is_empty(), "{:?}", recorder.events());
     assert!(provider.streams().is_empty(), "nothing was asked");
 }

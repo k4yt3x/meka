@@ -368,8 +368,8 @@ A call the level refuses however you answer is refused without a prompt: a write
 workspace, or `shell_execute` below `unrestricted` when nothing can sandbox it.
 
 `none` with approvals on is the most cautious shape: every tool call is put to you, and nothing runs
-unattended. Sub-agents share their parent's switch, and their prompts are forwarded to the parent's
-frontend, headed on the screen and in an ACP client by the sub-agent asking, as
+unattended. Sub-agents share their parent's switch, and their prompts are forwarded to whoever
+attends the parent, headed on the screen and in an ACP client by the sub-agent asking, as
 `Sub-agent 3e9b51d0: file_write`, and carrying its `subagent_id` over HTTP.
 
 On the screen the prompt is a panel in place of the composer: the call as its title, every

@@ -29,10 +29,10 @@ pub struct ModelStatus<'a> {
 }
 /// The body of the session-status block, without ANSI and without the header line.
 ///
-/// Split out because every non-screen frontend needs the same numbers in a different envelope; with
-/// no shared body each re-implements the formatting and they drift. Pairs with
-/// the hosts' `/status`, which print this under a colored header. The same shape as
-/// [`format_account_usage`], for the same reason.
+/// Split out because the screen and ACP each need the same numbers in an envelope of their own;
+/// with no shared body each re-implements the formatting and they drift. Pairs with the hosts'
+/// `/status`, which print this under a colored header. The same shape as [`format_account_usage`],
+/// for the same reason.
 pub fn format_session_status(
     snap: &meka_base::stats::SessionStatsSnapshot,
     model: &ModelStatus,

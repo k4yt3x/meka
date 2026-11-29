@@ -7,9 +7,8 @@ use super::*;
 ///
 /// Two lookup paths because the two tool families differ in one respect that matters here. An MCP
 /// adapter wraps a shared server connection and is independent of any session, so it comes straight
-/// from the process-wide manager's snapshot. A built-in bakes cwd, permission and frontend in at
-/// construction (`register_core_tools`), so it is built per call against the schedule's own
-/// session.
+/// from the process-wide manager's snapshot. A built-in bakes cwd and permission in at construction
+/// (`register_core_tools`), so it is built per call against the schedule's own session.
 ///
 /// Built once per host and shared by every schedule, which is why it holds the config slice rather
 /// than a prebuilt registry: the registry cannot be shared, because the cwd belongs to the

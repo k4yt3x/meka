@@ -42,8 +42,8 @@ use ratatui::{
 use uuid::Uuid;
 
 use super::{
+    channel::{self, ApprovalDecision, ApprovalRequest, UiEvent, UiSender},
     commands::{Answerer, SlashCommand, parse_slash_command, unknown_command_message},
-    frontend::{self, ApprovalDecision, ApprovalRequest, UiEvent, UiSender},
     held::{Held, Posted, Read, SwitchTo, Typed},
     input::{
         Action, Completer, Composer, ComposerState, DrawnText, Focus, action_for,
@@ -786,7 +786,7 @@ impl<'held> Screen<'held> {
             .await;
             let tasks = read_tasks(&runtime, session_id).await;
             let pictures = page_pictures(&runtime, session_id, &page).await;
-            frontend::send(&sender, UiEvent::HistoryPage {
+            channel::send(&sender, UiEvent::HistoryPage {
                 above: true,
                 page,
                 tasks,
@@ -820,7 +820,7 @@ impl<'held> Screen<'held> {
             .await;
             let tasks = read_tasks(&runtime, session_id).await;
             let pictures = page_pictures(&runtime, session_id, &page).await;
-            frontend::send(&sender, UiEvent::HistoryPage {
+            channel::send(&sender, UiEvent::HistoryPage {
                 above: false,
                 page,
                 tasks,
@@ -895,7 +895,7 @@ impl<'held> Screen<'held> {
                     Vec::new()
                 }
             };
-            frontend::send(&sender, UiEvent::Reloaded {
+            channel::send(&sender, UiEvent::Reloaded {
                 log_end: Some(end),
                 page,
                 turns,
@@ -2002,13 +2002,13 @@ impl<'held> Screen<'held> {
                 Ok(_) => note.map(|note| Posted::Item(Box::new(Item::note(note)))),
                 Err(error) => {
                     if let Some(level) = level {
-                        frontend::send(&sender, UiEvent::LevelRefused(level));
+                        channel::send(&sender, UiEvent::LevelRefused(level));
                     }
                     super::held::refusal(&error, "").map(Posted::Reply)
                 }
             };
             if let Some(posted) = posted {
-                frontend::send(&sender, UiEvent::Posted(posted));
+                channel::send(&sender, UiEvent::Posted(posted));
             }
         });
     }
@@ -3154,7 +3154,7 @@ impl<'held> Screen<'held> {
                 }
                 Err(error) => Posted::Reply(format!("Cannot set the title: {error}")),
             };
-            frontend::send(&sender, UiEvent::Posted(posted));
+            channel::send(&sender, UiEvent::Posted(posted));
         });
     }
 
@@ -3224,13 +3224,13 @@ impl<'held> Screen<'held> {
         let sender = self.launch.sender.clone();
         tokio::spawn(async move {
             let output = wait_for_shell_command(child, stop).await;
-            frontend::send(&sender, UiEvent::ShellFinished { run, output });
+            channel::send(&sender, UiEvent::ShellFinished { run, output });
         });
     }
 
     /// What a `!command` came to: its output on the transcript, and a row for how it ended when
     /// it did not succeed.
-    fn finish_shell(&mut self, run: u64, output: Result<super::frontend::ShellOutput, String>) {
+    fn finish_shell(&mut self, run: u64, output: Result<super::channel::ShellOutput, String>) {
         if self.shell.as_ref().is_some_and(|running| running.id == run) {
             if let Some(running) = self.shell.as_mut() {
                 running.ended = true;
@@ -3557,7 +3557,7 @@ impl<'held> Screen<'held> {
                 tracing::warn!("failed to read an attached image: {error}");
                 Err("Failed to read the image".to_string())
             });
-            frontend::send(&sender, UiEvent::Attached { id, attached });
+            channel::send(&sender, UiEvent::Attached { id, attached });
         });
     }
 
@@ -4339,7 +4339,7 @@ fn spawn_shell_command(
 async fn wait_for_shell_command(
     child: meka_base::process::Tree,
     stop: tokio_util::sync::CancellationToken,
-) -> Result<super::frontend::ShellOutput, String> {
+) -> Result<super::channel::ShellOutput, String> {
     let capture = meka_base::process::Capture {
         stdout: meka_base::process::Keep::Tail(SHELL_OUTPUT_KEEP_BYTES),
         stderr: meka_base::process::Keep::Tail(SHELL_OUTPUT_KEEP_BYTES),
@@ -4359,7 +4359,7 @@ async fn wait_for_shell_command(
         );
     }
     let meka_base::process::Drained { stdout, stderr, .. } = finished.drained;
-    Ok(super::frontend::ShellOutput {
+    Ok(super::channel::ShellOutput {
         ended: finished.ended,
         dropped_bytes: stdout.dropped + stderr.dropped,
         stdout: stdout.bytes,

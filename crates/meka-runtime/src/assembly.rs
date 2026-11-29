@@ -345,11 +345,11 @@ impl Assembly {
         }
     }
 }
-/// Per-session agent assembly behind [`build_session_agent`]. Builds the tool registry (with
-/// the session's cwd / permission / frontend baked into the builtins, and `agent_spawn` and the
-/// `context_*` tools registered by the builder itself, its tools reaching what sits above them
-/// through `ports`), adds the MCP resource meta-tools, attaches the registry to the MCP manager,
-/// and finally constructs the `Agent` itself, on `agent_ports`.
+/// Per-session agent assembly behind [`build_session_agent`]. Builds the tool registry (with the
+/// session's cwd / permission baked into the builtins, and `agent_spawn` and the `context_*` tools
+/// registered by the builder itself, its tools reaching what sits above them through `ports`), adds
+/// the MCP resource meta-tools, attaches the registry to the MCP manager, and finally constructs
+/// the `Agent` itself, on `agent_ports`.
 ///
 /// The order this runs in relative to `start_connector` does not matter. [`Assembly::build`] runs
 /// the connector once for the process, before any session exists, and every attached registry
@@ -403,10 +403,10 @@ async fn attached(
     Ok(agent)
 }
 /// What one session is built around: its row, if it exists yet, and the handles the host holds
-/// before the agent exists. The gauges are the host's because a frontend built before the agent
-/// (the screen prompt, ACP's `usage_update`) has to hold the cell the agent publishes into rather
-/// than a copy something re-stores beside every provider switch; `serve` keeps them so
-/// `GET /v1/sessions/{id}/context` never waits on a turn.
+/// before the agent exists. The gauges are the host's because whatever a host draws a gauge with
+/// before the agent exists (the screen prompt, ACP's `usage_update`) has to hold the cell the agent
+/// publishes into rather than a copy something re-stores beside every provider switch; `serve`
+/// keeps them so `GET /v1/sessions/{id}/context` never waits on a turn.
 pub(crate) struct SessionSpec {
     /// Which session this agent serves, or `None` for one that does not exist yet. It decides
     /// which profile the agent runs on: see `meka_provider::resolve_session_profile`.

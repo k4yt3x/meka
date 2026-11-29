@@ -1,7 +1,7 @@
 //! The checklist the agent keeps for multi-step work: the items, the states an item sits in, the
 //! operations the `checklist_*` tools apply, and the shared handle every collaborator reads. The
-//! tools are `tools::checklist`; this module is the vocabulary, so the turn loop and the frontends
-//! can hold a list without holding a tool.
+//! tools are `tools::checklist`; this module is the vocabulary, so the turn loop and the hosts can
+//! hold a list without holding a tool.
 //!
 //! The list is the model's own commitments, and a turn cannot end while one is open. The turn loop
 //! enforces that; this module only says what open means, in [`is_open`], so the loop, the display
@@ -660,8 +660,9 @@ impl ChecklistState {
     }
 }
 
-/// The list of one session, shared by handle between the `checklist_*` tools that edit it, the
-/// turn loop that reads it at the end of a turn, and the frontend that draws it.
+/// The list of one session, shared by handle between the `checklist_*` tools that edit it and the
+/// turn loop that reads it at the end of a turn; a host draws it from the event that tells each
+/// change.
 ///
 /// A `std` lock rather than a `tokio` one: the tool edits the state in place inside
 /// [`Self::update`] with no `.await` in reach, and every other holder takes a copy. Poisoning is

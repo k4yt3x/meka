@@ -438,7 +438,7 @@ hold the words typed meanwhile from the turn.
   `withdraw_unanswered_prompt` takes the items back with the prompt if the turn then fails before
   the provider accepts anything. A tool round is never cut.
 
-## Frontends
+## Ports
 
 An engine is built with three ports (`crates/meka-base/src/ports.rs`): `Events`, which it tells
 what it does; `Asks`, which it puts approvals and elicitations to; and `Files`, a client's files. The
@@ -447,8 +447,8 @@ session's `Events`, and its `Asking` (`crates/meka-runtime/src/prompt.rs`) its `
 sub-agent's events are `ChildEngineEvents` (`crates/meka-runtime/src/tree.rs`: its own sink, and its
 parent's events for what a parent is shown), and `Unattended` stands in for all three where nobody is
 behind the work. The screen, the one-shot, ACP and HTTP implement none:
-each draws from the runtime's events what its column below says of the event each stands for. Where the hosts'
-frontends differ:
+each draws from the runtime's events what its column below says of the event each stands for. Where the hosts
+differ:
 
 | Event | Screen | ACP | HTTP stream | HTTP blocking | One-shot JSON | Unattended |
 |-------|------|-----|-------------|---------------|---------------|--------|

@@ -747,8 +747,8 @@ impl Tool for SkillDeleteTool {
             format!("Deleted skill '{name}' and everything in its directory."),
             false,
         );
-        // The frontend's one chance to show what the skill said: the file is gone. A skill whose
-        // file could not be read is reported removed with no change to draw.
+        // A host's one chance to show what the skill said: the file is gone. A skill whose file
+        // could not be read is reported removed with no change to draw.
         Ok(match removed.text {
             Some(text) => output.with_metadata(meka_base::ports::ToolOutputMetadata::Diff {
                 path: Some(removed.file),

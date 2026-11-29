@@ -1639,9 +1639,9 @@ fn a_built_in_is_shown_by_its_rule_alone() {
     );
 }
 
-/// The agent pre-resolves the primary argument through [`crate::resolve_primary_param`]
-/// and ships it on [`EngineEvent::ToolCallStarted`], so no frontend needs the tool's JSON
-/// Schema. End-to-end emission from `Agent::run_turn` is covered by `tests/acp.rs`.
+/// The agent pre-resolves the primary argument through [`crate::resolve_primary_param`] and ships
+/// it on [`EngineEvent::ToolCallStarted`], so no host needs the tool's JSON Schema. End-to-end
+/// emission from `Agent::run_turn` is covered by `tests/acp.rs`.
 #[tokio::test]
 async fn tool_call_started_carries_resolved_display_summary() {
     let recorder = Recorder::new();

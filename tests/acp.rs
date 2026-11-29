@@ -5228,8 +5228,8 @@ fn acp_session_prompt_plain_fail_is_not_retried() {
     );
 }
 
-/// Once the frontend has already shown text this attempt, a subsequent transient error in the
-/// SAME round must NOT trigger a retry: retrying after the user has seen partial output would
+/// Once the editor has already shown text this attempt, a subsequent transient error in the SAME
+/// round must NOT trigger a retry: retrying after the user has seen partial output would
 /// duplicate/corrupt what's on screen. The mock's per-round-is-one-`stream()`-call model means a
 /// `FailRetryable` after a `Text` event in the same round exercises exactly this: the driver sends
 /// the text (setting `content_started`), then fails, and `run_streaming` must propagate the error

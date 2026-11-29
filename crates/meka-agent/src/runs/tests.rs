@@ -75,8 +75,8 @@ async fn detach(agent: &Agent) -> meka_tools::ToolOutput {
 async fn a_detached_call_past_the_ceiling_is_refused_before_approval_is_asked() {
     let store = Store::for_test().await;
     let (mut agent, session) = agent_with(&store, Permission::Workspace).await;
-    let frontend = Arc::new(meka_base::ports::testing::Recorder::new());
-    agent.cells.record_for_test(&frontend);
+    let recorder = Arc::new(meka_base::ports::testing::Recorder::new());
+    agent.cells.record_for_test(&recorder);
     // Above the level (`read`) with the switch on, so the call would be asked about.
     agent.cells.permission.set_approvals(true);
     assert!(
@@ -97,9 +97,9 @@ async fn a_detached_call_past_the_ceiling_is_refused_before_approval_is_asked() 
     assert!(output.is_error, "{body}");
     assert!(body.contains("which is the limit"), "{body}");
     assert!(
-        frontend.permission_requests().is_empty(),
+        recorder.permission_requests().is_empty(),
         "nobody is asked to approve a call the ceiling refuses anyway: {:?}",
-        frontend.permission_requests()
+        recorder.permission_requests()
     );
 }
 
