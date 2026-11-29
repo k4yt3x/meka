@@ -885,9 +885,10 @@ fn a_private_directory_is_kept_apart_through_the_data_volume_s_path() {
 }
 
 /// On Windows a drive's administrative share is another path to everything on the drive,
-/// `\\localhost\C$\Users\...` beside `C:\Users\...`, and canonicalization keeps it as it is: every
-/// door refuses a private directory through it as it does at its usual path. Skipped, saying so,
-/// where the share is not reachable, as for a process that is not elevated.
+/// `\\localhost\C$\Users\...` beside `C:\Users\...`, and canonicalization keeps it a share's path,
+/// in the verbatim spelling `\\?\UNC\localhost\C$\Users\...`: every door refuses a private
+/// directory through it as it does at its usual path. Skipped, saying so, where the share is not
+/// reachable, as for a process that is not elevated.
 #[cfg(windows)]
 #[test]
 fn a_private_directory_is_kept_apart_through_the_drive_s_share() {
@@ -913,7 +914,7 @@ fn a_private_directory_is_kept_apart_through_the_drive_s_share() {
     }
     every_door_keeps_a_private_directory_apart_through(
         &base.join("private"),
-        &through_the_share.join("private"),
+        &canonical_for_test(through_the_share.join("private")),
     );
 }
 
