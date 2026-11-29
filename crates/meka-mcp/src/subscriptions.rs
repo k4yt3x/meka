@@ -12,6 +12,9 @@
 //!
 //! Each URI in the set has its holders, the sessions that subscribed to it: the process has one
 //! connection per server, and one session's unsubscribe must not end what another still watches.
+//! The holders are the sessions', not the connection's: a restart builds the server a new entry,
+//! which takes them over and asks its first connection for them as it would a later one, and only
+//! a removal ends them with the entry.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -60,9 +63,22 @@ pub(crate) struct Subscriptions {
     /// Each URI subscribed to, with the sessions holding it. A URI is in the map only while it has
     /// a holder, so the keys are the set the server is asked to watch.
     holders: std::sync::Mutex<BTreeMap<String, BTreeSet<Uuid>>>,
-    /// Held across a re-issue, so two tools changing the set at once open their streams in turn
-    /// and the pump installed last drains a stream opened for the set as it stood by then.
+    /// Held while the server is told anything about the set; see [`telling`]. Across a re-issue,
+    /// so two tools changing the set at once open their streams in turn and the pump installed
+    /// last drains a stream opened for the set as it stood by then; across a legacy server's
+    /// subscribe or unsubscribe, which are two requests the server may take in either order once
+    /// both are in flight; and across a URI's first hold until the server has answered for it, so
+    /// a URI with a holder is one the server has accepted.
     pump: tokio::sync::Mutex<Option<Pump>>,
+}
+
+/// What adding one session to one URI's holders found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Held {
+    /// The URI had no holder: it has joined the set, and the server is to be asked for it.
+    First,
+    /// Another session held it, or this one did already: the server watches it.
+    Joined,
 }
 
 /// What ends the task draining one stream: canceled when a later stream replaces it.
@@ -99,12 +115,28 @@ impl Subscriptions {
             .collect()
     }
 
+    /// A set holding what `previous` holds, for the entry a restart builds in place of the one
+    /// `previous` belongs to, before anything can reach the new entry.
+    pub(crate) fn carried_from(previous: &Self) -> Self {
+        Self {
+            holders: std::sync::Mutex::new(meka_base::sync::lock(&previous.holders).clone()),
+            pump: tokio::sync::Mutex::new(None),
+        }
+    }
+
     /// Add `session` to `uri`'s holders.
-    pub(crate) fn hold(&self, uri: &str, session: Uuid) {
-        meka_base::sync::lock(&self.holders)
-            .entry(uri.to_string())
-            .or_default()
-            .insert(session);
+    pub(crate) fn hold(&self, uri: &str, session: Uuid) -> Held {
+        let mut holders = meka_base::sync::lock(&self.holders);
+        let holding = holders.entry(uri.to_string()).or_default();
+        let first = holding.is_empty();
+        holding.insert(session);
+        drop(holders);
+        if first { Held::First } else { Held::Joined }
+    }
+
+    /// Whether some session holds `uri`.
+    fn is_held(&self, uri: &str) -> bool {
+        meka_base::sync::lock(&self.holders).contains_key(uri)
     }
 
     /// Take `session` off `uri`'s holders.
@@ -164,20 +196,39 @@ async fn is_modern(entry: &ServerEntry) -> bool {
         .is_some_and(|version| !version.has_initialize())
 }
 
+/// The lock on what `entry`'s server is told about the set, waited for until `cancellation` fires.
+/// The wait is the caller's to stop: whoever holds the lock is inside a bounded request, and a tool
+/// call stopped by the user should not sit that bound out first.
+async fn telling<'a>(
+    entry: &'a ServerEntry,
+    cancellation: &CancellationToken,
+) -> Result<tokio::sync::MutexGuard<'a, Option<Pump>>> {
+    tokio::select! {
+        biased;
+        _ = cancellation.cancelled() => Err(MekaError::Interrupted),
+        pump = entry.subscriptions.pump.lock() => Ok(pump),
+    }
+}
+
 /// Ask `entry`'s server for updates to `uri` from now on, held by `session`.
 ///
 /// Succeeds only when the server will send them: a legacy server's rejection is its error, a modern
 /// server's is the acknowledgment leaving the URI out. Either takes `session`'s hold back, so a URI
-/// the server will not watch is not asked for again on every later connection.
+/// the server will not watch is not asked for again on every later connection. A URI another
+/// session holds is not asked for at all: its first holder was answered under the same lock, so
+/// the server watches it already, and one still waiting on its answer is waited for.
 pub async fn subscribe(
     entry: &Arc<ServerEntry>,
     session: Uuid,
     uri: String,
     cancellation: &CancellationToken,
 ) -> Result<()> {
-    entry.subscriptions.hold(&uri, session);
+    let mut pump = telling(entry, cancellation).await?;
+    if entry.subscriptions.hold(&uri, session) == Held::Joined {
+        return Ok(());
+    }
     let outcome = if is_modern(entry).await {
-        reopen_stream(entry, cancellation, Mending::Reconnect)
+        reopen_stream(entry, &mut pump, cancellation, Mending::Reconnect)
             .await
             .and_then(|accepted| {
                 if accepted.contains(&uri) {
@@ -193,9 +244,11 @@ pub async fn subscribe(
         legacy_subscribe(entry, &uri, cancellation, Mending::Reconnect).await
     };
     if outcome.is_err() {
-        // Another session's hold stays: the server accepted it when that session asked.
+        // Taken back before the lock goes, so no session waiting on it joins a hold the server
+        // refused.
         entry.subscriptions.release(&uri, session);
     }
+    drop(pump);
     outcome
 }
 
@@ -215,14 +268,62 @@ pub fn unsubscribe(entry: &Arc<ServerEntry>, session: Uuid, uri: &str) -> Unsubs
 
 impl Ending {
     /// Ask the server to stop sending updates to the URI: a modern one by a stream for the set as
-    /// it now stands, a legacy one by `resources/unsubscribe`.
+    /// it now stands, a legacy one by `resources/unsubscribe`. A server with no connection, one
+    /// still connecting or one that failed, is asked nothing and the ending is done: the session's
+    /// hold is released already, and the next connection is asked for the set as it then stands.
+    /// An entry the manager took out answers why, since a restart built another that holds what
+    /// this one held.
     pub async fn tell(self, cancellation: &CancellationToken) -> Result<()> {
-        if is_modern(&self.entry).await {
-            reopen_stream(&self.entry, cancellation, Mending::Reconnect).await?;
-            return Ok(());
+        match self.entry.state().await {
+            super::ServerState::Pending
+            | super::ServerState::Failed { .. }
+            | super::ServerState::Disabled => return Ok(()),
+            super::ServerState::Connected { .. } | super::ServerState::Closed(_) => {}
         }
-        legacy_unsubscribe(&self.entry, &self.uri, cancellation, Mending::Reconnect).await
+        unwatch(
+            &self.entry,
+            std::slice::from_ref(&self.uri),
+            cancellation,
+            Mending::Reconnect,
+        )
+        .await
     }
+}
+
+/// Tell `entry`'s server it is to watch `ended` no longer, under the lock on what it is told: a
+/// modern server by a stream for the set as it now stands, a legacy one by an unsubscribe per URI.
+/// A URI a session subscribed to between its release and this taking the lock has a holder again,
+/// who was told the server watches it, so it is left out: an unsubscribe sent for it would end
+/// what that session asked for. Every hold is made under this lock, so none joins while the server
+/// is told. Every URI is tried, and the first failure is the answer.
+async fn unwatch(
+    entry: &Arc<ServerEntry>,
+    ended: &[String],
+    cancellation: &CancellationToken,
+    mending: Mending,
+) -> Result<()> {
+    let mut pump = telling(entry, cancellation).await?;
+    let ended: Vec<&String> = ended
+        .iter()
+        .filter(|uri| !entry.subscriptions.is_held(uri))
+        .collect();
+    if ended.is_empty() {
+        return Ok(());
+    }
+    if is_modern(entry).await {
+        reopen_stream(entry, &mut pump, cancellation, mending).await?;
+        return Ok(());
+    }
+    let mut told = Ok(());
+    for uri in ended {
+        if let Err(error) = legacy_unsubscribe(entry, uri, cancellation, mending).await
+            && told.is_ok()
+        {
+            told = Err(error);
+        }
+    }
+    drop(pump);
+    told
 }
 
 impl McpClientManager {
@@ -260,23 +361,11 @@ async fn stop_watching(entry: Arc<ServerEntry>, ended: Vec<String>) {
         );
         return;
     }
-    let cancellation = CancellationToken::new();
-    if is_modern(&entry).await {
-        if let Err(error) = reopen_stream(&entry, &cancellation, Mending::Never).await {
-            tracing::warn!(
-                "failed to stop MCP server '{server_name}' watching {ended:?}, which no session \
-                 holds now: {error}"
-            );
-        }
-        return;
-    }
-    for uri in ended {
-        if let Err(error) = legacy_unsubscribe(&entry, &uri, &cancellation, Mending::Never).await {
-            tracing::warn!(
-                "failed to unsubscribe from '{uri}' on MCP server '{server_name}', which no \
-                 session holds now: {error}"
-            );
-        }
+    if let Err(error) = unwatch(&entry, &ended, &CancellationToken::new(), Mending::Never).await {
+        tracing::warn!(
+            "failed to stop MCP server '{server_name}' watching {ended:?}, which no session holds \
+             now: {error}"
+        );
     }
 }
 
@@ -299,8 +388,9 @@ pub(super) fn resumption(entry: Arc<ServerEntry>) -> futures::future::BoxFuture<
 }
 
 /// Carry the set over onto the connection `entry` has just adopted, and open the stream a modern
-/// one delivers on. What a legacy server rejects is logged: the model asked on a connection that
-/// is gone, and nothing is waiting on the answer.
+/// one delivers on: the first connection of an entry a restart built carries over what the entry
+/// it replaces held. A URI the server will not watch keeps its holders, and is logged: the model
+/// asked on a connection that is gone, and nothing is waiting on the answer.
 ///
 /// Runs beside the connection rather than ahead of it, so by the time it runs a shutdown may have
 /// closed what it was to carry the set onto; nothing is owed then, and nothing is said.
@@ -309,12 +399,32 @@ pub(super) async fn resume(entry: &Arc<ServerEntry>) {
     if entry.connects.stopping().is_cancelled() || entry.require_connected().await.is_err() {
         return;
     }
+    // Under the lock, so an unsubscribe told meanwhile reaches the server after the subscribe it
+    // ends, and no URI joins the set between the asking and the reading of the answer.
+    let Ok(mut pump) = telling(entry, &cancellation).await else {
+        return;
+    };
     if is_modern(entry).await {
-        if let Err(error) = reopen_stream(entry, &cancellation, Mending::Never).await {
-            tracing::debug!(
+        match reopen_stream(entry, &mut pump, &cancellation, Mending::Never).await {
+            Ok(accepted) => {
+                let refused: Vec<String> = entry
+                    .subscriptions
+                    .uris()
+                    .into_iter()
+                    .filter(|uri| !accepted.contains(uri))
+                    .collect();
+                if !refused.is_empty() {
+                    tracing::warn!(
+                        "MCP server '{server_name}' does not accept a subscription to {refused:?} \
+                         on its new connection",
+                        server_name = entry.server_name
+                    );
+                }
+            }
+            Err(error) => tracing::debug!(
                 "MCP server '{server_name}' opened no notification stream: {error}",
                 server_name = entry.server_name
-            );
+            ),
         }
         return;
     }
@@ -329,23 +439,18 @@ pub(super) async fn resume(entry: &Arc<ServerEntry>) {
             );
         }
     }
+    drop(pump);
 }
 
-/// Open a stream for the set as it stands and make its pump the entry's, ending the previous pump
-/// once the new stream is acknowledged so no notification falls between the two. Returns the URIs
-/// the acknowledgment accepted.
+/// Open a stream for the set as it stands and make its pump the entry's, under the lock whose
+/// guard `pump` is, ending the previous pump once the new stream is acknowledged so no
+/// notification falls between the two. Returns the URIs the acknowledgment accepted.
 async fn reopen_stream(
     entry: &Arc<ServerEntry>,
+    pump: &mut Option<Pump>,
     cancellation: &CancellationToken,
     mending: Mending,
 ) -> Result<BTreeSet<String>> {
-    // The wait for the lock is the caller's to stop too: whoever holds it is inside a bounded
-    // request, and a tool call stopped by the user should not sit that bound out first.
-    let mut pump = tokio::select! {
-        biased;
-        _ = cancellation.cancelled() => return Err(MekaError::Interrupted),
-        pump = entry.subscriptions.pump.lock() => pump,
-    };
     let subscription = open_stream(entry, cancellation, mending).await?;
     tracing::debug!(
         "MCP server '{server_name}' acknowledged a notification stream for {filter:?}",
@@ -363,7 +468,6 @@ async fn reopen_stream(
         previous.stop.cancel();
     }
     *pump = Some(spawn_pump(entry, subscription));
-    drop(pump);
     Ok(accepted)
 }
 

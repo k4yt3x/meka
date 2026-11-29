@@ -90,6 +90,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking:** ACP refuses an `additionalDirectories` entry that is missing, a file or masked.
 - ACP records and lists `additionalDirectories` in their canonical spelling, as it does `cwd`.
 - A memory or skill description cut short in an index ends in `…`, not `...`.
+- Subscribing to a resource another session already holds no longer asks the MCP server again.
 
 ### Removed
 
@@ -121,6 +122,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking:** `mcp_resource_unsubscribe` ends only the calling session's own subscription.
 - Deleting a session ends its MCP resource subscriptions; releasing it keeps them.
 - A call on an MCP server removed, restarted or shutting down says which, not "disabled in config".
+- An MCP server's restart keeps every session's resource subscriptions and the updates recorded.
+- Unsubscribing from a resource on an MCP server that is down ends the subscription, not an error.
 
 ### Security
 

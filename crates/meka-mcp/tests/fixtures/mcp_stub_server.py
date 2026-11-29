@@ -33,6 +33,9 @@ request, so a test can change what the server does between two requests to it. T
       "ignore_probe": true,                 answer nothing to server/discover, or to anything
                                             after it, as a server that swallows the unknown
       "mute": true,                         answer nothing to anything, from now on
+      "defer": ["resources/unsubscribe"],   take in a request of a listed method, and answer it,
+                                            only after the next request read, which is answered
+                                            first: a server taking two requests in the other order
       "elicit": {"message": "Name?", "schema": {"type": "object", "properties": {}}},
                                             tools/call asks this once, as input_required, then
                                             answers with what came back; with "repeat": true it
@@ -121,6 +124,8 @@ class Server:
         self.notified_seq = 0
         # The call each elicitation/create request of the server's own was sent for, by its id.
         self.asking = {}
+        # The request `defer` set aside, taken in once the next one has been.
+        self.deferred = None
         self.lock = threading.Lock()
 
     def log(self, request):
@@ -139,17 +144,29 @@ class Server:
             body["_meta"] = meta
         return body
 
-    def handle(self, request):
+    def take_in(self, request):
+        """Handle `request`, then whatever `defer` set aside before it."""
+        held = self.deferred
+        self.handle(request)
+        if held is not None:
+            self.deferred = None
+            self.handle(held, logged=True)
+
+    def handle(self, request, logged=False):
         method = request.get("method")
         params = request.get("params") or {}
         message_id = request.get("id")
         meta = params.get("_meta") or {}
         current = state(self.path)
-        self.log(request)
+        if not logged:
+            self.log(request)
         if self.era == "silent" or current.get("mute"):
             return
         if method is None:
             self.answered(request)
+            return
+        if not logged and self.deferred is None and method in current.get("defer", []):
+            self.deferred = request
             return
 
         if self.era is None:
@@ -490,7 +507,7 @@ def main():
             request = json.loads(line)
         except json.JSONDecodeError:
             continue
-        server.handle(request)
+        server.take_in(request)
 
 
 if __name__ == "__main__":

@@ -3088,6 +3088,338 @@ async fn a_released_session_s_subscriptions_go_and_the_server_stops_watching_wha
     }
 }
 
+/// Whether an update to `uri` from the stub reaches the ledger, waited for as long as one takes.
+#[cfg(unix)]
+async fn reaches_the_ledger(stub: &StubServer, uri: &str) -> bool {
+    eventually(std::time::Duration::from_secs(10), async || {
+        stub.context
+            .resource_updates
+            .snapshot()
+            .iter()
+            .any(|(server, updated, _)| server == "stub" && updated == uri)
+    })
+    .await
+}
+
+/// A restart, the door for a changed `url`, a credential, a login and a logout, builds the server a
+/// new entry, and the subscriptions on it are the sessions', not the connection's: the new entry
+/// holds what the old one held, its first connection is asked for it as a reconnect's is, and the
+/// updates go on reaching the ledger.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_restarted_server_keeps_every_session_s_subscriptions() {
+    for legacy in [false, true] {
+        let era = if legacy { "legacy" } else { "modern" };
+        let (stub, state) = a_settled_stub(legacy, &["file:///a", "file:///b"]).await;
+        let cancellation = CancellationToken::new();
+        let (first, second) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
+        for (session, uri) in [
+            (first, "file:///a"),
+            (second, "file:///a"),
+            (second, "file:///b"),
+        ] {
+            subscriptions::subscribe(&stub.entry, session, uri.to_string(), &cancellation)
+                .await
+                .expect("subscribed");
+        }
+        let (subscribes, streams) = (
+            stub.sent("resources/subscribe"),
+            stub.sent("subscriptions/listen"),
+        );
+
+        let mut notifying = state.clone();
+        notifying["notify"] = serde_json::json!({"seq": 1, "resources_updated": ["file:///a"]});
+        stub.write_state(notifying);
+        assert!(
+            reaches_the_ledger(&stub, "file:///a").await,
+            "{era}: the premise: an update recorded before the restart"
+        );
+        // Nothing for the restarted server to say again: what the ledger holds after the restart
+        // is what it held before.
+        stub.write_state(state.clone());
+
+        let config = McpServerConfig::clone(&stub.entry.configured());
+        let restarted = stub
+            .manager
+            .replace_server(&config, stub.entry.credential_generation)
+            .await
+            .expect("restarted");
+        assert_eq!(
+            restarted.subscriptions.uris(),
+            vec!["file:///a", "file:///b"],
+            "{era}: the restart dropped the subscriptions"
+        );
+        assert!(
+            stub.context
+                .resource_updates
+                .snapshot()
+                .iter()
+                .any(|(server, updated, _)| server == "stub" && updated == "file:///a"),
+            "{era}: the restart forgot an update its sessions had not read"
+        );
+        assert_eq!(
+            stub.manager.subscription_holders(),
+            std::collections::BTreeSet::from([first, second]),
+            "{era}"
+        );
+        if legacy {
+            assert!(
+                eventually(std::time::Duration::from_secs(10), async || stub
+                    .sent("resources/subscribe")
+                    == subscribes + 2)
+                .await,
+                "{era}: the new connection was not asked for the subscriptions: {:?}",
+                stub.logged_methods()
+            );
+            let asked: std::collections::BTreeSet<String> = stub
+                .sent_params("resources/subscribe")
+                .iter()
+                .skip(subscribes)
+                .filter_map(|params| params["uri"].as_str().map(str::to_string))
+                .collect();
+            assert_eq!(
+                asked,
+                std::collections::BTreeSet::from([
+                    "file:///a".to_string(),
+                    "file:///b".to_string()
+                ]),
+                "{era}"
+            );
+        } else {
+            assert!(
+                eventually(std::time::Duration::from_secs(10), async || stub
+                    .sent("subscriptions/listen")
+                    > streams
+                    && last_stream_filter(&stub) == vec!["file:///a", "file:///b"])
+                .await,
+                "{era}: the new connection's stream does not ask for the subscriptions: {:?}",
+                stub.sent_params("subscriptions/listen")
+            );
+        }
+
+        let mut notifying = state;
+        notifying["notify"] = serde_json::json!({"seq": 2, "resources_updated": ["file:///b"]});
+        stub.write_state(notifying);
+        assert!(
+            reaches_the_ledger(&stub, "file:///b").await,
+            "{era}: the update never reached the ledger after the restart: {:?}",
+            stub.logged_methods()
+        );
+    }
+}
+
+/// On a 2025-11-25 server the last holder's unsubscribe and another session's subscribe to the
+/// same URI are two requests, and the server ends up watching what the set holds whichever order
+/// they meet it in. A subscribe made while the unsubscribe is unanswered waits for that answer,
+/// since the server may take the two in either order; one made between the release and the
+/// unsubscribe leaves the URI held again, and the unsubscribe is not sent.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_legacy_server_watches_a_uri_another_session_subscribes_to_as_its_last_holder_lets_go() {
+    use futures::FutureExt;
+
+    let (stub, state) = a_settled_stub(true, &["file:///a", "file:///b"]).await;
+    let cancellation = CancellationToken::new();
+    let (leaving, arriving) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
+    for uri in ["file:///a", "file:///b"] {
+        subscriptions::subscribe(&stub.entry, leaving, uri.to_string(), &cancellation)
+            .await
+            .expect("subscribed");
+    }
+
+    // The server takes in the request after the unsubscribe ahead of it.
+    let mut deferring = state.clone();
+    deferring["defer"] = serde_json::json!(["resources/unsubscribe"]);
+    stub.write_state(deferring);
+    let subscriptions::Unsubscribed::Ended(ending) =
+        subscriptions::unsubscribe(&stub.entry, leaving, "file:///a")
+    else {
+        panic!("the last holder's release ends the URI");
+    };
+    let telling = tokio::spawn(async move { ending.tell(&CancellationToken::new()).await });
+    assert!(
+        eventually(std::time::Duration::from_secs(10), async || stub
+            .sent("resources/unsubscribe")
+            == 1)
+        .await,
+        "the unsubscribe never reached the server: {:?}",
+        stub.logged_methods()
+    );
+    let mut subscribing = std::pin::pin!(subscriptions::subscribe(
+        &stub.entry,
+        arriving,
+        "file:///a".to_string(),
+        &cancellation,
+    ));
+    // One poll puts the subscribe on the wire unless it waits for the unsubscribe's answer, so the
+    // listing sent after it is what the server takes in first when it waits.
+    let early = subscribing.as_mut().now_or_never();
+    list_resources(&stub.entry, &cancellation)
+        .await
+        .expect("listed");
+    telling
+        .await
+        .expect("the telling ran")
+        .expect("the unsubscribe is answered");
+    match early {
+        Some(subscribed) => subscribed,
+        None => subscribing.await,
+    }
+    .expect("subscribed");
+
+    stub.write_state(state.clone());
+    let subscriptions::Unsubscribed::Ended(ending) =
+        subscriptions::unsubscribe(&stub.entry, leaving, "file:///b")
+    else {
+        panic!("the last holder's release ends the URI");
+    };
+    subscriptions::subscribe(
+        &stub.entry,
+        arriving,
+        "file:///b".to_string(),
+        &cancellation,
+    )
+    .await
+    .expect("subscribed");
+    ending.tell(&cancellation).await.expect("unsubscribed");
+    assert_eq!(stub.entry.subscriptions.uris(), vec![
+        "file:///a",
+        "file:///b"
+    ]);
+    assert_eq!(
+        stub.sent("resources/unsubscribe"),
+        1,
+        "a URI held again by the time the server would be told is not unsubscribed from: {:?}",
+        stub.logged_methods()
+    );
+
+    let mut notifying = state;
+    notifying["notify"] =
+        serde_json::json!({"seq": 1, "resources_updated": ["file:///a", "file:///b"]});
+    stub.write_state(notifying);
+    assert!(
+        reaches_the_ledger(&stub, "file:///a").await,
+        "the server stopped watching a URI subscribed to while its unsubscribe was unanswered: \
+         {:?}",
+        stub.logged_methods()
+    );
+    assert!(
+        reaches_the_ledger(&stub, "file:///b").await,
+        "the server stopped watching a URI subscribed to between its release and its \
+         unsubscribe: {:?}",
+        stub.logged_methods()
+    );
+}
+
+/// The last holder's unsubscribe on a server that has no connection is done with nothing asked:
+/// the hold is released already, and the next connection is asked for the set without the URI. A
+/// failure there would tell the model that an unsubscribe which took effect did not.
+#[tokio::test]
+async fn an_unsubscribe_on_a_server_with_no_connection_is_done_with_nothing_asked() {
+    let entry = silent_stdio_entry("silent");
+    let session = uuid::Uuid::new_v4();
+    entry.hold_for_test(session, "file:///a");
+    let subscriptions::Unsubscribed::Ended(ending) =
+        subscriptions::unsubscribe(&entry, session, "file:///a")
+    else {
+        panic!("the last holder's release ends the URI");
+    };
+    ending
+        .tell(&CancellationToken::new())
+        .await
+        .expect("nothing to tell a server that is not connected");
+    assert!(entry.subscriptions.uris().is_empty());
+}
+
+/// A subscribe to a URI another session holds asks the server nothing: it watches the URI already.
+/// One made while the first session's subscribe is unanswered waits for that answer, so a URI the
+/// server refuses the first is refused the second too rather than held for it.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_subscribe_to_a_uri_another_session_holds_asks_the_server_nothing() {
+    use futures::FutureExt;
+
+    for legacy in [false, true] {
+        let era = if legacy { "legacy" } else { "modern" };
+        let asking = if legacy {
+            "resources/subscribe"
+        } else {
+            "subscriptions/listen"
+        };
+        let (stub, state) = a_settled_stub(legacy, &["file:///a"]).await;
+        let cancellation = CancellationToken::new();
+        let (first, second) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
+        subscriptions::subscribe(&stub.entry, first, "file:///a".to_string(), &cancellation)
+            .await
+            .expect("subscribed");
+        let asked = stub.sent(asking);
+        subscriptions::subscribe(&stub.entry, second, "file:///a".to_string(), &cancellation)
+            .await
+            .expect("subscribed");
+        assert_eq!(
+            stub.sent(asking),
+            asked,
+            "{era}: the server was asked again: {:?}",
+            stub.logged_methods()
+        );
+        assert_eq!(
+            stub.manager.subscription_holders(),
+            std::collections::BTreeSet::from([first, second]),
+            "{era}"
+        );
+
+        // The server takes in the request after the first's subscribe ahead of it.
+        let mut deferring = state.clone();
+        deferring["defer"] = serde_json::json!([asking]);
+        stub.write_state(deferring);
+        let refusing = tokio::spawn({
+            let entry = Arc::clone(&stub.entry);
+            async move {
+                subscriptions::subscribe(
+                    &entry,
+                    first,
+                    "file:///nope".to_string(),
+                    &CancellationToken::new(),
+                )
+                .await
+            }
+        });
+        assert!(
+            eventually(std::time::Duration::from_secs(10), async || stub
+                .sent(asking)
+                == asked + 1)
+            .await,
+            "{era}: the first subscribe never reached the server: {:?}",
+            stub.logged_methods()
+        );
+        let mut joining = std::pin::pin!(subscriptions::subscribe(
+            &stub.entry,
+            second,
+            "file:///nope".to_string(),
+            &cancellation,
+        ));
+        let early = joining.as_mut().now_or_never();
+        assert!(
+            early.as_ref().is_none_or(Result::is_err),
+            "{era}: told subscribed to what the server has not answered"
+        );
+        stub.write_state(state);
+        list_resources(&stub.entry, &cancellation)
+            .await
+            .expect("listed");
+        refusing
+            .await
+            .expect("the first subscribe ran")
+            .expect_err("the server refuses what it does not offer");
+        match early {
+            Some(joined) => joined,
+            None => joining.await,
+        }
+        .expect_err("the second is refused as the first was");
+        assert_eq!(stub.entry.subscriptions.uris(), vec!["file:///a"], "{era}");
+    }
+}
+
 /// A modern server asks for input in its answer rather than with a request of its own, and the
 /// call's own asker answers: an accepting one puts the content in the retry, a declining one its
 /// decline, and the server's state goes back as it came.

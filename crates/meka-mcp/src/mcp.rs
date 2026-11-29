@@ -355,6 +355,7 @@ fn build_entry(
     original_config: &McpServerConfig,
     overlay: &meka_base::config::McpOverlay,
     credential_generation: u64,
+    subscriptions: subscriptions::Subscriptions,
     basis: &EntryBasis<'_>,
 ) -> Result<Arc<ServerEntry>> {
     let (config, unresolved) = settle_entry(original_config, overlay);
@@ -422,7 +423,7 @@ fn build_entry(
         dropped_tools: std::sync::atomic::AtomicUsize::new(0),
         listings: ToolListings::default(),
         connection: std::sync::atomic::AtomicU64::new(0),
-        subscriptions: subscriptions::Subscriptions::default(),
+        subscriptions,
         legacy_era: std::sync::atomic::AtomicBool::new(false),
         connects: Arc::clone(basis.connects),
     }))
@@ -1609,6 +1610,7 @@ impl McpClientManager {
                 original_config,
                 &overlay,
                 generations.get(&original_config.name).copied().unwrap_or(0),
+                subscriptions::Subscriptions::default(),
                 &basis,
             )?;
             // A refused entry is not pending: it is failed for good, and the connector's
@@ -1954,13 +1956,35 @@ impl McpClientManager {
         config: &McpServerConfig,
         credential_generation: u64,
     ) -> Result<Arc<ServerEntry>> {
-        let entry = build_entry(config, self.overlay(), credential_generation, &EntryBasis {
+        self.start_entry(
+            config,
+            credential_generation,
+            subscriptions::Subscriptions::default(),
+        )
+    }
+
+    /// [`Self::add_server`], the entry holding `subscriptions` from the start, so its first
+    /// connection is asked for them.
+    fn start_entry(
+        self: &Arc<Self>,
+        config: &McpServerConfig,
+        credential_generation: u64,
+        subscriptions: subscriptions::Subscriptions,
+    ) -> Result<Arc<ServerEntry>> {
+        let basis = EntryBasis {
             token_store: self.token_store.as_ref(),
             client_context: &self.client_context,
             tool_call_timeout: self.tool_call_timeout,
             directories: &self.directories,
             connects: &self.connects,
-        })?;
+        };
+        let entry = build_entry(
+            config,
+            self.overlay(),
+            credential_generation,
+            subscriptions,
+            &basis,
+        )?;
         let mut servers = meka_base::sync::write(&self.servers);
         if servers.contains_key(&config.name) {
             return Err(MekaError::McpConnection {
@@ -2006,15 +2030,18 @@ impl McpClientManager {
     }
 
     /// Take a server out of a running manager, as `DELETE /v1/mcp/{name}` does once the entry is
-    /// out of `config.toml`: its connection is closed, once the requests still on it end, and every
-    /// session's registry drops its tools. An unknown name is refused naming the configured ones.
+    /// out of `config.toml`: its connection is closed, once the requests still on it end, every
+    /// session's registry drops its tools, and the subscriptions sessions held on it end with the
+    /// entry. An unknown name is refused naming the configured ones.
     pub async fn remove_server(&self, name: &str) -> Result<()> {
-        self.take_out(name, CloseReason::Removed).await
+        self.take_out(name, CloseReason::Removed).await?;
+        Ok(())
     }
 
-    /// Take server `name` out for `reason`: its entry is left `Closed`, so a call still holding it
-    /// is told why rather than handed a service that is closing.
-    async fn take_out(&self, name: &str, reason: CloseReason) -> Result<()> {
+    /// Take server `name` out for `reason`, answered with the entry taken out: it is left
+    /// `Closed`, so a call still holding it is told why rather than handed a service that is
+    /// closing.
+    async fn take_out(&self, name: &str, reason: CloseReason) -> Result<Arc<ServerEntry>> {
         let entry = {
             let mut servers = meka_base::sync::write(&self.servers);
             let Some(entry) = servers.remove(name) else {
@@ -2053,7 +2080,11 @@ impl McpClientManager {
             }
         }
         self.tools_snapshot.write().await.remove(name);
-        self.client_context.resource_updates.forget(name);
+        // A restarted server is still in the configuration, and the sessions that subscribed on it
+        // still hold what its updates name.
+        if reason != CloseReason::Replaced {
+            self.client_context.resource_updates.forget(name);
+        }
         let gone = ServerTools {
             tools: Vec::new(),
             deferred: Vec::new(),
@@ -2067,19 +2098,25 @@ impl McpClientManager {
                 tracing::info!("removed MCP server '{name}' from the running manager");
             }
         }
-        Ok(())
+        Ok(entry)
     }
 
     /// Put `config` in place of the server of the same name, as a removal and an add: the door
     /// for a change to what the connection is made from, a changed `url` or a flipped `disabled`,
-    /// and for a credential written under the running entry.
+    /// and for a credential written under the running entry. The subscriptions sessions held on
+    /// the entry taken out are held on the new one, whose first connection is asked for them: the
+    /// sessions asked for them, and a restart is no unsubscribe.
     pub async fn replace_server(
         self: &Arc<Self>,
         config: &McpServerConfig,
         credential_generation: u64,
     ) -> Result<Arc<ServerEntry>> {
-        self.take_out(&config.name, CloseReason::Replaced).await?;
-        self.add_server(config, credential_generation)
+        let previous = self.take_out(&config.name, CloseReason::Replaced).await?;
+        self.start_entry(
+            config,
+            credential_generation,
+            subscriptions::Subscriptions::carried_from(&previous.subscriptions),
+        )
     }
 
     /// Put `config`'s policy keys in place on the running server of the same name, keeping its
