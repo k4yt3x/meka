@@ -251,7 +251,7 @@ pub(super) async fn record_connect_failure(
         needs,
     });
     drop(state);
-    entry.retire(previous);
+    entry.retire(previous).await;
 }
 
 /// Connect a single `Pending` server: wrap the existing `connect_server` in a per-server timeout,
@@ -682,10 +682,11 @@ pub(super) async fn connect_server(entry: &ServerEntry) -> Result<McpRunningServ
                 if let Some(env) = &config.env {
                     command.envs(env);
                 }
-                // The child dies with its transport, synchronously. rmcp's own guard kills it from
-                // a task it spawns, which a runtime in teardown never runs, and a transport dropped
-                // there is otherwise the one way a server that ignores a closed stdin outlives
-                // Meka.
+                // Whatever drops the child kills it: a dropped transport hands its child to a task
+                // rmcp spawns to kill it, and a runtime in teardown may drop that task without
+                // running it. Nothing makes sure a transport rmcp's own task still owns is dropped
+                // before the process leaves, so a close that does not complete ends the child by
+                // its id instead (`close_service`).
                 command.kill_on_drop(true);
                 // rmcp makes the spawn, so the door's two halves are called here, around it.
                 meka_base::process::prepare(&mut command);
@@ -713,13 +714,17 @@ pub(super) async fn connect_server(entry: &ServerEntry) -> Result<McpRunningServ
                             format!("failed to spawn process: {error}")
                         },
                     })?;
-                if let Some(process_id) = transport.id() {
+                let process_id = transport.id();
+                if let Some(process_id) = process_id {
                     meka_base::process::adopt(process_id);
                 }
                 if let Some(stderr) = stderr {
                     forward_child_stderr(server_name.to_string(), stderr);
                 }
-                Ok::<_, MekaError>(transport)
+                // A handler of the child's own, which knows its id: made here, where every stdio
+                // child is spawned, so no connection over one is served without it.
+                let served_by = handler.clone().with_child_process_id(process_id);
+                Ok::<_, MekaError>((served_by, transport))
             };
             let handshake_failed = |error: ClientInitializeError| MekaError::McpConnection {
                 server_name: server_name.to_string(),
@@ -736,9 +741,8 @@ pub(super) async fn connect_server(entry: &ServerEntry) -> Result<McpRunningServ
             // replaced or merely slow in the meantime is probed again.
             if !entry.legacy_era.load(Ordering::Relaxed) {
                 let window = probe_window(entry.request_timeout());
-                let probe = handler
-                    .clone()
-                    .serve_with_lifecycle(spawn()?, stdio_probe());
+                let (served_by, transport) = spawn()?;
+                let probe = served_by.serve_with_lifecycle(transport, stdio_probe());
                 match tokio::time::timeout(window, probe).await {
                     Ok(Ok(service)) => return Ok(service),
                     Ok(Err(error)) => tracing::debug!(
@@ -751,7 +755,8 @@ pub(super) async fn connect_server(entry: &ServerEntry) -> Result<McpRunningServ
                     ),
                 }
             }
-            let service = handler.serve(spawn()?).await.map_err(handshake_failed)?;
+            let (served_by, transport) = spawn()?;
+            let service = served_by.serve(transport).await.map_err(handshake_failed)?;
             entry.legacy_era.store(true, Ordering::Relaxed);
             Ok(service)
         }

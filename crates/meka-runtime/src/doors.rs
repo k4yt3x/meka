@@ -721,10 +721,15 @@ impl Mcp {
         if matches!(before, meka_mcp::ServerState::Pending) {
             return Ok(before);
         }
+        // Kept as what the refusal reads alone: the state holds the connection the attempt
+        // replaces, and a connection something still holds is not closed when it is replaced.
+        let disabled = matches!(before, meka_mcp::ServerState::Disabled);
+        let was = before.label();
+        drop(before);
         manager
             .reconnect_server(name, self.connect_timeout)
             .await
-            .map_err(|error| reconnect_refusal(name, &before, error))
+            .map_err(|error| reconnect_refusal(name, disabled, was, error))
     }
 
     /// Prompt `name` of server `server`, rendered with `arguments` and answered as the invocation a
@@ -830,19 +835,20 @@ fn prompt_invocation(
     })
 }
 
-/// What a reconnect that did not connect is answered with, by the state it was attempted from: what
-/// the attempt failed on is kept as it is, so a credential the server lacks stays one.
-fn reconnect_refusal(name: &str, before: &meka_mcp::ServerState, error: MekaError) -> MekaError {
+/// What a reconnect that did not connect is answered with, by the state it was attempted from,
+/// `disabled` or the one labeled `was`: what the attempt failed on is kept as it is, so a
+/// credential the server lacks stays one.
+fn reconnect_refusal(name: &str, disabled: bool, was: &'static str, error: MekaError) -> MekaError {
     tracing::debug!("failed to reconnect MCP server '{name}': {error}");
-    match before {
-        meka_mcp::ServerState::Disabled => MekaError::McpServerDisabled {
+    if disabled {
+        return MekaError::McpServerDisabled {
             name: name.to_string(),
-        },
-        before => MekaError::McpReconnectFailed {
-            name: name.to_string(),
-            was: before.label(),
-            cause: Box::new(error),
-        },
+        };
+    }
+    MekaError::McpReconnectFailed {
+        name: name.to_string(),
+        was,
+        cause: Box::new(error),
     }
 }
 

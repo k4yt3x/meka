@@ -101,6 +101,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A session takes a new turn as soon as the end of its last one is announced.
 - A `PATCH` whose write to the store fails is refused instead of changing the session.
 - The agent is refused a schedule at a level where none of its fires could run.
+- A stdio MCP server ignoring a closed stdin is terminated when Meka closes it, not left behind.
 
 ### Security
 

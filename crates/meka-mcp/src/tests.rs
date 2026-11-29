@@ -1,5 +1,5 @@
 #[cfg(unix)]
-use super::testing::{StubServer, eventually};
+use super::testing::{OnTerm, StubServer, eventually};
 use super::{
     testing::{pending_entry, pending_entry_for},
     *,
@@ -1407,7 +1407,7 @@ async fn a_connection_retired_behind_a_shutdown_is_ended_at_once() {
     };
     let held = Arc::clone(&service);
     assert!(entry.connects.still_held().is_empty());
-    entry.connects.retire("stub", service);
+    entry.connects.retire("stub", service).await;
     assert!(held.is_closed(), "ended rather than left to its holder");
 }
 
@@ -3043,6 +3043,171 @@ async fn a_connect_that_lands_after_the_shutdown_began_is_refused() {
     assert!(
         eventually(std::time::Duration::from_secs(3), async || children() == 0).await,
         "the child outlived the refused connect"
+    );
+}
+
+/// A stdio server that ignores its stdin closing is gone when the shutdown returns, with the
+/// test's runtime still running: its close does not complete within the shutdown's bound, and
+/// nothing may be left to a runtime the process is about to tear down.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_server_that_ignores_its_stdin_closing_is_gone_when_the_shutdown_returns() {
+    let stub = StubServer::prepare(serde_json::json!({"tools": ["search"]})).await;
+    let shells = stub.behind_a_shell(OnTerm::Ignores);
+    stub.connect().await;
+    assert!(
+        matches!(stub.entry.state().await, ServerState::Connected { .. }),
+        "{}",
+        stub.entry.state().await.label()
+    );
+    assert!(shells.any_running(), "the server runs");
+
+    stub.manager.shutdown_within(SHUTDOWN_BUDGET).await;
+    assert!(
+        eventually(std::time::Duration::from_secs(1), async || !shells
+            .any_running())
+        .await,
+        "the server outlived the shutdown"
+    );
+}
+
+/// A stdio server whose connection something still holds once the shutdown has ended its calls
+/// is gone when the shutdown returns too: the process is leaving, and the holder will not be the
+/// one to close it.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_server_still_held_after_its_calls_were_ended_is_gone_when_the_shutdown_returns() {
+    let stub = StubServer::prepare(serde_json::json!({"tools": ["search"]})).await;
+    let shells = stub.behind_a_shell(OnTerm::Ignores);
+    stub.connect().await;
+    let held = match &*stub.entry.state.read().await {
+        ServerState::Connected { service } => Arc::clone(service),
+        other => panic!("connected: {}", other.label()),
+    };
+    assert!(shells.any_running(), "the server runs");
+
+    stub.manager.shutdown_within(SHUTDOWN_BUDGET).await;
+    assert!(
+        eventually(std::time::Duration::from_secs(1), async || !shells
+            .any_running())
+        .await,
+        "the server outlived the shutdown"
+    );
+    drop(held);
+}
+
+/// A connection to a stdio server that ignores its stdin closing, landing once the shutdown has
+/// begun as a reconnect's can, is gone when the refusal returns: the refusal's close does not
+/// complete within its bound either.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_connection_refused_behind_the_shutdown_is_gone_when_the_refusal_returns() {
+    let stub = StubServer::prepare(serde_json::json!({"tools": ["search"]})).await;
+    let shells = stub.behind_a_shell(OnTerm::Ignores);
+    let service = connector::connect_server(&stub.entry)
+        .await
+        .expect("the connect itself succeeds");
+    assert!(shells.any_running(), "the server runs");
+
+    stub.entry.connects.stopping().cancel();
+    assert!(
+        stub.entry.adopt_connection(service).await.is_err(),
+        "refused behind the shutdown"
+    );
+    assert!(
+        eventually(std::time::Duration::from_secs(1), async || !shells
+            .any_running())
+        .await,
+        "the server outlived the refused connection"
+    );
+}
+
+/// A stdio server that ignores its stdin closing but ends on `SIGTERM` is sent it before any
+/// kill, the order the MCP specification gives a stdio server's shutdown, and is gone when the
+/// shutdown returns.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_server_that_ends_on_sigterm_is_sent_it_before_any_kill() {
+    let stub = StubServer::prepare(serde_json::json!({"tools": ["search"]})).await;
+    let shells = stub.behind_a_shell(OnTerm::Exits);
+    stub.connect().await;
+    assert!(
+        matches!(stub.entry.state().await, ServerState::Connected { .. }),
+        "{}",
+        stub.entry.state().await.label()
+    );
+    assert!(shells.any_running(), "the server runs");
+
+    stub.manager.shutdown_within(SHUTDOWN_BUDGET).await;
+    assert!(
+        eventually(std::time::Duration::from_secs(1), async || !shells
+            .any_running())
+        .await,
+        "the server outlived the shutdown"
+    );
+    assert!(
+        shells.was_terminated(),
+        "the server was killed without being sent SIGTERM first"
+    );
+}
+
+/// A stdio server that ignores its stdin closing is gone once a second connection replaces its
+/// own with nothing holding it, as a reconnect does: the connection let go is closed before the
+/// replacement's adoption returns, not left to a task of rmcp's that a process on its way out may
+/// never run again.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_connection_a_replacement_lets_go_is_gone_when_the_replacement_is_adopted() {
+    let stub = StubServer::prepare(serde_json::json!({"tools": ["search"]})).await;
+    let shells = stub.behind_a_shell(OnTerm::Ignores);
+    stub.connect().await;
+    let started = shells.shells();
+    assert_eq!(started.len(), 1, "one connection, one shell: {started:?}");
+
+    let replacement = connector::connect_server(&stub.entry)
+        .await
+        .expect("the second connect");
+    stub.entry
+        .adopt_connection(replacement)
+        .await
+        .expect("the replacement is adopted");
+    assert!(
+        eventually(std::time::Duration::from_secs(1), async || !shells
+            .is_running(started[0]))
+        .await,
+        "the server of the connection let go outlived its replacement's adoption"
+    );
+    let started = shells.shells();
+    assert!(
+        started.len() == 2 && shells.is_running(started[1]),
+        "the replacement's server runs: {started:?}"
+    );
+}
+
+/// The manager's reconnect of a stdio server that ignores its stdin closing, the one the screen's
+/// `/mcp reconnect` and the HTTP route reach, closes the connection it replaces before it answers:
+/// nothing the reconnect itself keeps holds that connection across its replacement.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_reconnect_closes_the_connection_it_replaces_before_it_answers() {
+    let stub = StubServer::prepare(serde_json::json!({"tools": ["search"]})).await;
+    let shells = stub.behind_a_shell(OnTerm::Ignores);
+    stub.connect().await;
+    let started = shells.shells();
+    assert_eq!(started.len(), 1, "one connection, one shell: {started:?}");
+
+    let reconnected = stub
+        .manager
+        .reconnect_server("stub", std::time::Duration::from_secs(20))
+        .await
+        .expect("reconnected");
+    assert!(matches!(reconnected, ServerState::Connected { .. }));
+    drop(reconnected);
+    assert!(
+        eventually(std::time::Duration::from_secs(1), async || !shells
+            .is_running(started[0]))
+        .await,
+        "the server of the connection replaced outlived the reconnect"
     );
 }
 

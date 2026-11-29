@@ -88,6 +88,10 @@ pub(super) fn stdio_probe() -> ClientLifecycleMode {
 pub struct MekaClientHandler {
     server_name: Arc<str>,
     context: Arc<McpClientContext>,
+    /// The process id of the stdio child the connection runs over, `None` over HTTP. Held here,
+    /// where every door that closes a connection reads it from the connection itself, because the
+    /// transport that owns the child is out of reach inside rmcp's task.
+    child_process_id: Option<u32>,
 }
 
 impl MekaClientHandler {
@@ -95,7 +99,20 @@ impl MekaClientHandler {
         Self {
             server_name: Arc::from(server_name),
             context,
+            child_process_id: None,
         }
+    }
+
+    /// This handler for a connection over the stdio child `process_id`. Each child gets its own,
+    /// so a probe's child and the legacy handshake's are never confused.
+    pub(crate) fn with_child_process_id(mut self, process_id: Option<u32>) -> Self {
+        self.child_process_id = process_id;
+        self
+    }
+
+    /// The process id of the stdio child the connection runs over, `None` over HTTP.
+    pub(crate) fn child_process_id(&self) -> Option<u32> {
+        self.child_process_id
     }
 }
 

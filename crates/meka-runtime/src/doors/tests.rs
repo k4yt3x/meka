@@ -1768,7 +1768,8 @@ fn a_failed_reconnect_carries_its_state_and_its_reason() {
     };
     let refusal = super::reconnect_refusal(
         "remote",
-        &failed,
+        false,
+        failed.label(),
         MekaError::Internal("connection refused".to_string()),
     );
     assert_eq!(
@@ -1791,9 +1792,14 @@ fn a_reconnect_that_needs_a_login_keeps_its_cause_typed_and_its_words() {
         at: std::time::Instant::now(),
         needs: Some(meka_mcp::CredentialNeed::Login),
     };
-    let refusal = super::reconnect_refusal("remote", &failed, MekaError::McpLoginRequired {
-        server_name: "remote".to_string(),
-    });
+    let refusal = super::reconnect_refusal(
+        "remote",
+        false,
+        failed.label(),
+        MekaError::McpLoginRequired {
+            server_name: "remote".to_string(),
+        },
+    );
     let MekaError::McpReconnectFailed { cause, .. } = &refusal else {
         panic!("a failed attempt: {refusal:?}");
     };
@@ -1851,7 +1857,33 @@ struct Stub {
 }
 
 impl Stub {
-    async fn connected(mut state: serde_json::Value) -> Self {
+    async fn connected(state: serde_json::Value) -> Self {
+        Self::connected_running(state, |stub_args, _| ("python3".to_string(), stub_args)).await
+    }
+
+    /// [`Self::connected`], with the stub run under a shell as
+    /// [`meka_mcp::testing::behind_a_shell`] says, and the guard that stops what it started.
+    #[cfg(unix)]
+    async fn connected_behind_a_shell(
+        state: serde_json::Value,
+        on_term: meka_mcp::testing::OnTerm,
+    ) -> (Self, meka_mcp::testing::StopsTheShells) {
+        let mut shells = None;
+        let stub = Self::connected_running(state, |stub_args, state_file| {
+            let (args, guard) = meka_mcp::testing::behind_a_shell(stub_args, state_file, on_term);
+            shells = Some(guard);
+            ("sh".to_string(), args)
+        })
+        .await;
+        (stub, shells.expect("set as the server's command was"))
+    }
+
+    /// [`Self::connected`], the server's command and arguments being what `command` makes of the
+    /// stub's own arguments and its state file.
+    async fn connected_running(
+        mut state: serde_json::Value,
+        command: impl FnOnce(Vec<String>, &std::path::Path) -> (String, Vec<String>),
+    ) -> Self {
         let directory = tempfile::tempdir().expect("a directory");
         let log = directory.path().join("requests.jsonl");
         state["log"] = serde_json::Value::String(log.display().to_string());
@@ -1861,12 +1893,12 @@ impl Stub {
             "{}/../../tests/fixtures/mcp_stub_server.py",
             env!("CARGO_MANIFEST_DIR")
         );
+        let (command, args) = command(vec![fixture, state_file.display().to_string()], &state_file);
         let installation = Installation::with(
             true,
             &format!(
-                "[[mcp.servers]]\nname = \"stub\"\ntransport = \"stdio\"\ncommand = \"python3\"\n\
-                 args = ['{fixture}', '{}']\n",
-                state_file.display()
+                "[[mcp.servers]]\nname = \"stub\"\ntransport = \"stdio\"\ncommand = {command:?}\n\
+                 args = {args:?}\n"
             ),
         )
         .await;
@@ -1913,6 +1945,32 @@ impl Stub {
             })
             .collect()
     }
+}
+
+/// A reconnect closes the connection it replaces before it answers, the process of a stdio server
+/// that ignores its stdin closing with it: nothing the door keeps holds that connection across its
+/// replacement, so it is closed rather than dropped and left to a task a process on its way out
+/// may never run again. A real child process, so the clock runs.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_reconnect_closes_the_connection_it_replaces_before_it_answers() {
+    let (stub, shells) = Stub::connected_behind_a_shell(
+        serde_json::json!({"tools": ["search"]}),
+        meka_mcp::testing::OnTerm::Ignores,
+    )
+    .await;
+    let started = shells.shells();
+    assert_eq!(started.len(), 1, "one connection, one shell: {started:?}");
+
+    let reconnected = stub.doors.mcp.reconnect("stub").await.expect("reconnected");
+    assert_eq!(reconnected.label(), "connected");
+    drop(reconnected);
+    assert!(
+        meka_mcp::testing::eventually(std::time::Duration::from_secs(1), async || !shells
+            .is_running(started[0]))
+        .await,
+        "the server of the connection replaced outlived the reconnect"
+    );
 }
 
 /// A server's prompt is rendered as the invocation a turn is opened on: its text messages, a line

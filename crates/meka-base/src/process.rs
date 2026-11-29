@@ -484,6 +484,107 @@ pub fn kill_tree_now(process_id: u32) {
 #[cfg(windows)]
 pub fn kill_tree_now(_process_id: u32) {}
 
+/// Kill the one process with id `process_id` with `SIGKILL`, at once: a child another crate spawned
+/// and still holds, when that crate cannot be relied on to end it, such as a stdio MCP server whose
+/// transport a task of rmcp's owns, which a process on its way out may never run again. Not its
+/// tree: an [`adopt`]ed child leads no group of its own, so `-pid` would name nothing.
+///
+/// The id names that child while its holder has not waited on it: until then the system hands the
+/// id to no other process. Once the holder may have waited on it (after a [`terminate_process`] the
+/// child answered, say) the id may be free, and this answers `NotFound` and kills nothing; the one
+/// case left is the system having handed the id to another process meanwhile, which nothing here
+/// can tell from the child and which this would kill.
+#[cfg(unix)]
+pub fn kill_process_now(process_id: u32) -> io::Result<()> {
+    signal_process(process_id, libc::SIGKILL)
+}
+
+/// Ask the one process with id `process_id` to end, with `SIGTERM`, which a well-behaved process
+/// answers by cleaning up and exiting. The id's precondition is [`kill_process_now`]'s, and so is
+/// the `NotFound` for an id no process has. Unix alone: Windows has no request to end that a
+/// process can answer.
+#[cfg(unix)]
+pub fn terminate_process(process_id: u32) -> io::Result<()> {
+    signal_process(process_id, libc::SIGTERM)
+}
+
+/// Whether a process has id `process_id`, asked with `kill(2)`'s signal 0, which delivers nothing.
+/// A child that has exited is still present until its holder has waited on it; once it has, the id
+/// is free and the answer is `false`. The one case left is the system having handed the id to
+/// another process meanwhile, which this answers `true` for and cannot tell from the child, so it
+/// is asked only within a moment of the child having been there, as a grace after
+/// [`terminate_process`] asks it.
+#[cfg(unix)]
+pub fn is_process_present(process_id: u32) -> io::Result<bool> {
+    match signal_process(process_id, 0) {
+        Ok(()) => Ok(true),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+/// Send `signal` to the one process with id `process_id`, `0` delivering nothing: `NotFound` when
+/// no process has the id.
+#[cfg(unix)]
+fn signal_process(process_id: u32, signal: libc::c_int) -> io::Result<()> {
+    // `0` and an id past `pid_t`'s range would name a process group, Meka's own among them.
+    let pid = libc::pid_t::try_from(process_id)
+        .ok()
+        .filter(|pid| *pid > 0)
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("{process_id} names no single process"),
+            )
+        })?;
+    // SAFETY: `kill(2)` has no preconditions; a positive pid names that one process.
+    if unsafe { libc::kill(pid, signal) } == 0 {
+        return Ok(());
+    }
+    let error = io::Error::last_os_error();
+    if error.raw_os_error() == Some(libc::ESRCH) {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            format!("no process has id {process_id}"),
+        ));
+    }
+    Err(error)
+}
+
+/// See the Unix definition: `TerminateProcess` on a handle opened to terminate, since the child's
+/// own handle is its holder's. An open handle keeps a pid from being reused, so here the id names
+/// the child while its holder has not closed that handle.
+#[cfg(windows)]
+pub fn kill_process_now(process_id: u32) -> io::Result<()> {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+
+    use windows_sys::Win32::{
+        Foundation::ERROR_INVALID_PARAMETER,
+        System::Threading::{OpenProcess, PROCESS_TERMINATE, TerminateProcess},
+    };
+
+    // SAFETY: a plain lookup by id; a null return is the error.
+    let raw = unsafe { OpenProcess(PROCESS_TERMINATE, 0, process_id) };
+    if raw.is_null() {
+        let error = io::Error::last_os_error();
+        // How `OpenProcess` answers an id no process has.
+        if error.raw_os_error() == i32::try_from(ERROR_INVALID_PARAMETER).ok() {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                format!("no process has id {process_id}"),
+            ));
+        }
+        return Err(error);
+    }
+    // SAFETY: the handle was just opened by this process and nothing else owns it.
+    let process = unsafe { OwnedHandle::from_raw_handle(raw) };
+    // SAFETY: `process` is an open handle carrying the terminate right.
+    if unsafe { TerminateProcess(process.as_raw_handle(), 1) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
 /// Start `command` with the door's placement applied, as the root of a [`Tree`].
 pub fn spawn_tree(command: &mut tokio::process::Command) -> io::Result<Tree> {
     // SAFETY: the caller's step does nothing, so the child makes the door's own calls alone.

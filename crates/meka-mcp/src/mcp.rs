@@ -113,15 +113,29 @@ pub(crate) type McpRunningService =
 /// `CLOSE_TIMEOUT` per server would otherwise make exit latency scale with how many of them hang.
 pub const SHUTDOWN_BUDGET: std::time::Duration = std::time::Duration::from_secs(10);
 
-/// How long a shutdown waits for the connects in flight to unwind once it has ended them. Each
-/// ends at its next await, and the child it was spawning dies with its transport, so this is the
-/// scheduling of a few threads, plus at most one [`CLOSE_TIMEOUT`] for a connection that landed
-/// as the stop fired and is closed rather than adopted.
+/// How long a shutdown waits for the connects in flight to unwind once it has ended them. Each ends
+/// at its next await, and the child it was spawning dies with its transport, so this is the
+/// scheduling of a few threads, plus at most one close of a stdio server that ignores its stdin
+/// closing ([`CLOSE_TIMEOUT`], then `TERMINATE_GRACE`): of a connection that landed as the stop
+/// fired and is refused, or of the one its adoption replaces.
 const CONNECT_UNWIND_GRACE: std::time::Duration = std::time::Duration::from_secs(3);
 
-/// How long `RunningService::close` is given: by a shutdown once the shared references are
-/// released, and by [`ServerEntry::adopt_connection`] for a connection it refuses.
+/// How long `RunningService::close` is given before Meka ends a stdio child itself: by a shutdown
+/// once the shared references are released, by a removal or a replacement, and by
+/// [`ServerEntry::adopt_connection`] for a connection it refuses. rmcp's close begins with the
+/// first step of the MCP specification's order for a stdio server's shutdown, the child's stdin
+/// closing; past this the child is sent `SIGTERM` and given `TERMINATE_GRACE` to exit, then killed,
+/// or killed at once on Windows, which has no `SIGTERM`. rmcp's own sequence takes the same steps
+/// seconds apart, on a task of rmcp's that a process on its way out may never run again.
 const CLOSE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// How long a stdio child whose close did not complete is given to end on `SIGTERM` before it is
+/// killed. Half a second: the steps of a shutdown before it (the connects' unwind, the grace its
+/// calls get, a close timeout for their holders to let go, the close's own) take up to 9 s of
+/// [`SHUTDOWN_BUDGET`]'s 10, and a refused or replaced connection's close, this included, has to
+/// fit inside [`CONNECT_UNWIND_GRACE`].
+#[cfg(unix)]
+const TERMINATE_GRACE: std::time::Duration = std::time::Duration::from_millis(500);
 
 /// The connects in flight across one manager's servers, and the token that ends them.
 ///
@@ -153,14 +167,23 @@ impl Connects {
         })
     }
 
-    /// Let go of `server_name`'s connection `service`: dropped here when nothing else holds it,
-    /// which closes it, and otherwise remembered until the last request on it lets go. Once a
-    /// shutdown has taken the ones remembered, a connection still held is ended at once instead,
+    /// Let go of `server_name`'s connection `service`. One nothing else holds is closed here:
+    /// through [`close_service`] over stdio, so its child is gone when this returns, and dropped
+    /// over HTTP, which closes it on its own. One still held is remembered until the last request
+    /// on it lets go; once a shutdown has taken the ones remembered, it is ended at once instead,
     /// since nothing would come back for it.
-    pub(crate) fn retire(&self, server_name: &str, service: Arc<McpRunningService>) {
-        if Arc::strong_count(&service) == 1 {
-            return;
-        }
+    pub(crate) async fn retire(&self, server_name: &str, service: Arc<McpRunningService>) {
+        let service = match Arc::try_unwrap(service) {
+            // Dropped, a stdio connection would be closed by a task of rmcp's alone, seconds later,
+            // which a process on its way out may never run again. An HTTP one holds no child, so a
+            // renewal does not wait on its goodbye.
+            Ok(owned) if owned.service().child_process_id().is_some() => {
+                close_service(server_name, owned).await;
+                return;
+            }
+            Ok(_) => return,
+            Err(held) => held,
+        };
         match meka_base::sync::lock(&self.retired).as_mut() {
             Some(retired) => {
                 retired.retain(|(_, held)| held.strong_count() > 0);
@@ -211,17 +234,91 @@ impl Drop for Connecting {
     }
 }
 
-/// Close `service` within [`CLOSE_TIMEOUT`]; what does not close in time is left to its drop
-/// guard, and said so.
+/// Close `service` within [`CLOSE_TIMEOUT`]. A stdio child whose close did not complete is ended by
+/// [`end_child`] before this returns, `SIGTERM` and then the kill: rmcp's task goes on alone toward
+/// the same steps, seconds later, which a process on its way out may never let it reach. Only then:
+/// a close that completed has had rmcp wait on the child, and one whose task failed has taken the
+/// transport with it, so the id may name another process by now.
 async fn close_service(server_name: &str, mut service: McpRunningService) {
+    let child_process_id = service.service().child_process_id();
     match service.close_with_timeout(CLOSE_TIMEOUT).await {
         Ok(Some(_)) => {}
         Ok(None) => {
-            tracing::warn!("MCP server '{server_name}' shutdown timed out after {CLOSE_TIMEOUT:?}");
+            let Some(process_id) = child_process_id else {
+                tracing::warn!("MCP server '{server_name}' did not close within {CLOSE_TIMEOUT:?}");
+                return;
+            };
+            match end_child(process_id).await {
+                Ok(ChildEnd::Exited) => tracing::warn!(
+                    "MCP server '{server_name}' did not close within {CLOSE_TIMEOUT:?} and was \
+                     terminated"
+                ),
+                Ok(ChildEnd::Killed) => tracing::warn!(
+                    "MCP server '{server_name}' did not close within {CLOSE_TIMEOUT:?} and was \
+                     killed"
+                ),
+                Err(error) => tracing::warn!(
+                    "failed to end MCP server '{server_name}' after it did not close within \
+                     {CLOSE_TIMEOUT:?}: {error}"
+                ),
+            }
         }
         Err(error) => {
             tracing::warn!("failed to shut down MCP server '{server_name}': {error}");
         }
+    }
+}
+
+/// How [`end_child`] saw a stdio child end.
+enum ChildEnd {
+    /// It exited on `SIGTERM` within the grace, or was gone already.
+    Exited,
+    /// It was still there when the grace ran out, or on Windows at once, and was killed.
+    Killed,
+}
+
+/// End the stdio child `process_id` of a connection whose close did not complete, in the order the
+/// MCP specification gives a stdio server's shutdown once its stdin has closed: `SIGTERM`, up to
+/// `TERMINATE_GRACE` for it to exit, asked at a short interval, then `SIGKILL`. Windows has no
+/// `SIGTERM`, so there the child is killed at once. A child rmcp's task has waited on meanwhile is
+/// gone already: its id answers `NotFound`, and nothing is signaled.
+#[cfg_attr(
+    windows,
+    allow(
+        clippy::unused_async,
+        reason = "the grace that awaits is Unix's; Windows kills at once"
+    )
+)]
+async fn end_child(process_id: u32) -> std::io::Result<ChildEnd> {
+    use std::io::ErrorKind::NotFound;
+
+    #[cfg(unix)]
+    {
+        use meka_base::process::{is_process_present, terminate_process};
+
+        if let Err(error) = terminate_process(process_id) {
+            return if error.kind() == NotFound {
+                Ok(ChildEnd::Exited)
+            } else {
+                Err(error)
+            };
+        }
+        let deadline = tokio::time::Instant::now() + TERMINATE_GRACE;
+        loop {
+            if !is_process_present(process_id)? {
+                return Ok(ChildEnd::Exited);
+            }
+            let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if left.is_zero() {
+                break;
+            }
+            tokio::time::sleep(left.min(std::time::Duration::from_millis(50))).await;
+        }
+    }
+    match meka_base::process::kill_process_now(process_id) {
+        Ok(()) => Ok(ChildEnd::Killed),
+        Err(error) if error.kind() == NotFound => Ok(ChildEnd::Exited),
+        Err(error) => Err(error),
     }
 }
 
@@ -1091,7 +1188,9 @@ impl ServerEntry {
     /// has fired is refused here, under the state lock the shutdown takes after firing it, and
     /// `service` is closed, child and all. The set is carried over beside the connection rather
     /// than ahead of it, so a server slow to acknowledge its stream delays no tool discovery and
-    /// no call waiting on a reconnect.
+    /// no call waiting on a reconnect. The connection `service` replaces is let go through
+    /// [`Self::retire`], so a stdio one nothing holds is closed, child and all, before this
+    /// returns.
     pub(crate) async fn adopt_connection(
         self: &Arc<Self>,
         service: McpRunningService,
@@ -1116,16 +1215,18 @@ impl ServerEntry {
         self.connection
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         drop(state);
-        self.retire(previous);
+        // Ahead of the previous connection's close, which a server that ignores its stdin closing
+        // holds for its whole bound.
         tokio::spawn(subscriptions::resumption(Arc::clone(self)));
+        self.retire(previous).await;
         Ok(())
     }
 
     /// Let go of the connection in `previous`, the state this entry has just left, if it held one;
     /// see [`Connects::retire`].
-    pub(crate) fn retire(&self, previous: ServerState) {
+    pub(crate) async fn retire(&self, previous: ServerState) {
         if let ServerState::Connected { service } = previous {
-            self.connects.retire(&self.server_name, service);
+            self.connects.retire(&self.server_name, service).await;
         }
     }
 
@@ -1874,7 +1975,7 @@ impl McpClientManager {
                         "MCP server '{name}' still had in-flight calls on removal; closed once \
                          they end"
                     );
-                    entry.retire(ServerState::Connected { service: held });
+                    entry.retire(ServerState::Connected { service: held }).await;
                 }
             }
         }
@@ -2114,7 +2215,10 @@ impl McpClientManager {
                     message: format!("is disabled in config; run `meka mcp enable {server_name}`"),
                 });
             }
-            ServerState::Connected { .. } => {
+            ServerState::Connected { service } => {
+                // Let go of first: held across its own replacement, the connection would count as
+                // one a request still holds, and be dropped afterwards rather than closed.
+                drop(service);
                 // Replaced whether or not its transport has closed: an operator reaching for this
                 // button is asking for a new connection, the one thing that runs a
                 // `headers_helper` again, and a connection that answers is not proof the server
@@ -2310,10 +2414,37 @@ impl McpClientManager {
         futures::future::join_all(services.into_iter().map(|(server_name, service)| async move {
             match Arc::try_unwrap(service) {
                 Ok(owned_service) => close_service(&server_name, owned_service).await,
-                Err(_held) => tracing::debug!(
-                    "MCP server '{server_name}' was still held after its calls were ended; left \
-                     to its drop guard"
-                ),
+                // The process is leaving and something still holds the connection, so nothing
+                // will see its close through: a stdio child is ended by its id, as after a close
+                // that did not complete. Only while the transport is open: one that closed has
+                // had its child waited on, and the id may name another process by now.
+                Err(held) => {
+                    let open_child = held
+                        .service()
+                        .child_process_id()
+                        .filter(|_| !held.peer().is_transport_closed());
+                    let Some(process_id) = open_child else {
+                        tracing::debug!(
+                            "MCP server '{server_name}' was still held after its calls were \
+                             ended; it has no child to end"
+                        );
+                        return;
+                    };
+                    match end_child(process_id).await {
+                        Ok(ChildEnd::Exited) => tracing::debug!(
+                            "MCP server '{server_name}' was still held after its calls were \
+                             ended and was terminated"
+                        ),
+                        Ok(ChildEnd::Killed) => tracing::debug!(
+                            "MCP server '{server_name}' was still held after its calls were \
+                             ended and was killed"
+                        ),
+                        Err(error) => tracing::warn!(
+                            "failed to end MCP server '{server_name}', still held after its \
+                             calls were ended: {error}"
+                        ),
+                    }
+                }
             }
         }))
         .await;
@@ -2819,6 +2950,133 @@ pub mod testing {
                 .tool_by_name(&format!("mcp__stub__{name}"))
                 .await
                 .expect("the stub's tool is registered")
+        }
+
+        /// Run the stub under a shell from its next connect on, as [`behind_a_shell`] says.
+        pub fn behind_a_shell(&self, on_term: OnTerm) -> StopsTheShells {
+            let mut config = (*self.entry.config()).clone();
+            let (args, shells) =
+                behind_a_shell(config.args.take().unwrap_or_default(), &self.state, on_term);
+            config.command = Some("sh".to_string());
+            config.args = Some(args);
+            self.entry.set_config_for_test(config);
+            shells
+        }
+    }
+
+    /// The processes whose command line names `marker`, a stub's state file: the stub, and the
+    /// shell around it when there is one.
+    #[cfg(unix)]
+    pub fn processes_naming(marker: &str) -> Vec<i32> {
+        std::process::Command::new("pgrep")
+            .args(["-f", marker])
+            .output()
+            .map(|output| {
+                String::from_utf8_lossy(&output.stdout)
+                    .lines()
+                    .filter_map(|line| line.trim().parse().ok())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// What the shell [`behind_a_shell`] runs does on `SIGTERM`.
+    #[cfg(unix)]
+    #[derive(Clone, Copy)]
+    pub enum OnTerm {
+        /// Ignores it, as a server can, so only a kill ends the shell.
+        Ignores,
+        /// Leaves a marker beside its pid file and exits, as a server that cleans up on it does.
+        Exits,
+    }
+
+    /// The arguments to `sh` that run the stub, `stub_args` being the fixture's path and `state`,
+    /// its state file, under a shell that outlives its stdin closing and a hangup, as a server
+    /// can, and answers `SIGTERM` as `on_term` says: the stub exits when its stdin closes and the
+    /// shell lives on. Each shell writes its pid to a file beside `state`, which the guard
+    /// returned kills by.
+    #[cfg(unix)]
+    pub fn behind_a_shell(
+        stub_args: Vec<String>,
+        state: &std::path::Path,
+        on_term: OnTerm,
+    ) -> (Vec<String>, StopsTheShells) {
+        let pids = state.with_file_name("pids");
+        let term = match on_term {
+            OnTerm::Ignores => "''",
+            OnTerm::Exits => "'echo term > \"$3.term\"; exit 0'",
+        };
+        let mut args = vec![
+            "-c".to_string(),
+            format!(
+                "echo $$ >> \"$3\"; trap '' HUP; trap {term} TERM; python3 \"$1\" \"$2\"; i=0; \
+                 while [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done"
+            ),
+            "stub".to_string(),
+        ];
+        args.extend(stub_args);
+        args.push(pids.display().to_string());
+        let shells = StopsTheShells {
+            pids,
+            marker: state.display().to_string(),
+        };
+        (args, shells)
+    }
+
+    /// Kills what [`behind_a_shell`] started, whatever the test's assertions found: each shell by
+    /// the pid it wrote, then the stubs, and only a process whose command line still names the
+    /// test's state file, so a pid the system has handed on since is left alone.
+    #[cfg(unix)]
+    pub struct StopsTheShells {
+        pids: std::path::PathBuf,
+        marker: String,
+    }
+
+    #[cfg(unix)]
+    impl StopsTheShells {
+        /// The pids the shells wrote, in the order they started.
+        pub fn shells(&self) -> Vec<i32> {
+            std::fs::read_to_string(&self.pids)
+                .unwrap_or_default()
+                .lines()
+                .filter_map(|line| line.trim().parse().ok())
+                .collect()
+        }
+
+        /// Whether any process the test started is still running: a shell or a stub.
+        pub fn any_running(&self) -> bool {
+            !processes_naming(&self.marker).is_empty()
+        }
+
+        /// Whether the process `pid` the test started is still running.
+        pub fn is_running(&self, pid: i32) -> bool {
+            processes_naming(&self.marker).contains(&pid)
+        }
+
+        /// Whether a shell that exits on `SIGTERM` was sent it: the marker it leaves.
+        pub fn was_terminated(&self) -> bool {
+            self.pids.with_extension("term").exists()
+        }
+    }
+
+    #[cfg(unix)]
+    impl Drop for StopsTheShells {
+        fn drop(&mut self) {
+            let running = processes_naming(&self.marker);
+            let shells: Vec<i32> = self
+                .shells()
+                .into_iter()
+                .filter(|pid| running.contains(pid))
+                .collect();
+            let stubs = running.iter().filter(|pid| !shells.contains(pid));
+            for pid in shells.iter().chain(stubs) {
+                let Ok(process_id) = u32::try_from(*pid) else {
+                    continue;
+                };
+                if let Err(error) = meka_base::process::kill_process_now(process_id) {
+                    tracing::debug!("failed to kill test process {process_id}: {error}");
+                }
+            }
         }
     }
 
