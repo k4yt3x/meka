@@ -23,6 +23,21 @@ fn sleeping_command() -> tokio::process::Command {
     command
 }
 
+/// A process killed by its id alone is gone at once, on each system: the kill of a child another
+/// crate holds, which Meka reaches by nothing but the id.
+#[cfg(any(target_os = "linux", windows))]
+#[tokio::test]
+async fn a_process_killed_by_its_id_is_gone_at_once() {
+    let mut child = sleeping_command().spawn().expect("spawn the child");
+    let id = child.id().expect("a running child");
+    kill_process_now(id).expect("killed");
+    let status = tokio::time::timeout(std::time::Duration::from_secs(5), child.wait())
+        .await
+        .expect("gone well inside the child's own thirty seconds")
+        .expect("wait for the child");
+    assert!(!status.success(), "{status:?}");
+}
+
 /// A child the door started reads the kernel's ceiling, so an OOM kill in its cgroup or on
 /// the host takes it ahead of Meka whatever Meka's own score is.
 #[cfg(target_os = "linux")]
