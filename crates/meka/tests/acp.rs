@@ -10712,7 +10712,7 @@ client_filesystem = true
         serde_json::json!([{
             "type": "tool_result",
             "tool_use_id": "call_read",
-            "content": [{ "type": "text", "text": "Tool execution interrupted." }],
+            "content": [{ "type": "text", "text": "Tool error: the call was interrupted" }],
             "is_error": true
         }]),
         "the abandoned read is recorded as an interrupted call"

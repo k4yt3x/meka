@@ -478,11 +478,9 @@ impl Tool for ContextReplaceTool {
         // Ahead of reading the arguments: outside a checkpoint the call is refused whatever it
         // carries, and the remedy is the request that brings one.
         if !self.slot.is_armed() {
-            return Ok(ToolOutput::text(
-                "No checkpoint is running, so there is nothing to replace. `context_compact` asks \
-                 for one."
-                    .to_string(),
-                true,
+            return Ok(ToolOutput::failed(
+                "no checkpoint is running, so there is nothing to replace. `context_compact` asks \
+                 for one.",
             ));
         }
         // As the model submitted it: `optional_str` reads a blank one as not given.
@@ -494,11 +492,9 @@ impl Tool for ContextReplaceTool {
             Ok(None) | Err(_) => "",
         };
         if summary.is_empty() {
-            return Ok(ToolOutput::text(
-                "The 'summary' parameter is required and cannot be empty. It becomes your entire \
-                 context, so an empty one would erase the conversation."
-                    .to_string(),
-                true,
+            return Ok(ToolOutput::failed(
+                "the 'summary' parameter is required and cannot be empty. It becomes your entire \
+                 context, so an empty one would erase the conversation.",
             ));
         }
         let recorded = self.slot.submit(Submission {
@@ -508,9 +504,8 @@ impl Tool for ContextReplaceTool {
         // Disarmed between the check above and here: the checkpoint ended, and a summary it will
         // never read is refused rather than reported accepted.
         if !recorded {
-            return Ok(ToolOutput::text(
-                "The checkpoint has ended; this summary was not recorded.".to_string(),
-                true,
+            return Ok(ToolOutput::failed(
+                "the checkpoint has ended; this summary was not recorded.",
             ));
         }
         Ok(ToolOutput::text("Checkpoint accepted.".to_string(), false))

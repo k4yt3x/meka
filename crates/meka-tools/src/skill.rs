@@ -76,10 +76,11 @@ impl Tool for SkillReadTool {
             // responses: collapsed into "not found", a model handed a procedure whose file has a
             // typo in its frontmatter improvises one.
             None => {
-                let hint = match skills.skip_reason(&name) {
+                let message = match skills.skip_reason(&name) {
                     Some(reason) => format!(
-                        "Error: skill '{name}' exists on disk but could not be read: {reason}. Tell the user; \
-                         they need to fix that file. Do not substitute your own version of it."
+                        "skill '{name}' exists on disk but could not be read: {reason}. Tell the \
+                         user; they need to fix that file. Do not substitute your own version of \
+                         it."
                     ),
                     None => {
                         let available: Vec<&str> =
@@ -89,10 +90,10 @@ impl Tool for SkillReadTool {
                         } else {
                             format!("Available skills: {}", available.join(", "))
                         };
-                        format!("Error: skill '{name}' not found. {hint}")
+                        format!("skill '{name}' not found. {hint}")
                     }
                 };
-                return Ok(ToolOutput::text(hint, true));
+                return Ok(ToolOutput::failed(message));
             }
         };
 
@@ -159,14 +160,11 @@ fn reject_unreadable(
              `meka skill remove {name}`."
         ),
     };
-    Some(ToolOutput::text(
-        format!(
-            "Error: '{name}' exists on disk but its SKILL.md is not a valid skill ({reason}), so it is in no \
-             index and its contents cannot be shown. Leaving it untouched rather than overwriting \
-             something neither of us can see. {remedy}"
-        ),
-        true,
-    ))
+    Some(ToolOutput::failed(format!(
+        "'{name}' exists on disk but its SKILL.md is not a valid skill ({reason}), so it is in no \
+         index and its contents cannot be shown. Leaving it untouched rather than overwriting \
+         something neither of us can see. {remedy}"
+    )))
 }
 
 pub(super) struct SkillSearchTool {
@@ -354,10 +352,7 @@ impl Tool for SkillWriteTool {
             return Ok(refusal);
         }
         if let Some(refusal) = skills::refuse_foreign_write(&installed, &name, &root) {
-            return Ok(ToolOutput::text(
-                format!("Error: {}", refusal.where_it_lives()),
-                true,
-            ));
+            return Ok(ToolOutput::failed(refusal.where_it_lives()));
         }
 
         let existing = installed.find(&name);
@@ -544,10 +539,7 @@ impl Tool for SkillEditTool {
             return Ok(refusal);
         }
         if let Some(refusal) = skills::refuse_foreign_write(&installed, &name, &root) {
-            return Ok(ToolOutput::text(
-                format!("Error: {}", refusal.where_it_lives()),
-                true,
-            ));
+            return Ok(ToolOutput::failed(refusal.where_it_lives()));
         }
         let Some(skill) = installed.find(&name) else {
             return Err(MekaError::ToolExecution {
@@ -586,24 +578,18 @@ impl Tool for SkillEditTool {
                     } else {
                         ""
                     };
-                    return Ok(ToolOutput::text(
-                        format!(
-                            "Error: '{}' not found in the body of skill '{name}'{crlf_hint}",
-                            super::util::truncate_string(&old_string, 100)
-                        ),
-                        true,
-                    ));
+                    return Ok(ToolOutput::failed(format!(
+                        "'{}' not found in the body of skill '{name}'{crlf_hint}",
+                        super::util::truncate_string(&old_string, 100)
+                    )));
                 }
                 Err(super::util::AnchorMiss::Ambiguous(count)) => {
-                    return Ok(ToolOutput::text(
-                        format!(
-                            "Error: '{}' matches {count} times in skill '{name}'; add surrounding \
-                             context to make old_string unique, or set replace_all=true to change \
-                             every occurrence",
-                            super::util::truncate_string(&old_string, 100)
-                        ),
-                        true,
-                    ));
+                    return Ok(ToolOutput::failed(format!(
+                        "'{}' matches {count} times in skill '{name}'; add surrounding context to \
+                         make old_string unique, or set replace_all=true to change every \
+                         occurrence",
+                        super::util::truncate_string(&old_string, 100)
+                    )));
                 }
             };
 
@@ -634,13 +620,9 @@ impl Tool for SkillEditTool {
         let written = match outcome {
             skills::BodyWrite::Saved(written) => *written,
             skills::BodyWrite::ChangedUnderneath => {
-                return Ok(ToolOutput::text(
-                    format!(
-                        "Error: skill '{name}' changed while the edit was computed; read it again \
-                         and retry"
-                    ),
-                    true,
-                ));
+                return Ok(ToolOutput::failed(format!(
+                    "skill '{name}' changed while the edit was computed; read it again and retry"
+                )));
             }
             skills::BodyWrite::Gone => {
                 return Err(MekaError::ToolExecution {
@@ -721,16 +703,10 @@ impl Tool for SkillDeleteTool {
             return Ok(refusal);
         }
         if let Some(refusal) = skills::refuse_foreign_delete(&installed, &name, &root) {
-            return Ok(ToolOutput::text(
-                format!("Error: {}", refusal.where_it_lives()),
-                true,
-            ));
+            return Ok(ToolOutput::failed(refusal.where_it_lives()));
         }
         if installed.find(&name).is_none() {
-            return Ok(ToolOutput::text(
-                format!("Error: skill '{name}' not found."),
-                true,
-            ));
+            return Ok(ToolOutput::failed(format!("skill '{name}' not found.")));
         }
 
         let removed =

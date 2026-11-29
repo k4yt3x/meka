@@ -799,7 +799,7 @@ fn a_wrong_typed_meka_parameter_is_refused_by_name() {
     assert_eq!(
         meka_parameter_error(&serde_json::json!({"background": "yes"}), &plain_schema()),
         Some(
-            "Error: `background` must be a boolean (`true` or `false`, unquoted), but this \
+            "`background` must be a boolean (`true` or `false`, unquoted), but this \
                  call sent a string. Send that, or leave `background` out."
                 .to_string()
         ),
@@ -808,7 +808,7 @@ fn a_wrong_typed_meka_parameter_is_refused_by_name() {
     assert_eq!(
         meka_parameter_error(&serde_json::json!({"scratchpad": 7}), &plain_schema()),
         Some(
-            "Error: `scratchpad` must be a string naming the entry to save under, but this \
+            "`scratchpad` must be a string naming the entry to save under, but this \
                  call sent a number. Send that, or leave `scratchpad` out."
                 .to_string()
         ),
@@ -930,7 +930,10 @@ fn a_refusal_names_the_required_level() {
     };
     let text = output.text_content();
     assert!(output.is_error);
-    assert!(text.contains("requires `workspace`"), "{text}");
+    assert!(
+        text.starts_with("Tool error: 'file_write' requires `workspace`"),
+        "a refusal at the level is Meka's verdict on the call, under the failure label: {text}"
+    );
     assert!(text.contains("the session is at `read`"), "{text}");
     // Meka's own decision is a refusal; "denied" is the user's answer at the prompt.
     assert!(!text.contains("denied"), "{text}");
@@ -977,6 +980,40 @@ fn any_other_failure_reads_as_its_display_under_the_label() {
     assert_eq!(
         output.text_content(),
         "Tool error: database error: disk I/O error"
+    );
+}
+
+/// A failure a tool states itself and one it returns as an error read under one label, with the
+/// message after it as the tool wrote it: on a wire with no error flag on a tool result the label
+/// is the only mark of a failure, and a second spelling would be a second word for one thing.
+#[tokio::test]
+async fn a_failure_a_tool_states_and_an_error_it_returns_read_under_one_label() {
+    let registry = tool_registry_for_test().await;
+    let tool = registry
+        .get("image_render")
+        .expect("image_render is registered");
+    let context = || super::ToolContext::for_test(tokio_util::sync::CancellationToken::new());
+
+    let stated = tool
+        .execute(
+            serde_json::json!({"from_scratchpad": "shot", "base64": "AAAA"}),
+            context(),
+        )
+        .await
+        .expect("both inputs at once is a failure the tool states");
+    let returned = match tool.execute(serde_json::json!({}), context()).await {
+        Err(error) => ToolOutput::from_error(&error),
+        Ok(output) => panic!("no input is an error the tool returns: {output:?}"),
+    };
+
+    assert!(stated.is_error && returned.is_error);
+    assert_eq!(
+        stated.text_content(),
+        "Tool error: provide exactly one of `from_scratchpad` or `base64`, not both."
+    );
+    assert_eq!(
+        returned.text_content(),
+        "Tool error: missing `from_scratchpad` or `base64` parameter"
     );
 }
 

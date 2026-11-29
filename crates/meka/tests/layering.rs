@@ -1118,6 +1118,7 @@ const LABELS: &[(&str, &str)] = &[
     ("[Schedule ", "crates/meka-agent/src/prompt.rs"),
     ("[Late by ", "crates/meka-agent/src/prompt.rs"),
     ("[Gate output]", "crates/meka-agent/src/prompt.rs"),
+    ("Tool error: ", "crates/meka-tools/src/tools.rs"),
     ("[Meka]", "crates/meka-acp/src/messages.rs"),
     ("[Meka warn]", "crates/meka-acp/src/messages.rs"),
     (

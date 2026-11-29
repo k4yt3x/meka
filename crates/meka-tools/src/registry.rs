@@ -393,9 +393,10 @@ pub(super) fn is_carried_by_wire(
         .get()
         .is_some_and(|profile| profile.current().provider.rejects_tool_name(name))
 }
-/// The one sentence a load or a call of a tool the wire does not carry is answered with.
+/// The one sentence a load or a call of a tool the wire does not carry is answered with, under the
+/// failure label each caller puts it under.
 pub fn not_carried_refusal(name: &str) -> String {
-    format!("Tool '{name}' is not available on this profile's backend.")
+    format!("tool '{name}' is not available on this profile's backend.")
 }
 /// Server name out of a namespaced MCP tool name, or `None` for a built-in. Server names cannot
 /// contain `__` (`mcp::sanitize::normalize_server_name`), so the first occurrence splits them.

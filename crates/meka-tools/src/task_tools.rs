@@ -294,13 +294,10 @@ impl Tool for TaskCancelTool {
             .resolve_background_task(&id_prefix, Some(session_id))
             .await?
         else {
-            return Ok(ToolOutput::text(
-                format!(
-                    "Error: no background task in this session matches '{id_prefix}'. Call `task_list` for \
-                     the current ids."
-                ),
-                true,
-            ));
+            return Ok(ToolOutput::failed(format!(
+                "no background task in this session matches '{id_prefix}'. Call `task_list` for \
+                 the current ids."
+            )));
         };
 
         if task.status.is_terminal() {

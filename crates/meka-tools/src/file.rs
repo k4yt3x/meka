@@ -103,7 +103,7 @@ async fn stale_read_complaint(
         disk @ ReadStamp::Disk { .. } if !delegated_content => {
             (ReadStamp::of_path(canonical).await? != disk).then(|| {
                 format!(
-                    "Error: file '{path}' changed on disk after you read it. Something else wrote to \
+                    "file '{path}' changed on disk after you read it. Something else wrote to \
                      it (a shell command, another agent, or the user). Read it again before \
                      editing so you are not overwriting that change, or set force=true to edit \
                      anyway."
@@ -113,7 +113,7 @@ async fn stale_read_complaint(
         served @ ReadStamp::Delegated { .. } if delegated_content => {
             (ReadStamp::of_delegated(content) != served).then(|| {
                 format!(
-                    "Error: file '{path}' changed in the editor after you read it. Someone edited the \
+                    "file '{path}' changed in the editor after you read it. Someone edited the \
                      buffer, or the editor reloaded the file. Read it again before editing so you \
                      are not overwriting that change, or set force=true to edit anyway."
                 )
@@ -1066,10 +1066,7 @@ impl Tool for ReadFileTool {
                 let (media_type, payload) = match prepared {
                     Ok(pair) => pair,
                     Err(message) => {
-                        return Ok(ToolOutput::text(
-                            format!("Error: image '{path}': {message}"),
-                            true,
-                        ));
+                        return Ok(ToolOutput::failed(format!("image '{path}': {message}")));
                     }
                 };
 
@@ -1354,7 +1351,7 @@ impl Tool for EditFileTool {
                 &meka_base::workspace::resolve_existing_prefix(&resolved),
             )
             .err()?;
-        Some(ToolOutput::text(refusal, true))
+        Some(ToolOutput::failed(refusal))
     }
 
     async fn execute(
@@ -1384,17 +1381,13 @@ impl Tool for EditFileTool {
         .count();
 
         if mode_count == 0 {
-            return Ok(ToolOutput::text(
-                "Error: provide one of 'new_string', 'insert_before', or 'insert_after'"
-                    .to_string(),
-                true,
+            return Ok(ToolOutput::failed(
+                "provide one of 'new_string', 'insert_before', or 'insert_after'",
             ));
         }
         if mode_count > 1 {
-            return Ok(ToolOutput::text(
-                "Error: 'new_string', 'insert_before', and 'insert_after' are mutually exclusive"
-                    .to_string(),
-                true,
+            return Ok(ToolOutput::failed(
+                "'new_string', 'insert_before', and 'insert_after' are mutually exclusive",
             ));
         }
 
@@ -1417,7 +1410,7 @@ impl Tool for EditFileTool {
             &resolved,
             &meka_base::workspace::resolve_existing_prefix(&resolved),
         ) {
-            return Ok(ToolOutput::text(refusal, true));
+            return Ok(ToolOutput::failed(refusal));
         }
 
         // Canonicalize once. All subsequent I/O goes through this path so a symlink swap between
@@ -1431,7 +1424,7 @@ impl Tool for EditFileTool {
             .scope
             .admit_shown(&self.site.cwd, &resolved, &canonical)
         {
-            return Ok(ToolOutput::text(refusal, true));
+            return Ok(ToolOutput::failed(refusal));
         }
 
         // Serialize everything from here to the write against other writers of this same file.
@@ -1453,13 +1446,10 @@ impl Tool for EditFileTool {
         // below.
         let recorded = self.read_tracker.read().await.get(&canonical).copied();
         if !force && recorded.is_none() {
-            return Ok(ToolOutput::text(
-                format!(
-                    "Error: file '{path}' must be read before editing. \
-                     Use file_read first, or set force=true to bypass."
-                ),
-                true,
-            ));
+            return Ok(ToolOutput::failed(format!(
+                "file '{path}' must be read before editing. \
+                 Use file_read first, or set force=true to bypass."
+            )));
         }
 
         // The pre-read picks the route for the whole edit. Prefer the editor's in-buffer view: it
@@ -1524,7 +1514,7 @@ impl Tool for EditFileTool {
             && let Some(stale) =
                 stale_read_complaint(recorded, route, false, &content, &canonical, &path).await
         {
-            return Ok(ToolOutput::text(stale, true));
+            return Ok(ToolOutput::failed(stale));
         }
 
         let (new_content, count, first_match_byte) = match super::util::replace_anchored(
@@ -1547,29 +1537,23 @@ impl Tool for EditFileTool {
                 } else {
                     ""
                 };
-                return Ok(ToolOutput::text(
-                    format!(
-                        "Error: '{}' not found in '{}'{}",
-                        truncate_string(&old_string, 100),
-                        path,
-                        crlf_hint
-                    ),
-                    true,
-                ));
+                return Ok(ToolOutput::failed(format!(
+                    "'{}' not found in '{}'{}",
+                    truncate_string(&old_string, 100),
+                    path,
+                    crlf_hint
+                )));
             }
             // Silently editing the first of several matches is almost never intended. The count
             // lets the caller add surrounding context, or ask for every occurrence on purpose.
             Err(super::util::AnchorMiss::Ambiguous(match_count)) => {
-                return Ok(ToolOutput::text(
-                    format!(
-                        "Error: '{}' matches {} times in '{}'; add surrounding context to make \
-                         old_string unique, or set replace_all=true to change every occurrence",
-                        truncate_string(&old_string, 100),
-                        match_count,
-                        path
-                    ),
-                    true,
-                ));
+                return Ok(ToolOutput::failed(format!(
+                    "'{}' matches {} times in '{}'; add surrounding context to make old_string \
+                     unique, or set replace_all=true to change every occurrence",
+                    truncate_string(&old_string, 100),
+                    match_count,
+                    path
+                )));
             }
         };
 
@@ -1818,13 +1802,10 @@ impl Tool for WriteFileTool {
                 None
             }
             Err(error) => {
-                return Ok(ToolOutput::text(
-                    format!(
-                        "Error: '{path}' exists but could not be read ({error}), so Meka cannot tell \
-                         whether it changed since you read it. Pass force to overwrite."
-                    ),
-                    true,
-                ));
+                return Ok(ToolOutput::failed(format!(
+                    "'{path}' exists but could not be read ({error}), so Meka cannot tell whether \
+                     it changed since you read it. Pass force to overwrite."
+                )));
             }
         };
 
@@ -1839,7 +1820,7 @@ impl Tool for WriteFileTool {
                 stale_read_complaint(recorded, route, degraded_pre_read, existing, &target, &path)
                     .await
             {
-                return Ok(ToolOutput::text(stale, true));
+                return Ok(ToolOutput::failed(stale));
             }
         }
 

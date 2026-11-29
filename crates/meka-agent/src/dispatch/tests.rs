@@ -206,6 +206,89 @@ async fn a_tool_that_panics_is_a_failed_result() {
     assert!(text.contains("panicked"), "{text}");
 }
 
+/// A call the dispatcher cannot run reads under the label a tool's returned error reads under,
+/// each with its message after it: the dispatcher's words about a call are Meka's verdict on it as
+/// much as a tool's, and on a wire with no error flag on a tool result the label is the only mark.
+#[tokio::test]
+async fn an_unknown_tool_reads_under_the_label_a_tool_s_error_reads_under() {
+    use meka_provider::mock::MockProvider;
+
+    struct Failing;
+
+    #[async_trait::async_trait]
+    impl meka_tools::Tool for Failing {
+        fn definition(&self) -> ToolDefinition {
+            ToolDefinition {
+                name: "failing".to_string(),
+                description: "fixture".to_string(),
+                parameters: serde_json::json!({"type": "object", "properties": {}}),
+                ..Default::default()
+            }
+        }
+
+        fn required_permission(&self) -> meka_base::permission::Permission {
+            meka_base::permission::Permission::Read
+        }
+
+        async fn execute(
+            &self,
+            _input: serde_json::Value,
+            _context: meka_tools::ToolContext,
+        ) -> meka_base::error::Result<meka_tools::ToolOutput> {
+            Err(meka_base::error::MekaError::ToolExecution {
+                tool_name: "failing".to_string(),
+                message: "the fixture failed".to_string(),
+            })
+        }
+    }
+
+    let registry = meka_tools::ToolRegistry::for_test(vec![Arc::new(Failing)]);
+    let (agent, _store) =
+        agent_with_registry_for_test(Arc::new(MockProvider::from_rounds(vec![])), registry).await;
+    let call = |id: &str, name: &str| meka_base::conversation::ContentBlock::ToolUse {
+        id: id.to_string(),
+        name: name.to_string(),
+        input: serde_json::json!({}),
+        unparsed: None,
+        provider_fields: None,
+    };
+    let calls = meka_base::conversation::Message {
+        role: meka_base::conversation::Role::Assistant,
+        content: vec![
+            call("call-1", "failing"),
+            call("call-2", "quarterly_report"),
+        ],
+        provider_fields: None,
+    };
+    let (results, ..) = agent
+        .execute_tool_calls(
+            &calls,
+            &[],
+            &meka_provider::Attribution::default(),
+            CancellationToken::new(),
+        )
+        .await;
+    let read: Vec<(String, bool)> = results
+        .iter()
+        .map(|result| match result {
+            meka_base::conversation::ContentBlock::ToolResult {
+                content, is_error, ..
+            } => (
+                meka_base::conversation::ContentBlock::tool_result_text_content(content),
+                *is_error,
+            ),
+            other => panic!("a result for each call: {other:?}"),
+        })
+        .collect();
+    assert_eq!(read, vec![
+        ("Tool error: the fixture failed".to_string(), true),
+        (
+            "Tool error: unknown tool 'quarterly_report'.".to_string(),
+            true
+        ),
+    ]);
+}
+
 /// A tool that runs outside any confinement Meka can apply is refused at `workspace`, for
 /// every requirement above it, not only for `Unrestricted`.
 ///
@@ -388,7 +471,7 @@ async fn a_call_whose_arguments_were_not_an_object_is_refused_before_the_tool_ru
     assert!(output.is_error);
     assert_eq!(
         output.text_content(),
-        "Tool call refused: invalid JSON arguments: EOF while parsing"
+        "Tool error: invalid JSON arguments: EOF while parsing"
     );
     assert!(
         !ran.load(std::sync::atomic::Ordering::SeqCst),
@@ -1574,7 +1657,10 @@ async fn a_start_step_that_finishes_after_the_stop_is_interrupted_and_leaves_no_
         )
         .await;
 
-    assert_eq!(output.text_content(), "Tool execution interrupted.");
+    assert_eq!(
+        output.text_content(),
+        "Tool error: the call was interrupted"
+    );
     assert!(
         store
             .background_store()
@@ -1644,7 +1730,10 @@ async fn a_call_stopped_while_it_starts_is_interrupted_and_leaves_no_task() {
     .expect("the row appears while the start step waits, and the stop ends it");
 
     assert!(output.is_error);
-    assert_eq!(output.text_content(), "Tool execution interrupted.");
+    assert_eq!(
+        output.text_content(),
+        "Tool error: the call was interrupted"
+    );
     assert!(
         store
             .background_store()

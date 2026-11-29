@@ -506,7 +506,10 @@ async fn a_command_that_prints_past_the_bound_is_stopped_and_its_output_kept() {
     assert!(result.is_error, "a stopped command is a failed call");
     let text = result.text_content();
     assert!(
-        text.starts_with(&format!("{}\nFIRST-LINE\n", output_bound_reason())),
+        text.starts_with(&format!(
+            "Tool error: {}\nFIRST-LINE\n",
+            output_bound_reason()
+        )),
         "the reason leads and what the command printed follows: {text:.120}"
     );
     assert!(
@@ -556,7 +559,10 @@ async fn a_command_whose_drains_reach_the_bound_after_it_exits_is_not_reported_c
     assert!(result.is_error, "a cut transcript is never a clean result");
     let text = result.text_content();
     assert!(
-        text.starts_with(&format!("{}\nprinted before the cut\n", output_cut_note())),
+        text.starts_with(&format!(
+            "Tool error: {}\nprinted before the cut\n",
+            output_cut_note()
+        )),
         "the cut leads and the output follows: {text}"
     );
     let Some(meka_base::ports::ToolOutputMetadata::CommandExit {
@@ -602,7 +608,8 @@ async fn a_command_ending_just_past_the_bound_is_never_reported_clean() {
     );
     let text = result.text_content();
     assert!(
-        text.starts_with(&output_bound_reason()) || text.starts_with(&output_cut_note()),
+        text.starts_with(&format!("Tool error: {}", output_bound_reason()))
+            || text.starts_with(&format!("Tool error: {}", output_cut_note())),
         "the result leads with the bound either way: {text:.120}"
     );
     assert!(
@@ -636,7 +643,7 @@ async fn a_timed_out_command_keeps_the_output_it_printed() {
         &meka_base::process::OutputBudget::new(MAX_OUTPUT_BYTES),
     );
     assert!(
-        text.starts_with(&format!("{reason}\nbefore-the-stall\n")),
+        text.starts_with(&format!("Tool error: {reason}\nbefore-the-stall\n")),
         "the timeout is stated first and stdout printed before the kill follows: {text}"
     );
     assert!(

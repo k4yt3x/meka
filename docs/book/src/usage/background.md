@@ -219,8 +219,8 @@ Background tasks make it ordinary for two agents to work in one directory at onc
 What it does do is make a lost race **visible**. `file_edit` records what a file looked like when it was read, and refuses an edit against a file that changed since:
 
 ```text
-Error: file 'src/main.rs' changed on disk after you read it. Something else
-wrote to it (a shell command, another agent, or the user). Read it again
+Tool error: file 'src/main.rs' changed on disk after you read it. Something
+else wrote to it (a shell command, another agent, or the user). Read it again
 before editing so you are not overwriting that change, or set force=true to
 edit anyway.
 ```

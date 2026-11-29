@@ -566,7 +566,7 @@ pub(crate) fn build_image_tool_output(
     let source = match prepare_image_source(handling, bytes) {
         Ok(source) => source,
         Err(message) => {
-            return ToolOutput::text(format!("Error: {marker}: {message}"), true);
+            return ToolOutput::failed(format!("{marker}: {message}"));
         }
     };
 

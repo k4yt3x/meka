@@ -139,7 +139,7 @@ pub(crate) fn meka_parameter_error(
     let object = input.as_object()?;
     let wrong_type = |key: &str, want: &str, value: &serde_json::Value| {
         format!(
-            "Error: `{key}` must be {want}, but this call sent {}. Send that, or leave `{key}` out.",
+            "`{key}` must be {want}, but this call sent {}. Send that, or leave `{key}` out.",
             json_type_name(value),
         )
     };
@@ -232,20 +232,16 @@ pub fn admit_arguments(
 ) -> std::result::Result<(serde_json::Value, bool), ToolOutput> {
     let (name, schema) = (&definition.name, &definition.parameters);
     if let Some(unparsed) = unparsed {
-        return Err(ToolOutput::text(
-            format!("Tool call refused: {}", unparsed.error),
-            true,
-        ));
+        return Err(ToolOutput::failed(&unparsed.error));
     }
     if let Some(complaint) = meka_parameter_error(input, schema) {
-        return Err(ToolOutput::text(complaint, true));
+        return Err(ToolOutput::failed(complaint));
     }
     let (input, detach) = take_background_flag(input, schema);
     if detach && tool.as_detachable().is_none() {
-        return Err(ToolOutput::text(
-            format!("`{name}` cannot run in the background; call it without `background`."),
-            true,
-        ));
+        return Err(ToolOutput::failed(format!(
+            "`{name}` cannot run in the background; call it without `background`."
+        )));
     }
     Ok((input, detach))
 }
@@ -588,26 +584,20 @@ pub fn admit_tool_call(
         if approvals {
             return Admission::Ask;
         }
-        return Admission::Refuse(Box::new(ToolOutput::text(
-            format!(
-                "'{name}' requires `{required}`; the session is at `{permission}`. Ask for \
-                 `{required}` if the task needs it."
-            ),
-            true,
-        )));
+        return Admission::Refuse(Box::new(ToolOutput::failed(format!(
+            "'{name}' requires `{required}`; the session is at `{permission}`. Ask for \
+             `{required}` if the task needs it."
+        ))));
     }
     if permission == Permission::Workspace && !required.is_within(permission) && unconfinable {
         if approvals {
             return Admission::Ask;
         }
-        return Admission::Refuse(Box::new(ToolOutput::text(
-            format!(
-                "'{name}' runs inside its MCP server's own process, which Meka does not sandbox, so \
-                 `workspace` cannot confine what it writes. Ask the user for `unrestricted`, or \
-                 grant it explicitly with `[mcp.servers.*].tool_permissions` in the config."
-            ),
-            true,
-        )));
+        return Admission::Refuse(Box::new(ToolOutput::failed(format!(
+            "'{name}' runs inside its MCP server's own process, which Meka does not sandbox, so \
+             `workspace` cannot confine what it writes. Ask the user for `unrestricted`, or grant \
+             it explicitly with `[mcp.servers.*].tool_permissions` in the config."
+        ))));
     }
     Admission::Run
 }
@@ -773,16 +763,29 @@ impl ToolOutput {
     /// the model has just called that tool and the error's `Display`, written for a log, names it.
     pub fn from_error(error: &meka_base::error::MekaError) -> Self {
         use meka_base::error::MekaError;
-        let text = match error {
-            MekaError::ToolExecution { message, .. } => format!("Tool error: {message}"),
+        match error {
+            MekaError::ToolExecution { message, .. } => Self::failed(message),
             MekaError::McpToolExecution {
                 server_name,
                 message,
                 ..
-            } => format!("Tool error: MCP server '{server_name}': {message}"),
-            other => format!("Tool error: {other}"),
-        };
-        Self::text(text, true)
+            } => Self::failed(format!("MCP server '{server_name}': {message}")),
+            other => Self::failed(other),
+        }
+    }
+
+    /// A failure stated as a result rather than returned as a
+    /// [`MekaError`](meka_base::error::MekaError): `message` under the label [`Self::from_error`]
+    /// puts an error under, so the model reads one word for a failed call whoever states it.
+    ///
+    /// The rule: a result marked `is_error` that Meka words itself, for a call that could not run
+    /// or did not do what it asked, reads under the label, a refusal at the session's level among
+    /// them. Two kinds stay without it, because their words are not Meka's verdict on the call: a
+    /// person's decision about the call (a denial or a cancellation at the approval prompt), and
+    /// another party's own words carried as the result (a command's output with a failing exit
+    /// status, an MCP server's own error content, a sub-agent's reply).
+    pub fn failed(message: impl std::fmt::Display) -> Self {
+        Self::text(failure_text(message), true)
     }
 
     /// Attach the structured metadata hosts render to an existing output, e.g. the pre/post text
@@ -808,6 +811,14 @@ impl ToolOutput {
         }
         self.content.push(ToolResultContent::HarnessNote { note });
     }
+}
+
+/// The text of a failed call: `message` under the failure label, spelled here and nowhere else so
+/// every failure reads under one word. Chat Completions has no error flag on a tool result, so on
+/// that wire the label is the only mark of a failure. A failed section of a batch takes the text
+/// alone, since the batch as a whole may still succeed.
+pub(crate) fn failure_text(message: impl std::fmt::Display) -> String {
+    format!("Tool error: {message}")
 }
 
 /// What a tool call knows about the session it runs in, handed to [`Tool::execute`] by whoever

@@ -650,7 +650,12 @@ fn a_worker_s_report_names_it_however_its_turn_ended() {
     assert!(failed.is_error);
     let text = failed.text_content();
     assert!(text.starts_with(&format!("Agent: {id}\n")), "{text}");
-    assert!(text.contains("temporarily unavailable"), "{text}");
+    assert!(
+        text.ends_with(
+            "\nTool error: its turn failed: provider error: provider temporarily unavailable"
+        ),
+        "{text}"
+    );
 
     let cut = worker_report(
         id,

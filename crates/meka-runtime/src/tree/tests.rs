@@ -352,7 +352,7 @@ fn results_of(seen: &[Arc<Event>]) -> Vec<String> {
 
 /// Whether `result` is the refusal of a call at a ceiling of one.
 fn refused_at_the_ceiling(result: &str) -> bool {
-    result.starts_with("Error: 1 background tasks are already running, which is the limit.")
+    result.starts_with("Tool error: 1 background tasks are already running, which is the limit.")
 }
 
 /// What asks the session's runs as its engine does, on the session's own channel.

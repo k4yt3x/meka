@@ -648,14 +648,11 @@ impl crate::Detachable for AgentSpawnTool {
                     // available answers a question the caller did not ask and invites it to pick a
                     // substitute. Name the file instead, the way `skill_read` does.
                     None if installed.skip_reason(name).is_some() => {
-                        return Ok(crate::Started::Answered(ToolOutput::text(
-                            format!(
-                                "Error: {}. Tell the user; they need to fix that file. Do not \
-                                 delegate a procedure you invented in its place.",
-                                installed.unavailable(name)
-                            ),
-                            true,
-                        )));
+                        return Ok(crate::Started::Answered(ToolOutput::failed(format!(
+                            "{}. Tell the user; they need to fix that file. Do not delegate a \
+                             procedure you invented in its place.",
+                            installed.unavailable(name)
+                        ))));
                     }
                     None => {
                         let available: Vec<&str> = installed
@@ -996,8 +993,9 @@ impl crate::Detachable for AgentSpawnTool {
 
 /// What a worker's turn comes back to its parent as: its last words under the id and the scope it
 /// holds, with how it stopped when that was not its own choice. A turn that failed comes back under
-/// the same header, so the parent can follow up on the conversation the worker kept rather than
-/// spawn another to repeat its work; an interrupt is the parent's own and goes back up as one.
+/// the same header, its failure under the failure label beneath it, so the parent can follow up on
+/// the conversation the worker kept rather than spawn another to repeat its work; an interrupt is
+/// the parent's own and goes back up as one.
 ///
 /// The header leads, so the report stays the tail of the output, where a model reading a long
 /// result looks for the conclusion. It is left off when the caller redirected the report to a
@@ -1015,7 +1013,10 @@ fn worker_report(
         Err(MekaError::Interrupted) => return Err(MekaError::Interrupted),
         Err(error) => {
             return Ok(ToolOutput::text(
-                format!("Agent: {agent_id}\n{scope_lines}\nIts turn failed: {error}"),
+                format!(
+                    "Agent: {agent_id}\n{scope_lines}\n{}",
+                    crate::failure_text(format!("its turn failed: {error}"))
+                ),
                 true,
             ));
         }

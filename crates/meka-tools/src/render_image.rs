@@ -60,10 +60,8 @@ impl Tool for RenderImageTool {
 
         let base64_text = match (from_scratchpad, inline) {
             (Some(_), Some(_)) => {
-                return Ok(ToolOutput::text(
-                    "Error: provide exactly one of `from_scratchpad` or `base64`, not both."
-                        .to_string(),
-                    true,
+                return Ok(ToolOutput::failed(
+                    "provide exactly one of `from_scratchpad` or `base64`, not both.",
                 ));
             }
             (None, None) => {
@@ -100,10 +98,7 @@ impl Tool for RenderImageTool {
         let bytes = match base64::engine::general_purpose::STANDARD.decode(trimmed) {
             Ok(bytes) => bytes,
             Err(error) => {
-                return Ok(ToolOutput::text(
-                    format!("Error: invalid base64 input: {error}"),
-                    true,
-                ));
+                return Ok(ToolOutput::failed(format!("invalid base64 input: {error}")));
             }
         };
 

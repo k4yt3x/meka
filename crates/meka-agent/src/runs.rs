@@ -118,10 +118,7 @@ impl Run {
             Ok(result) => Agent::tool_result(&*tool, result),
             Err(_) => {
                 tracing::error!("background task {task_id} panicked");
-                meka_tools::ToolOutput::text(
-                    "The tool panicked while running in the background.".to_string(),
-                    true,
-                )
+                meka_tools::ToolOutput::failed("the tool panicked while running in the background.")
             }
         };
 

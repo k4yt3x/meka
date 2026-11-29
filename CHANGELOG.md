@@ -91,6 +91,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - ACP records and lists `additionalDirectories` in their canonical spelling, as it does `cwd`.
 - A memory or skill description cut short in an index ends in `…`, not `...`.
 - Subscribing to a resource another session already holds no longer asks the MCP server again.
+- A failed tool call reads `Tool error: …`, where it read `Error: …`, another label or none.
 
 ### Removed
 

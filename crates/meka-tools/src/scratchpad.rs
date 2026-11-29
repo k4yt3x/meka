@@ -379,13 +379,13 @@ pub(super) struct ScratchpadWriteTool {
 }
 
 fn inherited_write_error(name: &str) -> Result<ToolOutput> {
-    Ok(ToolOutput::text(inherited_refusal(name), true))
+    Ok(ToolOutput::failed(inherited_refusal(name)))
 }
 
 /// The one sentence every write door gives for an inherited name.
 fn inherited_refusal(name: &str) -> String {
     format!(
-        "Scratchpad entry '{name}' is inherited read-only from the parent. \
+        "scratchpad entry '{name}' is inherited read-only from the parent. \
          Pick a different name (e.g. \"{name}_local\") for your own scratchpad state.",
     )
 }
@@ -767,10 +767,9 @@ impl Tool for ScratchpadEditTool {
                     false,
                 ))
             } else {
-                Ok(ToolOutput::text(
-                    format!("Scratchpad entry '{name}' not found"),
-                    true,
-                ))
+                Ok(ToolOutput::failed(format!(
+                    "scratchpad entry '{name}' not found"
+                )))
             };
         }
 
@@ -816,14 +815,11 @@ impl Tool for ScratchpadEditTool {
             })?;
 
         let Some((count, bytes)) = replaced else {
-            return Ok(ToolOutput::text(
-                format!(
-                    "Error: '{}' not found in scratchpad entry '{}'",
-                    super::util::truncate_string(old_string, 100),
-                    name,
-                ),
-                true,
-            ));
+            return Ok(ToolOutput::failed(format!(
+                "'{}' not found in scratchpad entry '{}'",
+                super::util::truncate_string(old_string, 100),
+                name,
+            )));
         };
 
         Ok(ToolOutput::text(
@@ -990,10 +986,8 @@ impl Tool for ScratchpadMergeTool {
             string_or_list(&input, "sources", "scratchpad_merge")?.unwrap_or_default();
         let prefix = optional_str(&input, "prefix", "scratchpad_merge")?;
         if sources.is_empty() && prefix.is_none() {
-            return Ok(ToolOutput::text(
-                "scratchpad_merge: name at least one entry in 'sources', or give a 'prefix'"
-                    .to_string(),
-                true,
+            return Ok(ToolOutput::failed(
+                "name at least one entry in 'sources', or give a 'prefix'",
             ));
         }
 
@@ -1019,10 +1013,9 @@ impl Tool for ScratchpadMergeTool {
             matched.sort();
             sources.extend(matched);
             if sources.is_empty() {
-                return Ok(ToolOutput::text(
-                    format!("scratchpad_merge: no scratchpad entry starts with '{prefix}'"),
-                    true,
-                ));
+                return Ok(ToolOutput::failed(format!(
+                    "no scratchpad entry starts with '{prefix}'"
+                )));
             }
         }
 
@@ -1072,13 +1065,10 @@ impl Tool for ScratchpadMergeTool {
                 output
             }
             other => {
-                return Ok(ToolOutput::text(
-                    format!(
-                        "scratchpad_merge: unknown `format` value '{other}' (expected \
-                         'concat_with_headers', 'concat', or 'json_array')",
-                    ),
-                    true,
-                ));
+                return Ok(ToolOutput::failed(format!(
+                    "unknown `format` value '{other}' (expected \
+                     'concat_with_headers', 'concat', or 'json_array')",
+                )));
             }
         };
 
@@ -1157,10 +1147,9 @@ impl Tool for ScratchpadDeleteTool {
                 false,
             ))
         } else {
-            Ok(ToolOutput::text(
-                format!("Scratchpad entry '{name}' not found"),
-                true,
-            ))
+            Ok(ToolOutput::failed(format!(
+                "scratchpad entry '{name}' not found"
+            )))
         }
     }
 }
@@ -1228,10 +1217,9 @@ impl Tool for ScratchpadRenameTool {
         }
 
         if old == new {
-            return Ok(ToolOutput::text(
-                format!("Scratchpad entry '{old}' is already named that"),
-                true,
-            ));
+            return Ok(ToolOutput::failed(format!(
+                "scratchpad entry '{old}' is already named that"
+            )));
         }
 
         let session_id = resolve_session_id(&self.site.session_id, "scratchpad_rename")?;
@@ -1246,17 +1234,13 @@ impl Tool for ScratchpadRenameTool {
                 format!("Renamed scratchpad entry '{old}' to '{new}'"),
                 false,
             )),
-            meka_store::RenameOutcome::NotFound => Ok(ToolOutput::text(
-                format!("Scratchpad entry '{old}' not found"),
-                true,
-            )),
-            meka_store::RenameOutcome::TargetExists => Ok(ToolOutput::text(
-                format!(
-                    "Scratchpad entry '{new}' already exists; delete it first or pick a \
-                     different name",
-                ),
-                true,
-            )),
+            meka_store::RenameOutcome::NotFound => Ok(ToolOutput::failed(format!(
+                "scratchpad entry '{old}' not found"
+            ))),
+            meka_store::RenameOutcome::TargetExists => Ok(ToolOutput::failed(format!(
+                "scratchpad entry '{new}' already exists; delete it first or pick a different \
+                 name",
+            ))),
         }
     }
 }
@@ -1341,15 +1325,12 @@ impl Tool for ScratchpadLoadFileTool {
                 let detected = infer::get(bytes)
                     .map(|kind| format!(" Detected MIME type: {}.", kind.mime_type()))
                     .unwrap_or_default();
-                return Ok(ToolOutput::text(
-                    format!(
-                        "'{}' is not valid UTF-8: {}.{}",
-                        path,
-                        utf8_error.utf8_error(),
-                        detected,
-                    ),
-                    true,
-                ));
+                return Ok(ToolOutput::failed(format!(
+                    "'{}' is not valid UTF-8: {}.{}",
+                    path,
+                    utf8_error.utf8_error(),
+                    detected,
+                )));
             }
         };
 
@@ -1489,25 +1470,19 @@ impl Tool for ScratchpadSaveFileTool {
                 None
             }
             Err(error) => {
-                return Ok(ToolOutput::text(
-                    format!(
-                        "Error: '{path}' exists but could not be read ({error}), so Meka cannot tell what \
-                         saving would replace. Pass force=true to overwrite."
-                    ),
-                    true,
-                ));
+                return Ok(ToolOutput::failed(format!(
+                    "'{path}' exists but could not be read ({error}), so Meka cannot tell what \
+                     saving would replace. Pass force=true to overwrite."
+                )));
             }
         };
         if let Some(existing_bytes) = replaced
             && !force
         {
-            return Ok(ToolOutput::text(
-                format!(
-                    "Error: '{path}' already exists ({existing_bytes} bytes) and saving would replace it. Read it \
-                     first if you need what it says, pick another path, or set force=true."
-                ),
-                true,
-            ));
+            return Ok(ToolOutput::failed(format!(
+                "'{path}' already exists ({existing_bytes} bytes) and saving would replace it. \
+                 Read it first if you need what it says, pick another path, or set force=true."
+            )));
         }
 
         let byte_count = content.len();

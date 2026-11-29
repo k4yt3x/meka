@@ -4106,6 +4106,11 @@ async fn an_edit_the_fence_refuses_at_the_level_is_stated_ahead_of_the_prompt() 
         .expect("an edit outside every root is refused at `read`");
     assert!(refusal.is_error);
     assert!(
+        refusal.text_content().starts_with("Tool error: "),
+        "under the label a write's fence refusal reads under: {}",
+        refusal.text_content()
+    );
+    assert!(
         tool.refusal_at_level(Permission::Read, &edit(&inside))
             .await
             .is_none()

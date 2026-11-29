@@ -158,10 +158,9 @@ impl Agent {
                     Ok(output) => output,
                     Err(_) => {
                         tracing::error!("tool '{name}' panicked");
-                        meka_tools::ToolOutput::text(
-                            format!("The tool '{name}' panicked while running."),
-                            true,
-                        )
+                        meka_tools::ToolOutput::failed(format!(
+                            "the tool '{name}' panicked while running."
+                        ))
                     }
                 };
                 (output, started.elapsed())
@@ -291,19 +290,19 @@ impl Agent {
                 && let Some(manager) = self.tool_registry.mcp_manager()
                 && let Some(reason) = manager.unavailable_tool_reason(name).await
             {
-                return meka_tools::ToolOutput::text(reason, true);
+                return meka_tools::ToolOutput::failed(reason);
             }
             // Namespaced MCP names are long and easy to mangle, and the commonest slip is dropping
             // the `mcp__<server>__` prefix entirely, which no amount of re-reading the catalog
             // fixes if the reply is a bare "unknown".
             let registered = self.tool_registry.registered_tool_names();
             let hint = meka_tools::did_you_mean_hint(name, registered.iter().map(String::as_str));
-            return meka_tools::ToolOutput::text(format!("Unknown tool: '{name}'.{hint}"), true);
+            return meka_tools::ToolOutput::failed(format!("unknown tool '{name}'.{hint}"));
         };
         // Registered but not on this wire: a model that saw the schema on an earlier profile may
         // still ask for it after the session moved.
         if !self.tool_registry.is_carried(name) {
-            return meka_tools::ToolOutput::text(meka_tools::not_carried_refusal(name), true);
+            return meka_tools::ToolOutput::failed(meka_tools::not_carried_refusal(name));
         }
 
         self.run_admitted_call(
@@ -522,6 +521,9 @@ impl Agent {
                 tool_call,
             })
             .await;
+        // A denial or a cancellation at the prompt is a person's decision about the call, not
+        // Meka's verdict on it, so neither reads under the failure label (see
+        // `ToolOutput::failed`).
         match outcome {
             PermissionOutcome::Allow => None,
             PermissionOutcome::Deny => Some(meka_tools::ToolOutput::text(
@@ -548,19 +550,15 @@ impl Agent {
         session_id: Option<Uuid>,
     ) -> std::result::Result<Uuid, meka_tools::ToolOutput> {
         let Some(session_id) = session_id else {
-            return Err(meka_tools::ToolOutput::text(
-                "Error: background calls need a session to report back into. Run this one \
-                 normally, without `background`."
-                    .to_string(),
-                true,
+            return Err(meka_tools::ToolOutput::failed(
+                "background calls need a session to report back into. Run this one normally, \
+                 without `background`.",
             ));
         };
         if self.background_max_tasks == 0 {
-            return Err(meka_tools::ToolOutput::text(
-                "Error: background calls are disabled on this installation. Run this one normally, \
-                 without `background`."
-                    .to_string(),
-                true,
+            return Err(meka_tools::ToolOutput::failed(
+                "background calls are disabled on this installation. Run this one normally, \
+                 without `background`.",
             ));
         }
         match self.runs.count(session_id).await {
@@ -644,10 +642,9 @@ impl Agent {
             // Hand the slot back, or a failed start would shrink the ceiling for the session's
             // lifetime.
             self.runs.withdraw(&task.id).await;
-            return meka_tools::ToolOutput::text(
-                format!("Error: could not record the background task: {error}"),
-                true,
-            );
+            return meka_tools::ToolOutput::failed(format!(
+                "could not record the background task: {error}"
+            ));
         }
 
         // Published for the call's `Asks` and `Files` as well as passed to the tool: a delegated
@@ -807,7 +804,7 @@ impl Agent {
                 ..output
             }),
             Err(MekaError::Interrupted) => {
-                meka_tools::ToolOutput::text("Tool execution interrupted.".to_string(), true)
+                meka_tools::ToolOutput::failed("the call was interrupted")
             }
             Err(error) => meka_tools::ToolOutput::from_error(&error),
         }
@@ -834,13 +831,10 @@ fn said_even_when_empty(name: &str, output: meka_tools::ToolOutput) -> meka_tool
 /// The refusal for a session whose background tasks are at the ceiling, worded once for the
 /// preview in [`Agent::admit_detach`] and the claim in [`Agent::start_background_call`].
 fn background_limit_refusal(max_tasks: usize) -> meka_tools::ToolOutput {
-    meka_tools::ToolOutput::text(
-        format!(
-            "Error: {max_tasks} background tasks are already running, which is the limit. Wait for \
-             one to report, cancel one with `task_cancel`, or run this call without `background`."
-        ),
-        true,
-    )
+    meka_tools::ToolOutput::failed(format!(
+        "{max_tasks} background tasks are already running, which is the limit. Wait for one to \
+         report, cancel one with `task_cancel`, or run this call without `background`."
+    ))
 }
 
 /// What a background run's `output` is recorded as: the text its report carries, the entry a spill

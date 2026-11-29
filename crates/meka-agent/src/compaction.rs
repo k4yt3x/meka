@@ -1383,14 +1383,11 @@ impl Agent {
                     }
                     // Names the constraint rather than reporting the tool as missing, which would
                     // read as "Meka has no such tool" and invite the model to look for a synonym.
-                    None => meka_tools::ToolOutput::text(
-                        format!(
-                            "'{name}' is not available during a checkpoint. A checkpoint can save what \
-                             already happened, not do more work. Save what must last, then call \
-                             `context_replace`."
-                        ),
-                        true,
-                    ),
+                    None => meka_tools::ToolOutput::failed(format!(
+                        "'{name}' is not available during a checkpoint. A checkpoint can save what \
+                         already happened, not do more work. Save what must last, then call \
+                         `context_replace`."
+                    )),
                 };
                 // Observed, never self-reported: a derived list cannot disagree with what landed on
                 // disk. Only successful writes count.

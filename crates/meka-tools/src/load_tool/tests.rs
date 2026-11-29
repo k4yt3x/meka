@@ -234,7 +234,10 @@ async fn a_name_the_wire_rejects_is_neither_loaded_nor_found() {
         .expect("answers");
     assert!(alone.is_error);
     let text = meka_base::conversation::ContentBlock::tool_result_text_content(&alone.content);
-    assert_eq!(text, not_carried_refusal("mcp_probe"));
+    assert_eq!(
+        text,
+        "Tool error: tool 'mcp_probe' is not available on this profile's backend."
+    );
 
     let batch = fixture
         .tool_load
@@ -352,7 +355,7 @@ async fn a_load_a_reference_cannot_answer_whole_loads_nothing_on_a_declaring_wir
     let text = meka_base::conversation::ContentBlock::tool_result_text_content(&output.content);
     assert!(text.contains("fixture_missing"), "{text}");
     assert!(
-        text.contains("Nothing was loaded") && text.contains("Call `tool_load` again"),
+        text.contains("Tool error: nothing was loaded") && text.contains("Call `tool_load` again"),
         "{text}"
     );
 
@@ -534,7 +537,10 @@ async fn a_query_that_matches_nothing_says_so() {
     let fixture = build_test_tool(ida_tools(), &[]);
     let output = search(&fixture, "kubernetes").await;
     assert!(output.is_error);
-    assert_eq!(output.text_content(), "No tool matches 'kubernetes'.");
+    assert_eq!(
+        output.text_content(),
+        "Tool error: no tool matches 'kubernetes'."
+    );
 }
 
 /// A blank query and an absent one are the same mistake, refused the way every string

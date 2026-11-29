@@ -532,26 +532,20 @@ impl Tool for MemoryEditTool {
             match super::util::replace_anchored(&body, &old_string, &new_string, replace_all) {
                 Ok(applied) => applied,
                 Err(super::util::AnchorMiss::NotFound) => {
-                    return Ok(ToolOutput::text(
-                        format!(
-                            "Error: '{}' not found in the body of memory '{}'",
-                            super::util::truncate_string(&old_string, 100),
-                            existing.name
-                        ),
-                        true,
-                    ));
+                    return Ok(ToolOutput::failed(format!(
+                        "'{}' not found in the body of memory '{}'",
+                        super::util::truncate_string(&old_string, 100),
+                        existing.name
+                    )));
                 }
                 Err(super::util::AnchorMiss::Ambiguous(count)) => {
-                    return Ok(ToolOutput::text(
-                        format!(
-                            "Error: '{}' matches {count} times in memory '{}'; add surrounding \
-                             context to make old_string unique, or set replace_all=true to \
-                             change every occurrence",
-                            super::util::truncate_string(&old_string, 100),
-                            existing.name
-                        ),
-                        true,
-                    ));
+                    return Ok(ToolOutput::failed(format!(
+                        "'{}' matches {count} times in memory '{}'; add surrounding context to \
+                         make old_string unique, or set replace_all=true to change every \
+                         occurrence",
+                        super::util::truncate_string(&old_string, 100),
+                        existing.name
+                    )));
                 }
             };
 
@@ -577,14 +571,10 @@ impl Tool for MemoryEditTool {
                 .map_err(|error| tool_error("memory_edit", error))?,
             meka_store::memory::BodyWrite::Gone => None,
             meka_store::memory::BodyWrite::ChangedUnderneath => {
-                return Ok(ToolOutput::text(
-                    format!(
-                        "Error: memory '{}' changed while the edit was computed; read it again \
-                         and retry",
-                        existing.name
-                    ),
-                    true,
-                ));
+                return Ok(ToolOutput::failed(format!(
+                    "memory '{}' changed while the edit was computed; read it again and retry",
+                    existing.name
+                )));
             }
         };
         let Some(written) = written else {

@@ -64,7 +64,7 @@ impl LoadToolTool {
     ) -> String {
         let hint = self.near_miss_hint(name, tools);
         let mut message = format!(
-            "Error: tool '{name}' is not registered.{hint} Check the names listed under `[Tool \
+            "tool '{name}' is not registered.{hint} Check the names listed under `[Tool \
              discovery]` in the conversation context, or search with `{SEARCH_TOOL_NAME}`."
         );
         if hint.is_empty() {
@@ -173,10 +173,7 @@ impl Tool for LoadToolTool {
         let names = crate::load_tool_names(&input);
 
         let Some(tools) = self.tools.upgrade() else {
-            return Ok(ToolOutput::text(
-                "Error: tool registry is no longer available.".to_string(),
-                true,
-            ));
+            return Ok(ToolOutput::failed("tool registry is no longer available."));
         };
 
         let delivery = wire_delivery(&self.profile);
@@ -192,15 +189,17 @@ impl Tool for LoadToolTool {
 
             let Some(tool) = tool else {
                 unresolved += 1;
-                sections.push(match self.unavailable_server_reason(name).await {
-                    Some(reason) => reason,
-                    None => self.not_registered(name, &tools),
-                });
+                sections.push(crate::failure_text(
+                    match self.unavailable_server_reason(name).await {
+                        Some(reason) => reason,
+                        None => self.not_registered(name, &tools),
+                    },
+                ));
                 continue;
             };
             if !is_carried_by_wire(&self.profile, name) {
                 unresolved += 1;
-                sections.push(not_carried_refusal(name));
+                sections.push(crate::failure_text(not_carried_refusal(name)));
                 continue;
             }
             let definition = tool.definition();
@@ -267,16 +266,16 @@ impl Tool for LoadToolTool {
             let door = load_door(delivery.loads_by_search());
             let remedy = if dropped > 0 {
                 format!(
-                    "Nothing was loaded: a call loads at most {} names. Call `{door}` again with \
+                    "nothing was loaded: a call loads at most {} names. Call `{door}` again with \
                      at most that many.",
                     crate::MAX_LOAD_TOOL_BATCH
                 )
             } else {
                 format!(
-                    "Nothing was loaded. Call `{door}` again with the names that are registered."
+                    "nothing was loaded. Call `{door}` again with the names that are registered."
                 )
             };
-            sections.push(remedy);
+            sections.push(crate::failure_text(remedy));
             return Ok(ToolOutput::text(sections.join("\n\n---\n\n"), true));
         }
         let capped = if dropped > 0 {
@@ -358,10 +357,7 @@ impl Tool for ToolSearchTool {
             .trim()
             .to_string();
         let Some(tools) = self.loader.tools.upgrade() else {
-            return Ok(ToolOutput::text(
-                "Error: tool registry is no longer available.".to_string(),
-                true,
-            ));
+            return Ok(ToolOutput::failed("tool registry is no longer available."));
         };
         let registered = self.loader.carried_tools(&tools);
         let deferred = deferred_names(&self.loader.deferred);
@@ -372,10 +368,7 @@ impl Tool for ToolSearchTool {
             &self.loader.permission,
             &query,
         ) else {
-            return Ok(ToolOutput::text(
-                format!("No tool matches '{query}'."),
-                true,
-            ));
+            return Ok(ToolOutput::failed(format!("no tool matches '{query}'.")));
         };
         // On a wire that declares its deferred tools, every deferred match is loaded with the
         // answer, as a reference the wire expands into the definition: a search is then one round

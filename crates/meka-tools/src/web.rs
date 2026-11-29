@@ -608,7 +608,7 @@ async fn fetch(
 
     let status = response.status();
     if !status.is_success() {
-        return Ok(ToolOutput::text(format!("HTTP {status} for '{url}'"), true));
+        return Ok(ToolOutput::failed(format!("HTTP {status} for '{url}'")));
     }
 
     let content_type = response

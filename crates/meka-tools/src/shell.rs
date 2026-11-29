@@ -904,7 +904,9 @@ fn killed_command_output(drained: &DrainedOutput, reason: &str) -> ToolOutput {
 /// scratchpad preview, a background outcome, the screen banner), so a reason at the end would be
 /// the one line nobody reads; the record holds all of it either way.
 fn led_by_reason(drained: &DrainedOutput, reason: &str) -> ToolOutput {
-    let mut text = reason.to_string();
+    // A kill or a cut transcript is Meka's verdict on the call, where an exit status is the
+    // command's own, so this result reads under the failure label and a failing exit does not.
+    let mut text = crate::failure_text(reason);
     let printed = join_streams(&drained.stdout, &drained.stderr);
     if !printed.is_empty() {
         text.push('\n');

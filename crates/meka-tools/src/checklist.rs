@@ -205,10 +205,9 @@ impl Tool for ChecklistAddTool {
         let items = match parse_add(&input) {
             Ok(items) => items,
             Err(error) => {
-                return Ok(ToolOutput::text(
-                    format!("invalid {ADD_TOOL_NAME} input: {error}"),
-                    true,
-                ));
+                return Ok(ToolOutput::failed(format!(
+                    "invalid {ADD_TOOL_NAME} input: {error}"
+                )));
             }
         };
         let (ids, state) = self
@@ -301,10 +300,9 @@ impl Tool for ChecklistEditTool {
         let edit = match parse_edit(&input) {
             Ok(edit) => edit,
             Err(error) => {
-                return Ok(ToolOutput::text(
-                    format!("invalid {EDIT_TOOL_NAME} input: {error}"),
-                    true,
-                ));
+                return Ok(ToolOutput::failed(format!(
+                    "invalid {EDIT_TOOL_NAME} input: {error}"
+                )));
             }
         };
         let id = edit.id;
@@ -315,7 +313,7 @@ impl Tool for ChecklistEditTool {
         let planned = match self.checklist.get().plan(edit.clone()) {
             Ok(planned) => planned,
             Err(error) => {
-                return Ok(ToolOutput::text(format!("{EDIT_TOOL_NAME}: {error}"), true));
+                return Ok(ToolOutput::failed(error));
             }
         };
         if let Some(task) = planned.task() {
@@ -327,26 +325,20 @@ impl Tool for ChecklistEditTool {
                 .await?;
             match known {
                 None => {
-                    return Ok(ToolOutput::text(
-                        format!(
-                            "{EDIT_TOOL_NAME}: no background task in this session matches \
-                             '{task}'. Call `task_list` for the current ids."
-                        ),
-                        true,
-                    ));
+                    return Ok(ToolOutput::failed(format!(
+                        "no background task in this session matches '{task}'. Call `task_list` \
+                         for the current ids."
+                    )));
                 }
                 // An item deferred on a task that has reported would be open the moment it was
                 // deferred: the report is what reopens it, and it has already arrived.
                 Some(known) if known.delivered_at.is_some() => {
-                    return Ok(ToolOutput::text(
-                        format!(
-                            "{EDIT_TOOL_NAME}: task '{task}' {} and has reported, so nothing is \
-                             left to wait for; finish item {id}, cancel it, or defer it with a \
-                             new reason and, if it now waits on another task, that task.",
-                            known.status.headline()
-                        ),
-                        true,
-                    ));
+                    return Ok(ToolOutput::failed(format!(
+                        "task '{task}' {} and has reported, so nothing is left to wait for; \
+                         finish item {id}, cancel it, or defer it with a new reason and, if it \
+                         now waits on another task, that task.",
+                        known.status.headline()
+                    )));
                 }
                 Some(_) => {}
             }
@@ -357,7 +349,7 @@ impl Tool for ChecklistEditTool {
         let (outcome, state) = match edited {
             Ok(edited) => edited,
             Err(error) => {
-                return Ok(ToolOutput::text(format!("{EDIT_TOOL_NAME}: {error}"), true));
+                return Ok(ToolOutput::failed(error));
             }
         };
         let did = match outcome {
@@ -414,10 +406,9 @@ impl Tool for ChecklistReadTool {
         }
         let _in_order = self.checklist.in_turn_order().await;
         if let Err(error) = serde_json::from_value::<ReadInput>(input) {
-            return Ok(ToolOutput::text(
-                format!("invalid {READ_TOOL_NAME} input: {error}"),
-                true,
-            ));
+            return Ok(ToolOutput::failed(format!(
+                "invalid {READ_TOOL_NAME} input: {error}"
+            )));
         }
         Ok(ToolOutput::text(
             listing(&self.store, &self.site, &self.checklist.get()).await,

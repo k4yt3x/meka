@@ -802,7 +802,7 @@ async fn a_read_stopped_mid_request_is_recorded_as_interrupted() {
         assert_eq!(driven.ended(), "ended cancelled");
         assert_eq!(
             result_of(&fixture, &session, "r1").await,
-            "Tool execution interrupted."
+            "Tool error: the call was interrupted"
         );
     })
     .await;
@@ -860,7 +860,7 @@ async fn a_write_stopped_mid_request_is_recorded_as_interrupted() {
         assert_eq!(driven.ended(), "ended cancelled");
         assert_eq!(
             result_of(&fixture, &session, "w1").await,
-            "Tool execution interrupted."
+            "Tool error: the call was interrupted"
         );
         assert!(
             !fixture.work().join("new.txt").exists(),
