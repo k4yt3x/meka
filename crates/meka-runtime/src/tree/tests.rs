@@ -1063,13 +1063,17 @@ async fn a_run_waiting_on_its_prompt_does_not_hold_its_closing_session() {
 }
 
 /// A call stopped while its start step runs is told to stop as it starts: its run sees its stop,
-/// its row says canceled, and it is told once, as canceled, never as running.
+/// its row says canceled, and it is told once, as canceled, never as running. The engine asks the
+/// session what arrives, as a process builds it, so the boundary that claims the outcome is served
+/// behind the detach on the session's channel: an engine that reads the store itself stamps the
+/// row delivered whenever its own store call lands, ahead of the detach's record or behind it.
 #[tokio::test(start_paused = true)]
 async fn a_call_stopped_while_it_starts_runs_stopped() {
     let slow = SlowStart::new(false);
     let session = Setup::new(vec![sent_away("c1", "slow"), text_round("started")])
         .tools(vec![Arc::clone(&slow) as Arc<dyn meka_tools::Tool>])
         .with_background()
+        .arriving_through_the_session()
         .open()
         .await;
     let mut events = watch(&session.handle).await;
@@ -3173,7 +3177,9 @@ async fn a_sub_agent_waiting_for_its_turn_is_ended_by_a_shutdown_s_deadline() {
 
 /// On the process stream, a sub-agent spawned reads as created, resident, its turn, and let go;
 /// one followed up the same but for its creation; neither shares a prompt, its questions being its
-/// root's; and each is told in its place among its root's own events.
+/// root's; and each is told in its place among its root's own events. The spawned one is found by
+/// its start anywhere in its root's turn: the root hears that start on its children's channel,
+/// which nothing orders against the question the sub-agent puts to the root on the root's own.
 #[tokio::test(start_paused = true)]
 async fn the_process_stream_tells_a_sub_agent_s_life_in_order_and_none_of_its_prompts() {
     use crate::stream::ProcessEvent;
@@ -3201,8 +3207,7 @@ async fn the_process_stream_tells_a_sub_agent_s_life_in_order_and_none_of_its_pr
     within(root.start(says("delegate")))
         .await
         .expect("admitted");
-    let seen = until_opened(&mut events).await;
-    let spawned = started_of(&seen);
+    let mut seen = until_opened(&mut events).await;
     let prompt = opened(&seen).pop().expect("a prompt");
     within(root.answer(
         events.id(),
@@ -3211,7 +3216,8 @@ async fn the_process_stream_tells_a_sub_agent_s_life_in_order_and_none_of_its_pr
     ))
     .await
     .expect("answered");
-    until_ended(&mut events).await;
+    seen.extend(until_ended(&mut events).await.0);
+    let spawned = started_of(&seen);
 
     let mut told = Vec::new();
     loop {
@@ -3955,9 +3961,12 @@ async fn a_task_canceled_by_its_row_alone_is_told_on_the_process_stream() {
 // What else a tree tells.
 
 /// A prompt its root holds for a sub-agent's work is told to the sub-agent too, as it opens and as
-/// it closes, and a late observer of the sub-agent is handed it in its snapshot while it is open;
-/// the process's stream carries it once, as the root's. A close the sub-agent was not told the
-/// opening of is not told, and a root sent a prompt tells nothing of it.
+/// it closes, and a late observer of the sub-agent is handed it in its snapshot while it is open
+/// and not once it has closed; the process's stream carries it once, as the root's. A close the
+/// sub-agent was not told the opening of is not told, and a root sent a prompt tells nothing of
+/// it. The sub-agent's last reply holds until the observer after the close has its snapshot:
+/// nothing keeps a sub-agent at work once its prompt closes, and one whose turn has ended is let
+/// go.
 #[tokio::test(start_paused = true)]
 async fn a_sub_agent_is_told_of_the_prompt_its_root_holds_for_it() {
     let install = Install::new();
@@ -3977,7 +3986,11 @@ async fn a_sub_agent_is_told_of_the_prompt_its_root_holds_for_it() {
     within(root.set(crate::handle::SettingChange::Approvals(true)))
         .await
         .expect("approvals on");
-    scripts.give_child(vec![tool_round(vec![writing("w1")]), text_round("denied")]);
+    let last_reply = CancellationToken::new();
+    scripts.give_child(vec![
+        tool_round(vec![writing("w1")]),
+        held_before(&last_reply, text_round("denied")),
+    ]);
     let mut events = within(root.attach(attending())).await.expect("attached");
     within(root.start(says("delegate")))
         .await
@@ -4038,6 +4051,7 @@ async fn a_sub_agent_is_told_of_the_prompt_its_root_holds_for_it() {
         }
     }
     assert_eq!(shared, vec![root_id, root_id]);
+    last_reply.cancel();
     until_ended(&mut events).await;
 }
 

@@ -2347,16 +2347,19 @@ async fn an_edit_of_a_session_whose_row_was_just_written_goes_to_the_session() {
     assert!(told, "the session told its record");
 }
 
-/// A stop reaches a session that is leaving while its turn is still in flight.
+/// A stop reaches a session that is leaving while its turn is still in flight. The release comes
+/// once the turn's request is out, so the stalled reply waits out the stop the release makes: a
+/// turn stopped before its request ends at once, and its session closes ahead of a later stop.
 #[tokio::test(start_paused = true)]
 async fn a_stop_reaches_a_session_that_is_leaving_with_its_turn_in_flight() {
     let install = Install::new();
     let scripts = Scripts::new();
     let runtime = install.runtime(&scripts).await;
     let id = stored(&install, &runtime).await;
-    scripts.give(id, vec![stalled()]);
+    let provider = scripts.give(id, vec![stalled()]);
     let handle = runtime.session(id);
     let TurnAdmitted { turn_id } = within(handle.start(says("hello"))).await.expect("admitted");
+    within(provider.streams_reach(1)).await;
     let released = handle.release(Undelivered::Stay);
     within(handle.status()).await.expect("leaving, it answers");
     let stopped = within(runtime.catalog().stop(id, None))

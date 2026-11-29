@@ -878,7 +878,9 @@ async fn what_startup_refuses_an_unservable_file_for_reads_in_the_process_s_word
 
 /// A profile rename written and then not served, the file turned unservable between the two, is
 /// answered so and nothing of it is told, and it reaches the resident sessions all the same, an
-/// unwritten one included: the rows and the file hold the new name.
+/// unwritten one included: the rows and the file hold the new name. The stream is read from once
+/// both sessions have answered, which each does only once it is open: the one with a row is told
+/// resident then, after `create` is answered.
 #[tokio::test(start_paused = true)]
 async fn a_rename_written_and_not_served_reaches_the_resident_sessions_all_the_same() {
     let install = Install::new();
@@ -893,6 +895,9 @@ async fn a_rename_written_and_not_served_reaches_the_resident_sessions_all_the_s
         .await;
     let written = resident_on(&install, &runtime, "other-profile", WriteRow::Now).await;
     let unwritten = resident_on(&install, &runtime, "other-profile", WriteRow::AtFirstTurn).await;
+    for handle in [&written, &unwritten] {
+        within(handle.status()).await.expect("open");
+    }
     let mut process = runtime.subscribe(ReadFrom::Now);
     broken.store(true, Ordering::SeqCst);
 

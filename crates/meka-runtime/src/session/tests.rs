@@ -5082,7 +5082,10 @@ async fn running_in_the_background(tool: Arc<dyn meka_tools::Tool>, reached: &No
 
 /// A release that asks for the outcomes hands back what was ready when it was asked, and says it
 /// told the one run to stop; the run it stopped is recorded interrupted and is not handed back,
-/// so the session's next opening reports it.
+/// so the session's next opening reports it. The outcome is made ready only once the session is
+/// seen idle after its first turn: the wake at a turn's end runs after the end is published, and
+/// one that finds the outcome ready opens a turn on it, whose opening delivers it ahead of the
+/// release.
 #[tokio::test(start_paused = true)]
 async fn a_release_hands_back_what_was_ready_and_not_the_run_it_stops() {
     let reached = Arc::new(Notify::new());
@@ -5101,6 +5104,8 @@ async fn a_release_hands_back_what_was_ready_and_not_the_run_it_stops() {
     let [running] = running.as_slice() else {
         panic!("one run: {running:?}");
     };
+    let status = within(session.handle.status()).await.expect("status");
+    assert_eq!(status.state, SessionState::Idle);
     let ready = finished_outcome(&session.store, row).await;
     let released = within(session.handle.release(Undelivered::HandBack))
         .await

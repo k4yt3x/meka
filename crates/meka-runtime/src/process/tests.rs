@@ -371,6 +371,8 @@ pub(crate) fn settings() -> RuntimeSettings {
 pub(crate) struct Scripts {
     by_session: Mutex<HashMap<Option<Uuid>, Arc<MockProvider>>>,
     asked: Mutex<Vec<Option<Uuid>>>,
+    /// Told each time the factory is asked: a creating opening asks ahead of its row's write.
+    asking: tokio::sync::Notify,
     children: Mutex<std::collections::VecDeque<Arc<MockProvider>>>,
 }
 
@@ -412,6 +414,7 @@ impl Scripts {
         let scripts = Arc::clone(self);
         Arc::new(move |session| {
             meka_base::sync::lock(&scripts.asked).push(session);
+            scripts.asking.notify_waiters();
             let child = || meka_base::sync::lock(&scripts.children).pop_front();
             let provider: Arc<dyn meka_provider::Provider> =
                 meka_base::sync::lock(&scripts.by_session)
@@ -2159,8 +2162,67 @@ async fn create_refuses_before_writing_and_takes_the_default_the_catalog_serves_
     assert_eq!(row.additional_roots, vec![root]);
 }
 
-/// A session created with its row written now is found by its id from that write: asked for
-/// while its engine is still being built, it is the session `create` answers with.
+/// A call that holds a store's one connection until it is let go: every call handed over after it
+/// waits behind it.
+struct StoreHold {
+    call: std::pin::Pin<Box<dyn Future<Output = ()> + Send>>,
+    /// Answered as the connection's thread takes the call, with the ids of the session rows then.
+    taken: Option<tokio::sync::oneshot::Receiver<Vec<String>>>,
+    let_go: std::sync::mpsc::Sender<()>,
+}
+
+impl StoreHold {
+    /// A hold handed to `store`'s connection now, behind every call handed over before it.
+    async fn hand_over(store: &Store) -> Self {
+        let (take, taken) = tokio::sync::oneshot::channel();
+        let (let_go, waits) = std::sync::mpsc::channel::<()>();
+        let store = store.clone();
+        let mut call: std::pin::Pin<Box<dyn Future<Output = ()> + Send>> = Box::pin(async move {
+            store
+                .call_for_test(move |connection| {
+                    let mut rows = connection.prepare("SELECT id FROM sessions")?;
+                    let ids = rows
+                        .query_map([], |row| row.get::<_, String>(0))?
+                        .collect::<rusqlite::Result<Vec<_>>>()?;
+                    if take.send(ids).is_err() {
+                        tracing::debug!("the test stopped waiting for its hold");
+                    }
+                    // Let go when the test says so, or when it is gone.
+                    if waits.recv().is_err() {
+                        tracing::debug!("the test ended while it held the store");
+                    }
+                    Ok(())
+                })
+                .await;
+        });
+        // Polled once, which hands the call to the connection's thread.
+        assert!(futures::poll!(call.as_mut()).is_pending(), "the hold waits");
+        Self {
+            call,
+            taken: Some(taken),
+            let_go,
+        }
+    }
+
+    /// The ids of the session rows written when the connection's thread took the hold.
+    async fn taken(&mut self) -> Vec<String> {
+        let taken = self.taken.take().expect("asked once");
+        within(taken).await.expect("the hold is taken")
+    }
+
+    /// Let the connection go, and wait for the call to end.
+    async fn let_go(self) {
+        self.let_go.send(()).expect("the hold waits to be let go");
+        within(self.call).await;
+    }
+}
+
+/// A session created with its row written now is found by its id from that write: asked for while
+/// its engine is still being built, it is the session `create` answers with. The build is held on
+/// the store's one connection, which runs calls in the order they are handed over: the opening asks
+/// for its provider and hands its row's write over behind a first hold with no wait between the
+/// two, a second hold goes in behind the write, and every read the build makes after the write
+/// waits behind that until the session has been asked for.
 #[tokio::test(start_paused = true)]
 async fn a_session_created_with_its_row_is_found_by_its_id_while_its_engine_is_built() {
     let install = Install::new();
@@ -2168,17 +2230,20 @@ async fn a_session_created_with_its_row_is_found_by_its_id_while_its_engine_is_b
     let runtime = install.runtime(&scripts).await;
     let store = runtime.store_for_test();
 
+    let mut first = StoreHold::hand_over(&store).await;
+    assert_eq!(first.taken().await, Vec::<String>::new());
+    let mut asked_for_its_provider = std::pin::pin!(scripts.asking.notified());
+    asked_for_its_provider.as_mut().enable();
     let mut pending = runtime.create(install.session());
-    let id = within(async {
-        loop {
-            if let Some(id) = store.last_session_id(None).await.expect("reads") {
-                return id;
-            }
-            tokio::task::yield_now().await;
-        }
-    })
-    .await;
-    // The row is read as its write commits: the opening resumes from the write first.
+    within(asked_for_its_provider).await;
+    let mut second = StoreHold::hand_over(&store).await;
+    first.let_go().await;
+    let written = second.taken().await;
+    let [id] = &written[..] else {
+        panic!("the row is written ahead of the second hold: {written:?}");
+    };
+    let id: Uuid = id.parse().expect("an id");
+    // Told as the opening resumes from the write, which the second hold does not hold up.
     let told = || {
         runtime
             .process
@@ -2196,6 +2261,7 @@ async fn a_session_created_with_its_row_is_found_by_its_id_while_its_engine_is_b
         "the engine is still being built"
     );
     let asked = runtime.session(id);
+    second.let_go().await;
     let created = within(pending).await.expect("created");
     assert!(asked.is_same_session_as(&created));
     within(asked.status()).await.expect("serves");

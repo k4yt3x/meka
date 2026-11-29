@@ -975,7 +975,8 @@ async fn an_opening_that_fails_tells_nothing() {
 }
 
 /// A session deleted as it is let go for idleness is told deleted row by row, its sub-agents'
-/// included, then released.
+/// included, then released. The stream is read from once the session has answered, which it does
+/// only once it is open and told resident: `create` is answered as the opening ends, ahead of both.
 #[tokio::test(start_paused = true)]
 async fn a_session_deleted_for_idleness_is_told_deleted_row_by_row_then_released() {
     let install = Install::new();
@@ -1011,6 +1012,7 @@ async fn a_session_deleted_for_idleness_is_told_deleted_row_by_row_then_released
         .map(|row| format!("deleted {}", row.id))
         .collect();
     assert!(tree.contains(&format!("deleted {child}")), "{tree:?}");
+    answered(handle.status()).await.expect("open");
     let mut process = runtime.subscribe(ReadFrom::Now);
     wait(61).await;
     assert!(!store.session_exists(id).await.expect("reads"), "deleted");
