@@ -124,12 +124,13 @@ or the harness's `work_dir()`; `workspace::cwd_for_test()` is for a tool that on
 a test is `Store::for_test()`, and a test that needs an installation builds
 `paths::Directories::new` over a temporary directory and a `config::Environment` of the fields it
 means: `Directories::from_environment()` is the developer's own config and `meka.db`, and
-`only_main_reads_the_installation_and_the_environment` in `tests/layering.rs` refuses a call of it,
-or of `Environment::from_process()`, outside `src/main.rs`. A test-only item that another crate's
-tests use sits behind its crate's `testing` feature (`#[cfg(any(test, feature = "testing"))]`),
-which only a dev-dependency turns on, so the binary carries none. A workspace test build turns that
-feature on for the crate's product code too, so the panic lints are never relaxed crate-wide under
-it: a fixture that trips one carries its own `#[allow]`.
+`only_main_reads_the_installation_and_the_environment` in `crates/meka/tests/layering.rs` refuses a
+call of it, or of `Environment::from_process()`, outside `crates/meka/src/main.rs`. A test-only item
+that another crate's tests use sits behind its crate's `testing` feature
+(`#[cfg(any(test, feature = "testing"))]`), which only a dev-dependency turns on, so the binary
+carries none. A workspace test build turns that feature on for the crate's product code too, so the
+panic lints are never relaxed crate-wide under it: a fixture that trips one carries its own
+`#[allow]`.
 
 ## Changelog and documentation
 
@@ -298,8 +299,8 @@ else's words, is a block type or a field, rendered to text only at a provider or
 Nothing outside the migration module reads meaning back out of text Meka wrote: no prefix check, no
 comparison with a placeholder, no pattern over a tag. A label in rendered text (`[Meka harness]`, an
 inbox header, a summary's headings) is formatting, spelled only by the function that renders it;
-`tests/layering.rs` holds each to its renderer through its `LABELS` ledger. A new label is a new
-ledger entry, never a new reader.
+`crates/meka/tests/layering.rs` holds each to its renderer through its `LABELS` ledger. A new label
+is a new ledger entry, never a new reader.
 
 ## What a model returns is recorded as returned
 
@@ -534,8 +535,9 @@ uses inline captures (`{name}`), and a failure reads "failed to <verb>", never "
   installation, and `config::Environment::from_process()` for the rest. The command line wins over
   the environment, which wins over the file, written as `cli.x.or_else(env).or(file)` in
   `ResolvedConfig::resolve`, which takes both values as arguments, and every layer below `main`
-  takes what it needs as a value. `tests/layering.rs` keeps every other file from reading a `MEKA_*`
-  variable (`ENVIRONMENT_READERS`) and every file but `src/main.rs` from calling either reader.
+  takes what it needs as a value. `crates/meka/tests/layering.rs` keeps every other file from
+  reading a `MEKA_*` variable (`ENVIRONMENT_READERS`) and every file but `crates/meka/src/main.rs`
+  from calling either reader.
 - **Session and display tuning is config-only.** No env vars or flags for set-once preferences.
 - **Config sections keep one order**, the same on the reference page (`config-file.md`) and in
   `ConfigFile`'s fields, which is the order a file is best written in: the multi-entry blocks first
@@ -750,10 +752,10 @@ field was left out, and no standard defines a blank, so Meka does, once.
 
 A tool that parses through a serde struct carries the string rule with `#[serde(default,
 deserialize_with = "meka_base::text::deserialize_blank_as_none")]` on each optional string.
-`tests/layering.rs::tool_arguments_are_read_through_the_shared_readers` fails on a raw read in any
-tool's file under `crates/meka-tools/src` outside the two functions its ledger names, both of which
-read recorded calls among others and must tolerate what history holds; a new raw read is a new
-reader to write, not a ledger entry to add.
+`crates/meka/tests/layering.rs::tool_arguments_are_read_through_the_shared_readers` fails on a raw
+read in any tool's file under `crates/meka-tools/src` outside the two functions its ledger names,
+both of which read recorded calls among others and must tolerate what history holds; a new raw read
+is a new reader to write, not a ledger entry to add.
 
 ## Background calls
 
@@ -796,17 +798,16 @@ and its session's task reports it, on the next turn or on one it opens while idl
 
 ## Layering
 
-The tree reads top-down. `src/main.rs` dispatches to a host or to `cli/`, which sit side by side
-and never name each other: what a slash command and its subcommand both draw (a schedule, a
+The tree reads top-down. `crates/meka/src/main.rs` dispatches to a host or to `cli/`, which sit side
+by side and never name each other: what a slash command and its subcommand both draw (a schedule, a
 background task, a session's export) is `render`'s. Both edit the installation (`config.toml`'s
 accounts, profiles and MCP servers, and the credential rows) through `installation`, below them and
 above `mcp`: a prompt belongs to `cli`, a request body to a host, the door to neither. On a host
-that serves the file, every write of the installation runs through
-`SharedDeps::write_installation`, the door deciding on the parse it hands over, and a browser login
-commits through it.
+that serves the file, every write of the installation runs through `SharedDeps::write_installation`,
+the door deciding on the parse it hands over, and a browser login commits through it.
 
 Each host and every `cli` command calls `runtime`, the layer that owns sessions, and names no crate
-below it but `meka-base` and what `HOST_LEDGER` in `tests/layering.rs` lists;
+below it but `meka-base` and what `HOST_LEDGER` in `crates/meka/tests/layering.rs` lists;
 `runtime` calls `agent`, which calls `tools`, which calls `provider` and `mcp`, which call `store`.
 A tool that needs the layer above it calls a port defined beside the tools and implemented there:
 `agent_spawn` and `agent_followup` start and resume a worker through
@@ -816,18 +817,18 @@ never names a registry; `crates/meka-tools/src/mcp_adapter.rs` is where they bec
 for everyone.
 
 Between crates the compiler holds the direction: a crate cannot name one above it, and may name
-anything in one below it. Inside a crate `tests/layering.rs` does: it ranks every top-level module
-(0 at the top) and lets a `crate::<module>` edge point only at a strictly greater rank, further down
-the tree, so siblings cannot name each other. Its tolerated list is empty, and no edge points up by
-design. A new module fails the test until it is placed. Put new code where its callers already are:
-a type read by `store` and `host` belongs in `store` or below, never in `host`.
+anything in one below it. Inside a crate `crates/meka/tests/layering.rs` does: it ranks every
+top-level module (0 at the top) and lets a `crate::<module>` edge point only at a strictly greater
+rank, further down the tree, so siblings cannot name each other. Its tolerated list is empty, and no
+edge points up by design. A new module fails the test until it is placed. Put new code where its
+callers already are: a type read by `store` and `host` belongs in `store` or below, never in `host`.
 
-Meka is a workspace: the `meka` binary at the root over library crates under `crates/`, one per
-lower layer, each depending only on the ones below it: `meka-base` (the model, the configuration,
-the sandbox, the workspace and the OS utilities), `meka-store` over it, `meka-provider` and
-`meka-mcp` side by side over that, `meka-tools` over both, `meka-agent` over the tools,
-`meka-runtime`, the layer that owns sessions, over the agent, `meka-host`, what the hosts share,
-over the runtime, and the hosts `meka-http`, `meka-acp` and `meka-tui`, side by side, over that. The
-crates are Meka's own parts, not libraries for anyone else: none is published and none keeps a
-stable interface, since that would need a contract a party outside this repository holds and pins,
-and none does. A program that wants Meka drives it over the HTTP API.
+Meka is a workspace of crates under `crates/`: the `meka` binary's, `crates/meka`, over library
+crates, one per lower layer, each depending only on the ones below it: `meka-base` (the model, the
+configuration, the sandbox, the workspace and the OS utilities), `meka-store` over it,
+`meka-provider` and `meka-mcp` side by side over that, `meka-tools` over both, `meka-agent` over the
+tools, `meka-runtime`, the layer that owns sessions, over the agent, `meka-host`, what the hosts
+share, over the runtime, and the hosts `meka-http`, `meka-acp` and `meka-tui`, side by side, over
+that. The crates are Meka's own parts, not libraries for anyone else: none is published and none
+keeps a stable interface, since that would need a contract a party outside this repository holds and
+pins, and none does. A program that wants Meka drives it over the HTTP API.

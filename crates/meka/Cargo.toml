@@ -1,0 +1,81 @@
+[package]
+name = "meka"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "A general-purpose AI agent harness"
+repository.workspace = true
+
+[features]
+default = ["serve"]
+mock-provider = [
+    "meka-base/mock-provider",
+    "meka-provider/mock-provider",
+    "meka-runtime/mock-provider",
+    "meka-http?/mock-provider",
+]
+serve = ["dep:meka-http", "meka-base/serve", "meka-runtime/serve"]
+
+[dependencies]
+anyhow = { workspace = true }
+async-trait = { workspace = true }
+chrono = { workspace = true }
+clap = { workspace = true }
+meka-acp = { path = "../meka-acp" }
+meka-base = { path = "../meka-base" }
+meka-host = { path = "../meka-host" }
+meka-http = { path = "../meka-http", optional = true }
+meka-mcp = { path = "../meka-mcp" }
+meka-provider = { path = "../meka-provider" }
+meka-runtime = { path = "../meka-runtime" }
+meka-store = { path = "../meka-store" }
+meka-tui = { path = "../meka-tui" }
+rmcp = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true }
+toml_edit = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+url = { workspace = true }
+uuid = { workspace = true }
+yaml_serde = { workspace = true }
+
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true }
+
+[target.'cfg(windows)'.build-dependencies]
+winres = { workspace = true }
+
+[dev-dependencies]
+base64 = { workspace = true }
+hmac = { workspace = true }
+image = { workspace = true }
+meka-agent = { path = "../meka-agent", features = ["testing"] }
+meka-base = { path = "../meka-base", features = ["testing"] }
+meka-host = { path = "../meka-host", features = ["testing"] }
+meka-mcp = { path = "../meka-mcp", features = ["testing"] }
+meka-provider = { path = "../meka-provider", features = ["testing"] }
+meka-runtime = { path = "../meka-runtime", features = ["testing"] }
+meka-store = { path = "../meka-store", features = ["testing"] }
+meka-tools = { path = "../meka-tools", features = ["testing"] }
+open = { workspace = true }
+regex = { workspace = true }
+reqwest = { workspace = true, features = ["blocking", "json"] }
+rusqlite = { workspace = true }
+sha2 = { workspace = true }
+tempfile = { workspace = true }
+tokio = { workspace = true, features = ["test-util"] }
+tokio-util = { workspace = true }
+toml = { workspace = true }
+vt100 = { workspace = true }
+
+[target.'cfg(unix)'.dev-dependencies]
+libc = { workspace = true }
+
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { workspace = true, features = ["Win32_System_Console", "Win32_System_Diagnostics_Debug", "Win32_System_Threading"] }
+
+[lints]
+workspace = true

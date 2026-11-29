@@ -1890,7 +1890,7 @@ impl Stub {
         let state_file = directory.path().join("state.json");
         std::fs::write(&state_file, state.to_string()).expect("the stub's state");
         let fixture = format!(
-            "{}/../../tests/fixtures/mcp_stub_server.py",
+            "{}/../meka-mcp/tests/fixtures/mcp_stub_server.py",
             env!("CARGO_MANIFEST_DIR")
         );
         let (command, args) = command(vec![fixture, state_file.display().to_string()], &state_file);

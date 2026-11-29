@@ -60,7 +60,7 @@ const LOG_QUEUE_LINES: usize = 512;
 pub struct Launching {
     logs: meka_host::relay::ScreenLogs,
     /// The revision the binary was built from, which the banner shows beside the version:
-    /// `build.rs`'s `MEKA_GIT_REVISION`, none when the build embedded none.
+    /// `crates/meka/build.rs`'s `MEKA_GIT_REVISION`, none when the build embedded none.
     revision: Option<&'static str>,
     asked: Asked,
     /// Where the shell was, which a bare `/cd` returns to.

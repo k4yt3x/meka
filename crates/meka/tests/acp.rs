@@ -11007,7 +11007,7 @@ fn elicitation_harness(
 ) -> AcpTestHarness {
     let fixture = concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/tests/fixtures/mcp_stub_server.py"
+        "/../meka-mcp/tests/fixtures/mcp_stub_server.py"
     );
     AcpTestHarness::builder()
         .capabilities(capabilities)

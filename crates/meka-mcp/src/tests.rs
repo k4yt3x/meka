@@ -636,7 +636,7 @@ async fn a_server_removed_while_connecting_is_not_adopted() {
     config.command = Some("python3".to_string());
     config.args = Some(vec![
         format!(
-            "{}/../../tests/fixtures/mcp_stub_server.py",
+            "{}/tests/fixtures/mcp_stub_server.py",
             env!("CARGO_MANIFEST_DIR")
         ),
         state.display().to_string(),
@@ -732,7 +732,7 @@ async fn a_burst_of_refreshes_lists_the_server_once_more_than_were_running() {
     config.command = Some("python3".to_string());
     config.args = Some(vec![
         format!(
-            "{}/../../tests/fixtures/mcp_stub_server.py",
+            "{}/tests/fixtures/mcp_stub_server.py",
             env!("CARGO_MANIFEST_DIR")
         ),
         state.display().to_string(),
@@ -1166,7 +1166,7 @@ async fn connected_stub(
     config.command = Some("python3".to_string());
     config.args = Some(vec![
         format!(
-            "{}/../../tests/fixtures/mcp_stub_server.py",
+            "{}/tests/fixtures/mcp_stub_server.py",
             env!("CARGO_MANIFEST_DIR")
         ),
         state_path.display().to_string(),

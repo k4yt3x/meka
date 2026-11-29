@@ -624,8 +624,8 @@ impl crate::Detachable for AgentSpawnTool {
         context: &crate::ToolContext,
     ) -> Result<crate::Started> {
         // Both `prompt` and `skill` are optional, but at least one must be present. This mirrors
-        // the CLI's `--oneshot` guard in `src/main.rs`. An empty/whitespace `prompt` counts
-        // as absent.
+        // the CLI's `--oneshot` guard in `crates/meka/src/main.rs`. An empty/whitespace `prompt`
+        // counts as absent.
         let prompt =
             optional_str(&input, "prompt", "agent_spawn")?.map(|text| text.trim().to_string());
         let skill_name =

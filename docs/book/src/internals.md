@@ -41,41 +41,42 @@ names two owners is a concept the code decides in two places.
 | Whether a tool call runs | `admit_tool_call`, through `Agent::run_admitted_call` | `crates/meka-tools/src/tools.rs`, `crates/meka-agent/src/dispatch.rs` |
 | Whether a prompt is empty | `TurnInput::words`, `TurnInput::sent` | `crates/meka-runtime/src/handle.rs` |
 | What time it is | `Clock`, held by the store | `crates/meka-base/src/clock.rs` |
-| Process exit | `main`, after its host's `Runtime::shutdown` | `src/main.rs`, `crates/meka-runtime/src/process.rs` |
+| Process exit | `main`, after its host's `Runtime::shutdown` | `crates/meka/src/main.rs`, `crates/meka-runtime/src/process.rs` |
 
 A host translates requests into commands (on a `SessionHandle`, the `Catalog` and the doors the
 `Runtime` hands out), presents what it reads from a `Subscription` or the process stream, and relays
 answers to prompts (`SessionHandle::answer`) and, for ACP, the editor's files (`FileService`). A
-host crate declares `meka-runtime`, `meka-host` and `meka-base` alone, and `tests/layering.rs` holds
-every file in `HOSTS`, the one-shot and the CLI among them, to the same rule but as
-`HOST_LEDGER` allows. The CLI is a process of its own: its commands run on `Runtime::for_commands`,
-in which no session opens (`MekaError::OpensNoSession`), and act on the store, the installation and
-a dormant session under its lock; `meka session compact` alone runs a turn, so it opens a runtime as
-the one-shot does. What lives in another process is out of its reach: a session held there is
-refused as `SessionLocked`, but for a label (its title or its pin).
+host crate declares `meka-runtime`, `meka-host` and `meka-base` alone, and
+`crates/meka/tests/layering.rs` holds every file in `HOSTS`, the one-shot and the CLI among them, to
+the same rule but as `HOST_LEDGER` allows. The CLI is a process of its own: its commands run on
+`Runtime::for_commands`, in which no session opens (`MekaError::OpensNoSession`), and act on the
+store, the installation and a dormant session under its lock; `meka session compact` alone runs a
+turn, so it opens a runtime as the one-shot does. What lives in another process is out of its reach:
+a session held there is refused as `SessionLocked`, but for a label (its title or its pin).
 
 Three of these owners are held as the one caller of what they call, by `SINGLE_CALLERS` in
-`tests/layering.rs`: `Agent::run_turn` is called from `crates/meka-runtime/src/session.rs` alone,
-`Store::open_session_row` from `crates/meka-runtime/src/process.rs` alone, and `process::exit` from
-`src/main.rs` alone. A second caller fails the test until the ledger argues for it.
+`crates/meka/tests/layering.rs`: `Agent::run_turn` is called from
+`crates/meka-runtime/src/session.rs` alone, `Store::open_session_row` from
+`crates/meka-runtime/src/process.rs` alone, and `process::exit` from `crates/meka/src/main.rs`
+alone. A second caller fails the test until the ledger argues for it.
 
 ## Layering
 
-Meka is a workspace: the `meka` binary at the root, over eleven library crates under `crates/`, one
-per lower layer. A crate cannot name one above it and may name anything in one below it, so between
-crates the compiler holds the direction: `meka` over `meka-http`, `meka-acp` and `meka-tui` side by
-side, over `meka-host`, over `meka-runtime`, over `meka-agent`, over `meka-tools`, over
-`meka-provider` and `meka-mcp` side by side, neither naming the other, over `meka-store`, over
-`meka-base`.
+Meka is a workspace of twelve crates under `crates/`: the `meka` binary's, `crates/meka`, over
+eleven library crates, one per lower layer. A crate cannot name one above it and may name anything
+in one below it, so between crates the compiler holds the direction: `meka` over `meka-http`,
+`meka-acp` and `meka-tui` side by side, over `meka-host`, over `meka-runtime`, over `meka-agent`,
+over `meka-tools`, over `meka-provider` and `meka-mcp` side by side, neither naming the other, over
+`meka-store`, over `meka-base`.
 
 Inside a crate the modules read top-down too. Each calls the ones below it and never the ones above
-or beside it, and `tests/layering.rs` scans every `crate::` path in production code to keep it that
-way. Every top-level module has a rank there, and inside one crate an edge may only point at a
-strictly greater rank; between crates the ranks decide nothing, which is why `scheduler` in
-`meka-runtime` and `background` in `meka-tools` can share one. The tolerated list is empty, and no
-edge points up by design: a tool that needs the layer above it calls a port that layer implements,
-as `agent_spawn` and `agent_followup` call `meka_tools::subagent::ChildSessions`, which `runtime`
-implements.
+or beside it, and `crates/meka/tests/layering.rs` scans every `crate::` path in production code to
+keep it that way. Every top-level module has a rank there, and inside one crate an edge may only
+point at a strictly greater rank; between crates the ranks decide nothing, which is why `scheduler`
+in `meka-runtime` and `background` in `meka-tools` can share one. The tolerated list is empty, and
+no edge points up by design: a tool that needs the layer above it calls a port that layer
+implements, as `agent_spawn` and `agent_followup` call `meka_tools::subagent::ChildSessions`, which
+`runtime` implements.
 
 ```text
 crate          rank  module          holds
@@ -139,12 +140,12 @@ below, never in `host`. A new module fails the test until it is given a rank.
 
 | Module | Holds |
 |--------|-------|
-| `src/main.rs` | Dispatch only: parse arguments, pick a host or a CLI handler, map the exit code. |
-| `build.rs` | The Windows icon resource, and `MEKA_GIT_REVISION`: the commit the binary was built from, `-dirty` included, which the screen's banner shows beside the version; absent outside a checkout unless the build's environment sets it. |
-| `src/cli.rs`, `src/cli/` | The clap definitions and one handler file per subcommand group (`account`, `background`, `inbox`, `instructions`, `mcp`, `memory`, `profile`, `project`, `recall`, `schedule`, `session`, `skills`, `tool`): everything that owns the stdout/stderr contract. `account`'s edits, `profile` and `mcp` are the prompts, flags and listings over the doors in `crates/meka-runtime/src/installation/`, on the store `main` opens; `instructions` works on the file alone; every other group, and `account`'s listing and reads, runs on a `Runtime::for_commands` that `main` makes for the command over that store (`with_commands_runtime`). |
+| `crates/meka/src/main.rs` | Dispatch only: parse arguments, pick a host or a CLI handler, map the exit code. |
+| `crates/meka/build.rs` | The Windows icon resource, and `MEKA_GIT_REVISION`: the commit the binary was built from, `-dirty` included, which the screen's banner shows beside the version; absent outside a checkout unless the build's environment sets it. |
+| `crates/meka/src/cli.rs`, `crates/meka/src/cli/` | The clap definitions and one handler file per subcommand group (`account`, `background`, `inbox`, `instructions`, `mcp`, `memory`, `profile`, `project`, `recall`, `schedule`, `session`, `skills`, `tool`): everything that owns the stdout/stderr contract. `account`'s edits, `profile` and `mcp` are the prompts, flags and listings over the doors in `crates/meka-runtime/src/installation/`, on the store `main` opens; `instructions` works on the file alone; every other group, and `account`'s listing and reads, runs on a `Runtime::for_commands` that `main` makes for the command over that store (`with_commands_runtime`). |
 | `crates/meka-runtime/src/installation.rs`, `crates/meka-runtime/src/installation/` | The installation's doors, which the CLI calls and `Runtime::apply` runs: `account.rs` writes `[accounts.<name>]` under the config file lock and holds the browser login that acquires a credential; `profile.rs` writes `[profiles.<name>]` and takes a `ProfileChanges`; `mcp.rs` writes a `[[mcp.servers]]` entry, takes a `ServerChanges`, stores a server's secrets and runs its OAuth login behind a `LoginPrompt`. `Patch<T>` is the one tri-state every edit is spelled in: a key kept, removed or set. `instructions_target` says where a write of the standing instructions lands, and `write_instructions_file` writes or removes it. No prompt and no request body reaches it. |
 | `crates/meka-host/src/host.rs`, `crates/meka-host/src/` | What the hosts share: `wait_for_shutdown_signal`, `relay_provider_errors`, `build_skill_invocation` (the `--skill` block a run opens on), and `COMMANDS`, the slash-command table the screen offers and ACP advertises, beside the word shapes the two read alike (`CommandWords`). `terminal.rs` is the Ctrl+C ladder and the `Interruptions` the screen and the one-shot hear presses and signals from. `render` and `relay` sit beside the root. |
-| `src/oneshot.rs` | The one-shot, the host the binary holds: one `Runtime` with what a one-shot is (`Serves::Nothing`, `one_shot`), one turn on the session it creates or opens, printed from the events, and the runtime shut down; `meka session compact` runs here too. |
+| `crates/meka/src/oneshot.rs` | The one-shot, the host the binary holds: one `Runtime` with what a one-shot is (`Serves::Nothing`, `one_shot`), one turn on the session it creates or opens, printed from the events, and the runtime shut down; `meka session compact` runs here too. |
 | `crates/meka-tui/src/tui.rs`, `crates/meka-tui/src/` | The screen: `held.rs` is the session it holds on the runtime, `model.rs` the transcript it draws from, `view.rs` how each item is drawn and the viewport, `panel.rs` the panel a command's answer, a picker or the approval prompt opens in, `screen.rs` the task that owns the terminal. |
 | `crates/meka-acp/src/acp.rs`, `crates/meka-acp/src/` | `meka acp`: one `Runtime` for the process, the editor's requests sent to it as commands (`requests.rs`), each session the editor has open read by a task of its own (`sessions.rs`), what the editor is told of a session drawn from the runtime's events and stored rows (`updates.rs`, over `cards.rs`, `messages.rs` and `options.rs`), and the prompts and file calls relayed to the editor (`asks.rs`). |
 | `crates/meka-http/src/http.rs`, `crates/meka-http/src/` | `meka serve`: one `Runtime` for the process and the router over it (`http.rs`), each route in the file of its concern with its request and response shapes (`sessions.rs`, `conversation.rs`, `messages.rs`, `turn.rs`, `inbox.rs`, `responses.rs`, `schedules.rs`, `stores.rs`, `installation.rs`, `info.rs`), `feed.rs` the session feed and the server feed, `webhook.rs` the webhooks' delivery and what is delivered, and `frames.rs` the translation of the runtime's events into what a client is sent: a reader's frames and how it joins a turn, a held turn's answer, the server feed's frames and the webhooks' deliveries. |
@@ -259,15 +260,15 @@ restating the rule. What "Who owns what" decides is not repeated here.
 | What a tool call's arguments are, and whether it detaches | `tools::admit_arguments` | dispatch, ahead of every tool |
 | What a call's end is announced with | the settled result, so a surface is told what the conversation records: `Agent::announce_completions` for a round, once `save_explicit_scratchpad_results` and `persist_oversized_results` have run; the checkpoint's own `CheckpointCallCompleted`, once its save and `bound_checkpoint_result` have | a round (`run_tool_round`), a checkpoint's call (`run_checkpoint_turn`) |
 | Where a call's output goes when the call names a `scratchpad` entry | `tools::scratchpad::redirect`: saved under the name with the reference left in the result, or refused for a name a parent lent | a round's calls and a checkpoint's, through `save_to_named_entry`; a background call's report, in `background_outcome`, which writes the entry with the task's end; never a result whose `ToolOutput::is_output` is unset, which `Agent::tool_result` leaves unset for a tool whose `Tool::keeps_result_inline` is true (the scratchpad's tools, the checklist's and `context_replace`) |
-| What a blank or wrong-typed argument means | `crates/meka-tools/src/util.rs`: `require_str`, `optional_str`, their `_allowing_empty` forms and `string_or_list` (blank is "not given", a wrong type is refused by name, a blank list entry is dropped), with `text::deserialize_blank_as_none` for a serde-parsed tool; `tests/layering.rs` fails on a raw read outside its `RAW_ARGUMENT_READERS` ledger | every built-in's string and list arguments |
-| Where a process is started, and what it is handed for memory | `process::spawn_tree` and `process::spawn_with_pre_exec` (and `process::prepare` with `process::adopt` where rmcp makes the spawn): the highest `oom_score_adj` on Linux, a job capped at the machine's memory on Windows; `tests/layering.rs` lists every spawn site in its `PROCESS_STARTERS` ledger | the shell tool, the screen's `!command`, schedule gates, stdio MCP servers and an HTTP server's `headers_helper`, the Bubblewrap smoke test, the confined Windows command |
+| What a blank or wrong-typed argument means | `crates/meka-tools/src/util.rs`: `require_str`, `optional_str`, their `_allowing_empty` forms and `string_or_list` (blank is "not given", a wrong type is refused by name, a blank list entry is dropped), with `text::deserialize_blank_as_none` for a serde-parsed tool; `crates/meka/tests/layering.rs` fails on a raw read outside its `RAW_ARGUMENT_READERS` ledger | every built-in's string and list arguments |
+| Where a process is started, and what it is handed for memory | `process::spawn_tree` and `process::spawn_with_pre_exec` (and `process::prepare` with `process::adopt` where rmcp makes the spawn): the highest `oom_score_adj` on Linux, a job capped at the machine's memory on Windows; `crates/meka/tests/layering.rs` lists every spawn site in its `PROCESS_STARTERS` ledger | the shell tool, the screen's `!command`, schedule gates, stdio MCP servers and an HTTP server's `headers_helper`, the Bubblewrap smoke test, the confined Windows command |
 | How a command is run, bounded and stopped | `process::run` over a `process::Tree` (a session of its own on Unix, the job on Windows; dropping it kills the tree): each stream drained under a `process::Keep` rule (a shared `OutputBudget` whose crossing ends the command, a head read to the pipe's end, or a tail with a count of what was let go), the tree killed on a stop, a timeout or a spent budget, and the drains collected within a drain timeout that keeps what they read, or at once on a stop | `shell_execute` (whose confined Windows command shares the drains), the screen's `!command`, a schedule gate's shell probe, an HTTP server's `headers_helper` |
 | How a host that serves the installation writes it, and what it serves | `SharedDeps::write_installation`, the one sequence: under `installation_doors`, `installation_as_written` parses the file once and refuses one that fails to parse, holds an MCP server entry the manager refuses, or, when it changed since the last whole read, anything `ResolvedConfig::validate` refuses; the edit decides on that parse and runs its door, which undoes its own file write when a later step fails, the file being served anyway when it moved; `serve_installation` then reads the file whole, holds it to everything startup holds a file to every time (`SharedDeps::servable`: `ResolvedConfig::validate`, the `[web]` client, and on `meka serve` the `[serve]` resolution, so an edit from outside landing between the door's write and this read is never served unchecked), replaces the catalog with the `[thinking]` budget and `[session].context_window` its profiles complete with, under the provider cache's lock so no build from the old catalog is cached after it (`ProviderRegistry::resolve`), resolves device ids, brings the manager to the file's entries (restarted when the connection differs, `installation::mcp::same_connection`, or when the store's count of the server's credential writes moved, `TokenStore::mcp_credential_generations`; reconfigured in place when the tool policy alone differs, `McpClientManager::reconfigure_server`), records the read for `config_changed`, and reads the instructions again, keeping the last text when they cannot be. A credential write counts only when it changes a row. A browser login obtains its credential outside it, the MCP flow against an in-memory store, and commits through it, refused when the account or the connection it began on changed (`account::commit_login`, `mcp::commit_login`); once its commit has begun, nothing that ends logins settles it. Every MCP credential row records the endpoint it was stored for, and a connect uses it for that endpoint alone (`mcp::auth::presentable`: OAuth tokens at their canonical resource URL, a bearer or a client secret on its origin; a client secret is then sent to the token endpoint the server's metadata names, or `/token` on its origin when it publishes none); a credential is never bound to a `url` the environment leaves unresolved (`installation::mcp::endpoint_of`); a revocation is read before a clear and before any secret the same edit stores, carries the client secret stored for the grant's own origin alone, and is sent after the write commits (`mcp::auth::Revocation`, `#[must_use]`, so a door that drops one does not compile clean). A profile rename repoints the live cells of every resident session and running sub-agent (`PublishedProfile::rename_profile`, `RunningSubagents::rename_profile`), refuses only what would run on another profile (`Store::sessions_run_on_profile_name`: a root on the name, a sub-agent pinned to it), and undoes exactly what it moved (`Store::undo_profile_move`). The typed refusals' HTTP wording lives in `ProblemDetail::for_error` alone. `PUT /v1/instructions` takes the same lock through `write_instructions` | every edit on a host that serves the file, through `Runtime::apply`; `POST /v1/config/reload`, the write with no edit |
 | What a model returned, and what a provider said about it | recorded as returned, part for part: each object to the element that stands for it (the response to the `ReplyRecord`, a Chat Completions message to its `Message`, a part to its block), keeping what nothing else holds as `provider_fields` (`provider::fields_beyond`), a stream folded as its protocol's reference client folds it (`provider::accumulate_delta`, Claude's `message_delta` and `citations_delta`, a Claude block and a Responses item in the place their `index` and `output_index` name through `StreamEvent::Place`, an item's parts in their index order (`responses_wire::Parts`), the Responses terminal `response`), without what restates the request (`responses_wire::response_fields`), and what has no element as `Unrecognized`; `Thinking.parts`, `Refusal`; how it stopped in `Stop` (`StopReason`, the provider's `word`, its `details`) inside the `ReplyRecord` of the `messages.reply` column, with the model, the profile and the usage, carried by `store::RecordedEvent` through the save doors; a cut reply whole under `ReplyCut` (`turn::cut_reply_rows`) with a `Repair` for its unrun calls; a compaction's rounds as `RecordedMessage`s, a failed one as `Event::CompactionFailed`; a kept copy restored to its row (`link_kept_copies`) with a `Repair` restating the view; what a surface shows is decided where it is drawn (`reasoning_text`, `Message::holds_no_answer`, `Message::shown_content`, `refusal_words`), a live reply's parts one at a time as they arrive (`turn::DrawOrder`) | the turn loop, the nudges, compaction, every wire's decoder, the history, the archive, a fork |
 | How someone else's text of more than one line sits inside a block Meka writes | `text::quote_lines`, every line behind `> ` | a fire's gate output; a background report's task output; compaction's received messages |
-| What Meka wrote into a conversation, and how a reader tells it from someone else's words | a type, never text: `ContentBlock::HarnessNote` and `Summary`, `ToolResultContent::HarnessNote`, `ImageCaption` and `LargeOutput`, `ToolUse.unparsed`; each label is rendered by one function (`conversation::harness_note_text`, `ToolResultContent::wire_part`, `ContentBlock::model_text`, compaction's summary headings, `prompt::render_inbox_item`, ACP's `notice_update`), and `tests/layering.rs` keeps every other file from spelling one through its `LABELS` ledger | every wire, the screen, ACP, the HTTP API, titles, search, compaction, the exports |
-| What time it is, for whatever decides or records by it | `Clock`, which the store holds (`store.clock().now()`); `tests/layering.rs` keeps a read of the wall clock out of every file its `WALL_CLOCK_READERS` ledger does not argue for | every stamp the store writes, the agent's inbox reads and turn stamps, the retention cutoffs, the schedule sweep and the watcher, schedule creation, a parked prompt's expiry |
-| Where a `MEKA_*` variable is read | `config::Environment::from_process` for the operational ones and `paths::Directories::from_environment` for the two that locate the installation, each called once, by `main`, which hands the two values down; `ResolvedConfig::resolve` takes them as arguments. `tests/layering.rs` keeps every other file out through its `ENVIRONMENT_READERS` ledger, and every file but `main.rs` from calling either reader | every operational override: the permission level, the standing instructions, the sandbox backend, the MCP tool timeout, and the debug-only mock switches |
+| What Meka wrote into a conversation, and how a reader tells it from someone else's words | a type, never text: `ContentBlock::HarnessNote` and `Summary`, `ToolResultContent::HarnessNote`, `ImageCaption` and `LargeOutput`, `ToolUse.unparsed`; each label is rendered by one function (`conversation::harness_note_text`, `ToolResultContent::wire_part`, `ContentBlock::model_text`, compaction's summary headings, `prompt::render_inbox_item`, ACP's `notice_update`), and `crates/meka/tests/layering.rs` keeps every other file from spelling one through its `LABELS` ledger | every wire, the screen, ACP, the HTTP API, titles, search, compaction, the exports |
+| What time it is, for whatever decides or records by it | `Clock`, which the store holds (`store.clock().now()`); `crates/meka/tests/layering.rs` keeps a read of the wall clock out of every file its `WALL_CLOCK_READERS` ledger does not argue for | every stamp the store writes, the agent's inbox reads and turn stamps, the retention cutoffs, the schedule sweep and the watcher, schedule creation, a parked prompt's expiry |
+| Where a `MEKA_*` variable is read | `config::Environment::from_process` for the operational ones and `paths::Directories::from_environment` for the two that locate the installation, each called once, by `main`, which hands the two values down; `ResolvedConfig::resolve` takes them as arguments. `crates/meka/tests/layering.rs` keeps every other file out through its `ENVIRONMENT_READERS` ledger, and every file but `main.rs` from calling either reader | every operational override: the permission level, the standing instructions, the sandbox backend, the MCP tool timeout, and the debug-only mock switches |
 | The level a call must clear | `tools::effective_permission`: the `[tools.tool_permissions]` override, else the tool's own | dispatch, the gate, `tool_load`'s listing, the catalog |
 | What level a schedule's gate is checked at | `scheduler::live_permission`, reading the session row through `admit_recorded` | the sweep (`scheduler::prepare`, at the live level the watcher's `LiveLevels` reads), and `Schedules` for every host's create and listing |
 | Whether a recorded level still applies | `EnabledPermissions::admit_recorded` | the runtime's opening of a stored session (`crates/meka-runtime/src/process.rs`), the scheduler |
@@ -494,9 +495,9 @@ sub-agent rolls no activity into the card, both because `ToolContext::live_call_
 
 ## Building
 
-The root `Cargo.toml` is the workspace and the `meka` package; its default members are every
-crate, so a plain `cargo build`, `test`, `clippy` or `doc` at the root covers all of them, and the
-version, the dependencies' versions and the lints are stated there once.
+The root `Cargo.toml` is the workspace alone, and the `meka` package is `crates/meka`; every crate
+is a default member, so a plain `cargo build`, `test`, `clippy` or `doc` at the root covers all of
+them, and the version, the dependencies' versions and the lints are stated there once.
 
 Two Cargo features shape a build. `serve`, on by default, is `meka serve`: the HTTP API and the
 dependencies only it needs, so `--no-default-features` builds a Meka without one; `meka-http` is
@@ -509,20 +510,20 @@ names the JSON script it plays back; both reach `ResolvedConfig::resolve` in the
 `config::Environment` that `main` read, like every other operational `MEKA_*` variable, and are
 acted on by `Assembly::build`.
 
-The integration crates are gated on the same fact: `tests/acp.rs` and `tests/cli.rs` carry
-`#![cfg(any(debug_assertions, feature = "mock-provider"))]`; `tests/serve.rs` and
-`tests/multiprocess.rs` add `feature = "serve"`; `tests/tui_pty.rs` adds `unix`. Only
-`tests/layering.rs` runs unconditionally. A module's unit tests are a file of their own
-beside it (`tests.rs` in the directory named for the module, in whichever crate holds it), which
-the module declares under `#[cfg(test)]`. They open the store with
-`Store::for_test()`, an in-memory database at the current schema, and a test that needs an
-installation builds a `paths::Directories` over a temporary directory; only `main` reads the real
-one from the environment. A test-only item that another crate's tests borrow is behind its crate's
-`testing` feature, which only a dev-dependency turns on. The integration crates share
-`tests/harness/support.rs`, whose `Install` is a temporary root with a config directory, a data
-directory and a work directory; `Install::env` points a `meka` command at it (`MEKA_CONFIG_DIR`,
-`MEKA_DATA_DIR`, `HOME`, `XDG_*`, `MEKA_MOCK_PROVIDER=1`, the script when one was written) and
-`Install::meka(args)` builds one.
+The integration crates are gated on the same fact: `crates/meka/tests/acp.rs` and
+`crates/meka/tests/cli.rs` carry `#![cfg(any(debug_assertions, feature = "mock-provider"))]`;
+`crates/meka/tests/serve.rs` and `crates/meka/tests/multiprocess.rs` add `feature = "serve"`;
+`crates/meka/tests/tui_pty.rs` adds `unix`. Only `crates/meka/tests/layering.rs` runs
+unconditionally. A module's unit tests are a file of their own beside it (`tests.rs` in the
+directory named for the module, in whichever crate holds it), which the module declares under
+`#[cfg(test)]`. They open the store with `Store::for_test()`, an in-memory database at the current
+schema, and a test that needs an installation builds a `paths::Directories` over a temporary
+directory; only `main` reads the real one from the environment. A test-only item that another
+crate's tests borrow is behind its crate's `testing` feature, which only a dev-dependency turns on.
+The integration crates share `crates/meka/tests/harness/support.rs`, whose `Install` is a temporary
+root with a config directory, a data directory and a work directory; `Install::env` points a `meka`
+command at it (`MEKA_CONFIG_DIR`, `MEKA_DATA_DIR`, `HOME`, `XDG_*`, `MEKA_MOCK_PROVIDER=1`, the
+script when one was written) and `Install::meka(args)` builds one.
 
 The exact gate CI runs is in `AGENTS.md` under "Build gate"; run it before declaring a change done,
 since clippy and rustdoc deny warnings there and not locally. The one-shot conversion for a 0.45

@@ -820,7 +820,7 @@ fn a_long_approval_prompt_scrolls_to_its_last_argument() {
 fn a_url_question_keeps_its_asker_and_its_url_ahead_of_a_long_message() {
     let fixture = concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/tests/fixtures/mcp_stub_server.py"
+        "/../meka-mcp/tests/fixtures/mcp_stub_server.py"
     );
     let server = tempfile::tempdir().expect("a directory for the server's state");
     let state = server.path().join("state.json");
@@ -881,7 +881,7 @@ fn a_url_question_keeps_its_asker_and_its_url_ahead_of_a_long_message() {
 fn a_form_takes_the_page_keys_only_while_its_message_runs_past_its_rows() {
     let fixture = concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/tests/fixtures/mcp_stub_server.py"
+        "/../meka-mcp/tests/fixtures/mcp_stub_server.py"
     );
     let asked_by = "• MCP server 'forms':";
     // The screen as the question opened, and after `key` was pressed under it.
@@ -5380,7 +5380,7 @@ impl Drop for StopsTheServer {
 fn the_mcp_commands_serve_the_stub_and_its_process_ends_with_the_screen() {
     let fixture = concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/tests/fixtures/mcp_stub_server.py"
+        "/../meka-mcp/tests/fixtures/mcp_stub_server.py"
     );
     let server = tempfile::tempdir().expect("a directory for the server's state");
     let state = server.path().join("state.json");

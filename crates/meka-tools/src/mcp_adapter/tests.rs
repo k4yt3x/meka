@@ -243,7 +243,7 @@ async fn discovery_defers_every_tool_the_eager_allowlist_does_not_name() {
     config.command = Some("python3".to_string());
     config.args = Some(vec![
         format!(
-            "{}/../../tests/fixtures/mcp_stub_server.py",
+            "{}/../meka-mcp/tests/fixtures/mcp_stub_server.py",
             env!("CARGO_MANIFEST_DIR")
         ),
         state.display().to_string(),
@@ -314,7 +314,7 @@ async fn discovery_follows_the_server_s_deferral_for_the_tools_it_does_not_name(
         config.command = Some("python3".to_string());
         config.args = Some(vec![
             format!(
-                "{}/../../tests/fixtures/mcp_stub_server.py",
+                "{}/../meka-mcp/tests/fixtures/mcp_stub_server.py",
                 env!("CARGO_MANIFEST_DIR")
             ),
             state.display().to_string(),
@@ -397,7 +397,7 @@ async fn a_reconnect_re_lists_a_server_whose_tools_have_changed() {
     config.command = Some("python3".to_string());
     config.args = Some(vec![
         format!(
-            "{}/../../tests/fixtures/mcp_stub_server.py",
+            "{}/../meka-mcp/tests/fixtures/mcp_stub_server.py",
             env!("CARGO_MANIFEST_DIR")
         ),
         state.display().to_string(),
@@ -678,7 +678,7 @@ async fn a_worker_registry_takes_the_listing_without_asking_the_server_again() {
         config.command = Some("python3".to_string());
         config.args = Some(vec![
             format!(
-                "{}/../../tests/fixtures/mcp_stub_server.py",
+                "{}/../meka-mcp/tests/fixtures/mcp_stub_server.py",
                 env!("CARGO_MANIFEST_DIR")
             ),
             state.display().to_string(),

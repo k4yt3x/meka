@@ -10,13 +10,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     {
         let mut resource = winres::WindowsResource::new();
         resource
-            .set_icon("assets/meka.ico")
+            .set_icon(&format!("{WORKSPACE_ROOT}/assets/meka.ico"))
             .set("ProductName", "Meka")
             .set("FileDescription", "Meka");
         resource.compile()?;
     }
     Ok(())
 }
+
+/// The workspace's root from the package's directory, which is where cargo runs this script.
+const WORKSPACE_ROOT: &str = "../..";
 
 /// The stack the binary's main thread gets on every platform: what Linux and macOS give it.
 const MAIN_THREAD_STACK_BYTES: usize = 8 * 1024 * 1024;
@@ -48,12 +51,12 @@ fn size_the_main_thread_stack() {
 /// can: a change to a file the binary is not built from leaves `-dirty` as it was.
 fn embed_git_revision() {
     println!("cargo:rerun-if-env-changed=MEKA_GIT_REVISION");
-    for watched in ["src", "crates", "tests", "Cargo.toml", "Cargo.lock"] {
-        println!("cargo:rerun-if-changed={watched}");
+    for watched in ["crates", "Cargo.toml", "Cargo.lock"] {
+        println!("cargo:rerun-if-changed={WORKSPACE_ROOT}/{watched}");
     }
-    if std::path::Path::new(".git/HEAD").is_file() {
-        println!("cargo:rerun-if-changed=.git/HEAD");
-        println!("cargo:rerun-if-changed=.git/index");
+    if std::path::Path::new(&format!("{WORKSPACE_ROOT}/.git/HEAD")).is_file() {
+        println!("cargo:rerun-if-changed={WORKSPACE_ROOT}/.git/HEAD");
+        println!("cargo:rerun-if-changed={WORKSPACE_ROOT}/.git/index");
     }
     let given = std::env::var("MEKA_GIT_REVISION")
         .ok()

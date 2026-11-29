@@ -700,8 +700,8 @@ fn first(frames: &[SseEvent], event_type: SseEventType) -> &Value {
         .data
 }
 
-/// What `tests/serve.rs`'s `a_report_riding_a_client_turn_is_announced_on_the_feed` asserts of a
-/// background task's report riding a client's turn, and what its
+/// What `crates/meka/tests/serve.rs`'s `a_report_riding_a_client_turn_is_announced_on_the_feed`
+/// asserts of a background task's report riding a client's turn, and what its
 /// `task_webhook_payload_omits_the_command_line` asserts of the task's `task.finished` delivery.
 #[tokio::test]
 async fn a_background_task_s_report_and_delivery_are_told_as_the_serve_tests_hold() {
@@ -812,11 +812,12 @@ async fn a_background_task_s_report_and_delivery_are_told_as_the_serve_tests_hol
     installation.shut_down().await;
 }
 
-/// What `tests/serve.rs`'s `a_running_sub_agents_feed_streams_its_tool_calls_and_its_terminal`
-/// asserts of a running sub-agent's feed: opened by a `turn.started` naming the parent and its
-/// `agent_spawn` call, each tool call in full, closed by a terminal that names no position, and
-/// nothing of it rolled up on the parent's feed. The worker is held as its call opens it, so its
-/// feed is read from before its turn.
+/// What `crates/meka/tests/serve.rs`'s
+/// `a_running_sub_agents_feed_streams_its_tool_calls_and_its_terminal` asserts of a running
+/// sub-agent's feed: opened by a `turn.started` naming the parent and its `agent_spawn` call, each
+/// tool call in full, closed by a terminal that names no position, and nothing of it rolled up on
+/// the parent's feed. The worker is held as its call opens it, so its feed is read from before its
+/// turn.
 #[tokio::test]
 async fn a_sub_agent_s_feed_is_told_as_the_serve_test_holds() {
     let root = tempfile::tempdir().expect("a temporary directory");

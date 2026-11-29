@@ -3888,7 +3888,7 @@ fn account_and_profile_lists_print_json_under_the_http_names() {
 fn mcp_views_report_the_file_s_defaults_for_what_an_entry_leaves_unsaid() {
     let fixture = concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/tests/fixtures/mcp_stub_server.py"
+        "/../meka-mcp/tests/fixtures/mcp_stub_server.py"
     );
     let install = Install::new();
     let state_path = install.work_dir().join("state.json");
@@ -5898,7 +5898,7 @@ fn a_failed_oneshot_turn_prints_nothing_on_stdout_and_exits_1() {
 fn a_oneshot_declines_an_elicitation_and_says_so() {
     let fixture = concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/tests/fixtures/mcp_stub_server.py"
+        "/../meka-mcp/tests/fixtures/mcp_stub_server.py"
     );
     for json in [false, true] {
         let install = Install::new();

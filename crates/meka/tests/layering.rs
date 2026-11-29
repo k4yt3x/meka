@@ -136,10 +136,19 @@ const BESIDE_THE_ROOT: &[(&str, &[&str])] = &[
 /// tests borrow, whose feature only a dev-dependency turns on.
 const TEST_GATES: &[&str] = &["#[cfg(test)]", "#[cfg(any(test, feature = \"testing\"))]"];
 
-/// Every directory of Rust source in the workspace: the binary's `src/` and each member's
-/// `crates/<name>/src/`.
+/// The workspace's root, which every path in a ledger here is from: two directories above the
+/// binary's crate, whose test this is.
+fn workspace_root() -> &'static Path {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .ancestors()
+        .nth(2)
+        .expect("the binary's crate sits two directories below the workspace's root")
+}
+
+/// Every directory of Rust source in the workspace: each member's `crates/<name>/src/`, the
+/// binary's among them.
 fn source_directories(root: &Path) -> Vec<PathBuf> {
-    let mut directories = vec![root.join("src")];
+    let mut directories = Vec::new();
     let members = fs::read_dir(root.join("crates")).expect("read the members' directory");
     for member in members {
         let source = member.expect("read a directory entry").path().join("src");
@@ -656,9 +665,9 @@ fn leading_module(text: &str) -> Option<String> {
 /// the stem of the crate's root file, whether the crate is a library, and the modules
 /// [`BESIDE_THE_ROOT`] lists for it (`None` for a crate whose root is not a ranked module). In the
 /// binary and in a library whose root only declares modules, the first component names it:
-/// `src/cli/session.rs` belongs to `cli`, `crates/meka-base/src/config/profile.rs` to `config`,
-/// and a crate's root file is its `main`. A library whose root is a ranked module is that module
-/// throughout, but for a module the table lists beside it.
+/// `crates/meka/src/cli/session.rs` belongs to `cli`, `crates/meka-base/src/config/profile.rs` to
+/// `config`, and a crate's root file is its `main`. A library whose root is a ranked module is that
+/// module throughout, but for a module the table lists beside it.
 fn top_module<'a>(
     inside: &'a str,
     root: &'a str,
@@ -677,7 +686,7 @@ fn top_module<'a>(
 
 #[test]
 fn no_module_reaches_a_layer_above_or_beside_it() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let root = workspace_root();
     let ranks: BTreeMap<&str, u32> = RANKS.iter().copied().collect();
     // Each production file with its module, and the module its crate's root is when the crate is
     // a library whose root is a ranked module, where an unranked `crate::<name>` is that module's.
@@ -751,7 +760,7 @@ fn no_module_reaches_a_layer_above_or_beside_it() {
     for (path, module, owner) in &files {
         let relative = path
             .strip_prefix(root)
-            .expect("a path under the manifest directory")
+            .expect("a path under the workspace's root")
             .to_string_lossy()
             .replace('\\', "/");
         let source = fs::read_to_string(path).expect("read a source file");
@@ -815,7 +824,7 @@ fn no_module_reaches_a_layer_above_or_beside_it() {
 /// like [`TOLERATED`]: an entry that stops being true fails the test too.
 const TEMP_DIRECTORY_USERS: &[(&str, &str)] = &[
     (
-        "src/cli/memory.rs",
+        "crates/meka/src/cli/memory.rs",
         "`meka memory edit` hands the body to `$EDITOR` through a file, at the user's command",
     ),
     (
@@ -830,7 +839,7 @@ const TEMP_DIRECTORY_USERS: &[(&str, &str)] = &[
 /// in the ledger rather than slipped in as a fallback.
 #[test]
 fn production_code_names_the_temp_directory_only_where_the_ledger_says() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let root = workspace_root();
     let files = workspace_production_files(root);
 
     let allowed: BTreeSet<&str> = TEMP_DIRECTORY_USERS.iter().map(|(file, _)| *file).collect();
@@ -840,7 +849,7 @@ fn production_code_names_the_temp_directory_only_where_the_ledger_says() {
     for path in &files {
         let relative = path
             .strip_prefix(root)
-            .expect("a path under the manifest directory")
+            .expect("a path under the workspace's root")
             .to_string_lossy()
             .replace('\\', "/");
         let source = fs::read_to_string(path).expect("read a source file");
@@ -897,7 +906,7 @@ const ENVIRONMENT_READERS: &[(&str, &str)] = &[
 /// how every such read is spelled.
 #[test]
 fn production_code_reads_meka_variables_only_where_the_ledger_says() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let root = workspace_root();
     let files = workspace_production_files(root);
 
     let allowed: BTreeSet<&str> = ENVIRONMENT_READERS.iter().map(|(file, _)| *file).collect();
@@ -907,7 +916,7 @@ fn production_code_reads_meka_variables_only_where_the_ledger_says() {
     for path in &files {
         let relative = path
             .strip_prefix(root)
-            .expect("a path under the manifest directory")
+            .expect("a path under the workspace's root")
             .to_string_lossy()
             .replace('\\', "/");
         let source = fs::read_to_string(path).expect("read a source file");
@@ -948,7 +957,7 @@ const WALL_CLOCK_READERS: &[(&str, &str)] = &[
         "display: how long a task ran, and the time a report's header shows",
     ),
     (
-        "src/cli/background.rs",
+        "crates/meka/src/cli/background.rs",
         "display: how long a task ran or has been running",
     ),
     (
@@ -956,7 +965,7 @@ const WALL_CLOCK_READERS: &[(&str, &str)] = &[
         "display: how long a task ran or has been running, as an editor's `/task` shows it",
     ),
     (
-        "src/cli/memory.rs",
+        "crates/meka/src/cli/memory.rs",
         "display: ages and expiries in a listing",
     ),
     (
@@ -1038,7 +1047,7 @@ const WALL_CLOCK_READERS: &[(&str, &str)] = &[
 /// wall-clock read takes.
 #[test]
 fn production_code_reads_the_wall_clock_only_where_the_ledger_says() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let root = workspace_root();
     let files = workspace_production_files(root);
 
     let allowed: BTreeSet<&str> = WALL_CLOCK_READERS.iter().map(|(file, _)| *file).collect();
@@ -1048,7 +1057,7 @@ fn production_code_reads_the_wall_clock_only_where_the_ledger_says() {
     for path in &files {
         let relative = path
             .strip_prefix(root)
-            .expect("a path under the manifest directory")
+            .expect("a path under the workspace's root")
             .to_string_lossy()
             .replace('\\', "/");
         let source = fs::read_to_string(path).expect("read a source file");
@@ -1127,7 +1136,7 @@ const LABELS: &[(&str, &str)] = &[
 /// query would all have to spell.
 #[test]
 fn a_label_is_spelled_only_where_it_is_rendered() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let root = workspace_root();
     let files = workspace_production_files(root);
 
     let mut seen: BTreeSet<(&str, String)> = BTreeSet::new();
@@ -1135,7 +1144,7 @@ fn a_label_is_spelled_only_where_it_is_rendered() {
     for path in &files {
         let relative = path
             .strip_prefix(root)
-            .expect("a path under the manifest directory")
+            .expect("a path under the workspace's root")
             .to_string_lossy()
             .replace('\\', "/");
         if relative == "crates/meka-store/src/migrations.rs" {
@@ -1201,7 +1210,7 @@ const RAW_ARGUMENT_READERS: &[(&str, &str, &str)] = &[
 /// `.get(...)` on any value chained into `as_str` or read as a number or a boolean.
 #[test]
 fn tool_arguments_are_read_through_the_shared_readers() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let root = workspace_root();
     // The tools' own files: the tools crate's but for its root and the modules it holds beside
     // the root, which were never the tools'.
     let tools = root.join("crates/meka-tools/src");
@@ -1233,7 +1242,7 @@ fn tool_arguments_are_read_through_the_shared_readers() {
     for path in &files {
         let relative = path
             .strip_prefix(root)
-            .expect("a path under the manifest directory")
+            .expect("a path under the workspace's root")
             .to_string_lossy()
             .replace('\\', "/");
         if relative == "crates/meka-tools/src/util.rs" {
@@ -1358,7 +1367,7 @@ const PROCESS_STARTERS: &[(&str, &str)] = &[
 /// crate spawns is listed for it.
 #[test]
 fn production_code_starts_a_process_only_where_the_ledger_says() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let root = workspace_root();
     let files = workspace_production_files(root);
 
     let allowed: BTreeSet<&str> = PROCESS_STARTERS.iter().map(|(file, _)| *file).collect();
@@ -1368,7 +1377,7 @@ fn production_code_starts_a_process_only_where_the_ledger_says() {
     for path in &files {
         let relative = path
             .strip_prefix(root)
-            .expect("a path under the manifest directory")
+            .expect("a path under the workspace's root")
             .to_string_lossy()
             .replace('\\', "/");
         let source = fs::read_to_string(path).expect("read a source file");
@@ -1433,21 +1442,21 @@ fn only_main_reads_the_installation_and_the_environment() {
         ["Directories::", "from_environment("].concat(),
         ["Environment::", "from_process("].concat(),
     ];
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let root = workspace_root();
     let mut files = Vec::new();
     for directory in source_directories(root) {
         source_files(&directory, &mut files);
     }
-    source_files(&root.join("tests"), &mut files);
+    source_files(&root.join("crates/meka/tests"), &mut files);
     files.sort();
     let mut violations = Vec::new();
     for path in &files {
         let relative = path
             .strip_prefix(root)
-            .expect("a path under the manifest directory")
+            .expect("a path under the workspace's root")
             .to_string_lossy()
             .replace('\\', "/");
-        if relative == "src/main.rs" {
+        if relative == "crates/meka/src/main.rs" {
             continue;
         }
         let source = fs::read_to_string(path).expect("read a source file");
@@ -1487,7 +1496,7 @@ const SINGLE_CALLERS: &[(&str, &str, &str)] = &[
     ),
     (
         "process::exit(",
-        "src/main.rs",
+        "crates/meka/src/main.rs",
         "the process ending with a status of its own, which `main` alone decides: a `meka \
          confine` that could not become its command, an interrupt, a failure a host has already \
          reported",
@@ -1499,7 +1508,7 @@ const SINGLE_CALLERS: &[(&str, &str, &str)] = &[
 /// stops calling it fails too.
 #[test]
 fn an_entry_point_that_stays_single_is_called_from_one_file() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let root = workspace_root();
     let files = workspace_production_files(root);
     let mut called: BTreeSet<&str> = BTreeSet::new();
     let mut violations = Vec::new();
@@ -1507,7 +1516,7 @@ fn an_entry_point_that_stays_single_is_called_from_one_file() {
     for path in &files {
         let relative = path
             .strip_prefix(root)
-            .expect("a path under the manifest directory")
+            .expect("a path under the workspace's root")
             .to_string_lossy()
             .replace('\\', "/");
         let source = fs::read_to_string(path).expect("read a source file");
@@ -1647,8 +1656,8 @@ fn a_longer_name_ending_in_command_is_not_a_process_start() {
 /// [`HOST_LEDGER`] allows; what a host presents of those layers, it names where the runtime
 /// re-exports it, beside the door that hands it out.
 const HOSTS: &[&str] = &[
-    "src/oneshot",
-    "src/cli",
+    "crates/meka/src/oneshot",
+    "crates/meka/src/cli",
     "crates/meka-host/src",
     "crates/meka-http/src",
     "crates/meka-acp/src",
@@ -1673,35 +1682,35 @@ const SKILL_WRITERS: &[&str] = &["write_skill", "write_skill_body", "delete_skil
 /// honest ledger like [`TOLERATED`]: an entry that stops being true fails the test too.
 const HOST_LEDGER: &[(&str, &str, &str)] = &[
     (
-        "src/cli/account.rs",
+        "crates/meka/src/cli/account.rs",
         "meka_provider",
         "`default_base_url`, the endpoint `add` prompts with, and `chatgpt_base_url_shape`, which \
          refuses an endpoint `add` could not reach ahead of the login: the account's edits stay \
          `installation`'s, on the store `main` opens",
     ),
     (
-        "src/cli/account.rs",
+        "crates/meka/src/cli/account.rs",
         "meka_store",
         "`AuthCredential`, which `add` and `login` acquire at the terminal, and the `Store` and \
          `TokenStore` the four edits write credentials through: the account's edits stay \
          `installation`'s, on the store `main` opens",
     ),
     (
-        "src/cli/mcp.rs",
+        "crates/meka/src/cli/mcp.rs",
         "meka_mcp",
         "`McpClientContext`, the client `tools` and `reconnect` connect for one command, the cap \
          on a server's tools `tools` warns by, and `add`'s probe of a server's auth: `meka mcp` \
          stays `installation`'s, with a client of its own",
     ),
     (
-        "src/cli/mcp.rs",
+        "crates/meka/src/cli/mcp.rs",
         "meka_store",
         "the `Store` and `TokenStore` `main` opens, which every `meka mcp` command reads \
          credentials from and its edits write them through, and `McpCredentialKind`, the kind \
          `login` stores a secret as: `meka mcp` stays `installation`'s",
     ),
     (
-        "src/cli/profile.rs",
+        "crates/meka/src/cli/profile.rs",
         "meka_store",
         "the `Store` `main` opens, which `remove` counts the sessions it would strand in and \
          `rename` moves the name through: the profile's edits stay `installation`'s",
@@ -1812,13 +1821,13 @@ fn host_violations(
 /// A host names nothing below the runtime but as the ledger allows.
 #[test]
 fn a_host_names_no_crate_below_the_runtime_but_as_the_ledger_allows() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let root = workspace_root();
     let files: Vec<(String, String)> = workspace_production_files(root)
         .into_iter()
         .map(|path| {
             let relative = path
                 .strip_prefix(root)
-                .expect("a path under the manifest directory")
+                .expect("a path under the workspace's root")
                 .to_string_lossy()
                 .replace('\\', "/");
             (

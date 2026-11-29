@@ -5,24 +5,18 @@ on:
     branches:
       - master
     paths:
-      - "src/**"
       - "crates/**"
-      - "tests/**"
       - "docs/**"
       - "scripts/**"
-      - "build.rs"
       - "Cargo.toml"
       - "Cargo.lock"
       - ".rustfmt.toml"
       - ".github/workflows/ci.yaml"
   pull_request:
     paths:
-      - "src/**"
       - "crates/**"
-      - "tests/**"
       - "docs/**"
       - "scripts/**"
-      - "build.rs"
       - "Cargo.toml"
       - "Cargo.lock"
       - ".rustfmt.toml"

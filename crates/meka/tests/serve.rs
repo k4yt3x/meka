@@ -11703,13 +11703,13 @@ fn profiles_endpoint_lists_profiles_and_marks_the_active_one() {
 }
 
 /// `GET /v1/mcp` and `GET /v1/mcp/{name}/tools` against a real stdio peer: the stub under
-/// `tests/fixtures` speaks enough of the protocol to connect and list tools, so the two routes are
-/// exercised end to end rather than only on their 404s.
+/// `crates/meka-mcp/tests/fixtures` speaks enough of the protocol to connect and list tools, so the
+/// two routes are exercised end to end rather than only on their 404s.
 #[test]
 fn mcp_routes_report_a_connected_server_and_its_tools() {
     let fixture = concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/tests/fixtures/mcp_stub_server.py"
+        "/../meka-mcp/tests/fixtures/mcp_stub_server.py"
     );
     let state_dir = tempfile::tempdir().expect("tempdir");
     let state_path = state_dir.path().join("state.json");
@@ -22024,7 +22024,7 @@ fn a_reload_serves_what_the_file_now_holds() {
 fn the_mcp_defaults_reach_a_server_added_later_and_a_reload_restarts_nothing() {
     let fixture = concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/tests/fixtures/mcp_stub_server.py"
+        "/../meka-mcp/tests/fixtures/mcp_stub_server.py"
     );
     let state_dir = tempfile::tempdir().expect("tempdir");
     let state_path = state_dir.path().join("state.json");
@@ -22163,7 +22163,7 @@ fn the_mcp_defaults_reach_a_server_added_later_and_a_reload_restarts_nothing() {
 fn a_policy_change_keeps_the_connection_and_reaches_every_session() {
     let fixture = concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/tests/fixtures/mcp_stub_server.py"
+        "/../meka-mcp/tests/fixtures/mcp_stub_server.py"
     );
     let state_dir = tempfile::tempdir().expect("tempdir");
     let state_path = state_dir.path().join("state.json");
@@ -25919,7 +25919,7 @@ fn a_subscription_account_is_not_renamed_under_a_resident_session() {
 fn mcp_servers_are_managed_over_http() {
     let fixture = concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/tests/fixtures/mcp_stub_server.py"
+        "/../meka-mcp/tests/fixtures/mcp_stub_server.py"
     );
     let state_dir = tempfile::tempdir().expect("tempdir");
     let state_path = state_dir.path().join("state.json");
@@ -27448,7 +27448,7 @@ fn mcp_installation_routes_need_the_config_scopes() {
 fn an_mcp_elicitation_parks_on_the_feed_and_takes_the_answer() {
     let fixture = concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/tests/fixtures/mcp_stub_server.py"
+        "/../meka-mcp/tests/fixtures/mcp_stub_server.py"
     );
     let state_dir = tempfile::tempdir().expect("tempdir");
     let state_path = state_dir.path().join("state.json");
@@ -27682,7 +27682,7 @@ fn an_mcp_elicitation_parks_on_the_feed_and_takes_the_answer() {
 fn a_url_elicitation_is_accepted_without_content() {
     let fixture = concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/tests/fixtures/mcp_stub_server.py"
+        "/../meka-mcp/tests/fixtures/mcp_stub_server.py"
     );
     let state_dir = tempfile::tempdir().expect("tempdir");
     let state_path = state_dir.path().join("state.json");
@@ -27773,7 +27773,7 @@ fn a_url_elicitation_is_accepted_without_content() {
 fn a_server_s_own_elicitation_ends_with_the_call_that_asked() {
     let fixture = concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/tests/fixtures/mcp_stub_server.py"
+        "/../meka-mcp/tests/fixtures/mcp_stub_server.py"
     );
     let state_dir = tempfile::tempdir().expect("tempdir");
     let state_path = state_dir.path().join("state.json");

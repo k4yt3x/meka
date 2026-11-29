@@ -4,9 +4,10 @@
 //! A command the model runs (an `ffmpeg`, a build, a script with a leak) can take every byte the
 //! machine or the service's cgroup has, and which process the operating system then takes is
 //! decided by scores and caps the parent sets before the child runs. Set at one door, a new spawn
-//! site cannot forget them; `tests/layering.rs` lists every file that starts a process and how
-//! this door reaches it. What the door sets is best effort on every platform: a child that could
-//! not be placed runs anyway, since refusing the command would not save Meka from the next one.
+//! site cannot forget them; `crates/meka/tests/layering.rs` lists every file that starts a process
+//! and how this door reaches it. What the door sets is best effort on every platform: a child that
+//! could not be placed runs anyway, since refusing the command would not save Meka from the next
+//! one.
 //!
 //! - Linux: the child's `oom_score_adj` is raised to the ceiling between `fork` and `exec`. The
 //!   value is inherited, so the shell, the sandbox around it and everything either starts carry it,

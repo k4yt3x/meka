@@ -2866,7 +2866,7 @@ pub mod testing {
             config.command = Some("python3".to_string());
             config.args = Some(vec![
                 format!(
-                    "{}/../../tests/fixtures/mcp_stub_server.py",
+                    "{}/tests/fixtures/mcp_stub_server.py",
                     env!("CARGO_MANIFEST_DIR")
                 ),
                 path.display().to_string(),
