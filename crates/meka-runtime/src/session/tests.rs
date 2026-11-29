@@ -3479,12 +3479,11 @@ async fn a_cd_before_the_first_turn_writes_nobody_elses_row() {
     .await
     .expect("the directory");
     assert!(record.row.is_none(), "no row yet");
+    // As Meka records it, which resolves a temporary directory that is a symlink, as macOS's is.
+    let held = meka_base::workspace::canonical_for_test(directory.path());
     assert_eq!(
         (session.agent.cells().cwd.get(), record.settings.directory),
-        (
-            directory.path().to_path_buf(),
-            directory.path().to_path_buf()
-        ),
+        (held.clone(), held),
         "the change is held"
     );
     let (listed, _) = session

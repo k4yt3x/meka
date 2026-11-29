@@ -1413,7 +1413,11 @@ async fn a_session_opens_in_its_recorded_directory_else_the_fallback() {
         }
     };
 
-    assert_eq!(directory(&runtime).await, install.work());
+    // As Meka records it, which resolves a temporary directory that is a symlink, as macOS's is.
+    assert_eq!(
+        directory(&runtime).await,
+        meka_base::workspace::canonical_for_test(install.work())
+    );
     store
         .update_session(id, SessionPatch {
             cwd: Some(install.root.path().join("gone")),

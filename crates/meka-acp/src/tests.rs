@@ -1282,9 +1282,13 @@ async fn a_terminal_rendering_client_gets_the_command_s_terminal() {
     let opened = &card[0];
     assert_eq!(opened["content"][0]["type"], "terminal", "{opened}");
     assert_eq!(opened["_meta"]["terminal_info"]["terminal_id"], "x1");
+    // The session's directory as Meka records it, which resolves a temporary directory that is a
+    // symlink, as macOS's is.
     assert_eq!(
         opened["_meta"]["terminal_info"]["cwd"],
-        fixture.work().display().to_string()
+        meka_base::workspace::canonical_for_test(fixture.work())
+            .display()
+            .to_string()
     );
     let output: String = card
         .iter()
