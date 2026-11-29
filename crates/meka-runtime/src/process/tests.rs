@@ -1662,7 +1662,7 @@ async fn an_opening_runs_in_the_workspace_it_records() {
     for directory in [&elsewhere, &fallback] {
         std::fs::create_dir_all(directory).expect("a directory");
     }
-    let elsewhere = elsewhere.canonicalize().expect("canonical");
+    let elsewhere = meka_base::workspace::canonical_for_test(&elsewhere);
     let recorded = install.root.path().join("recorded");
     let workspace = Workspace {
         directory: elsewhere.clone(),
@@ -1691,7 +1691,7 @@ async fn an_opening_runs_in_the_workspace_it_records() {
     let given = install.root.path().join("given");
     let run = install.root.path().join("run");
     let moved = Workspace {
-        directory: fallback.canonicalize().expect("canonical"),
+        directory: meka_base::workspace::canonical_for_test(&fallback),
         roots: vec![install.root.path().join("moved")],
     };
     let parts = within(opened(&runtime, id, OpenOptions {

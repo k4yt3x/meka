@@ -1611,11 +1611,7 @@ async fn an_elicitation_in_a_turn_nobody_holds_waits_half_an_hour_on_a_session_t
 /// A working directory of the test's own with one file in it on the disk.
 fn workspace(text: &str) -> (tempfile::TempDir, PathBuf) {
     let directory = tempfile::tempdir().expect("a directory");
-    let path = directory
-        .path()
-        .canonicalize()
-        .expect("canonical")
-        .join("notes.txt");
+    let path = meka_base::workspace::canonical_for_test(directory.path()).join("notes.txt");
     std::fs::write(&path, text).expect("written");
     (directory, path)
 }

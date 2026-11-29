@@ -4246,7 +4246,7 @@ async fn a_directory_and_a_title_are_held_as_their_acceptors_answer_them() {
     .expect("the directory");
     assert_eq!(
         record.settings.directory,
-        std::fs::canonicalize(directory.path()).expect("its canonical spelling")
+        meka_base::workspace::canonical_for_test(directory.path())
     );
     let record = within(session.handle.set(SettingChange::Title(Some(
         "  a \u{7}named\n title ".to_string(),

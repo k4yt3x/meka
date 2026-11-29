@@ -2304,7 +2304,9 @@ async fn a_listing_of_a_pending_server_s_tools_is_refused_as_one_that_failed() {
 }
 
 /// The recall's connection is opened at the first ask, not as the doors are made, and kept: two
-/// asks answer the same recall.
+/// asks answer the same recall. Unix: the store's directory is moved from under its open file,
+/// which Windows refuses.
+#[cfg(unix)]
 #[tokio::test(start_paused = true)]
 async fn the_recall_is_opened_at_the_first_ask_and_kept() {
     let installation = Installation::new().await;
@@ -2320,7 +2322,9 @@ async fn the_recall_is_opened_at_the_first_ask_and_kept() {
 }
 
 /// Doors made where the recall cannot be opened are made all the same: the other doors answer, and
-/// the recall answers why, kept as it was first given.
+/// the recall answers why, kept as it was first given. Unix: the store's directory is moved from
+/// under its open file, which Windows refuses.
+#[cfg(unix)]
 #[tokio::test(start_paused = true)]
 async fn doors_whose_recall_cannot_be_opened_answer_all_the_same() {
     let installation = Installation::new().await;

@@ -5837,6 +5837,7 @@ fn a_oneshot_warns_of_an_empty_answer_and_of_one_cut_at_the_output_limit() {
         install.write_script(script);
         let output = install
             .meka(&["--oneshot", "-p", "hi"])
+            .env("RUST_LOG", WITHOUT_SANDBOX_ADVISORIES)
             .output()
             .expect("run Meka");
         let stderr = String::from_utf8_lossy(&output.stderr);
@@ -5845,6 +5846,11 @@ fn a_oneshot_warns_of_an_empty_answer_and_of_one_cut_at_the_output_limit() {
         assert_eq!(log_lines(&stderr), [warning], "{stderr}");
     }
 }
+
+/// Meka's default log filter with the sandbox's advisories left out, for a test that reads all of
+/// stderr: they are facts about the system the suite runs on (a Windows host without AppContainer
+/// says one on every run), not about what the run did.
+const WITHOUT_SANDBOX_ADVISORIES: &str = "warn,meka_base::sandbox=error";
 
 /// Each line of a log on stderr from its level on: the time it was written is the one part that
 /// differs between two runs.
@@ -5868,6 +5874,7 @@ fn a_failed_oneshot_turn_prints_nothing_on_stdout_and_exits_1() {
         install.write_script(r#"[[{"type":"fail","message":"the provider is down"}]]"#);
         let output = install
             .meka(&["--oneshot", "--format", format, "-p", "hi"])
+            .env("RUST_LOG", WITHOUT_SANDBOX_ADVISORIES)
             .output()
             .expect("run Meka");
         let stderr = String::from_utf8_lossy(&output.stderr);
@@ -7113,7 +7120,20 @@ fn session_compact_keeps_no_turn_verbatim() {
     // are enough to summarize.
     let long = "x".repeat(100_000);
     for words in ["second question", long.as_str(), "fourth question"] {
-        let resumed = run_scripted_in_work_dir(&install, &["-r", &id, "--oneshot", "-p", words]);
+        // On stdin: a command line holds no prompt this long on Windows.
+        let mut run = scripted_command(&install, &["-r", &id, "--oneshot", "-p", "-"])
+            .current_dir(install.work_dir())
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .expect("spawn Meka");
+        {
+            use std::io::Write;
+            let mut stdin = run.stdin.take().expect("piped stdin");
+            stdin.write_all(words.as_bytes()).expect("write the prompt");
+        }
+        let resumed = run.wait_with_output().expect("wait for Meka");
         assert!(
             resumed.status.success(),
             "{}",

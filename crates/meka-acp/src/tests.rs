@@ -889,7 +889,9 @@ async fn a_background_report_is_its_task_s_card_live_and_stored() {
 /// A running command's output is its card's live view, in the text a client without terminal
 /// rendering replaces whole, and the card closes on the command's output, as
 /// `acp_client_without_terminal_capability_gets_console_text` holds against the binary; a replay
-/// has the card and its result, and no view. Real time: the command is a process of its own.
+/// has the card and its result, and no view. Real time: the command is a process of its own, and
+/// Unix: it is written for a POSIX shell, the binary's own test running one both shells read.
+#[cfg(unix)]
 #[tokio::test]
 async fn a_running_command_s_output_is_its_card_s_live_view_and_not_replayed() {
     let fixture = Fixture::new(Vec::new()).await;
@@ -1245,7 +1247,9 @@ async fn a_load_mid_turn_draws_the_history_then_the_turn_in_flight() {
 /// the directory it runs in, the command's output appended to it, and the card closed on it with
 /// the command's exit code: Zed's path, as
 /// `acp_terminal_capable_client_gets_an_agent_owned_terminal` holds against the binary. Real time:
-/// the command is a process of its own.
+/// the command is a process of its own, and Unix: it is written for a POSIX shell, the binary's own
+/// test running one both shells read.
+#[cfg(unix)]
 #[tokio::test]
 async fn a_terminal_rendering_client_gets_the_command_s_terminal() {
     let fixture = Fixture::new(Vec::new()).await;
