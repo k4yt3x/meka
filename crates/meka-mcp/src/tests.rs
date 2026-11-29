@@ -1641,7 +1641,6 @@ async fn a_call_to_a_server_still_connecting_is_refused_in_its_own_words() {
 
 /// A stdio entry whose child never speaks MCP: the connect waits on `initialize` until the
 /// child exits.
-#[cfg(unix)]
 fn silent_stdio_entry(name: &str) -> Arc<ServerEntry> {
     let mut config = McpServerConfig::for_test(name);
     config.transport = McpTransport::Stdio;
