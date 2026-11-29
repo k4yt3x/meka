@@ -42,13 +42,13 @@ pub struct RenamedProject {
 /// A refusal is returned rather than raised so the closure's `rusqlite` errors keep their type;
 /// the transaction is dropped uncommitted on that path, which is what makes "refused" mean
 /// "nothing moved".
-enum Decided<T> {
+pub(super) enum Decided<T> {
     Done(T),
     Refused(MekaError),
 }
 
 impl<T> Decided<T> {
-    fn into_result(self) -> Result<T> {
+    pub(super) fn into_result(self) -> Result<T> {
         match self {
             Decided::Done(value) => Ok(value),
             Decided::Refused(refusal) => Err(refusal),

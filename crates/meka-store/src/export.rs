@@ -8,7 +8,7 @@ use super::*;
 /// taken away included: the reader takes this version's shape alone, and an older archive the
 /// migration module knows is brought forward before it is read. `meka session import` refuses any
 /// other version.
-pub(crate) const SESSION_EXPORT_FORMAT_VERSION: u32 = 30;
+pub(crate) const SESSION_EXPORT_FORMAT_VERSION: u32 = 31;
 
 /// [`SESSION_EXPORT_FORMAT_VERSION`], for a test above.
 #[cfg(any(test, feature = "testing"))]

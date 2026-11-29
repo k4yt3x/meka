@@ -378,6 +378,46 @@ fn the_billing_header_names_the_turn_origin_after_the_prompt_id() {
     assert!(header.ends_with("cch=00000;"), "{header}");
 }
 
+/// Each of the six sources of a turn carries the word Claude Code stamps for it, or none: a
+/// misspelled word goes out on every turn of that source, and no other test reads it. The words
+/// are a match over every source, so a new source fails to compile here until it is given one.
+#[test]
+fn the_turn_origin_is_the_word_claude_code_stamps_for_each_source() {
+    use meka_base::turn::TurnSource;
+
+    let word = |source: TurnSource| match source {
+        TurnSource::Client => Some("human"),
+        TurnSource::Schedule => Some("scheduled"),
+        TurnSource::Inbox => Some("peer"),
+        TurnSource::Background => Some("task_notification"),
+        TurnSource::Compaction | TurnSource::Parent => None,
+    };
+    for source in [
+        TurnSource::Client,
+        TurnSource::Inbox,
+        TurnSource::Schedule,
+        TurnSource::Background,
+        TurnSource::Compaction,
+        TurnSource::Parent,
+    ] {
+        let attribution = crate::Attribution {
+            turn_origin: Some(source),
+            ..Default::default()
+        };
+        let header = generate_billing_header(&[Message::user("hello")], &attribution);
+        match word(source) {
+            Some(word) => assert!(
+                header.ends_with(&format!("cch=00000; cc_turn_origin={word};")),
+                "{source:?}: {header}"
+            ),
+            None => assert!(
+                header.ends_with("cch=00000;") && !header.contains("cc_turn_origin"),
+                "{source:?}: {header}"
+            ),
+        }
+    }
+}
+
 #[test]
 fn tool_durations_render_in_dispatch_order_with_encoded_names_and_caps() {
     use std::time::Duration;

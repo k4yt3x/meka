@@ -456,6 +456,14 @@ pub enum MekaError {
     #[error("provider error: {message}; run `meka account login {account}` to sign in again")]
     AccountLoginSpent { account: String, message: String },
 
+    /// An account whose token is due while no credential is stored under its name any more: it
+    /// was renamed or removed after this process built its provider. Refreshing would spend the
+    /// refresh token the row it moved to still holds, so only a process that reads the accounts
+    /// again goes on. The display is the shell's sentence; a host that reads them again without a
+    /// restart words it from the field.
+    #[error("account '{account}' was renamed or removed while in use; start Meka again")]
+    AccountCredentialGone { account: String },
+
     /// An account's browser login the authorization server rejected at the token exchange.
     /// `message` is its own words, as the exchange read them, for the log and a relay.
     #[error("{message}")]
@@ -1187,6 +1195,7 @@ impl MekaError {
             | Self::ProfileDefaultStillNeeded { .. }
             | Self::AccountLoginRequired { .. }
             | Self::AccountLoginSpent { .. }
+            | Self::AccountCredentialGone { .. }
             | Self::ImportNamesUnknownProfile { .. }
             | Self::ImportNamesNoProfile
             | Self::ImportNamesUnknownProject { .. }
@@ -1316,6 +1325,7 @@ impl MekaError {
             | Self::UnknownProject { .. }
             | Self::ProfileDefaultStillNeeded { .. }
             | Self::AccountLoginRequired { .. }
+            | Self::AccountCredentialGone { .. }
             | Self::ImportNamesUnknownProfile { .. }
             | Self::ImportNamesNoProfile
             | Self::ImportNamesUnknownProject { .. }
@@ -1500,6 +1510,8 @@ impl MekaError {
 pub enum RecordedRefusal {
     /// See [`MekaError::AccountLoginSpent`].
     AccountLoginSpent { account: String },
+    /// See [`MekaError::AccountCredentialGone`].
+    AccountCredentialGone { account: String },
 }
 
 impl RecordedRefusal {
@@ -1507,6 +1519,9 @@ impl RecordedRefusal {
     pub(crate) fn of(error: &MekaError) -> Option<Self> {
         match error {
             MekaError::AccountLoginSpent { account, .. } => Some(Self::AccountLoginSpent {
+                account: account.clone(),
+            }),
+            MekaError::AccountCredentialGone { account } => Some(Self::AccountCredentialGone {
                 account: account.clone(),
             }),
             _ => None,
@@ -1521,6 +1536,9 @@ impl RecordedRefusal {
             Self::AccountLoginSpent { account } => MekaError::AccountLoginSpent {
                 account: account.clone(),
                 message: String::new(),
+            },
+            Self::AccountCredentialGone { account } => MekaError::AccountCredentialGone {
+                account: account.clone(),
             },
         }
     }

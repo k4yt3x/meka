@@ -2,7 +2,7 @@
 
 use meka_base::permission::Permission;
 
-use super::{turns::turn_from_row, *};
+use super::{projects::Decided, turns::turn_from_row, *};
 
 /// Raw row from the `messages` table, the on-disk shape of a single
 /// [`meka_base::conversation::Event`]. Internal to the session module: only the encoder and decoder
@@ -2152,7 +2152,8 @@ impl Store {
     }
 
     /// The row half of session creation, shared by the locked and unlocked doors so the columns
-    /// are written in one place.
+    /// are written in one place, and so is the refusal of a project the store does not have,
+    /// [`Store::require_project`]'s own, asked in the write's transaction.
     ///
     /// One parameter per column the doors decide, in column order; a struct here would carry the
     /// same eight names one step upstream and add nothing but a second place to keep them in order.
@@ -2179,7 +2180,17 @@ impl Store {
         let created_at_for_db = created_at.clone();
         self.connection
             .call(move |connection| -> rusqlite::Result<_> {
-                connection.execute(
+                // Immediate, so no removal lands between the question below and the row: the door
+                // that took the name asked before this write, and a row naming a project the store
+                // lacks is a session that refuses to open.
+                let transaction = connection
+                    .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+                if !project.is_empty()
+                    && let Some(refusal) = super::projects::unknown_project(&transaction, &project)?
+                {
+                    return Ok(Decided::Refused(refusal));
+                }
+                transaction.execute(
                     "INSERT INTO sessions (id, created_at, updated_at, working_directory, permission, approvals, \
                      capabilities_json, token_id, profile, project)
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
@@ -2196,10 +2207,12 @@ impl Store {
                         project,
                     ],
                 )?;
-                Ok(())
+                transaction.commit()?;
+                Ok(Decided::Done(()))
             })
             .await
-            .map_err(|error| MekaError::Database(format!("failed to create session: {error}")))?;
+            .map_err(|error| MekaError::Database(format!("failed to create session: {error}")))?
+            .into_result()?;
 
         Ok(session_id)
     }
@@ -2241,7 +2254,8 @@ impl Store {
     /// no recorded terms.
     ///
     /// `claimed` is told the id ahead of the row's write, as [`Self::create_session_locked`] tells
-    /// it.
+    /// it. A `project` the store does not have is [`Store::require_project`]'s refusal, asked in
+    /// the write's transaction, with no row written.
     #[allow(
         clippy::too_many_arguments,
         reason = "one parameter per column the doors decide, as `insert_session_row` takes them"
@@ -2290,8 +2304,19 @@ impl Store {
 
         let inserted = self
             .connection
-            .call(move |connection| -> rusqlite::Result<bool> {
-                let rows = connection.execute(
+            .call(move |connection| -> rusqlite::Result<_> {
+                // Immediate, so no rename lands between the question below and the row: the
+                // project is the parent agent's live one, which a rename made by another process
+                // leaves behind until the parent's next turn, and a worker on a project the store
+                // lacks has no tier to file a memory in.
+                let transaction = connection
+                    .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+                if !project.is_empty()
+                    && let Some(refusal) = super::projects::unknown_project(&transaction, &project)?
+                {
+                    return Ok(Decided::Refused(refusal));
+                }
+                let rows = transaction.execute(
                     // Still `SELECT … FROM sessions WHERE id = ?4` rather than a plain `VALUES`,
                     // because a parent that is gone must select no row and insert nothing. Only
                     // the provider stopped being read off that row; see the parameter's note.
@@ -2315,12 +2340,21 @@ impl Store {
                         project,
                     ],
                 )?;
-                Ok(rows > 0)
+                transaction.commit()?;
+                Ok(Decided::Done(rows > 0))
             })
             .await
             .map_err(|error| {
                 MekaError::Database(format!("failed to create child session: {error}"))
             })?;
+        // Refused before any row, so the claim has nothing under it, as below.
+        let inserted = match inserted {
+            Decided::Done(inserted) => inserted,
+            Decided::Refused(refusal) => {
+                self.discard_unused_claim(lock, session_id);
+                return Err(refusal);
+            }
+        };
 
         // A parent that is gone selects no row, so this statement inserts nothing and succeeds.
         // Reading the count back is what keeps that an error, where a plain `VALUES` form would be
@@ -3087,7 +3121,9 @@ impl Store {
     /// still carries the original for provenance.
     ///
     /// `blobs` are the image bytes the archive carries; every reference in the events has to name
-    /// one of them or a blob the store already holds, or the import is refused whole.
+    /// one of them or a blob the store already holds, or the import is refused whole. A project a
+    /// record names has to be one the store has when the rows are written, or the import is
+    /// refused whole in the planner's words.
     pub async fn import_sessions(
         &self,
         records: Vec<ImportSessionRecord>,
@@ -3233,7 +3269,25 @@ impl Store {
             .connection
             .call(move |connection| -> rusqlite::Result<_> {
                 let imported_at = rows_imported_at;
-                let transaction = connection.transaction()?;
+                // Immediate, so no removal lands between the question below and the rows: the
+                // planner asked of the projects as they stood when its caller read them, which a
+                // removal since may have taken, and a row naming a project the store lacks is a
+                // session that refuses to open.
+                let transaction = connection
+                    .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+                for session in &encoded {
+                    if !session.project.is_empty()
+                        && let Some(refusal) =
+                            super::projects::unknown_project(&transaction, &session.project)?
+                    {
+                        return Ok(Decided::Refused(match refusal {
+                            MekaError::UnknownProject { name, known } => {
+                                MekaError::ImportNamesUnknownProject { name, known }
+                            }
+                            other => other,
+                        }));
+                    }
+                }
                 for session in &encoded {
                     transaction.execute(
                         "INSERT INTO sessions (
@@ -3292,10 +3346,11 @@ impl Store {
                     }
                 }
                 transaction.commit()?;
-                Ok(())
+                Ok(Decided::Done(()))
             })
             .await
-            .map_err(|error| MekaError::Database(format!("failed to import sessions: {error}")));
+            .map_err(|error| MekaError::Database(format!("failed to import sessions: {error}")))
+            .and_then(Decided::into_result);
         let written = match started {
             Ok(()) => {
                 let copied = match self.import_events(events, archive_blobs, imported_at).await {
@@ -5349,7 +5404,9 @@ impl Store {
     ///
     /// `cwd` is stored as the path's `to_string_lossy()` form, UTF-8 being the only text SQLite
     /// has. An empty patch writes nothing. A patch for a row that is gone is
-    /// [`MekaError::SessionNotFound`].
+    /// [`MekaError::SessionNotFound`], and one naming a project the store does not have is
+    /// [`Store::require_project`]'s refusal, asked in the write's transaction, with nothing
+    /// written.
     ///
     /// **What a failed write costs is decided by the caller.** A session's own change writes the
     /// row before anything moves and is refused when the write fails (`meka_runtime::session`). The
@@ -5384,7 +5441,17 @@ impl Store {
         let now = self.clock.now().to_rfc3339();
         let changed = self
             .connection
-            .call(move |connection| -> rusqlite::Result<usize> {
+            .call(move |connection| -> rusqlite::Result<_> {
+                // Immediate, so no removal lands between the question below and the write: the
+                // door that took the name asked before this write, and a row moved onto a project
+                // the store lacks is a session that refuses to open.
+                let transaction = connection
+                    .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+                if let Some(project) = project.as_deref().filter(|project| !project.is_empty())
+                    && let Some(refusal) = super::projects::unknown_project(&transaction, project)?
+                {
+                    return Ok(Decided::Refused(refusal));
+                }
                 // Column names come from this list and never from a caller; only the values are
                 // bound.
                 let mut assignments = Vec::new();
@@ -5433,16 +5500,19 @@ impl Store {
                     Some(false) => assignments.push("pinned_at = NULL"),
                     None => {}
                 }
-                connection.execute(
+                let changed = transaction.execute(
                     &format!(
                         "UPDATE sessions SET {} WHERE id = :id",
                         assignments.join(", ")
                     ),
                     params.as_slice(),
-                )
+                )?;
+                transaction.commit()?;
+                Ok(Decided::Done(changed))
             })
             .await
-            .map_err(|error| MekaError::Database(format!("failed to update session: {error}")))?;
+            .map_err(|error| MekaError::Database(format!("failed to update session: {error}")))?
+            .into_result()?;
         if changed == 0 {
             return Err(MekaError::SessionNotFound(session_id));
         }

@@ -196,6 +196,44 @@ async fn a_build_that_spans_a_catalog_swap_is_not_cached() {
     assert_eq!(meka_base::sync::lock(&registry.built).len(), 1);
 }
 
+/// A credential saved after a profile's provider was built, by a login in this process or in
+/// another, reaches the next resolve: the cached provider was built from the row's earlier version
+/// and is built again. A session resolves its profile at every turn's admission, so a resident one
+/// presents the new key from its next turn; reused on the profile alone, it would present the old
+/// key for as long as it lives.
+#[tokio::test]
+async fn a_resolve_after_a_saved_credential_answers_a_rebuilt_provider() {
+    let store = meka_store::Store::for_test().await;
+    let save = async |key: &str| {
+        store
+            .token_store()
+            .save_account_credential("work", &meka_store::AuthCredential::ApiKey(key.to_string()))
+            .await
+            .expect("save");
+    };
+    save("sk-before").await;
+    let file: meka_base::config::ConfigFile = toml::from_str(
+        "[accounts.work]\nbackend = \"anthropic-messages\"\n\n[profiles.p]\naccount = \
+         \"work\"\nmodel = \"m\"\n",
+    )
+    .expect("a config");
+    let registry =
+        crate::ProviderRegistry::for_test_over(file.accounts, file.profiles, store.token_store());
+    let (built, _) = registry.resolve("p").await.expect("resolved");
+    let (reused, _) = registry.resolve("p").await.expect("resolved");
+    assert!(
+        std::sync::Arc::ptr_eq(&built, &reused),
+        "the premise: a credential that has not moved keeps the provider built from it"
+    );
+
+    save("sk-after").await;
+    let (rebuilt, _) = registry.resolve("p").await.expect("resolved");
+    assert!(
+        !std::sync::Arc::ptr_eq(&built, &rebuilt),
+        "a provider built from the credential before the save is not handed out after it"
+    );
+}
+
 /// An endpoint on a free loopback port that hands back the body of the one request it takes,
 /// then refuses it.
 async fn one_request_endpoint() -> (u16, tokio::sync::oneshot::Receiver<String>) {

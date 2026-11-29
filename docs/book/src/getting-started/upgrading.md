@@ -12,6 +12,11 @@ and `-shm` companions with the file.
 
 ## 0.96 to 0.97
 
+The store moves forward on its first open, behind the automatic backup: a turn or a compaction can
+now fail because its account was renamed or removed while in use, and records that refusal. 0.96
+refuses a store 0.97 has opened; downgrading means restoring the backup the upgrade took. Session
+archives are `format_version` 31; a 0.96 archive (30) is read as it is, and 0.96 refuses a 31.
+
 **`[serve].gc_scan_interval` is gone.** A session `meka serve` holds is let go the moment it has
 been idle for `idle_timeout`, so nothing scans for idle sessions and the key has nothing left to
 set. Meka refuses a `config.toml` that still sets it, naming its line: delete the line.

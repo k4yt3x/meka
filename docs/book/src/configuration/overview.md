@@ -154,16 +154,13 @@ changed since the server started that only a restart applies, and a reload refus
 server could not start on, naming the setting. Everything else follows a live source and needs
 no restart: skills are re-read per turn, memories per turn, and MCP tool lists follow the server.
 
-A **rotated credential** sits between the two, and the distinction matters if you are rotating
-because a key leaked. `meka account login <name>` from a second process is picked up without a
-restart by anything that builds a provider *after* it: newly created sessions, ones the server
-re-attaches after eviction, and ones explicitly repinned by `PATCH /v1/sessions/{id}`,
-`session/set_config_option` or `/profile`.
+A **rotated credential** needs neither a restart nor a reload, and the distinction matters if you
+are rotating because a key leaked. Every turn resolves its session's profile again and rebuilds the
+provider when the stored credential has changed since it was built, so `meka account login <name>`
+from a second process reaches every session at its next turn, one already resident included. A turn
+already running finishes on the provider it started with: on an **API-key** account it presents the
+old key until it ends, and on the **OAuth** backends (`claude-subscription`, `chatgpt-subscription`)
+it takes up the stored bundle when it next refreshes its token.
 
-A session already resident in memory holds the provider it was built with. For an **API-key**
-account that means it keeps presenting the old key until it is evicted (`[serve] idle_timeout`, 24
-hours by default) or the server restarts. For the **OAuth** backends (`claude-subscription`,
-`chatgpt-subscription`) the live provider re-reads the stored bundle when it next refreshes its
-token, so a rotation is usually adopted sooner, but nothing makes that happen on demand.
-
-**To be certain a revoked credential is out of use, restart the host.**
+**To be certain a revoked credential is out of use, wait for the turns running when you rotated it
+to end, or restart the host.**

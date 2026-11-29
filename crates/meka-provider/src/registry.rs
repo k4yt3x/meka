@@ -361,12 +361,10 @@ pub(super) struct ProviderKey {
 /// wants to know *whether* the credential moved, and nothing here needs a secret in memory to
 /// answer that.
 ///
-/// **What this reaches, and what it does not.** It reaches every later `build()`, which is every
-/// session assembled or re-attached after the rotation. It does not reach a session already
-/// resident: that one holds its own `Arc<dyn Provider>` on `meka_agent::Agent` until
-/// `set_provider` replaces it, so it keeps presenting the old credential until it is evicted. That
-/// is a property of resolving the profile once per session rather than once per turn, which is a
-/// separate decision from this memo; it is documented for users at
+/// **What this reaches, and what it does not.** It reaches every later resolution, and every turn
+/// resolves its session's profile at admission, so a rotation reaches a session already resident
+/// at its next turn. It does not reach a turn already running: that one holds the
+/// `Arc<dyn Provider>` it was admitted on until it ends. This is documented for users at
 /// `docs/book/src/configuration/overview.md` § "When edits take effect".
 pub(super) struct CachedProvider {
     /// What [`TokenStore::account_credential_version`] said *before* this provider's credential
@@ -459,9 +457,9 @@ impl ProviderRegistry {
     /// made to the file.
     ///
     /// The built providers are dropped with it: one built from an account or a profile the file
-    /// no longer states this way must not serve the next ask. A provider already handed to a
-    /// session stays with that session until it is evicted or repinned, as it does across a
-    /// rotated credential.
+    /// no longer states this way must not serve the next ask. A session asks at each turn's
+    /// admission, as it does across a rotated credential, so only a turn already running finishes
+    /// on a provider built from the old catalog.
     pub fn replace_catalog(&self, config_file: &meka_base::config::ConfigFile) {
         let catalog = meka_base::config::ProfileCatalog::from_file(
             config_file,

@@ -52,6 +52,7 @@ fn parents_first_order_rejects_cycle() {
 #[tokio::test]
 async fn an_archive_carries_each_session_s_project_and_an_older_one_reads_as_none() {
     let manager = Store::for_test().await;
+    manager.add_project("webdev").await.expect("the project");
     let root = manager
         .create_session_in_project_for_test(None, "test-profile", "webdev")
         .await

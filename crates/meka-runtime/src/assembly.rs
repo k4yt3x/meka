@@ -909,11 +909,12 @@ impl From<FactsUnread> for MekaError {
     }
 }
 
-/// What a migration of the store needs from the installation, from `config.toml` alone and never
-/// from a flag or the environment, since what it stamps into rows is read by every later process:
-/// the profile the file's `default_profile` picks, the level `[permissions]` starts a session at,
-/// the endpoint each MCP server's credentials are bound to, and which profiles seal ChatGPT's
-/// reasoning.
+/// What a migration of the store needs from the installation, from `config.toml` and never from a
+/// flag or an operational variable such as `MEKA_PERMISSION`, since what it stamps into rows is
+/// read by every later process: the profile the file's `default_profile` picks, the level
+/// `[permissions]` starts a session at, the endpoint each MCP server's credentials are bound to
+/// (its `url`, with each `${VAR}` it names expanded from the environment as a connect expands it),
+/// and which profiles seal ChatGPT's reasoning.
 pub fn migration_context(
     directories: &meka_base::paths::Directories,
 ) -> std::result::Result<meka_store::migrations::Context, FactsUnread> {

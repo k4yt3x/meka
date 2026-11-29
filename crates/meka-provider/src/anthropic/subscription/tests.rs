@@ -2950,6 +2950,68 @@ async fn a_refresh_without_an_expiry_does_not_refresh_again_on_the_next_request(
     );
 }
 
+/// A due token whose account's row is gone is refused before its refresh token is spent. The row
+/// goes when the account is renamed or removed, by any process; the issuer retires the refresh
+/// token a refresh presents, so a refresh with no row to store its replacement in leaves the row
+/// the account moved to holding a spent grant, and that account would need a new login.
+#[tokio::test]
+async fn a_due_token_whose_row_is_gone_is_refused_without_spending_its_refresh_token() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind mock OAuth endpoint");
+    let local = listener.local_addr().expect("local addr");
+    let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    tokio::spawn(run_mock_refresh_endpoint(listener, Arc::clone(&hits), true));
+
+    let credential = AuthCredential::OAuthToken {
+        access_token: "stale".to_string(),
+        refresh_token: Some("rt".to_string()),
+        expires_at: Some(crate::credential::now_epoch_millis()),
+        account_id: None,
+    };
+    let store = meka_store::Store::for_test().await;
+    let token_store = Arc::new(store.token_store());
+    token_store
+        .save_account_credential("work", &credential)
+        .await
+        .expect("the row the provider is built from");
+    let provider = ClaudeSubscriptionProvider::from_settings(
+        crate::ProviderBuilder::new(
+            meka_base::config::Backend::ClaudeSubscription,
+            credential,
+            "claude-sonnet-4-20250514".to_string(),
+        )
+        .base_url(None)
+        .client_id(None)
+        .oauth_token_url(Some(format!("http://{local}/")))
+        .token_store(Some(Arc::clone(&token_store)))
+        .credential_key(Some("work".to_string()))
+        .thinking(ThinkingMode::Off, 10000)
+        .device_id("a".repeat(64))
+        .effort(None)
+        .thinking_display(meka_base::config::ThinkingDisplay::Summarized)
+        .max_output_tokens(None)
+        .max_request_bytes(None),
+    )
+    .expect("build test provider");
+    token_store
+        .delete_account_credential("work")
+        .await
+        .expect("the row goes, as a rename or a removal takes it");
+
+    let outcome = provider.ensure_valid_credential().await;
+    assert!(
+        matches!(&outcome, Err(MekaError::AccountCredentialGone { account }) if account == "work"),
+        "a refresh with no row to store its result is refused, naming the account: {:?}",
+        outcome.map(|(_, header)| header)
+    );
+    assert_eq!(
+        hits.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "the refresh token is not presented to the issuer"
+    );
+}
+
 /// One listener standing in for both the API and the token endpoint, so a request that is
 /// rejected, refreshed and sent again can be watched end to end.
 struct RejectingApi {

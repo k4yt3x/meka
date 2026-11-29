@@ -597,6 +597,10 @@ fn the_ledger_is_append_only() {
         ),
         ("schedules_take_their_name", 3536161058682433172_u64),
         ("inbox_items_name_their_schedule", 5363837774328468658_u64),
+        (
+            "failures_record_an_account_gone_while_in_use",
+            16697655577844797835_u64,
+        ),
     ];
     /// Every column-zero item of `production` that a step can name, by a call, as a value or
     /// as a constant it reads, whatever its visibility, with its text: an item the digest
@@ -724,15 +728,14 @@ fn the_ledger_is_append_only() {
     );
 }
 
-/// Rule 2 from the module docs, enforced rather than remembered. A migration that reached for
-/// `Gate::spec` would keep passing every test in the suite and quietly start doing something
-/// else the day those types are refactored.
+/// The rule that a migration may not call Meka's own code, enforced rather than remembered. A
+/// migration that reached for `Gate::spec` would keep passing every test in the suite and
+/// quietly start doing something else the day those types are refactored.
 ///
-/// `super::` is checked as well as `crate::`, and that is not belt-and-braces. This module is a
-/// child of `session`, so every item in Meka is reachable as `super::super::…`; a scan for
-/// `crate::` alone accepts `super::super::schedule::Gate::spec`, which is precisely the call
-/// the module docs single out as forbidden. Verified against the earlier form of this test,
-/// which passed it. `meka_base::` is Meka's own code as well, in the crate below.
+/// `super::` is checked as well as `crate::`, and that is not belt-and-braces. `migrations.rs` is
+/// a child of the store crate's root, so every item that root names is reachable as `super::…`,
+/// which a scan for `crate::` alone accepts. `meka_base::` is Meka's own code as well, in the
+/// crate below, where `Gate::spec` itself lives.
 ///
 /// The whole file is scanned, its test-only helpers included: cutting at the first
 /// `#[cfg(test)]` would let a helper placed above a migration truncate the scanned region to

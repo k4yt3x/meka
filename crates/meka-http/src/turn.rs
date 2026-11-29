@@ -719,8 +719,9 @@ pub(crate) async fn hold_before_admission(hold: Option<&std::path::Path>) {
 /// attempt rather than about the request. Caching that one pinned "canceled" as the answer for the
 /// next 24 hours, so the retry the cancellation invites could never run. A spent login, which
 /// `failure` names, is a fact about the account that the login its 422 asks for changes, so the
-/// retry after that login has to run. In all four cases the ticket's `Drop` clears the `Pending`
-/// entry so a retry re-executes.
+/// retry after that login has to run, as the retry after the reload an account renamed or removed
+/// while in use asks for does. In all four cases the ticket's `Drop` clears the `Pending` entry so
+/// a retry re-executes.
 pub(crate) async fn commit_idempotency(
     ticket: Option<crate::idempotency::IdempotencyTicket>,
     session_id: Uuid,
@@ -732,7 +733,10 @@ pub(crate) async fn commit_idempotency(
     };
     let skip_cache = matches!(
         failure,
-        Some(meka_base::error::MekaError::AccountLoginSpent { .. })
+        Some(
+            meka_base::error::MekaError::AccountLoginSpent { .. }
+                | meka_base::error::MekaError::AccountCredentialGone { .. }
+        )
     ) || matches!(
         response,
         Err(problem) if problem.status >= 500

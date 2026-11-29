@@ -305,8 +305,7 @@ impl WorkerIdentity {
 ///
 /// None of this can live on the provider: one `Arc<dyn Provider>` serves the main agent and every
 /// sub-agent at once, so the answer differs between two requests it is handling concurrently. It
-/// rides a task-local instead, mirroring the `AsyncLocalStorage` Claude Code threads the same three
-/// facts through.
+/// rides each `CompletionRequest` instead, the one value that belongs to the request it describes.
 ///
 /// Every field is optional in the same way the wire segment is: absent means the request genuinely
 /// has no such attribution, which is how Meka's own side queries come out bare and how a

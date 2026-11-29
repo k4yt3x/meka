@@ -85,6 +85,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Over ACP, `/compact`, `/rewind` and `/export` during a turn are refused naming what they ask.
 - On the screen, `/status`, `/usage`, `/import`, `/remove` and the `/mcp` verbs work during a turn.
 - On the screen, a fork whose copy cannot be opened leaves no copy behind.
+- Session archives are `format_version` 31; older archives are brought forward on import.
 
 ### Removed
 
@@ -92,6 +93,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Renaming an account while another Meka runs on it no longer leaves the account needing a login.
+- A Meka running on an account renamed or removed elsewhere refuses its turns until started again.
+- A session is never created, imported or moved onto a project removed at that moment.
 - A screen at rest stayed behind on a full core when its terminal went away without a signal.
 - Over ACP, a prompt canceled as its turn completes answers `cancelled`, as the protocol requires.
 - An inbox item whose turn ends while the model thinks is withdrawn or retried, not lost as read.

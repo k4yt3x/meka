@@ -566,7 +566,8 @@ impl SubscriptionCredential {
         ))
     }
 
-    /// The access token to send, refreshed first when it is due or was rejected.
+    /// The access token to send, refreshed first when it is due or was rejected, and refused
+    /// instead of refreshed once the account's row is gone.
     ///
     /// A stalled refresh blocks only another refresh, and the bounded HTTP timeout ends even
     /// that. `refresh` is the backend's exchange: given the refresh token and the account id the
@@ -632,6 +633,7 @@ impl SubscriptionCredential {
         // token the issuer has already retired while the live one sits here. The row's version is
         // kept either way: the refresh below replaces the row on it, so a stale row catches up.
         let mut observed_version = None;
+        let mut row_is_gone = false;
         if let Some(store) = &self.token_store {
             match store.load_account_credential_versioned(&self.account).await {
                 Ok(Some(latest)) => {
@@ -645,7 +647,7 @@ impl SubscriptionCredential {
                         *credential = latest;
                     }
                 }
-                Ok(None) => {}
+                Ok(None) => row_is_gone = true,
                 Err(error) => {
                     tracing::warn!(
                         "failed to re-read the {backend} credential before refresh: {error}",
@@ -682,6 +684,15 @@ impl SubscriptionCredential {
             }
             credential.clone()
         };
+        // A provider holding a store is built from the account's row, so a row gone now is an
+        // account renamed or removed since, by any door of any process. The issuer retires the
+        // refresh token a refresh presents, and with no row under this name to store the
+        // replacement in, a renamed account's row would be left holding the spent one.
+        if row_is_gone {
+            return Err(MekaError::AccountCredentialGone {
+                account: self.account.clone(),
+            });
+        }
         let (refresh_token, prior_account_id) = match &derived_from {
             AuthCredential::OAuthToken {
                 refresh_token,

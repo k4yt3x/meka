@@ -3188,6 +3188,175 @@ async fn import_writes_the_sessions_profile() {
     );
 }
 
+/// An import plans against the projects the store had when it read them, and a project removed
+/// before the import writes is refused in the planner's own words, with no row written: a row
+/// naming a project the store lacks is a session every resume and every turn refuses.
+#[tokio::test]
+async fn an_import_refuses_a_project_removed_after_its_plan_and_writes_no_row() {
+    let store = Store::for_test().await;
+    store.add_project("garden").await.expect("the project");
+    let archive: crate::export::SessionExport = serde_json::from_value(serde_json::json!({
+        "format_version": crate::export::SESSION_EXPORT_FORMAT_VERSION_FOR_TEST,
+        "meka_version": "test",
+        "exported_at": "now",
+        "root_session_id": "11111111-1111-4111-8111-111111111111",
+        "sessions": [{
+            "id": "11111111-1111-4111-8111-111111111111",
+            "parent_id": null,
+            "created_at": "2020-01-01T00:00:00Z",
+            "updated_at": "2020-01-01T00:00:00Z",
+            "working_directory": null,
+            "permission": "read",
+            "approvals": false,
+            "capabilities_json": null,
+            "additional_workspace_directories": [],
+            "subagent_spec_json": null,
+            "profile": "work",
+            "project": "garden",
+            "stats": meka_base::stats::SessionStatsSnapshot::default(),
+            "turns": [],
+            "events": [],
+            "scratchpad_entries": {},
+        }],
+        "blobs": [],
+    }))
+    .expect("a well-formed archive");
+    let plan = crate::export::plan_import(archive, crate::export::ImportInstallation {
+        projects: store.project_names().await.expect("the projects"),
+        ..crate::export::ImportInstallation::for_test()
+    })
+    .expect("the archive's project is the store's when it is planned");
+
+    store
+        .remove_project("garden")
+        .await
+        .expect("nothing is on the project yet");
+    let refused = store
+        .import_sessions(plan.records, plan.blobs)
+        .await
+        .expect_err("the project is gone by the time the rows are written");
+    assert!(
+        matches!(
+            &refused,
+            MekaError::ImportNamesUnknownProject { name, .. } if name == "garden"
+        ),
+        "refused as the planner refuses it: {refused:?}"
+    );
+    assert!(
+        store
+            .session_info(plan.root_new_id)
+            .await
+            .expect("read")
+            .is_none(),
+        "no row is written"
+    );
+}
+
+/// A session is not created on a project the store lacks, whatever its door asked before the
+/// write: the question is asked in the write's own transaction, so a removal landing after the
+/// door's check cannot leave a row that refuses to open.
+#[tokio::test]
+async fn a_session_is_not_created_on_a_project_the_store_lacks() {
+    let store = Store::for_test().await;
+    let mut claimed = None;
+    let created = store
+        .create_session_locked(
+            None,
+            "read".to_string(),
+            false,
+            None,
+            None,
+            "profile",
+            "garden".to_string(),
+            |id| claimed = Some(id),
+        )
+        .await;
+    let Err(refused) = created else {
+        panic!("a session on a project the store lacks is created");
+    };
+    assert!(
+        matches!(&refused, MekaError::UnknownProject { name, .. } if name == "garden"),
+        "refused as a door refuses the name: {refused:?}"
+    );
+    let id = claimed.expect("the id was claimed ahead of the write");
+    assert!(
+        store.session_info(id).await.expect("read").is_none(),
+        "no row is written"
+    );
+}
+
+/// A sub-agent's row is not written on a project the store lacks: the name is its parent agent's
+/// live one, which a rename made by another process leaves behind until the parent's next turn.
+/// Refused as a created session is, with no row and no claim left under the id.
+#[tokio::test]
+async fn a_sub_agent_is_not_created_on_a_project_the_store_lacks() {
+    let store = Store::for_test().await;
+    let parent = store
+        .create_session(None, "profile")
+        .await
+        .expect("the parent");
+    let mut claimed = None;
+    let created = store
+        .create_child_session(
+            parent,
+            None,
+            Vec::new(),
+            None,
+            "read".to_string(),
+            "profile".to_string(),
+            "garden".to_string(),
+            |id| claimed = Some(id),
+        )
+        .await;
+    let Err(refused) = created else {
+        panic!("a sub-agent on a project the store lacks is created");
+    };
+    assert!(
+        matches!(&refused, MekaError::UnknownProject { name, .. } if name == "garden"),
+        "refused as a door refuses the name: {refused:?}"
+    );
+    let id = claimed.expect("the id was claimed ahead of the write");
+    assert!(
+        store.session_info(id).await.expect("read").is_none(),
+        "no row is written"
+    );
+    assert!(
+        !store.lock_dir.join(format!("{id}.lock")).exists(),
+        "and the claim's file goes with it"
+    );
+}
+
+/// A session is not moved onto a project the store lacks, and nothing else the same patch
+/// carries is written either: one refused write, for the reason a created one is refused.
+#[tokio::test]
+async fn a_session_is_not_moved_onto_a_project_the_store_lacks() {
+    let store = Store::for_test().await;
+    let id = store
+        .create_session(None, "profile")
+        .await
+        .expect("a session on no project");
+    let before = store.session_info(id).await.expect("read").expect("row");
+    let refused = store
+        .update_session(id, SessionPatch {
+            project: Some("garden".to_string()),
+            title: Some(Some("moved".to_string())),
+            ..SessionPatch::default()
+        })
+        .await
+        .expect_err("a move onto a project the store lacks");
+    assert!(
+        matches!(&refused, MekaError::UnknownProject { name, .. } if name == "garden"),
+        "refused as a door refuses the name: {refused:?}"
+    );
+    let row = store.session_info(id).await.expect("read").expect("row");
+    assert_eq!(row.project, "", "the row stays on no project");
+    assert_eq!(
+        (row.title, row.updated_at),
+        (before.title, before.updated_at),
+        "and nothing else the patch carries is written"
+    );
+}
+
 /// A `PATCH /v1/sessions/{id}` naming a profile moves the row in the same statement that
 /// carries permission and cwd, so a client that changed all three cannot end up with a session
 /// that took some of them.
@@ -7362,6 +7531,7 @@ async fn the_view_holds_an_expired_turn_only_when_one_lies_at_or_after_the_bound
 #[tokio::test]
 async fn sessions_record_their_project_and_the_doors_filter_count_and_move_by_it() {
     let store = Store::for_test().await;
+    store.add_project("webdev").await.expect("the project");
     let plain = store
         .create_session(None, "profile")
         .await

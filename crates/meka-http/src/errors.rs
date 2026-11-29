@@ -164,6 +164,10 @@ fn api_sentence(error: &MekaError) -> Option<String> {
             "account '{account}' must sign in again; log in with \
              `POST /v1/accounts/{account}/login`"
         ),
+        MekaError::AccountCredentialGone { account } => format!(
+            "account '{account}' was renamed or removed while in use; read the file again with \
+             `POST /v1/config/reload`"
+        ),
         MekaError::ImportNamesUnknownProfile { name, known } => format!(
             "{}; the archive names it, so add it with `POST /v1/profiles` first",
             meka_base::text::unknown_name("profile", name, known)

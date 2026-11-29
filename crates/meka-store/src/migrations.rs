@@ -68,10 +68,11 @@ enum Step {
 
 /// Facts a migration cannot work out for itself, supplied by the caller.
 ///
-/// This is the one loosening of rule 2, and the line it draws is between *receiving* data and
-/// *calling* code to get it. `Gate::spec` can start meaning something else the day the gate types
-/// are refactored, years after the stores it ran against stopped being able to notice; a `String`
-/// cannot. So a migration may take one of these and may not reach for a function.
+/// This is the one loosening of the rule that a migration may not call Meka's own code, and the
+/// line it draws is between *receiving* data and *calling* code to get it. `Gate::spec` can start
+/// meaning something else the day the gate types are refactored, years after the stores it ran
+/// against stopped being able to notice; a `String` cannot. So a migration may take one of these
+/// and may not reach for a function.
 ///
 /// **Append only, like the ledger itself.** A shipped step's inputs are part of what is frozen
 /// about it: adding a field for a later step is additive and safe, but renaming or removing one
@@ -667,6 +668,13 @@ const MIGRATIONS: &[Migration] = &[
     Migration {
         name: "inbox_items_name_their_schedule",
         step: Step::Rust(inbox_items_name_their_schedule),
+    },
+    // 0.97 records a turn or a compaction that failed because its account was renamed or removed
+    // while in use as a refusal of its own, which a build before it cannot read. Nothing to
+    // convert: no build before it ended a turn that way.
+    Migration {
+        name: "failures_record_an_account_gone_while_in_use",
+        step: Step::Sql(""),
     },
 ];
 
@@ -5462,6 +5470,9 @@ const ARCHIVE_FORMAT_0_94: u64 = 28;
 /// The archive `format_version` 0.95's development builds wrote, whose `scheduled` blocks name
 /// their schedule `job_id`.
 const ARCHIVE_FORMAT_0_95_DEVELOPMENT: u64 = 29;
+/// The archive `format_version` 0.95 and 0.96 wrote, whose failures record no account renamed or
+/// removed while in use; nothing converts.
+const ARCHIVE_FORMAT_0_96: u64 = 30;
 
 /// How the text Meka wrote into a user message on another's behalf began before 0.76 typed it,
 /// as 0.76's own renderers wrote it: the header above an inbox item with a named source and
@@ -6054,7 +6065,8 @@ pub(crate) fn bring_archive_forward(document: &mut serde_json::Value, current: u
         | Some(ARCHIVE_FORMAT_0_92)
         | Some(ARCHIVE_FORMAT_0_93)
         | Some(ARCHIVE_FORMAT_0_94)
-        | Some(ARCHIVE_FORMAT_0_95_DEVELOPMENT) => {}
+        | Some(ARCHIVE_FORMAT_0_95_DEVELOPMENT)
+        | Some(ARCHIVE_FORMAT_0_96) => {}
         _ => return false,
     }
     require_fields_0_65(document);
