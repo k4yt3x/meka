@@ -23011,6 +23011,102 @@ fn the_server_feed_announces_a_sub_agents_run() {
     );
 }
 
+/// The fields of a session's record this server adds only while it holds the session.
+const HELD_ONLY: [&str; 3] = ["inbox_pending", "requests_pending", "checklist"];
+
+/// A session this server loads to run a turn on is announced on the server feed ahead of the
+/// turn's start, with the record it has once loaded: the fields only a session held here carries
+/// are in it.
+#[test]
+fn a_dormant_session_loaded_for_a_turn_is_announced_with_its_held_record_ahead_of_the_turn() {
+    let harness = ServeTestHarness::spawn("", mock_simple_turn());
+    let id = imported_session(&harness, &exported_archive(&harness));
+    assert!(!harness.is_resident(&id), "an import holds nothing");
+    let feed = open_server_feed(&harness, None);
+
+    let turn = harness
+        .request(reqwest::Method::POST, &format!("/v1/sessions/{id}/turns"))
+        .json(&serde_json::json!({"message": "hi"}))
+        .send()
+        .expect("send");
+    assert_eq!(turn.status(), 200, "{}", turn.text().unwrap_or_default());
+    let started = |text: &str| {
+        sse_events(text)
+            .iter()
+            .position(|(event, data)| event == "turn.started" && data["session_id"] == id.as_str())
+    };
+    let body = read_feed_until(feed, |text| started(text).is_some());
+    let events = sse_events(&body);
+    let at = started(&body).unwrap_or_else(|| panic!("the turn starts: {body}"));
+    let loaded = events[..at]
+        .iter()
+        .find(|(event, data)| event == "session.updated" && data["id"] == id.as_str())
+        .map(|(_, data)| data)
+        .unwrap_or_else(|| panic!("the load is announced ahead of the turn: {body}"));
+    for field in HELD_ONLY {
+        assert!(loaded.get(field).is_some(), "{field}: {loaded}");
+    }
+}
+
+/// A session this server lets go for idleness is announced on the server feed with the record it
+/// has once let go: none of the fields only a session held here carries.
+#[test]
+fn a_session_let_go_for_idleness_is_announced_with_its_dormant_record() {
+    let harness = ServeTestHarness::spawn("idle_timeout = \"1s\"\n", mock_simple_turn());
+    let feed = open_server_feed(&harness, None);
+    let id = session_with_one_turn(&harness);
+    // The turn's own records are announced before its end; the next one is the release's.
+    let let_go = |text: &str| {
+        text.split_once("event: turn.finished\n")
+            .and_then(|(_, after)| {
+                sse_events(after)
+                    .into_iter()
+                    .find(|(event, data)| event == "session.updated" && data["id"] == id.as_str())
+                    .map(|(_, data)| data)
+            })
+    };
+    let body = read_feed_until(feed, |text| let_go(text).is_some());
+    let record = let_go(&body).unwrap_or_else(|| panic!("the release is announced: {body}"));
+    for field in HELD_ONLY {
+        assert!(record.get(field).is_none(), "{field}: {record}");
+    }
+    assert!(!harness.is_resident(&id), "{record}");
+}
+
+/// A shutdown lets every session go and announces none of it on the server feed, which ends: a
+/// reader is handed no `session.updated` after the last turn, and then the feed's end.
+#[test]
+fn a_shutdown_announces_none_of_the_sessions_it_lets_go() {
+    let mut harness = ServeTestHarness::spawn_launched(
+        MOCK_PROFILE,
+        "",
+        // A drain that a feed held open outlasts ends inside the reader's wait, so what the
+        // shutdown lets go after it would reach the reader too.
+        "shutdown_drain_timeout = \"1s\"\n",
+        mock_simple_turn(),
+        "sk_test_token",
+        &["sessions:r", "sessions:w"],
+        |_| Vec::new(),
+        ServeLaunch {
+            serve_flags: &["--exit-on-stdin-close"],
+            ..ServeLaunch::default()
+        },
+    );
+    let feed = open_server_feed(&harness, None);
+    let id = session_with_one_turn(&harness);
+    assert!(harness.is_resident(&id), "the session is this server's");
+    let (_, feed) = read_feed_until_open(feed, |text| {
+        said_after(text, "turn.started", "turn.finished")
+    });
+
+    drop(harness.child.stdin.take());
+    let rest = read_feed_until(feed, |_| false);
+    assert!(
+        !rest.contains("event: session.updated"),
+        "nothing is announced of the shutdown's releases: {rest}"
+    );
+}
+
 /// The checklist's hold on a turn, end to end: the feed carries every change to the list and the
 /// nudge itself, the notice that keeps the turn going is announced ahead of the terminal, the
 /// blocking response carries the nudge among the turn's messages in the shape `GET /history`

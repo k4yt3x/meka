@@ -36,7 +36,7 @@ use crate::{
         },
     },
     prompt::ClientAnswers,
-    session::tests::{Setup, attach, next, until_ended, within},
+    session::tests::{Setup, Unlimited, attach, next, until_ended, within},
 };
 
 fn start_of_the_tests() -> DateTime<Utc> {
@@ -73,8 +73,13 @@ fn said(event: &ProcessEvent) -> String {
         ProcessEvent::SessionCreated(record) => format!("created {}", row(record)),
         ProcessEvent::Session(record) => format!("session {}", row(record)),
         ProcessEvent::SessionDeleted { id } => format!("deleted {id}"),
-        ProcessEvent::Resident => "resident".to_string(),
-        ProcessEvent::Released { id } => format!("released {id}"),
+        ProcessEvent::Resident {
+            id, created: false, ..
+        } => format!("resident {id}"),
+        ProcessEvent::Resident {
+            id, created: true, ..
+        } => format!("resident {id}, created"),
+        ProcessEvent::Released { id, .. } => format!("released {id}"),
         ProcessEvent::Turn {
             event: TurnEvent::Started(opening),
             ..
@@ -129,6 +134,11 @@ fn shared(event: &Event) -> Option<String> {
         _ => return None,
     };
     Some(said(&as_shared))
+}
+
+/// What a tee asks whether the process is leaving: a process that never leaves.
+fn unlimited() -> Arc<dyn TurnSlots> {
+    Arc::new(Unlimited)
 }
 
 /// The deletion of the session numbered `number`, as one event a test publishes by the dozen.
@@ -187,7 +197,8 @@ async fn a_sub_agent_s_tee_shares_no_prompt() {
     let stream = Arc::new(ProcessStream::new(&clock(), 16));
     let mut subscription = stream.subscribe(ReadFrom::Now);
     let id = Uuid::new_v4();
-    let mut tee = Tee::new(&stream, Sharing::Child, Entering::Stored(id));
+    let mut tee = Tee::new(&stream, Sharing::Child, unlimited(), Entering::Stored(id));
+    tee.opened();
     tee.share(
         &Event::Prompt(PromptEvent::Closed {
             id: PromptId(Uuid::nil()),
@@ -199,7 +210,7 @@ async fn a_sub_agent_s_tee_shares_no_prompt() {
     tee.share(&Event::Child(ChildEvent::Ended { child: id }), None);
     drop(tee);
     assert_eq!(told(&mut subscription), [
-        "resident".to_string(),
+        format!("resident {id}"),
         format!("child Ended {{ child: {id} }}"),
         format!("released {id}"),
     ]);
@@ -237,7 +248,8 @@ async fn a_tee_shares_the_turn_and_whose_session_it_is() {
     };
     for sharing in [Sharing::Root, Sharing::Child] {
         let id = Uuid::new_v4();
-        let mut tee = Tee::new(&stream, sharing, Entering::Stored(id));
+        let mut tee = Tee::new(&stream, sharing, unlimited(), Entering::Stored(id));
+        tee.opened();
         tee.share(&started, Some(turn));
         tee.share(
             &Event::Inbox(InboxChange::arrived(item(id), None)),
@@ -452,8 +464,9 @@ async fn a_root_s_tee_shares_its_kinds_once_each_in_order_and_nothing_else() {
     ];
     let stream = Arc::new(ProcessStream::new(&clock(), 64));
     let mut subscription = stream.subscribe(ReadFrom::Now);
-    let mut tee = Tee::new(&stream, Sharing::Root, Entering::Stored(id));
-    let mut expected = vec!["resident".to_string()];
+    let mut tee = Tee::new(&stream, Sharing::Root, unlimited(), Entering::Stored(id));
+    tee.opened();
+    let mut expected = vec![format!("resident {id}")];
     for (event, shared) in table {
         tee.share(&event, None);
         expected.extend(shared);
@@ -534,6 +547,8 @@ async fn a_session_s_shared_events_reach_the_process_stream_in_its_own_order_and
     .open()
     .await;
     let row = session.row.expect("the row");
+    // Open first, so its residency is told ahead of what is compared.
+    within(session.handle.status()).await.expect("open");
     let mut process = session.stream.subscribe(ReadFrom::Now);
     let (mut events, _) = attach(&session.handle, Observer {
         attends: Some(None),
@@ -777,8 +792,8 @@ async fn the_items_a_wake_refused_for_its_profile_puts_off_are_told_with_the_ref
 
 // What the runtime tells.
 
-/// A session created with its row is told created, then resident, then its turn; released when it
-/// is let go; and opened again, only resident.
+/// A session created with its row is told created, then resident once it is open, then its turn;
+/// released when it is let go; and opened again, only resident.
 #[tokio::test(start_paused = true)]
 async fn a_session_created_with_its_row_is_told_created_then_resident_and_opened_again_resident() {
     let install = Install::new();
@@ -789,9 +804,10 @@ async fn a_session_created_with_its_row_is_told_created_then_resident_and_opened
         .await
         .expect("created");
     let id = handle.id().expect("its row is written");
+    answered(handle.status()).await.expect("open");
     assert_eq!(told(&mut process), [
         format!("created {id}"),
-        "resident".to_string()
+        format!("resident {id}, created")
     ]);
     scripts.give(id, vec![text_round("hello")]);
     run_a_turn(&handle, "hi").await;
@@ -808,7 +824,100 @@ async fn a_session_created_with_its_row_is_told_created_then_resident_and_opened
     answered(runtime.session(id).status())
         .await
         .expect("opened again");
-    assert_eq!(told(&mut process), ["resident".to_string()]);
+    assert_eq!(told(&mut process), [format!("resident {id}")]);
+}
+
+/// A stored session is told resident by its id once it is open: what only a session held here
+/// shows of itself is there to read by then, the checklist its conversation left among it, read in
+/// the step the event is read in. Let go, it is told released by its id. The session's task goes on
+/// as the reader is handed the event, so one opening proves little: enough of them that a session
+/// told resident before it is open is read so at least once.
+#[tokio::test(start_paused = true)]
+async fn a_stored_session_is_told_resident_once_it_is_open_and_released_once_let_go() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let id = stored(&install, &runtime).await;
+    scripts.give(id, vec![
+        meka_agent::testing::checklist_call_round(
+            "add-1",
+            "checklist_add",
+            serde_json::json!({"items": ["finish the report"]}),
+        ),
+        text_round("first"),
+    ]);
+    let handle = runtime.session(id);
+    run_a_turn(&handle, "hello").await;
+    answered(handle.release(Undelivered::Stay))
+        .await
+        .expect("released");
+
+    let mut process = runtime.subscribe(ReadFrom::Now);
+    for opening in 0..32 {
+        let handle = runtime.session(id);
+        let resident = loop {
+            let published = answered(process.next()).await.expect("the stream goes on");
+            if matches!(&*published.event, ProcessEvent::Resident { .. }) {
+                break published.event;
+            }
+        };
+        let (_, live) = runtime.lookup(id).expect("resident here");
+        assert!(
+            matches!(
+                &*resident,
+                ProcessEvent::Resident {
+                    id: told,
+                    whose: Sharing::Root,
+                    created: false,
+                } if *told == id
+            ),
+            "opening {opening}: {resident:?}"
+        );
+        assert!(live.settings.is_some(), "opening {opening}: {live:?}");
+        assert!(
+            live.checklist
+                .iter()
+                .any(|item| item.text == "finish the report"),
+            "opening {opening}: {:?}",
+            live.checklist
+        );
+        answered(handle.release(Undelivered::Stay))
+            .await
+            .expect("released");
+        assert_eq!(
+            told(&mut process),
+            [format!("released {id}")],
+            "opening {opening}"
+        );
+    }
+}
+
+/// Nothing of a session's residency is told while the process is leaving: a stored session opened
+/// once leaving has begun is not told resident, and neither it nor one told resident before is
+/// told released as it is let go.
+#[tokio::test(start_paused = true)]
+async fn nothing_of_a_session_s_residency_is_told_while_the_process_is_leaving() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let id = stored(&install, &runtime).await;
+    let before = answered(runtime.create(install.session()))
+        .await
+        .expect("created");
+    answered(before.status()).await.expect("open");
+    let mut process = runtime.subscribe(ReadFrom::Now);
+
+    runtime.begin_leaving();
+    let opened = runtime.session(id);
+    answered(opened.status())
+        .await
+        .expect("opened while leaving");
+    for handle in [&opened, &before] {
+        answered(handle.release(Undelivered::Stay))
+            .await
+            .expect("released");
+    }
+    assert_eq!(told(&mut process), Vec::<String>::new());
 }
 
 /// A session whose row its first turn writes is told nothing before it: a setting changed meanwhile
@@ -835,7 +944,7 @@ async fn a_session_created_at_its_first_turn_is_told_created_then_resident_ahead
     let told = told(&mut process);
     assert_eq!(
         told.get(..2),
-        Some(&[format!("created {id}"), "resident".to_string()][..]),
+        Some(&[format!("created {id}"), format!("resident {id}, created")][..]),
         "{told:?}"
     );
     assert!(
@@ -961,31 +1070,29 @@ async fn a_subscriber_that_reads_nothing_is_told_its_gap_and_holds_nothing_up() 
     assert!(told.len() < 60, "goes on from the newest: {}", told.len());
 }
 
-/// A shutdown closes the stream once it has told each session it released: a subscriber reads
-/// each release, then nothing, and one that subscribes after is handed nothing.
+/// A shutdown lets every session go and tells none of it, its leaving begun, then closes the
+/// stream: a subscriber reads nothing but the stream's end, and one that subscribes after is handed
+/// nothing.
 #[tokio::test(start_paused = true)]
-async fn a_shutdown_closes_the_stream_after_telling_each_session_released() {
+async fn a_shutdown_tells_none_of_its_releases_and_closes_the_stream() {
     let install = Install::new();
     let scripts = Scripts::new();
     let runtime = install.runtime(&scripts).await;
-    let mut ids = Vec::new();
     for _ in 0..2 {
         let handle = answered(runtime.create(install.session()))
             .await
             .expect("created");
-        ids.push(handle.id().expect("its row is written"));
+        answered(handle.status()).await.expect("open");
     }
     let mut process = runtime.subscribe(ReadFrom::Now);
     let later = runtime.clone();
-    answered(runtime.shutdown()).await;
-    let mut released = Vec::new();
+    let report = answered(runtime.shutdown()).await;
+    assert_eq!(report.released.len(), 2, "both let go");
+    let mut told = Vec::new();
     while let Some(published) = answered(process.next()).await {
-        released.push(said(&published.event));
+        told.push(said(&published.event));
     }
-    released.sort();
-    let mut expected: Vec<String> = ids.iter().map(|id| format!("released {id}")).collect();
-    expected.sort();
-    assert_eq!(released, expected);
+    assert_eq!(told, Vec::<String>::new());
     assert!(
         answered(later.subscribe(ReadFrom::Now).next())
             .await

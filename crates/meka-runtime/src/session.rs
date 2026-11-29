@@ -968,6 +968,9 @@ impl Session {
         // Taken before anything is served: the first observer's snapshot holds what the opening
         // said, the checklist a stored conversation left among it, and not an event behind it.
         self.drain().await;
+        // Told resident once what the opening said is taken, so a record read from then on is what
+        // only a session held here shows, its checklist among it.
+        self.tee.opened();
         while !matches!(self.state, State::Closing { flight: None, .. })
             || self.runs.is_running()
             || self.children.count() > 0

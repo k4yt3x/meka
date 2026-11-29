@@ -18,6 +18,7 @@ use super::{
         Reader, SessionRecord, TurnEvent, Vocabulary,
     },
     process::Runtime,
+    session::TurnSlots,
 };
 
 /// What this process did, as a host that keeps a list of sessions is told it.
@@ -30,11 +31,23 @@ pub enum ProcessEvent {
     SessionDeleted {
         id: Uuid,
     },
-    /// A session is resident here from now on.
-    Resident,
-    /// A session resident here was let go.
+    /// A session is resident here from now on, its opening complete: what only a session held here
+    /// shows of itself can be read of it. Told of no session while the process is leaving.
+    Resident {
+        id: Uuid,
+        /// Whether the session is a root's or a sub-agent's.
+        whose: Sharing,
+        /// Whether it was created here, which `SessionCreated` told ahead of this, rather than
+        /// opened from its row.
+        created: bool,
+    },
+    /// A session told resident here was let go, its close complete: one whose close deleted it was
+    /// told deleted ahead of this. Told of no session while the process is leaving, since a
+    /// shutdown lets every session go and then closes the stream.
     Released {
         id: Uuid,
+        /// Whether the session is a root's or a sub-agent's.
+        whose: Sharing,
     },
     Turn {
         session: Uuid,
@@ -201,7 +214,7 @@ pub enum Sharing {
     Child,
 }
 
-/// How a session became resident here, which its tee tells as it is built.
+/// How a session became resident here, which its tee tells once it is open.
 #[derive(Debug)]
 pub(crate) enum Entering {
     /// Opened from its stored row.
@@ -214,27 +227,45 @@ pub(crate) enum Entering {
 
 /// What a resident session shares with the process stream of what it publishes, which only the
 /// session's task holds and feeds, from the one call that publishes on the session's own stream.
-/// Built once the session's opening has succeeded, so a failed opening tells nothing; dropped as
-/// the session is let go, or its task is aborted, which tells it released.
+/// Built once the session's opening has succeeded, so a failed opening tells nothing; told when the
+/// session is open, which tells it resident; dropped as the session is let go, or its task is
+/// aborted, which tells it released.
 pub(crate) struct Tee {
     stream: Arc<ProcessStream>,
     sharing: Sharing,
-    /// The session's id, once it was told resident.
+    /// What the session's turns are taken on, which says whether the process is leaving.
+    slots: Arc<dyn TurnSlots>,
+    /// The session's id, once it has a row: what is shared is named by it.
     session: Option<Uuid>,
+    /// Whether the session was created here rather than opened from its row.
+    created: bool,
+    /// Whether the session is open.
+    open: bool,
+    /// Whether it was told resident, which its release is told for.
+    resident: bool,
 }
 
 impl Tee {
-    /// A tee on `stream`, which tells at once what `entering` is: a stored session resident, a
-    /// session created with its row created and then resident, and nothing yet of one whose row is
-    /// not written.
-    pub(crate) fn new(stream: &Arc<ProcessStream>, sharing: Sharing, entering: Entering) -> Self {
+    /// A tee on `stream`, which tells at once what `entering` is: a session created with its row
+    /// created, and nothing yet of a stored session or of one whose row is not written. `slots`
+    /// says whether the process is leaving.
+    pub(crate) fn new(
+        stream: &Arc<ProcessStream>,
+        sharing: Sharing,
+        slots: Arc<dyn TurnSlots>,
+        entering: Entering,
+    ) -> Self {
         let mut tee = Self {
             stream: Arc::clone(stream),
             sharing,
+            slots,
             session: None,
+            created: false,
+            open: false,
+            resident: false,
         };
         match entering {
-            Entering::Stored(id) => tee.resident(id),
+            Entering::Stored(id) => tee.session = Some(id),
             Entering::Created(record) => tee.created(record),
             Entering::Unwritten => {}
         }
@@ -244,13 +275,33 @@ impl Tee {
     fn created(&mut self, record: Box<SessionRecord>) {
         if let Some(id) = record.id() {
             self.stream.publish(ProcessEvent::SessionCreated(record));
-            self.resident(id);
+            self.session = Some(id);
+            self.created = true;
+            self.tell_resident();
         }
     }
 
-    fn resident(&mut self, id: Uuid) {
-        self.stream.publish(ProcessEvent::Resident);
-        self.session = Some(id);
+    /// The session is open: told resident now, or once it has a row when it has none yet.
+    pub(crate) fn opened(&mut self) {
+        self.open = true;
+        self.tell_resident();
+    }
+
+    /// Tell the session resident, once it is open and has a row; never while the process is
+    /// leaving, which lets every session go.
+    fn tell_resident(&mut self) {
+        let Some(id) = self.session else {
+            return;
+        };
+        if !self.open || self.resident || self.slots.is_leaving() {
+            return;
+        }
+        self.stream.publish(ProcessEvent::Resident {
+            id,
+            whose: self.sharing,
+            created: self.created,
+        });
+        self.resident = true;
     }
 
     /// Share `event`, which the session publishes on its own stream in the same call, said in
@@ -303,8 +354,14 @@ impl Tee {
 
 impl Drop for Tee {
     fn drop(&mut self) {
-        if let Some(id) = self.session {
-            self.stream.publish(ProcessEvent::Released { id });
+        if let Some(id) = self.session
+            && self.resident
+            && !self.slots.is_leaving()
+        {
+            self.stream.publish(ProcessEvent::Released {
+                id,
+                whose: self.sharing,
+            });
         }
     }
 }

@@ -2203,6 +2203,52 @@ fn the_server_feed_tells_records_and_a_root_s_turns_and_prompts() {
     assert!(gap.data.get("session_id").is_none());
 }
 
+/// The server feed tells a root session loaded here and let go by its record, read as it is due:
+/// not a sub-agent's, whose record shows nothing of its residency, nor the residency of a session
+/// created here, which its creation told.
+#[test]
+fn the_server_feed_tells_a_root_s_load_and_release_by_its_record_and_no_other_residency() {
+    let mut feed = ServerFeed::new(false);
+    let mut out = Vec::new();
+    for event in [
+        ProcessEvent::Resident {
+            id: SESSION,
+            whose: Sharing::Root,
+            created: false,
+        },
+        ProcessEvent::Resident {
+            id: SESSION,
+            whose: Sharing::Root,
+            created: true,
+        },
+        ProcessEvent::Resident {
+            id: SESSION,
+            whose: Sharing::Child,
+            created: false,
+        },
+        ProcessEvent::Released {
+            id: SESSION,
+            whose: Sharing::Child,
+        },
+        ProcessEvent::Released {
+            id: SESSION,
+            whose: Sharing::Root,
+        },
+    ] {
+        out.extend(feed.translate(&process(event)));
+    }
+    assert_eq!(kinds_of(&out), [
+        ("session.updated", None),
+        ("session.updated", None)
+    ]);
+    for due in &out {
+        let Out::RecordDue(due) = due else {
+            panic!("a record due: {due:#?}");
+        };
+        assert_eq!(due.session, SESSION);
+    }
+}
+
 /// A server feed's translator that begins while a sub-agent works is sent nothing of the
 /// sub-agent's turns, though it never saw the sub-agent created or started.
 #[test]
@@ -2622,7 +2668,10 @@ fn the_webhooks_keep_nothing_without_bound() {
     webhooks.deliveries(&process(ProcessEvent::Task(delivered)));
     assert_eq!(webhooks.held_for_test(), 0, "a delivered task is let go");
     for gone in [
-        ProcessEvent::Released { id: SESSION },
+        ProcessEvent::Released {
+            id: SESSION,
+            whose: Sharing::Root,
+        },
         ProcessEvent::SessionDeleted { id: SESSION },
     ] {
         webhooks.deliveries(&process(ProcessEvent::Task(finished("task_2"))));

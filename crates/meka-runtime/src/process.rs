@@ -1403,7 +1403,9 @@ impl Runtime {
     /// What a child's session opens on, `engine` built by its parent's call over its row `row`:
     /// on its parent's place under the cap, opening no turn of its own and never let go for
     /// idleness, its registry its parent's listing, which it does not follow. Told on the process
-    /// stream as a sub-agent's, a spawn's as created, the tee built last.
+    /// stream as a sub-agent's, a spawn's as created, the tee built last and told open at once: the
+    /// call has opened it whole, nothing of its record waits on its own task, and its residency is
+    /// told ahead of the start its parent tells.
     pub(super) fn child_parts(
         &self,
         engine: ChildEngine,
@@ -1435,6 +1437,14 @@ impl Runtime {
         } else {
             Entering::Stored(row.id)
         };
+        let slots: Arc<dyn TurnSlots> = Arc::new(ChildSlots(Arc::clone(&opening.slots)));
+        let mut tee = Tee::new(
+            &opening.stream,
+            Sharing::Child,
+            Arc::clone(&slots),
+            entering,
+        );
+        tee.opened();
         SessionParts {
             agent,
             store: opening.assembly.store.clone(),
@@ -1449,7 +1459,7 @@ impl Runtime {
             intake,
             reports: wiring.reports,
             shows_reasoning: wiring.shows_reasoning,
-            slots: Arc::new(ChildSlots(Arc::clone(&opening.slots))),
+            slots,
             mark: opening.mark.clone(),
             replay_events: opening.settings.replay_events,
             answers: ClientAnswers::default(),
@@ -1465,7 +1475,7 @@ impl Runtime {
             write_order: wiring.write_order,
             children: Children::new(wiring.heard),
             parent_call: Some(parent_call),
-            tee: Tee::new(&opening.stream, Sharing::Child, entering),
+            tee,
         }
     }
 
@@ -2182,6 +2192,7 @@ impl Opening {
             children,
         } = engine;
         let slots: Arc<dyn TurnSlots> = self.slots;
+        let tee = Tee::new(&self.stream, Sharing::Root, Arc::clone(&slots), entering);
         SessionParts {
             agent,
             store: self.assembly.store.clone(),
@@ -2209,7 +2220,7 @@ impl Opening {
             follows_the_client: true,
             interrupts,
             write_order,
-            tee: Tee::new(&self.stream, Sharing::Root, entering),
+            tee,
             config: Arc::clone(&self.assembly.config),
             arrivals,
             children,

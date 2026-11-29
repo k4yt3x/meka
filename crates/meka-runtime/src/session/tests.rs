@@ -683,7 +683,7 @@ impl Setup {
             intake,
             reports,
             shows_reasoning,
-            slots: self.slots,
+            slots: Arc::clone(&self.slots),
             mark: HighWaterMark::default(),
             replay_events: 256,
             answers: self.answers.unwrap_or_default(),
@@ -700,6 +700,7 @@ impl Setup {
             tee: Tee::new(
                 &self.stream,
                 Sharing::Root,
+                self.slots,
                 row.map_or(Entering::Unwritten, Entering::Stored),
             ),
             config: Arc::new(meka_base::config::ResolvedConfig::resolve(
@@ -801,7 +802,7 @@ impl meka_base::ports::Events for HeldAfterTurnStarted {
 }
 
 /// Slots without a limit, for a process that sets none and never leaves.
-struct Unlimited;
+pub(crate) struct Unlimited;
 
 impl TurnSlots for Unlimited {
     fn take(&self, _waiter: Option<&SessionHandle>) -> Result<TurnSlot> {

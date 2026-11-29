@@ -3244,19 +3244,19 @@ async fn the_process_stream_tells_a_sub_agent_s_life_in_order_and_none_of_its_pr
     assert!(
         !told
             .iter()
-            .any(|event| matches!(&**event, ProcessEvent::Released { id } if *id == root_id)),
+            .any(|event| matches!(&**event, ProcessEvent::Released { id, .. } if *id == root_id)),
         "{told:?}"
     );
     let residents: Vec<usize> = told
         .iter()
         .enumerate()
-        .filter(|(_, event)| matches!(&***event, ProcessEvent::Resident))
+        .filter(|(_, event)| matches!(&***event, ProcessEvent::Resident { .. }))
         .map(|(at, _)| at)
         .collect();
     let [spawned_resident, followed_resident] = residents[..] else {
         panic!("two told resident: {told:?}");
     };
-    let released = |id: Uuid| move |event: &ProcessEvent| matches!(event, ProcessEvent::Released { id: released } if *released == id);
+    let released = |id: Uuid| move |event: &ProcessEvent| matches!(event, ProcessEvent::Released { id: released, .. } if *released == id);
     let child_event = |started: bool, id: Uuid| {
         move |event: &ProcessEvent| match event {
             ProcessEvent::Child { event } => match event {
@@ -4230,14 +4230,14 @@ async fn a_delete_under_a_sub_agent_at_work_ends_it_before_the_tree_s_rows_go() 
     );
     let first = deleted[0].0;
     let of_the_child = |event: &ProcessEvent| match event {
-        ProcessEvent::Released { id } => *id == child,
+        ProcessEvent::Released { id, .. } => *id == child,
         ProcessEvent::Turn { session, .. } => *session == child,
         ProcessEvent::Session(record) => record.id() == Some(child),
         _ => false,
     };
     let released = told
         .iter()
-        .position(|event| matches!(&**event, ProcessEvent::Released { id } if *id == child));
+        .position(|event| matches!(&**event, ProcessEvent::Released { id, .. } if *id == child));
     assert!(
         released.is_some_and(|at| at < first),
         "the sub-agent's release comes first: {told:?}"
@@ -4246,7 +4246,7 @@ async fn a_delete_under_a_sub_agent_at_work_ends_it_before_the_tree_s_rows_go() 
     assert!(
         !told[first..]
             .iter()
-            .any(|event| of_the_child(event) || matches!(&**event, ProcessEvent::Resident)),
+            .any(|event| of_the_child(event) || matches!(&**event, ProcessEvent::Resident { .. })),
         "{told:?}"
     );
     let store = runtime.store_for_test();

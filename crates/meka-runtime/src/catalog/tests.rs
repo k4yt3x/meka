@@ -3185,7 +3185,7 @@ fn deletions(told: &[Arc<ProcessEvent>]) -> Vec<String> {
     told.iter()
         .filter_map(|event| match &**event {
             ProcessEvent::SessionDeleted { id } => Some(format!("deleted {id}")),
-            ProcessEvent::Released { id } => Some(format!("released {id}")),
+            ProcessEvent::Released { id, .. } => Some(format!("released {id}")),
             _ => None,
         })
         .collect()
@@ -3434,7 +3434,7 @@ async fn an_item_left_for_a_dormant_session_opens_its_turn_at_once() {
             } if *session == id && change.was.is_none() => {
                 order.push("told");
             }
-            ProcessEvent::Resident => order.push("resident"),
+            ProcessEvent::Resident { .. } => order.push("resident"),
             ProcessEvent::Turn {
                 session,
                 event: TurnEvent::Started(_),
@@ -3898,7 +3898,7 @@ async fn a_replayed_key_opens_nothing_where_the_process_opens_turns() {
     assert!(again.replayed);
     loop {
         let event = within(process.next()).await.expect("the stream").event;
-        if matches!(&*event, ProcessEvent::Resident) {
+        if matches!(&*event, ProcessEvent::Resident { .. }) {
             break;
         }
     }

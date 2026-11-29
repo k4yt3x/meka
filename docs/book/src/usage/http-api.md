@@ -238,14 +238,17 @@ MCP server, added nothing and leaves `last_turn` alone. A compaction run between
 and the compaction's history item names it.
 
 On every response and event this API sends, a field that has no value is omitted rather than sent
-as `null`. On a session that means `last_turn` until a turn has begun, `requests_pending` on a
-session this server does not hold, `working_directory` when the row recorded none, `permission` when the session
+as `null`. On a session that means `last_turn` until a turn has begun, `inbox_pending`,
+`requests_pending` and `checklist` on a session this server does not hold, `working_directory` when the row recorded none, `permission` when the session
 is not loaded and its row records no level, and `parent_id`, which only a sub-agent's session
 carries. The same rule gives a turn its `refusal_text` only on a refusal and a tool call its
 `display_summary` only when the tool has a label. It is also why `meka session show --format json`
 prints the same object for the same record: the row's fields are one shape shared by both
 surfaces, and `capabilities`, `turn_in_flight`, `inbox_pending`, `requests_pending` and `checklist`
-are what the server adds to it.
+are what the server adds to it. Whether the server holds a session changes as it loads the
+session, for a turn, an attach or an inbox item, and as it lets the session go after the [idle
+timeout](#idle-timeout); [the server feed](#the-server-feed) tells each with a `session.updated`,
+so a list of sessions learns it without asking again.
 
 `profile` names a profile in the server's `config.toml`; `GET /v1/profiles` lists them, and a name
 that is not configured is a `422` whose `detail` reads `no profile named 'x' (configured: a, b)`.
@@ -1064,7 +1067,7 @@ falls behind.
 | Event | Payload | When |
 |-------|---------|------|
 | `session.created` | the session record, as `GET /v1/sessions/{id}` answers | A session was created, forked, imported, or spawned as a sub-agent by this process |
-| `session.updated` | the session record | A `PATCH` changed it, its first prompt gave it its title, or a sub-agent's run on it began or ended |
+| `session.updated` | the session record | A `PATCH` changed it, its first prompt gave it its title, this process loaded it or let it go, or a sub-agent's run on it began or ended |
 | `session.deleted` | `id`, `session_id` | A `DELETE`, or the idle sweep with `delete_on_idle` |
 | `turn.started`, `turn.finished`, `turn.failed`, `turn.canceled` | as on the session feed | Every turn on every session this process holds, deltas left out; a sub-agent's run reaches this feed as the `session.updated` on its record |
 | `approval.requested`, `approval.resolved`, `elicitation.requested`, `elicitation.resolved` | as on the session feed | A prompt was parked or closed, which moves `requests_pending` |

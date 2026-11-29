@@ -1381,6 +1381,18 @@ impl ServerFeed {
                 SseEventType::SessionDeleted,
                 json!({ "id": id.to_string(), "session_id": id.to_string() }),
             ),
+            // What only a session this server holds shows of itself comes and goes with it. A
+            // sub-agent's record shows none of it, a session created here was told with its
+            // creation, and a deleted one's record cannot be read once it is let go.
+            ProcessEvent::Resident {
+                id,
+                whose: Sharing::Root,
+                created: false,
+            }
+            | ProcessEvent::Released {
+                id,
+                whose: Sharing::Root,
+            } => due(*id, SseEventType::SessionUpdated, None),
             ProcessEvent::Child {
                 event: ChildEvent::Started { child, .. },
             } => due(*child, SseEventType::SessionUpdated, Some(true)),
@@ -1417,7 +1429,7 @@ impl ServerFeed {
                 vec![Out::Frame(Gap { dropped: *missed }.event(None))]
             }
             ProcessEvent::Turn { .. }
-            | ProcessEvent::Resident
+            | ProcessEvent::Resident { .. }
             | ProcessEvent::Released { .. }
             | ProcessEvent::Inbox { .. }
             | ProcessEvent::Task(_) => Vec::new(),
@@ -1535,7 +1547,7 @@ impl Webhooks {
                     .into_iter()
                     .collect()
             }
-            ProcessEvent::Released { id } | ProcessEvent::SessionDeleted { id } => {
+            ProcessEvent::Released { id, .. } | ProcessEvent::SessionDeleted { id } => {
                 self.offered.remove(id);
                 Vec::new()
             }

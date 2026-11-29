@@ -46,6 +46,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A title set from a session's first prompt is announced with `session.updated`.
 - `inbox.deferred`, `inbox.failed` and `inbox.withdrawn` come before their turn's end and name it.
 - A sub-agent's start is announced by a `session.updated` after its `session.created`.
+- `GET /v1/feed` sends `session.updated` when the server loads a session or lets it go.
 - Inbox items of a session that cannot be opened are given up once `inbox_retry_ceiling` passes.
 - `[serve].stream_replay_events` counts events kept, so a resuming reader can get fewer frames.
 - On the screen, what Enter leaves during a turn survives leaving and waits again on resume.

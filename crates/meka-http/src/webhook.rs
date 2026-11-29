@@ -361,7 +361,7 @@ pub(crate) fn spawn(state: &ServeState) -> tokio::task::JoinHandle<()> {
 
 /// Read `subscription` promptly, as a subscriber that misses nothing must, log each root session's
 /// failed turn, and send what each event delivers. The tasks ended and announced by nobody are read
-/// at the start and each time a session becomes resident here, which is when a task left by an
+/// at the start and each time a session is told resident here, which is when a task left by an
 /// earlier process can first be told.
 async fn deliver(
     runtime: Runtime,
@@ -386,7 +386,7 @@ async fn deliver(
         for delivery in webhooks.deliveries(&published) {
             send(&runtime.tasks(), &sender, delivery);
         }
-        if matches!(&*published.event, ProcessEvent::Resident) {
+        if matches!(&*published.event, ProcessEvent::Resident { .. }) {
             sweep(&runtime, &sender, &mut webhooks).await;
         }
     }
