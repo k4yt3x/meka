@@ -120,6 +120,11 @@ fn stored_text(file: &Path) -> Option<String> {
 /// The store's cross-process lock, which every write and delete holds across its checks and its
 /// change.
 fn lock(root: &Path) -> Result<crate::fs::StoreLock, String> {
+    // Said ahead of the wait, which is silent for as long as another process holds the store.
+    tracing::debug!(
+        "taking the skill store's lock at {root}",
+        root = root.display()
+    );
     crate::fs::lock_store(root).map_err(|error| {
         tracing::warn!(
             "failed to lock the skill store at {root}: {error}",

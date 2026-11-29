@@ -186,10 +186,18 @@ enabled = ["read", "unrestricted"]
         drain(child.stdout.take().expect("stdout"));
         let stderr = child.stderr.take().expect("stderr");
         let bind = format!("127.0.0.1:{port}");
-        match support::wait_for_serve(&bind, &mut child, stderr, Duration::from_secs(30)) {
+        let logged = support::Logged::default();
+        match support::wait_for_serve_logged(
+            &bind,
+            &mut child,
+            stderr,
+            Duration::from_secs(30),
+            &logged,
+        ) {
             support::Started::Ready(logs) => ServeProcess {
                 child,
                 logs: Some(logs),
+                logged,
                 port,
             },
             support::Started::Exited(status, stderr) => panic!(
@@ -199,6 +207,7 @@ enabled = ["read", "unrestricted"]
                 let mut process = ServeProcess {
                     child,
                     logs: Some(logs),
+                    logged,
                     port,
                 };
                 panic!(
@@ -308,7 +317,7 @@ enabled = ["read", "unrestricted"]
                      gate_kind, gate_spec_json, gate_permission, created_at, next_fire_at) \
                      VALUES (?1, ?2, 'every', ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
                     rusqlite::params![
-                        format!("schedule-{}", schedule.name),
+                        format!("{}-schedule", schedule.name),
                         schedule.session_id,
                         schedule.every,
                         schedule.prompt,
@@ -334,6 +343,8 @@ enabled = ["read", "unrestricted"]
 /// The arguments [`Cluster::plant_schedule`] takes, named rather than positional because four of
 /// the six are strings and a call site of bare literals says nothing.
 struct PlantedSchedule<'a> {
+    /// Leads the schedule's id, `<name>-schedule`, so the short id a host's log names it by tells
+    /// it apart from the others.
     name: &'a str,
     session_id: &'a str,
     every: &'a str,
@@ -349,6 +360,8 @@ struct PlantedSchedule<'a> {
 struct ServeProcess {
     child: Child,
     logs: Option<std::thread::JoinHandle<String>>,
+    /// What the server has logged so far, for a test that waits on a line it logs as it acts.
+    logged: support::Logged,
     /// Where the server listens, for the tests that talk to it over HTTP.
     port: u16,
 }
@@ -407,10 +420,9 @@ fn one_slow_reply(text: &str, thinking_for: Duration) -> serde_json::Value {
 /// A gate command that records one run and then declines, spelled for the host's own shell.
 ///
 /// `shell_execute` runs `powershell.exe -Command` on Windows and a POSIX shell elsewhere, and a
-/// gate is an ordinary command. The POSIX spelling alone (`printf 'ran\n' >> …`) has no `printf` in
-/// PowerShell, so on Windows the log stayed empty, [`gate_runs`] read zero forever, and the test
-/// timed out waiting rather than failing on the claim semantics it exists to measure. `sleep` needs
-/// no such treatment: PowerShell aliases it to `Start-Sleep`.
+/// gate is an ordinary command, so each shell gets its own spelling: PowerShell has no `printf`,
+/// and a gate spelled for the other shell records nothing, which [`gate_runs`] reads as a gate
+/// that never ran.
 fn record_a_run_then_decline(log: &Path) -> String {
     if cfg!(windows) {
         format!(
@@ -425,12 +437,10 @@ fn record_a_run_then_decline(log: &Path) -> String {
 /// A command that runs for a few seconds and then leaves a file behind, spelled for the host's own
 /// shell.
 ///
-/// The sibling of [`record_a_run_then_decline`], and it was missed when that one was written: the
-/// POSIX spelling `printf done > …` has no `printf` in PowerShell, so on Windows the command died
-/// the instant its sleep ended and the proof file was never written. The test then read that as the
-/// product having thrown a completed task's outcome away, which is the one thing it exists to deny,
-/// so the Windows leg of CI failed on a claim about the shell rather than about Meka. `sleep` needs
-/// no such treatment; PowerShell aliases it to `Start-Sleep`.
+/// The sibling of [`record_a_run_then_decline`], for the same reason: PowerShell has no `printf`,
+/// so the POSIX spelling dies there as its sleep ends and leaves no proof, which a test reads as a
+/// completed task's outcome thrown away. `sleep` needs no such treatment; PowerShell aliases it to
+/// `Start-Sleep`.
 fn sleep_then_leave_proof(seconds: u32, proof: &Path) -> String {
     if cfg!(windows) {
         format!(
@@ -646,9 +656,17 @@ fn a_conversation_being_written_cannot_be_forked_out_from_under_itself() {
     assert_eq!(cluster.session_count(), 2);
 }
 
-/// How long the decoy schedule's gate blocks the host that claimed it. Long enough that the other
-/// host has tens of poll ticks inside the window, short enough that a test costs seconds.
-const DECOY_GATE: Duration = Duration::from_secs(3);
+/// A gate command that records one run in `log`, then holds its host until `release` exists and
+/// declines, spelled for the host's own shell as [`record_a_run_then_decline`] is.
+fn record_a_run_then_hold_until(log: &Path, release: &Path) -> String {
+    let record = if cfg!(windows) {
+        format!("Add-Content -LiteralPath '{}' -Value 'ran'", log.display())
+    } else {
+        format!("printf 'ran\\n' >> '{}'", log.display())
+    };
+    let wait = support::wait_for_file_command(&release.to_string_lossy());
+    format!("{record}; {wait}; exit 1")
+}
 
 /// Plant a decoy alongside the schedule under test, so the two hosts *must* contend for it.
 ///
@@ -657,15 +675,22 @@ const DECOY_GATE: Duration = Duration::from_secs(3);
 /// align by chance is what makes a race test flaky, so this arranges the collision instead.
 ///
 /// The decoy is more overdue than the real schedule, and `list_due_schedules` orders by fire time,
-/// so every host takes it first. Exactly one host can claim it; that host then sits inside the
-/// decoy's gate command for [`DECOY_GATE`] while still holding the due list it read *before* the
-/// claim -- a list in which the real schedule is unclaimed. The other host takes the real schedule
-/// during that window. When the blocked host reaches the real schedule it is holding a copy of a
-/// row that has moved, which is the exact interleaving two servers hit by chance in production.
+/// so every host takes it first. Exactly one host can claim it, and its gate records the run in
+/// `decoy_log`; that host then sits inside the gate until `release` exists, while still holding
+/// the due list it read *before* the claim -- a list in which the real schedule is unclaimed. The
+/// other host takes the real schedule meanwhile, and the test makes `release` once it has. When the
+/// held host reaches the real schedule it is holding a copy of a row that has moved, which is the
+/// exact interleaving two servers hit by chance in production.
 ///
 /// Both rows land in one transaction, so no host can ever see a due list with one of them in it.
-fn plant_a_decoy_and_the_schedule(cluster: &Cluster, session: &str, schedule: PlantedSchedule<'_>) {
-    let decoy = format!("sleep {}; exit 1", DECOY_GATE.as_secs());
+fn plant_a_decoy_and_the_schedule(
+    cluster: &Cluster,
+    session: &str,
+    decoy_log: &Path,
+    release: &Path,
+    schedule: PlantedSchedule<'_>,
+) {
+    let decoy = record_a_run_then_hold_until(decoy_log, release);
     cluster.plant_schedules(&[
         PlantedSchedule {
             name: "decoy",
@@ -705,7 +730,9 @@ fn two_servers_do_not_both_claim_one_scheduled_occurrence() {
 
     let log = cluster.path("gate.log");
     let gate = record_a_run_then_decline(&log);
-    plant_a_decoy_and_the_schedule(&cluster, &session, PlantedSchedule {
+    let decoy_log = cluster.path("decoy.log");
+    let release = cluster.path("release");
+    plant_a_decoy_and_the_schedule(&cluster, &session, &decoy_log, &release, PlantedSchedule {
         name: "shared",
         session_id: &session,
         every: "1h",
@@ -714,14 +741,33 @@ fn two_servers_do_not_both_claim_one_scheduled_occurrence() {
         overdue_by: Duration::from_secs(60),
     });
 
+    // One host runs the schedule under test while the other sits in the decoy's gate. Both in the
+    // decoy's gate is one occurrence claimed twice, and then neither reaches the schedule under
+    // test until released.
     wait_until(
         "the occurrence to be claimed",
         Duration::from_secs(30),
-        || gate_runs(&log) >= 1,
+        || gate_runs(&log) >= 1 || gate_runs(&decoy_log) >= 2,
     );
-    // Past the decoy's gate, so the host it blocked has reached the schedule under test and been
-    // told no. Without that answer it runs the gate a second time, here.
-    std::thread::sleep(DECOY_GATE + Duration::from_secs(2));
+    // The host the decoy holds goes on only now, to the schedule under test, which it either is
+    // told is claimed, as its log says, or claims and runs a second time.
+    std::fs::write(&release, "").expect("release the decoy's gate");
+    let told_no = |server: &ServeProcess| {
+        server.logged.text().lines().any(|line| {
+            line.contains("schedule shared")
+                && line.contains("was claimed for this occurrence by another host")
+        })
+    };
+    wait_until(
+        "the host the decoy held to reach the schedule under test",
+        Duration::from_secs(30),
+        || {
+            gate_runs(&log) >= 2
+                || gate_runs(&decoy_log) >= 2
+                || told_no(&first)
+                || told_no(&second)
+        },
+    );
     let logs = format!(
         "--- server one ---\n{}\n--- server two ---\n{}",
         first.stop(),
@@ -729,8 +775,8 @@ fn two_servers_do_not_both_claim_one_scheduled_occurrence() {
     );
 
     assert_eq!(
-        gate_runs(&log),
-        1,
+        (gate_runs(&decoy_log), gate_runs(&log)),
+        (1, 1),
         "one occurrence must produce one gate execution, not one per host\n{logs}"
     );
 }
@@ -1218,7 +1264,7 @@ fn a_server_neither_fires_nor_touches_the_schedules_of_a_session_another_process
         connection.execute(
             "INSERT INTO inbox_items (id, session_id, class, source, body, created_at, \
              schedule_id, occurrences, due_at, fired_at) \
-             VALUES (?1, ?2, 'steer', '', 'the held session''s schedule', ?3, 'schedule-held', 2, \
+             VALUES (?1, ?2, 'steer', '', 'the held session''s schedule', ?3, 'held-schedule', 2, \
              ?3, ?3)",
             rusqlite::params![waiting, held, now],
         )
@@ -1228,7 +1274,7 @@ fn a_server_neither_fires_nor_touches_the_schedules_of_a_session_another_process
             connection.query_row(
                 "SELECT next_fire_at, attempts, claimed_by, last_fired_at FROM schedules \
                  WHERE id = ?1",
-                [format!("schedule-{name}")],
+                [format!("{name}-schedule")],
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
             )
         })

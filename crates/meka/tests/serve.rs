@@ -2820,6 +2820,44 @@ fn parallel_schedule_creates_respect_max_schedules() {
     );
 }
 
+impl ServeTestHarness {
+    /// Block until session `id`'s task has finished whatever it was doing when this was sent: the
+    /// task does one thing at a time and reads its commands in order, and a listing of its tools is
+    /// one, so the answer comes once the pass under way (an item's wake, a fire's arrival) has
+    /// ended. Only a session this server holds can be asked.
+    fn wait_until_served(&self, id: &str) {
+        let tools = self
+            .request(reqwest::Method::GET, &format!("/v1/sessions/{id}/tools"))
+            .send()
+            .expect("tools");
+        let status = tools.status();
+        assert_eq!(
+            status,
+            200,
+            "session {id} answers through its own task only while this server holds it: {}",
+            tools.text().unwrap_or_default()
+        );
+    }
+
+    /// Block until the idle timeout has passed for every session whose last activity came before
+    /// this call: a session created now, held here with nothing to keep it, falls idle after each
+    /// of them, so once it is let go, each of them would have been too, but for what keeps it.
+    fn wait_out_the_idle_timeout(&self) {
+        let created: serde_json::Value = self
+            .request(reqwest::Method::POST, "/v1/sessions")
+            .json(&serde_json::json!({"working_directory": std::env::temp_dir().to_string_lossy()}))
+            .send()
+            .expect("create")
+            .json()
+            .expect("parse");
+        assert!(
+            created.get("requests_pending").is_some(),
+            "a session is held where it is created: {created}"
+        );
+        self.wait_until_evicted(created["id"].as_str().expect("id"));
+    }
+}
+
 /// `max_concurrent_turns` counts every turn: an inbox turn takes the same process slot a client's
 /// does, and one refused for capacity waits for the next turn's end instead of running past the
 /// cap. Two sessions with items, one slot: neither runs while the client's turn holds it, and
@@ -2876,9 +2914,10 @@ fn autonomous_turns_share_the_process_cap() {
         assert_eq!(accepted.status(), 202);
     }
 
-    // Held, not run: the client's turn has the only slot.
-    std::thread::sleep(Duration::from_millis(500));
+    // Held, not run: the client's turn has the only slot. Each session asked for one as it took
+    // its item, and its answer to a command sent behind that item says the asking is over.
     for id in &ids[1..] {
+        harness.wait_until_served(id);
         let session = view(id);
         assert_eq!(session["turn_in_flight"], false, "{session}");
         assert_eq!(session["inbox_pending"], 1, "{session}");
@@ -2911,22 +2950,15 @@ fn autonomous_turns_share_the_process_cap() {
 #[test]
 fn a_scheduled_fire_waits_for_a_free_slot() {
     let script = serde_json::json!([
-        // Session A schedules a one-shot a second out.
+        // The holding session's turn keeps the only slot until the test makes `released`.
         [
-            { "type": "tool_use_start", "id": "tu_1", "name": "schedule_create" },
+            { "type": "tool_use_start", "id": "tu_1", "name": "shell_execute" },
             { "type": "tool_use_end", "input": {
-                "prompt": "DELIVERED_PROMPT_MARKER",
-                "at": "1s"
+                "command": support::wait_for_file_command("released")
             }},
             { "type": "message_end", "stop_reason": "tool_use" }
         ],
         [
-            { "type": "text", "text": "scheduled it" },
-            { "type": "message_end", "stop_reason": "end_turn" }
-        ],
-        // Session B's turn holds the slot for four seconds.
-        [
-            { "type": "sleep", "ms": 4000 },
             { "type": "text", "text": "held the slot" },
             { "type": "message_end", "stop_reason": "end_turn" }
         ],
@@ -2941,10 +2973,21 @@ fn a_scheduled_fire_waits_for_a_free_slot() {
         "max_concurrent_turns = 1\n",
         script,
         "sk_test_token",
-        &["sessions:r", "sessions:w"],
+        &["sessions:r", "sessions:w", "schedule:w"],
     );
     let scheduling = create_session_id(&harness);
-    let holding = create_session_id(&harness);
+    let work = harness.root().join("work");
+    std::fs::create_dir_all(&work).expect("the holding session's directory");
+    let holding = harness
+        .request(reqwest::Method::POST, "/v1/sessions")
+        .json(&serde_json::json!({"working_directory": work, "permission": "unrestricted"}))
+        .send()
+        .expect("create")
+        .json::<serde_json::Value>()
+        .expect("parse")["id"]
+        .as_str()
+        .expect("id")
+        .to_string();
     let messages_of = |id: &str| -> String {
         harness
             .request(
@@ -2957,15 +3000,6 @@ fn a_scheduled_fire_waits_for_a_free_slot() {
             .expect("body")
     };
 
-    let scheduled = harness
-        .request(
-            reqwest::Method::POST,
-            &format!("/v1/sessions/{scheduling}/turns"),
-        )
-        .json(&serde_json::json!({ "message": "remind me in a second" }))
-        .send()
-        .expect("send");
-    assert_eq!(scheduled.status(), 200);
     let holder = request_on_a_thread(
         &harness,
         reqwest::Method::POST,
@@ -2973,16 +3007,52 @@ fn a_scheduled_fire_waits_for_a_free_slot() {
         serde_json::json!({ "message": "hold the slot", "stream": false }),
     );
     harness.wait_until_in_flight(&holding);
+    // Made over the API once the slot is held: a schedule a turn made would need the slot first.
+    let scheduled = harness
+        .request(reqwest::Method::POST, "/v1/schedules")
+        .json(&serde_json::json!({
+            "session_id": scheduling,
+            "prompt": "DELIVERED_PROMPT_MARKER",
+            "at": "1s",
+        }))
+        .send()
+        .expect("send");
+    assert_eq!(
+        scheduled.status(),
+        201,
+        "{}",
+        scheduled.text().unwrap_or_default()
+    );
 
-    // Due after a second and swept every second, so by three seconds the fire has been queued;
-    // without a slot its turn waits, and does not run.
-    std::thread::sleep(Duration::from_millis(3000));
+    // The session tells the fire's arrival, then asks for a slot for its turn; once it has
+    // answered a command sent behind the arrival, the asking is over, and without a slot the
+    // turn waits, and does not run.
+    let feed = open_feed(&harness, &scheduling, None, Duration::from_secs(30));
+    let arrived = read_feed_until(feed, |text| text.contains("event: schedule.fired"));
+    assert!(
+        arrived.contains("event: schedule.fired"),
+        "the fire never arrived: {arrived}"
+    );
+    harness.wait_until_served(&scheduling);
+    let session: serde_json::Value = harness
+        .request(reqwest::Method::GET, &format!("/v1/sessions/{scheduling}"))
+        .send()
+        .expect("send")
+        .json()
+        .expect("parse");
+    assert_eq!(
+        (&session["turn_in_flight"], &session["inbox_pending"]),
+        (&serde_json::json!(false), &serde_json::json!(1)),
+        "the fire's turn ran past the cap while another session's turn held the only slot: \
+         {session}"
+    );
     let while_held = messages_of(&scheduling);
     assert!(
         !while_held.contains("SCHEDULED_REPLY_MARKER"),
         "the fire ran past the cap while another session's turn held the only slot"
     );
 
+    std::fs::write(work.join("released"), "").expect("release the holding turn");
     let (status, body) = holder.join().expect("holding turn");
     assert_eq!(status, 200, "{body}");
     let deadline = Instant::now() + Duration::from_secs(30);
@@ -15795,7 +15865,9 @@ fn canceling_a_task_that_ended_already_is_a_success() {
 /// place of the user's last exchange and sent as a second consecutive user turn.
 ///
 /// The script is the assertion that no turn was spent: it holds exactly one round after the
-/// cancellation, so a poller that delivered would consume it and leave the real turn to fail.
+/// cancellation, so a poller that delivered would consume it and leave the real turn to fail. The
+/// session is let go for idleness between the two, which a run it holds forbids, so its leaving
+/// says the run's end was served; the next turn opens it again.
 #[test]
 fn a_canceled_task_rides_on_the_next_turn_instead_of_causing_one() {
     let script = serde_json::json!([
@@ -15813,10 +15885,11 @@ fn a_canceled_task_rides_on_the_next_turn_instead_of_causing_one() {
             { "type": "message_end", "stop_reason": "end_turn" }
         ]
     ]);
-    // Polled fast, so "the poller did not deliver" is a fact about the branch rather than about
-    // the test finishing before the first tick.
+    // Polled fast, so the watcher passes over the idle session several times before the idle
+    // timeout lets it go.
     let harness = ServeTestHarness::spawn(
-        "\n[background]\nenabled = true\n\n[schedule]\npoll_interval = \"200ms\"\n",
+        "idle_timeout = \"1s\"\n\n[background]\nenabled = true\n\n[schedule]\npoll_interval = \
+         \"200ms\"\n",
         script,
     );
     let id = start_streaming_session(&harness);
@@ -15858,25 +15931,9 @@ fn a_canceled_task_rides_on_the_next_turn_instead_of_causing_one() {
             .expect("parse");
         body["messages"].as_array().expect("messages").clone()
     };
-    let before = messages(&harness);
 
-    let cancel = harness
-        .request(reqwest::Method::DELETE, &format!("/v1/tasks/{task_id}"))
-        .send()
-        .expect("send");
-    assert_eq!(cancel.status(), 204, "the task must cancel");
-
-    // Several poll intervals, so a delivering poller has every chance to prove itself.
-    std::thread::sleep(Duration::from_secs(2));
-    assert_eq!(
-        messages(&harness).len(),
-        before.len(),
-        "a cancellation must add no message of its own: it would be a turn boundary with no turn \
-         behind it"
-    );
-
-    // The first turn detached the command and may still be finishing its own last round; the
-    // next turn is refused while it is, so wait for idle rather than for a clock.
+    // The first turn detached the command and may still be finishing its own last round, which
+    // writes a message of its own, so the count is taken once it is idle.
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
         let session: serde_json::Value = harness
@@ -15894,6 +15951,24 @@ fn a_canceled_task_rides_on_the_next_turn_instead_of_causing_one() {
         );
         std::thread::sleep(Duration::from_millis(100));
     }
+    let before = messages(&harness);
+
+    let cancel = harness
+        .request(reqwest::Method::DELETE, &format!("/v1/tasks/{task_id}"))
+        .send()
+        .expect("send");
+    assert_eq!(cancel.status(), 204, "the task must cancel");
+
+    // A run held keeps its session loaded, so the session is let go for idleness only after the
+    // canceled run has ended and the session, idle, has looked at what waits for it and opened
+    // nothing.
+    harness.wait_until_evicted(&id);
+    assert_eq!(
+        messages(&harness).len(),
+        before.len(),
+        "a cancellation must add no message of its own: it would be a turn boundary with no turn \
+         behind it"
+    );
 
     let turn: serde_json::Value = harness
         .request(reqwest::Method::POST, &format!("/v1/sessions/{id}/turns"))
@@ -16025,8 +16100,6 @@ fn an_outcome_rides_its_turn_after_the_client_hangs_up() {
     );
 }
 
-/// A session with a detached command still running is not idle, however long since its last turn.
-///
 /// A feed reader keeps its session loaded only when its token could have loaded the session
 /// itself: a `sessions:w` reader holds it past the idle timeout, and a `sessions:r` one does not,
 /// or a dashboard that may only watch would keep every session it watches resident for good.
@@ -16064,8 +16137,7 @@ fn only_a_reader_that_could_load_the_session_keeps_it_loaded() {
     let resident = |harness: &ServeTestHarness| harness.is_resident(&id);
 
     let writer = open_feed(&harness.token);
-    // Well past `idle_timeout`.
-    std::thread::sleep(Duration::from_millis(3000));
+    harness.wait_out_the_idle_timeout();
     assert!(
         resident(&harness),
         "a writer's reader keeps the session loaded"
@@ -16131,9 +16203,22 @@ fn a_session_with_a_running_background_task_is_not_evicted() {
         }
         std::thread::sleep(Duration::from_millis(100));
     }
+    support::wait_until("the first turn to end", Duration::from_secs(30), || {
+        let session: serde_json::Value = harness
+            .request(reqwest::Method::GET, &format!("/v1/sessions/{id}"))
+            .send()
+            .expect("send")
+            .json()
+            .expect("parse");
+        session["turn_in_flight"] == false
+    });
 
-    // Well past `idle_timeout`, with no turn running and the command still going.
-    std::thread::sleep(Duration::from_millis(3500));
+    // Past the idle timeout, with no turn running and the command still going.
+    harness.wait_out_the_idle_timeout();
+    assert!(
+        harness.is_resident(&id),
+        "a session running a command in the background was let go for idleness"
+    );
     // A second turn is what re-attaches, and re-attaching is what runs the sweep.
     let second = harness
         .request(reqwest::Method::POST, &format!("/v1/sessions/{id}/turns"))
@@ -18123,28 +18208,34 @@ fn an_interrupt_stops_a_requested_compaction_before_it_replaces_the_window() {
     );
 }
 
-/// The same stop, one instant later: an interrupt that arrives *inside* the compaction.
+/// The same stop, one instant later: an interrupt that arrives *inside* the compaction, once its
+/// checkpoint has asked the provider.
 ///
-/// Guarding only the drain's entry covers the narrow case. Nothing between there and the rewrite
-/// is cancelable: `run_checkpoint_turn` answers a fired token with `Ok(None)` and hands on to the
-/// summarizer, and `provider.complete` takes no token, so the compaction reports success and the
-/// window goes anyway. The checkpoint is skipped precisely because the token fired, so what
-/// replaces the conversation is a summary written without the agent, with nothing saved.
+/// The drain's guard has passed by then, so `compact_session` itself has to spare the window.
+/// `run_checkpoint_turn` answers the fired token with `Ok(None)`, handing the compaction to the
+/// standalone summarizer, and the compaction refuses to go on under a fired token both before the
+/// summarizer is asked and once the summary is built. Past both, what replaced the conversation
+/// would be a summary written without the agent, with nothing saved.
 #[test]
 fn an_interrupt_inside_a_requested_compaction_still_spares_the_window() {
-    // The checkpoint round is the slow one, so the cancel lands after the drain's own guard has
-    // already passed and the compaction is under way.
+    // The cancel is sent once the checkpoint's request has gone out, which is past the drain's
+    // own guard, with the compaction under way. The mark says so: the checkpoint's reply streams
+    // nothing a feed could show.
+    let marks = tempfile::tempdir().expect("tempdir");
+    let asked = marks.path().join("checkpoint-asked");
     let script = serde_json::json!([
         [
             { "type": "tool_use_start", "id": "tu_1", "name": "context_compact" },
             { "type": "tool_use_end", "input": {} },
             { "type": "message_end", "stop_reason": "tool_use" }
         ],
-        // Ends on a tool call, not `end_turn`: that sends `run_checkpoint_turn` round the loop to
-        // its per-round token check, which is where a fired token turns into `Ok(None)` and hands
-        // the compaction to the standalone summarizer below.
+        // Held until the stop cuts it, which `run_checkpoint_turn` answers with `Ok(None)`,
+        // handing the compaction to the standalone summarizer below. A reply that got through
+        // ends on a tool call, which sends `run_checkpoint_turn` round its loop to the per-round
+        // token check, and that answers the same.
         [
-            { "type": "sleep", "ms": 4000 },
+            { "type": "mark", "path": asked },
+            { "type": "sleep", "ms": 50000 },
             { "type": "tool_use_start", "id": "tu_2", "name": "memory_search" },
             { "type": "tool_use_end", "input": {"query": "anything"} },
             { "type": "message_end", "stop_reason": "tool_use" }
@@ -18174,8 +18265,11 @@ fn an_interrupt_inside_a_requested_compaction_still_spares_the_window() {
             .status()
     });
 
-    harness.wait_until_in_flight(&id);
-    std::thread::sleep(Duration::from_millis(800));
+    support::wait_until(
+        "the checkpoint's request to go out",
+        Duration::from_secs(30),
+        || asked.exists(),
+    );
     let cancel = harness
         .request(reqwest::Method::POST, &format!("/v1/sessions/{id}/cancel"))
         .send()
@@ -18208,7 +18302,8 @@ fn an_interrupt_inside_a_requested_compaction_still_spares_the_window() {
 /// telling them to shorten a conversation that was never the problem.
 ///
 /// Emergency skips the checkpoint by design, so the only window a cancel can land in is the
-/// summarizer call; the mock holds it open with a sleep.
+/// summarizer call; the mock holds it open with a sleep the stop cuts, and the cancel is sent once
+/// the feed says the compaction has begun.
 #[test]
 fn an_interrupt_during_an_emergency_compaction_is_not_reported_as_an_overflow() {
     // A first, ordinary turn: the emergency path is gated on `messages.len() > 1`, so a
@@ -18221,8 +18316,9 @@ fn an_interrupt_during_an_emergency_compaction_is_not_reported_as_an_overflow() 
         [
             { "type": "fail_context_overflow", "message": "too large" }
         ],
+        // Longer than the test runs: a stop cuts it, so the cancel lands inside it however late.
         [
-            { "type": "sleep", "ms": 4000 },
+            { "type": "sleep", "ms": 50000 },
             { "type": "text", "text": "an emergency summary" },
             { "type": "message_end", "stop_reason": "end_turn" }
         ],
@@ -18239,6 +18335,7 @@ fn an_interrupt_during_an_emergency_compaction_is_not_reported_as_an_overflow() 
         .send()
         .expect("send");
 
+    let feed = open_feed(&harness, &id, None, Duration::from_secs(30));
     let base_url = harness.base_url.clone();
     let token = harness.token.clone();
     let session = id.clone();
@@ -18257,8 +18354,12 @@ fn an_interrupt_during_an_emergency_compaction_is_not_reported_as_an_overflow() 
             .unwrap_or_default()
     });
 
-    harness.wait_until_in_flight(&id);
-    std::thread::sleep(Duration::from_millis(800));
+    // The compaction says it has begun before its summarizer's request goes out.
+    let compacting = read_feed_until(feed, |text| text.contains("event: context.compacting"));
+    assert!(
+        compacting.contains("event: context.compacting"),
+        "the overflow never reached the emergency compaction: {compacting}"
+    );
     let cancel = harness
         .request(reqwest::Method::POST, &format!("/v1/sessions/{id}/cancel"))
         .send()
@@ -24130,8 +24231,11 @@ fn a_session_whose_client_returns_parks_a_prompt_nobody_attends() {
         );
         std::thread::sleep(Duration::from_millis(50));
     }
-    // Past the grace and the disconnect poll, with nobody ever attending.
-    std::thread::sleep(Duration::from_millis(1500));
+    // A grace of nothing is past as the prompt opens. The second command is sent only once the
+    // first is answered, so between the two the session's task has looked at its prompts' graces
+    // with nothing else waiting to be served first.
+    harness.wait_until_served(&id);
+    harness.wait_until_served(&id);
     assert_eq!(
         record(&harness, &id)["requests_pending"],
         1,

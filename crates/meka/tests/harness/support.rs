@@ -446,8 +446,37 @@ pub(crate) fn wait_for_serve(
     stderr: std::process::ChildStderr,
     timeout: Duration,
 ) -> Started {
+    wait_for_serve_logged(bind, child, stderr, timeout, &Logged::default())
+}
+
+/// What a child has written to a pipe so far, readable while it runs: how a test waits for a line a
+/// server logs as it acts, where the handle [`Started::Ready`] carries yields the log only once the
+/// server has exited.
+#[derive(Clone, Default)]
+pub(crate) struct Logged(std::sync::Arc<std::sync::Mutex<String>>);
+
+impl Logged {
+    /// Everything written so far.
+    pub(crate) fn text(&self) -> String {
+        self.0.lock().expect("the log").clone()
+    }
+
+    fn push(&self, line: &str) {
+        self.0.lock().expect("the log").push_str(line);
+    }
+}
+
+/// [`wait_for_serve`], copying each line the server logs into `logged` as it arrives.
+pub(crate) fn wait_for_serve_logged(
+    bind: &str,
+    child: &mut Child,
+    stderr: std::process::ChildStderr,
+    timeout: Duration,
+    logged: &Logged,
+) -> Started {
     let needle = format!("listening on {bind}");
     let (ready_sender, ready_receiver) = mpsc::channel::<()>();
+    let logged = logged.clone();
     let logs = std::thread::spawn(move || {
         let mut reader = BufReader::new(stderr);
         let mut accumulated = String::new();
@@ -455,6 +484,7 @@ pub(crate) fn wait_for_serve(
         let mut announced = false;
         while reader.read_line(&mut line).unwrap_or(0) > 0 {
             accumulated.push_str(&line);
+            logged.push(&line);
             if !announced && line.contains(&needle) {
                 announced = true;
                 // The waiter may have given up already; the logs are still worth keeping.

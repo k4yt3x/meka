@@ -772,9 +772,21 @@ fn skill_remove_waits_for_a_store_lock_another_process_holds() {
 
     let mut blocked = install
         .meka(&["skill", "remove", "victim"])
+        .env("RUST_LOG", "meka_base::skills=debug")
+        .stderr(std::process::Stdio::piped())
         .spawn()
         .expect("spawn meka skill remove");
-    std::thread::sleep(std::time::Duration::from_millis(750));
+    // The remove says it is taking the store's lock as it asks for it, and from then on waits on
+    // this test's hold.
+    let mut said = support::TimedLines::spawn(blocked.stderr.take().expect("stderr"));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let mut transcript = String::new();
+    while !transcript.contains("taking the skill store's lock") {
+        let line = said.next_line(deadline).unwrap_or_else(|| {
+            panic!("the remove ended or went quiet before it asked for the lock: {transcript}")
+        });
+        transcript.push_str(&line);
+    }
     assert!(
         blocked.try_wait().expect("try_wait").is_none(),
         "the delete must wait for the lock this test is holding"

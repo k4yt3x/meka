@@ -8171,9 +8171,10 @@ vision = false
 ///
 /// The row is moved to a profile that is not configured, because that is the one difference a
 /// scripted provider cannot hide: the mock stands in for every profile, so a fire on the wrong one
-/// is indistinguishable from a fire on the right one *unless* the right one cannot resolve. With
-/// the fix the fire waits and nothing reaches the editor; without it the turn runs on whatever the
-/// agent was assembled with and the reply arrives.
+/// is indistinguishable from a fire on the right one *unless* the right one cannot resolve. The
+/// fire's turn is refused as it is admitted and its item put off: the editor is told that the fire
+/// failed and when it is tried again, and neither the fire's prompt nor a reply reaches it. A turn
+/// run on whatever the agent was assembled with would push both.
 #[test]
 fn an_acp_scheduled_fire_refuses_a_profile_the_row_no_longer_names() {
     let script = serde_json::json!([
@@ -8216,8 +8217,31 @@ fn an_acp_scheduled_fire_refuses_a_profile_the_row_no_longer_names() {
     assert_eq!(moved, 1, "the repin matched no row");
     drop(connection);
 
-    // Past the 2s due time and several 1s ticks.
-    std::thread::sleep(Duration::from_secs(6));
+    // The fire is queued once due, and the session asks for its turn at once: refused, its item is
+    // put off with the attempt counted; run, a turn takes it.
+    let database = harness.database();
+    let fire = || -> Option<(i64, bool)> {
+        rusqlite::Connection::open(&database)
+            .expect("open the store")
+            .query_row(
+                "SELECT attempts, appended_at IS NOT NULL FROM inbox_items \
+                 WHERE session_id = ?1 AND schedule_id IS NOT NULL",
+                rusqlite::params![&session_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .ok()
+    };
+    support::wait_until(
+        "the fire's turn to be asked for",
+        Duration::from_secs(30),
+        || fire().is_some_and(|(attempts, taken)| attempts > 0 || taken),
+    );
+    let (attempts, taken) = fire().expect("the fire's item");
+    assert!(
+        attempts > 0 && !taken,
+        "the fire's turn is refused and its item waits, rather than a turn taking it: {attempts} \
+         attempt(s), taken {taken}"
+    );
     let updates = harness.drain_unsolicited_updates(&session_id);
     let rendered = format!("{updates:#?}");
 
@@ -8711,8 +8735,30 @@ poll_interval = "200ms"
     );
     harness.cancel(&session_id);
 
-    // Past the script's sleep, so an uncanceled turn would have written its far side by now.
-    std::thread::sleep(Duration::from_secs(8));
+    // The turn's row is closed once its reply is stored or dropped, so its ending is past the
+    // point where an uncanceled turn writes its far side.
+    let database = harness.database();
+    let ending = || -> Option<(Option<String>, Option<String>)> {
+        rusqlite::Connection::open(&database)
+            .expect("open the store")
+            .query_row(
+                "SELECT status, cancel_reason FROM turns WHERE session_id = ?1 \
+                 AND source = 'schedule' AND ended_at IS NOT NULL",
+                rusqlite::params![&session_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .ok()
+    };
+    support::wait_until(
+        "the schedule's turn to end",
+        Duration::from_secs(30),
+        || ending().is_some(),
+    );
+    assert_eq!(
+        ending(),
+        Some((Some("canceled".to_string()), Some("client".to_string()))),
+        "session/cancel must stop a scheduled turn"
+    );
     let connection = rusqlite::Connection::open(harness.database()).expect("open the store");
     let reached: i64 = connection
         .query_row(
@@ -8927,6 +8973,63 @@ fn a_fire_whose_turn_the_editor_closes_waits_for_the_next_start() {
     );
 }
 
+/// Whether inbox item `item` is settled: delivered or withdrawn once a turn on it ended, or put off
+/// once one was refused or failed. Each is written by its session's task, which looks for what
+/// waits next in the same pass.
+fn settled(database: &Path, item: &str) -> bool {
+    rusqlite::Connection::open(database)
+        .expect("open the store")
+        .query_row(
+            "SELECT delivered_at IS NOT NULL OR withdrawn_at IS NOT NULL OR attempts > 0 \
+             FROM inbox_items WHERE id = ?1",
+            [item],
+            |row| row.get(0),
+        )
+        .expect("the item")
+}
+
+/// How many turns session `id` has run, each a row from the moment the engine admits it.
+fn turn_count(database: &Path, id: &str) -> i64 {
+    rusqlite::Connection::open(database)
+        .expect("open the store")
+        .query_row(
+            "SELECT count(*) FROM turns WHERE session_id = ?1",
+            [id],
+            |row| row.get(0),
+        )
+        .expect("count the turns")
+}
+
+impl AcpTestHarness {
+    /// Block until `session` has served every command sent to it before this one: `/status` reads
+    /// the session through its own task, which serves commands in the order they were sent.
+    fn wait_until_served(&mut self, session: &str) {
+        let id = self.prompt(session, "/status");
+        let response = self.await_response(id);
+        assert_eq!(response["result"]["stopReason"], "end_turn", "{response}");
+    }
+
+    /// Block until the watcher has made a whole pass over the store that began after this call,
+    /// and `watched` has served whatever that pass told it. An item planted for `control`, a
+    /// session of this process with nothing else to do, is found only by a pass, which begins after
+    /// the planting; a second, planted once the turn on the first has ended and `control` has
+    /// looked for more, is found only by a later pass, which begins once the first has ended.
+    /// Spends a scripted round on each.
+    fn wait_out_a_watcher_pass(&mut self, control: &str, watched: &str) {
+        let database = self.database();
+        for body in ["ACP_FIRST_PASS", "ACP_SECOND_PASS"] {
+            let item = support::plant_inbox_item(&database, control, "followup", body);
+            support::wait_until(
+                "a turn on an item only a watcher's pass finds",
+                Duration::from_secs(30),
+                || settled(&database, &item),
+            );
+            self.wait_until_served(control);
+        }
+        self.wait_until_served(watched);
+    }
+}
+
 /// A finished task is reported to the session the editor has open as a turn of its own, exactly
 /// once: the claim, the stamp, the turn, and that no later sweep repeats it. A completed task is
 /// the case that warrants a turn.
@@ -8936,10 +9039,16 @@ fn a_fire_whose_turn_the_editor_closes_waits_for_the_next_start() {
 /// `background::tests::a_report_carries_only_the_outcomes_the_stamp_won`.
 #[test]
 fn a_finished_task_is_reported_to_its_session_once() {
-    let script = serde_json::json!([[
-        { "type": "text", "text": "noted the build finished" },
-        { "type": "message_end", "stop_reason": "end_turn" }
-    ]]);
+    let script = serde_json::json!([
+        [
+            { "type": "text", "text": "noted the build finished" },
+            { "type": "message_end", "stop_reason": "end_turn" }
+        ],
+        [
+            { "type": "text", "text": "noted the later item" },
+            { "type": "message_end", "stop_reason": "end_turn" }
+        ]
+    ]);
     let config_toml = r#"
 [accounts.mock]
 backend = "anthropic-messages"
@@ -8970,7 +9079,8 @@ poll_interval = "200ms"
             .expect("seed the finished task");
     }
 
-    // The session has one round to spend. A second report would find none and its turn would fail.
+    // The session has a round for the report and one for a later item. A second report would take
+    // the later item's, or ride the turn on it.
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     loop {
         let connection = rusqlite::Connection::open(harness.database()).expect("open the store");
@@ -8995,8 +9105,27 @@ poll_interval = "200ms"
                 delivered.is_some(),
                 "and stamped, so no later sweep repeats it"
             );
-            // Several more poll intervals: a sweep that re-delivered would add a second message.
-            std::thread::sleep(std::time::Duration::from_secs(2));
+            // The report's turn ends and the session looks for what waits. An item planted once
+            // the turn has ended is taken by that look or, the session idle again, by a later
+            // one, and the turn on it claims every outcome still undelivered: settled, it is
+            // past two chances to report again.
+            let database = harness.database();
+            support::wait_until("the report's turn to end", Duration::from_secs(30), || {
+                rusqlite::Connection::open(&database)
+                    .expect("open the store")
+                    .query_row(
+                        "SELECT count(*) FROM turns WHERE session_id = ?1 \
+                         AND ended_at IS NOT NULL",
+                        rusqlite::params![&session_id],
+                        |row| row.get::<_, i64>(0),
+                    )
+                    .is_ok_and(|ended| ended > 0)
+            });
+            let later =
+                support::plant_inbox_item(&database, &session_id, "followup", "ACP_LATER_ITEM");
+            support::wait_until("a turn on the later item", Duration::from_secs(30), || {
+                settled(&database, &later)
+            });
             let again: i64 = connection
                 .query_row(
                     "SELECT count(*) FROM messages WHERE session_id = ?1 AND kind IN ('user', 'user_blocks') \
@@ -9023,11 +9152,22 @@ poll_interval = "200ms"
 /// like the other passing.
 #[test]
 fn a_canceled_task_is_not_reported_on_a_turn_of_its_own() {
-    // One round only. A turn of the report's own would consume it and the prompt below would fail.
-    let script = serde_json::json!([[
-        { "type": "text", "text": "answered" },
-        { "type": "message_end", "stop_reason": "end_turn" }
-    ]]);
+    // A round for each of the two items that pace the watcher, then one for the prompt. A turn of
+    // the report's own would consume one, and the prompt below would fail.
+    let script = serde_json::json!([
+        [
+            { "type": "text", "text": "took the first item" },
+            { "type": "message_end", "stop_reason": "end_turn" }
+        ],
+        [
+            { "type": "text", "text": "took the second item" },
+            { "type": "message_end", "stop_reason": "end_turn" }
+        ],
+        [
+            { "type": "text", "text": "answered" },
+            { "type": "message_end", "stop_reason": "end_turn" }
+        ]
+    ]);
     let config_toml = r#"
 [accounts.mock]
 backend = "anthropic-messages"
@@ -9060,9 +9200,17 @@ poll_interval = "200ms"
             .expect("seed the canceled task");
     }
 
-    // Several poll intervals, so a turn of the report's own has every chance to start.
-    std::thread::sleep(std::time::Duration::from_secs(2));
+    // Each pass of the watcher looks at the outcomes of every session the process holds, and a
+    // turn of the report's own would be admitted by the time the session has served what the
+    // pass told it.
+    let control = harness.new_session();
+    harness.wait_out_a_watcher_pass(&control, &session_id);
     {
+        assert_eq!(
+            turn_count(&harness.database(), &session_id),
+            0,
+            "a cancellation must open no turn of its own"
+        );
         let connection = rusqlite::Connection::open(harness.database()).expect("open the store");
         let messages: i64 = connection
             .query_row(

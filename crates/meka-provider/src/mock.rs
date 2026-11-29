@@ -105,6 +105,12 @@ pub enum MockEvent {
     Stall {
         ms: u64,
     },
+    /// Leaves the empty file `path` when the mock reaches it: a test's sight of a request the
+    /// provider was sent, which nothing shows for a reply that streams nothing, as a compaction's
+    /// checkpoint and summarizer stream nothing.
+    Mark {
+        path: std::path::PathBuf,
+    },
     /// Synthetic provider failure. The stream returns `Err(MekaError::Provider(message))`
     /// immediately, exercising the non-Interrupted error arm of `Agent::run_turn` (which the ACP
     /// layer maps to a JSON-RPC `internal_error`).
@@ -574,6 +580,7 @@ impl Provider for MockProvider {
                 MockEvent::Stall { ms } => {
                     tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
                 }
+                MockEvent::Mark { path } => mark(&path),
                 MockEvent::Hold { gate } => {
                     tokio::select! {
                         _ = gate.cancelled() => {}
@@ -837,6 +844,10 @@ impl Provider for MockProvider {
                     tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
                     continue;
                 }
+                MockEvent::Mark { path } => {
+                    mark(&path);
+                    continue;
+                }
                 MockEvent::Hold { gate } => {
                     tokio::select! {
                         _ = gate.cancelled() => {}
@@ -924,6 +935,7 @@ impl ScriptedStream {
             }),
             MockEvent::Sleep { .. }
             | MockEvent::Stall { .. }
+            | MockEvent::Mark { .. }
             | MockEvent::Hold { .. }
             | MockEvent::Fail { .. }
             | MockEvent::ExpectSystemPrompt { .. }
@@ -963,6 +975,17 @@ async fn send_stream_error(event_sender: &mpsc::Sender<StreamEvent>, message: &s
         .is_err()
     {
         tracing::trace!("stream event receiver dropped");
+    }
+}
+
+/// Leave the empty file [`MockEvent::Mark`] names. One that cannot be made is said: the test
+/// waiting for it fails on its own wait, and the log says why.
+fn mark(path: &std::path::Path) {
+    if let Err(error) = std::fs::write(path, b"") {
+        tracing::warn!(
+            "failed to leave the mock provider's mark at {}: {error}",
+            path.display()
+        );
     }
 }
 
