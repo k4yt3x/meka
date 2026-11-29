@@ -64,7 +64,7 @@ use agent_client_protocol::{
     },
 };
 use futures::io::AsyncRead;
-use meka_base::config::ResolvedConfig;
+use meka_base::{config::ResolvedConfig, paths::Directories};
 use meka_runtime::{
     handle::{Pending, SessionHandle, Stopped},
     process::{Opened, Runtime, RuntimeSettings, RuntimeSetup, Serves},
@@ -95,6 +95,8 @@ pub struct Serving {
     run_roots: Vec<PathBuf>,
     /// `--additional-readable-directory`.
     readable_roots: Vec<PathBuf>,
+    /// Meka's own directories, where no root the editor names may lie.
+    directories: Directories,
 }
 
 /// What `meka acp` opens its runtime with, and what it serves by: it opens turns for the sessions
@@ -107,6 +109,7 @@ pub fn setup(config: ResolvedConfig) -> (RuntimeSetup, Serving) {
         client_filesystem: config.acp.client_filesystem,
         run_roots: config.request.additional_workspace_directories.clone(),
         readable_roots: config.request.additional_readable_directories.clone(),
+        directories: config.directories.clone(),
     };
     let setup = RuntimeSetup::new(
         config,
@@ -206,10 +209,10 @@ impl Latch {
 }
 
 /// Stop the turn of `session` named `turn`, or the one running, as the editor asking: the
-/// translator is told first, under the mark `stop`, answered beside the stop, so a turn that fails
-/// after it still answers `cancelled`, a stop that found nothing takes back its own mark alone, and
-/// a named turn that has ended marks nothing. The door for each stop the host makes of one session:
-/// the editor's `session/cancel` and an approval it answers `cancelled`.
+/// translator is told first, under the mark `stop`, answered beside the stop, so the turn answers
+/// `cancelled` whatever it then ends on, a stop that found nothing takes back its own mark alone,
+/// and a named turn that has ended marks nothing. The door for each stop the host makes of one
+/// session: the editor's `session/cancel` and an approval it answers `cancelled`.
 fn host_stop(
     updates: &mut Updates,
     session: &SessionHandle,

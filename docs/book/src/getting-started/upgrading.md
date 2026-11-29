@@ -54,6 +54,17 @@ it used to run. Wait for the `Retry-After` and send it again.
 the call does not run and the prompt answers `stopReason: "cancelled"`. An editor that answered
 `cancelled` to refuse one call and let the turn go on answers with the `reject_once` option instead.
 
+**An ACP `session/close` of a session that is not open answers `{}`.** Closing is idempotent in
+the protocol, so a close of a session closed already, never opened or unknown, whatever its id's
+shape, is answered with the empty result where it was refused with `InvalidParams`. A client that
+read that refusal as "not open" reads the empty result the same way.
+
+**An ACP editor's `additionalDirectories` are judged as `cwd` is.** A missing directory, a file,
+and a directory the sandbox masks are refused with `InvalidParams` naming each, where they were
+recorded and granted nothing, and every entry is recorded and listed by `session/list` in its
+canonical spelling. Send only directories that exist, and expect the listing to name each in its
+canonical spelling.
+
 **`/compact`, `/rewind`, `/export`, `/task` and `/schedule` are Meka's commands in an editor.**
 `meka acp` answers all five itself, as the screen does, so a skill of one of those names leaves the
 editor's command palette, and typing its name there no longer runs it. Rename the skill, its

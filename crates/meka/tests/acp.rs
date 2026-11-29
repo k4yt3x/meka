@@ -2008,11 +2008,12 @@ fn acp_session_close_clears_slot_for_subsequent_new() {
         "expected ok result for session/close: {close_response}",
     );
 
-    // Re-closing the first session must error; it's gone.
+    // Closing is idempotent in the protocol: a second close is answered as the first was.
     let reclose = harness.close_session(&first_id);
-    assert!(
-        reclose["error"].is_object(),
-        "re-closing a removed session must error: {reclose}",
+    assert_eq!(
+        reclose["result"],
+        serde_json::json!({}),
+        "re-closing a closed session answers the same empty result: {reclose}",
     );
 }
 
@@ -4422,7 +4423,7 @@ fn acp_multi_session_cancel_fires_only_target_session() {
 /// `session/close` arriving while a prompt is still running must:
 ///   1. cancel the in-flight prompt (it resolves with `cancelled`),
 ///   2. return success on the close request itself,
-///   3. cause re-close on the same id to error (slot is gone),
+///   3. answer a re-close on the same id with the same empty result, as closing is idempotent,
 ///   4. cause subsequent `session/prompt` against the closed id to error.
 ///
 /// A close stops the turn without waiting behind it: a close that waited for the turn to end first
@@ -4490,11 +4491,12 @@ fn acp_session_close_while_prompt_in_flight_cancels_and_rejects_followups() {
         "close request itself must return success even while a prompt is in flight",
     );
 
-    // Re-close: must error.
+    // Re-close: answered as the close was.
     let re_close = harness.close_session(&session_id);
-    assert!(
-        re_close["error"].is_object(),
-        "re-closing a closed session must error: {re_close}",
+    assert_eq!(
+        re_close["result"],
+        serde_json::json!({}),
+        "re-closing a closed session answers the same empty result: {re_close}",
     );
 
     // Prompt against the closed id: must error.
@@ -6028,15 +6030,17 @@ fn acp_advertises_additional_directories_capability() {
     );
 }
 
-/// A session created with extra roots reports them back on `session/list`, which is what a client
-/// rebuilds its workspace from when picking a session out of history.
+/// A session created with extra roots reports them back on `session/list`, in the canonical
+/// spelling each is recorded in, which is what a client rebuilds its workspace from when picking a
+/// session out of history.
 #[test]
 fn acp_session_new_accepts_and_reports_additional_directories() {
     let mut harness = AcpTestHarness::spawn(ACP_INVALID_PARAMS_CONFIG, None);
     harness.request("initialize", serde_json::json!({ "protocolVersion": 1 }));
 
-    let cwd = harness.config_dir();
-    let extra = cwd.join("shared");
+    let cwd = harness.work_dir();
+    // Beside the working directory, not under Meka's own config directory, which no root may be.
+    let extra = harness.install.root().join("shared");
     std::fs::create_dir_all(&extra).expect("mkdir extra root");
 
     let response = harness.request(
@@ -6062,7 +6066,7 @@ fn acp_session_new_accepts_and_reports_additional_directories() {
         .unwrap_or_else(|| panic!("session not listed: {listed}"));
     assert_eq!(
         row["additionalDirectories"],
-        serde_json::json!([extra]),
+        serde_json::json!([meka_base::workspace::canonical_for_test(&extra)]),
         "session/list must report the roots the session was opened with; got: {row}",
     );
 }
@@ -6371,7 +6375,8 @@ fn acp_session_fork_applies_the_requests_additional_directories() {
     harness.request("initialize", serde_json::json!({ "protocolVersion": 1 }));
 
     let cwd = harness.config_dir();
-    let extra = cwd.join("shared");
+    // Beside the config directory, not under it: Meka's own directory is no root.
+    let extra = harness.install.root().join("shared");
     std::fs::create_dir_all(&extra).expect("mkdir extra root");
 
     let response = harness.request(
@@ -6409,7 +6414,7 @@ fn acp_session_fork_applies_the_requests_additional_directories() {
     };
     assert_eq!(
         row_of(&fork_id)["additionalDirectories"],
-        serde_json::json!([extra]),
+        serde_json::json!([meka_base::workspace::canonical_for_test(&extra)]),
         "the fork must carry the roots the request named; got: {}",
         row_of(&fork_id),
     );
@@ -6461,14 +6466,19 @@ fn acp_session_fork_works_on_a_session_that_was_never_loaded() {
     let (_updates, response) = harness.collect_updates(&fork_id, id);
     assert_eq!(response["result"]["stopReason"], "end_turn");
 
-    // ...and the source stayed closed rather than being silently adopted.
-    let reclose = harness.request(
-        "session/close",
-        serde_json::json!({ "sessionId": source_id }),
+    // ...and the source stayed closed rather than being silently adopted: a load of a session the
+    // editor has open is refused as already loaded.
+    let loaded = harness.request(
+        "session/load",
+        serde_json::json!({
+            "sessionId": source_id,
+            "cwd": harness.work_dir(),
+            "mcpServers": [],
+        }),
     );
     assert!(
-        !reclose["error"].is_null(),
-        "forking must not adopt the source session; got: {reclose}",
+        loaded["result"].is_object(),
+        "forking must not adopt the source session; got: {loaded}",
     );
 }
 
@@ -9963,11 +9973,14 @@ fn acp_session_delete_of_a_session_the_editor_has_open_leaves_it_unknown_to_the_
     assert_eq!(sessions_listed(&mut harness), Some(0));
 
     let never = "00000000-0000-0000-0000-000000000000";
+    // Closing is idempotent in the protocol, so a close of either is answered as closed.
+    for id in [session_id.as_str(), never] {
+        let closed = harness.close_session(id);
+        assert_eq!(closed["result"], serde_json::json!({}), "{closed}");
+    }
     let cwd = harness.work_dir();
-    // The close first: a session still in the table would be let go again and the close answered.
     let asks = |id: &str| {
         [
-            ("session/close", serde_json::json!({ "sessionId": id })),
             (
                 "session/prompt",
                 serde_json::json!({ "sessionId": id, "prompt": [{ "type": "text", "text": "hi" }] }),

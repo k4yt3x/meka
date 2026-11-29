@@ -83,6 +83,13 @@ pub(super) struct Host {
     /// Where a test holds every reader as it is about to take its session's `Closed`.
     #[cfg(test)]
     held_at_closed: std::sync::Mutex<Option<Arc<HeldForTest>>>,
+    /// Where a test holds every reader as it is about to take a turn's end.
+    #[cfg(test)]
+    held_at_ended: std::sync::Mutex<Option<Arc<HeldForTest>>>,
+    /// Where a test holds every reader as it is about to answer a prompt with the turn's end it
+    /// has read.
+    #[cfg(test)]
+    held_at_answering: std::sync::Mutex<Option<Arc<HeldForTest>>>,
     /// Where a test holds every delete the runtime has answered, ahead of the host forgetting its
     /// session.
     #[cfg(test)]
@@ -130,6 +137,10 @@ pub(super) struct Session {
 struct Translator {
     updates: Option<Updates>,
     early: Vec<Early>,
+    /// How many times the editor has canceled the session's work so far: each `session/cancel`,
+    /// and its `session/close`. Counted beside the translator, so a prompt's answer is written
+    /// either wholly before a cancel or after it is counted ([`Session::answer`]).
+    cancels: u64,
 }
 
 impl Translator {
@@ -165,12 +176,19 @@ struct Phase {
     ended: watch::Receiver<()>,
 }
 
+/// A `session/prompt` still to answer: where its answer goes, and how many of the editor's cancels
+/// had been counted when it arrived ([`Session::owed`]).
+pub(super) struct Owed {
+    pub(super) responder: Responder<PromptResponse>,
+    cancels: u64,
+}
+
 /// What a request hands the session's reader, whose answer follows the session's events.
 pub(super) enum Job {
     /// A prompt, sent as `admitted`: answered at its turn's end, or with the start's refusal.
     Prompted {
         admitted: Pending<TurnAdmitted>,
-        responder: Responder<PromptResponse>,
+        owed: Owed,
     },
     /// A change of a setting the editor asked for `by` one of its requests, sent as `answer`.
     Changed {
@@ -183,7 +201,7 @@ pub(super) enum Job {
     /// or with the refusal of one that never began.
     Compacted {
         compacted: Pending<Compacted>,
-        responder: Responder<PromptResponse>,
+        owed: Owed,
     },
 }
 
@@ -227,6 +245,10 @@ impl Host {
             #[cfg(test)]
             held_at_closed: std::sync::Mutex::default(),
             #[cfg(test)]
+            held_at_ended: std::sync::Mutex::default(),
+            #[cfg(test)]
+            held_at_answering: std::sync::Mutex::default(),
+            #[cfg(test)]
             held_at_forgetting: std::sync::Mutex::default(),
             #[cfg(test)]
             ends_ahead_of_admissions: AtomicBool::new(false),
@@ -254,6 +276,8 @@ impl Host {
     #[cfg(test)]
     pub(super) fn stop_holding_for_test(&self) {
         *meka_base::sync::lock(&self.held_at_closed) = None;
+        *meka_base::sync::lock(&self.held_at_ended) = None;
+        *meka_base::sync::lock(&self.held_at_answering) = None;
     }
 
     /// Hold every reader as it is about to take its session's `Closed`, from now on.
@@ -261,6 +285,23 @@ impl Host {
     pub(super) fn hold_at_closed_for_test(&self) -> Arc<HeldForTest> {
         let held = Arc::new(HeldForTest::default());
         *meka_base::sync::lock(&self.held_at_closed) = Some(Arc::clone(&held));
+        held
+    }
+
+    /// Hold every reader as it is about to take a turn's end, from now on.
+    #[cfg(test)]
+    pub(super) fn hold_at_ended_for_test(&self) -> Arc<HeldForTest> {
+        let held = Arc::new(HeldForTest::default());
+        *meka_base::sync::lock(&self.held_at_ended) = Some(Arc::clone(&held));
+        held
+    }
+
+    /// Hold every reader as it is about to answer a prompt with the turn's end it has read, from
+    /// now on.
+    #[cfg(test)]
+    pub(super) fn hold_at_answering_for_test(&self) -> Arc<HeldForTest> {
+        let held = Arc::new(HeldForTest::default());
+        *meka_base::sync::lock(&self.held_at_answering) = Some(Arc::clone(&held));
         held
     }
 
@@ -556,12 +597,22 @@ impl Session {
         tokio::spawn(async move { session.settle(stop, stopped.await) });
     }
 
-    /// Let the session go as the editor's close asks, which stops its turn as its holder going: the
-    /// translator is marked first, as for a stop of the host's own, so the prompt in flight still
-    /// answers `cancelled` whatever its turn ends on. The mark is never taken back: no turn starts
-    /// once the release is served, so the only turn it can stand for is the one the release stops.
+    /// Cancel the session's work as the editor's `session/cancel` asks: counted first, so every
+    /// prompt sent ahead of it and not yet answered answers `cancelled` ([`Self::answer`]), its
+    /// turn ended or not, then the turn running, or the one the prompt behind it starts, stopped.
+    pub(super) fn cancel(&self) {
+        meka_base::sync::lock(&self.translator).cancels += 1;
+        self.stop_and_settle(None, HostStop::new());
+    }
+
+    /// Let the session go as the editor's close asks, which the protocol has cancel the session's
+    /// work as `session/cancel` does, and which stops its turn as its holder going: counted as a
+    /// cancel and marked on the translator first, so the prompt in flight answers `cancelled`
+    /// whatever its turn ends on. The mark is never taken back: no turn starts once the release is
+    /// served, so the only turn it can stand for is the one the release stops.
     pub(super) fn close(&self) -> Pending<Released> {
         let mut translator = meka_base::sync::lock(&self.translator);
+        translator.cancels += 1;
         let stop = HostStop::new();
         match translator.updates.as_mut() {
             Some(updates) => updates.host_stopped(None, stop),
@@ -569,6 +620,37 @@ impl Session {
         }
         drop(translator);
         self.handle.release(Undelivered::Stay)
+    }
+
+    /// `responder`'s prompt as it arrives, to be answered with its turn's end ([`Self::answer`]):
+    /// behind the cancels counted so far, and ahead of any counted after.
+    pub(super) fn owed(&self, responder: Responder<PromptResponse>) -> Owed {
+        Owed {
+            responder,
+            cancels: meka_base::sync::lock(&self.translator).cancels,
+        }
+    }
+
+    /// Answer `owed` with its turn's end, `answer`, which spent `usage`: `cancelled` with that
+    /// spend once the editor has canceled since the prompt arrived, as the protocol answers every
+    /// prompt a `session/cancel` reached before its answer did, however its turn ended. Written
+    /// under the lock a cancel is counted under, so no cancel counted ahead of the answer goes
+    /// unseen.
+    pub(super) fn answer(
+        &self,
+        owed: Owed,
+        answer: Result<PromptResponse, agent_client_protocol::Error>,
+        usage: agent_client_protocol::v1::schema::Usage,
+    ) -> Result<(), agent_client_protocol::Error> {
+        let translator = meka_base::sync::lock(&self.translator);
+        let answer = if translator.cancels > owed.cancels {
+            Ok(super::updates::cancelled(usage))
+        } else {
+            answer
+        };
+        let answered = owed.responder.respond_with_result(answer);
+        drop(translator);
+        answered
     }
 
     /// The answer of the stop marked as `stop`: one that found nothing takes back its own mark.
@@ -619,11 +701,6 @@ impl Session {
         while ended.changed().await.is_ok() {}
     }
 
-    /// Why the session never opened, once its reader has said so.
-    pub(super) fn failure(&self) -> Option<MekaError> {
-        self.phase.failed.get().cloned()
-    }
-
     /// Whether the session's profile reads images, as the record its reader holds says: none until
     /// the reader holds the snapshot.
     pub(super) fn reads_images(&self) -> Option<bool> {
@@ -639,14 +716,11 @@ impl Session {
 async fn unheard(job: Job) {
     let gone = || acp_error_for(&MekaError::SessionClosed, false);
     let answered = match job {
-        Job::Prompted {
-            admitted,
-            responder,
-        } => {
+        Job::Prompted { admitted, owed } => {
             if let Err(error) = admitted.await {
                 tracing::debug!("a prompt behind a session that is gone: {error}");
             }
-            responder.respond_with_error(gone())
+            owed.responder.respond_with_error(gone())
         }
         Job::Changed {
             answer, responder, ..
@@ -659,14 +733,11 @@ async fn unheard(job: Job) {
                 ChangeResponder::Option(responder) => responder.respond_with_error(gone()),
             }
         }
-        Job::Compacted {
-            compacted,
-            responder,
-        } => {
+        Job::Compacted { compacted, owed } => {
             if let Err(error) = compacted.await {
                 tracing::debug!("a compaction behind a session that is gone: {error}");
             }
-            responder.respond_with_error(gone())
+            owed.responder.respond_with_error(gone())
         }
     };
     if let Err(error) = answered {
@@ -697,13 +768,13 @@ enum Arrived {
 /// A compaction's answer, as the reader takes it.
 struct Compaction {
     answer: meka_base::error::Result<Compacted>,
-    responder: Responder<PromptResponse>,
+    owed: Owed,
 }
 
 /// A prompt's admission, as the reader takes it.
 struct Admitted {
     answer: meka_base::error::Result<TurnAdmitted>,
-    responder: Responder<PromptResponse>,
+    owed: Owed,
 }
 
 /// A change's answer, as the reader takes it.
@@ -728,9 +799,9 @@ struct Reader {
     /// The answers of the jobs' commands, still to come.
     pending: FuturesUnordered<Arriving>,
     /// The prompts admitted whose turn has not ended, by the turn.
-    waiting: HashMap<Uuid, Responder<PromptResponse>>,
+    waiting: HashMap<Uuid, Owed>,
     /// A prompted turn's end read ahead of its admission's answer.
-    unclaimed: HashMap<Uuid, Result<PromptResponse, agent_client_protocol::Error>>,
+    unclaimed: HashMap<Uuid, TurnAnswer>,
     /// The turns a person's prompt started, whose end a prompt is owed.
     prompted_turns: HashSet<Uuid>,
     /// The compactions between turns begun and not ended, whose end the prompt that asked for one
@@ -738,7 +809,7 @@ struct Reader {
     compaction_turns: HashSet<Uuid>,
     /// Their ends as the translator answers them, in the order they ended, each until the
     /// compaction's own answer arrives behind it.
-    compactions_ended: VecDeque<Result<PromptResponse, agent_client_protocol::Error>>,
+    compactions_ended: VecDeque<TurnAnswer>,
 }
 
 impl Reader {
@@ -1040,8 +1111,14 @@ impl Reader {
     async fn taken(&mut self, published: &Published) {
         let event = &*published.event;
         #[cfg(test)]
-        if matches!(event, Event::Closed) {
-            let held = meka_base::sync::lock(&self.host.held_at_closed).clone();
+        {
+            let held = match event {
+                Event::Closed => meka_base::sync::lock(&self.host.held_at_closed).clone(),
+                Event::Turn(meka_runtime::event::TurnEvent::Ended(_)) => {
+                    meka_base::sync::lock(&self.host.held_at_ended).clone()
+                }
+                _ => None,
+            };
             if let Some(held) = held {
                 held.reached.notify_one();
                 held.go.notified().await;
@@ -1066,13 +1143,10 @@ impl Reader {
 
     fn take_job(&mut self, job: Job) {
         match job {
-            Job::Prompted {
-                admitted,
-                responder,
-            } => self.pending.push(Box::pin(async move {
+            Job::Prompted { admitted, owed } => self.pending.push(Box::pin(async move {
                 Arrived::Admitted(Box::new(Admitted {
                     answer: admitted.await,
-                    responder,
+                    owed,
                 }))
             })),
             Job::Changed {
@@ -1088,13 +1162,10 @@ impl Reader {
                     responder,
                 }))
             })),
-            Job::Compacted {
-                compacted,
-                responder,
-            } => self.pending.push(Box::pin(async move {
+            Job::Compacted { compacted, owed } => self.pending.push(Box::pin(async move {
                 Arrived::Compacted(Box::new(Compaction {
                     answer: compacted.await,
-                    responder,
+                    owed,
                 }))
             })),
         }
@@ -1164,22 +1235,25 @@ impl Reader {
             Arrived::Admitted(admitted) => match *admitted {
                 Admitted {
                     answer: Ok(TurnAdmitted { turn_id }),
-                    responder,
+                    owed,
                 } => match self.unclaimed.remove(&turn_id) {
-                    Some(answer) => self.answered(responder.respond_with_result(answer)),
+                    Some(ended) => {
+                        let answered = self.session.answer(owed, ended.answer, ended.usage);
+                        self.answered(answered);
+                    }
                     None => {
-                        self.waiting.insert(turn_id, responder);
+                        self.waiting.insert(turn_id, owed);
                     }
                 },
                 Admitted {
                     answer: Err(error),
-                    responder,
+                    owed,
                 } => {
                     let refused = super::requests::start_refused(
                         &error,
                         self.host.serving.relay_provider_errors,
                     );
-                    self.answered(responder.respond_with_error(refused));
+                    self.answered(owed.responder.respond_with_error(refused));
                 }
             },
             Arrived::Changed(changed) => {
@@ -1216,7 +1290,7 @@ impl Reader {
             // Its end was published ahead of its answer: once read, a compaction that began is
             // answered as its turn's end answers, and one refused before it began with the refusal.
             Arrived::Compacted(compaction) => {
-                let Compaction { answer, responder } = *compaction;
+                let Compaction { answer, owed } = *compaction;
                 #[cfg(test)]
                 let subscription = self
                     .end_ahead_of_compaction_error_for_test(answer.is_err(), subscription)
@@ -1230,18 +1304,24 @@ impl Reader {
                     // end waiting here is another compaction's: one that began answers with its
                     // outcome or its task's death, never these.
                     Err(error @ (MekaError::TurnInFlight { .. } | MekaError::SessionClosed)) => {
-                        Err(acp_error_for(&error, relay))
+                        owed.responder
+                            .respond_with_error(acp_error_for(&error, relay))
                     }
                     answer => match (self.compactions_ended.pop_front(), answer) {
-                        (Some(ended), _) => ended,
-                        (None, Err(error)) => Err(acp_error_for(&error, relay)),
+                        (Some(ended), _) => self.session.answer(owed, ended.answer, ended.usage),
+                        (None, Err(error)) => owed
+                            .responder
+                            .respond_with_error(acp_error_for(&error, relay)),
                         (None, Ok(_)) => {
                             tracing::debug!("session {}'s compaction ended unseen", self.id);
-                            Ok(PromptResponse::new(StopReason::EndTurn).usage(nothing_spent()))
+                            let usage = nothing_spent();
+                            let answer =
+                                PromptResponse::new(StopReason::EndTurn).usage(usage.clone());
+                            self.session.answer(owed, Ok(answer), usage)
                         }
                     },
                 };
-                self.answered(responder.respond_with_result(answered));
+                self.answered(answered);
             }
         }
     }
@@ -1249,8 +1329,7 @@ impl Reader {
     fn relayed(&mut self, relayed: Relayed) {
         match relayed {
             Relayed::Cancelled { turn } => {
-                self.session
-                    .stop_and_settle(Some(turn), HostStop::on_cancel());
+                self.session.stop_and_settle(Some(turn), HostStop::new());
             }
             Relayed::Tripped => self.host.trip(),
         }
@@ -1268,9 +1347,10 @@ impl Reader {
         while let Some(arrived) = self.pending.next().await {
             self.arrived(arrived, None).await;
         }
-        for (_, responder) in std::mem::take(&mut self.waiting) {
-            let answered =
-                responder.respond_with_error(acp_error_for(&MekaError::SessionClosed, false));
+        for (_, owed) in std::mem::take(&mut self.waiting) {
+            let answered = owed
+                .responder
+                .respond_with_error(acp_error_for(&MekaError::SessionClosed, false));
             self.answered(answered);
         }
     }
@@ -1301,7 +1381,17 @@ impl Reader {
                         relay.closed(prompt, expired);
                     }
                 }
-                Said::Ended(answer) => self.ended(*answer),
+                Said::Ended(answer) => {
+                    #[cfg(test)]
+                    {
+                        let held = meka_base::sync::lock(&self.host.held_at_answering).clone();
+                        if let Some(held) = held {
+                            held.reached.notify_one();
+                            held.go.notified().await;
+                        }
+                    }
+                    self.ended(*answer);
+                }
             }
         }
     }
@@ -1313,17 +1403,20 @@ impl Reader {
     }
 
     /// A turn ended: the prompt that started it is answered, now or once its admission is.
-    fn ended(&mut self, answer: TurnAnswer) {
-        let TurnAnswer { turn, answer } = answer;
+    fn ended(&mut self, ended: TurnAnswer) {
+        let turn = ended.turn;
         let prompted = self.prompted_turns.remove(&turn);
         match self.waiting.remove(&turn) {
-            Some(responder) => self.answered(responder.respond_with_result(answer)),
+            Some(owed) => {
+                let answered = self.session.answer(owed, ended.answer, ended.usage);
+                self.answered(answered);
+            }
             None if prompted => {
-                self.unclaimed.insert(turn, answer);
+                self.unclaimed.insert(turn, ended);
             }
             // A compaction's: its prompt is answered with it once the compaction's own answer,
             // which follows its end, arrives.
-            None if self.compaction_turns.remove(&turn) => self.compactions_ended.push_back(answer),
+            None if self.compaction_turns.remove(&turn) => self.compactions_ended.push_back(ended),
             // Out of band: its end was said in a notice.
             None => {}
         }

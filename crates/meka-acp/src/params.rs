@@ -5,26 +5,37 @@
 use std::path::PathBuf;
 
 use agent_client_protocol::v1::schema::SessionInfo;
+use meka_base::paths::Directories;
 
 use super::errors::invalid_params_error;
 
-/// Validate a client's `additionalDirectories`, rejecting any relative entry.
+/// A client's `additionalDirectories`, each admitted as a workspace root by the rule a sub-agent's
+/// are ([`meka_base::workspace::accept_root`]), in the canonical spelling the row records and
+/// `session/list` reports; refused, naming every entry that fails, when any does.
 ///
-/// The spec requires each to be absolute, and Meka has no defensible base to resolve a relative one
-/// against: joining to `cwd` would invent a root the client never named. Failing the request is the
-/// honest answer, and it matches how `cwd` itself is validated.
-pub(super) fn validate_additional_roots(
+/// A relative entry has no base to resolve against that the client named, and a missing one, a
+/// file or one the sandbox masks grants the session nothing while the listing would report it, so
+/// each is refused as `cwd` is, never kept as sent.
+pub(super) fn accept_roots(
     roots: &[PathBuf],
-) -> Result<(), agent_client_protocol::Error> {
+    directories: &Directories,
+) -> Result<Vec<PathBuf>, agent_client_protocol::Error> {
+    let mut accepted = Vec::with_capacity(roots.len());
+    let mut refusals = Vec::new();
     for root in roots {
-        if !root.is_absolute() {
-            return Err(invalid_params_error(format!(
-                "additionalDirectories entries must be absolute paths; got '{}'",
+        match meka_base::workspace::accept_root(root, directories) {
+            Ok(canonical) => accepted.push(canonical),
+            Err(reason) => refusals.push(format!(
+                "additionalDirectories entry '{}' {reason}",
                 root.display()
-            )));
+            )),
         }
     }
-    Ok(())
+    if refusals.is_empty() {
+        Ok(accepted)
+    } else {
+        Err(invalid_params_error(refusals.join("\n")))
+    }
 }
 /// The `sessionId` a request names, as the id every session this host serves is keyed by.
 /// Anything that is not a UUID names nothing this process could have handed out, so it is refused

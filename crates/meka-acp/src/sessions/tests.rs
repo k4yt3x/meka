@@ -12,8 +12,9 @@ use agent_client_protocol::{
         ConnectionTo,
         schema::{
             CancelNotification, ClientCapabilities, CloseSessionRequest, ContentBlock,
-            DeleteSessionRequest, ImageContent, InitializeRequest, LoadSessionRequest,
-            NewSessionRequest, PromptRequest, SessionConfigValueId, SessionId, SessionNotification,
+            DeleteSessionRequest, ForkSessionRequest, ImageContent, InitializeRequest,
+            ListSessionsRequest, LoadSessionRequest, NewSessionRequest, PromptRequest,
+            ResumeSessionRequest, SessionConfigValueId, SessionId, SessionNotification,
             SessionUpdate, SetSessionConfigOptionRequest, SetSessionModeRequest, StopReason,
             TextContent,
         },
@@ -29,7 +30,7 @@ use super::{
     *,
 };
 
-/// What a host serves with in a test: nothing of the run's own.
+/// What a host serves with in a test: nothing of the run's own, and no directory of Meka's own.
 fn serving() -> Serving {
     Serving {
         vision: true,
@@ -37,6 +38,7 @@ fn serving() -> Serving {
         client_filesystem: false,
         run_roots: Vec::new(),
         readable_roots: Vec::new(),
+        directories: meka_base::paths::Directories::new(None, None),
     }
 }
 
@@ -361,6 +363,44 @@ async fn a_cancel_behind_a_prompt_behind_a_load_stops_its_turn() {
     .await;
 }
 
+/// A close sent behind a load of the same session closes the session the load opens: the load is
+/// answered, the close once the session is let go, and a prompt sent after the close is refused as
+/// one for a session the editor has not open.
+#[tokio::test(start_paused = true)]
+async fn a_close_behind_a_load_closes_the_session_the_load_opens() {
+    let fixture = Fixture::new(Vec::new()).await;
+    let host = Host::new(fixture.runtime.clone(), serving());
+    with_editor(Arc::clone(&host), async |editor| {
+        let session = closed_session(&fixture, &editor, vec![text_round("ran")]).await;
+        let id = Uuid::parse_str(session.0.as_ref()).expect("an id");
+        let loading = editor
+            .connection
+            .send_request(LoadSessionRequest::new(session.clone(), fixture.work()));
+        let closing = editor
+            .connection
+            .send_request(CloseSessionRequest::new(session.clone()));
+        within(loading.block_task()).await.expect("loaded");
+        within(closing.block_task()).await.expect("closed");
+        assert!(
+            host.resident(id).is_none(),
+            "the editor no longer has it open"
+        );
+        assert!(
+            fixture.runtime.lookup(id).is_none(),
+            "the runtime let it go"
+        );
+        let prompted = within(
+            editor
+                .connection
+                .send_request(prompt(&session, "go"))
+                .block_task(),
+        )
+        .await;
+        assert!(prompted.is_err(), "refused once closed: {prompted:?}");
+    })
+    .await;
+}
+
 /// A cancel sent behind a load, with nothing running, stops nothing, and the prompt behind it
 /// runs its turn to its end.
 #[tokio::test(start_paused = true)]
@@ -380,6 +420,273 @@ async fn a_prompt_behind_a_cancel_behind_a_load_runs() {
         within(loading.block_task()).await.expect("loaded");
         let answered = within(prompting.block_task()).await.expect("answered");
         assert_eq!(answered.stop_reason, StopReason::EndTurn);
+    })
+    .await;
+}
+
+/// A cancel that arrives once a prompt's turn has ended, and before the reader has read that end,
+/// answers the prompt `cancelled`, though its stop finds nothing running and takes its mark back
+/// before the end is read.
+#[tokio::test(start_paused = true)]
+async fn a_cancel_after_the_turn_ended_and_before_the_answer_answers_cancelled() {
+    let fixture = Fixture::new(Vec::new()).await;
+    let host = Host::new(fixture.runtime.clone(), serving());
+    fixture.scripts.give(vec![text_round("done")]);
+    with_editor(Arc::clone(&host), async |editor| {
+        let created = within(
+            editor
+                .connection
+                .send_request(NewSessionRequest::new(fixture.work()))
+                .block_task(),
+        )
+        .await
+        .expect("created");
+        let held = host.hold_at_ended_for_test();
+        let mut prompting = std::pin::pin!(
+            editor
+                .connection
+                .send_request(prompt(&created.session_id, "go"))
+                .block_task()
+        );
+        within(held.reached.notified()).await;
+        editor
+            .connection
+            .send_notification(CancelNotification::new(created.session_id.clone()))
+            .expect("sent");
+        // The paused clock reaches the bound only once nothing else can run: the stop has been
+        // answered by then, and what it found settled.
+        assert!(
+            tokio::time::timeout(Duration::from_secs(60), prompting.as_mut())
+                .await
+                .is_err(),
+            "not answered while the reader has yet to read the turn's end"
+        );
+        host.stop_holding_for_test();
+        held.go.notify_one();
+        let answered = within(prompting).await.expect("answered");
+        assert_eq!(answered.stop_reason, StopReason::Cancelled);
+    })
+    .await;
+}
+
+/// A close that arrives once a prompt's turn has ended and its end been read, before the prompt
+/// is answered, answers it `cancelled` though the turn completed: the protocol has a close cancel
+/// the session's work as `session/cancel` does.
+#[tokio::test(start_paused = true)]
+async fn a_close_before_a_prompt_is_answered_answers_it_cancelled_though_its_turn_completed() {
+    let fixture = Fixture::new(Vec::new()).await;
+    let host = Host::new(fixture.runtime.clone(), serving());
+    fixture.scripts.give(vec![text_round("done")]);
+    with_editor(Arc::clone(&host), async |editor| {
+        let created = within(
+            editor
+                .connection
+                .send_request(NewSessionRequest::new(fixture.work()))
+                .block_task(),
+        )
+        .await
+        .expect("created");
+        let held = host.hold_at_answering_for_test();
+        let mut prompting = std::pin::pin!(
+            editor
+                .connection
+                .send_request(prompt(&created.session_id, "go"))
+                .block_task()
+        );
+        within(held.reached.notified()).await;
+        let closing = editor
+            .connection
+            .send_request(CloseSessionRequest::new(created.session_id.clone()));
+        // The paused clock reaches the bound only once nothing else can run: the close has been
+        // counted by then.
+        assert!(
+            tokio::time::timeout(Duration::from_secs(60), prompting.as_mut())
+                .await
+                .is_err(),
+            "not answered while the reader is held"
+        );
+        host.stop_holding_for_test();
+        held.go.notify_one();
+        let answered = within(prompting).await.expect("answered");
+        assert_eq!(answered.stop_reason, StopReason::Cancelled);
+        within(closing.block_task()).await.expect("closed");
+    })
+    .await;
+}
+
+/// A close of a session the editor does not have open is answered as closed, as the protocol has
+/// closing be idempotent: one closed already, one that never existed, and an id of any shape.
+#[tokio::test(start_paused = true)]
+async fn a_close_of_a_session_not_open_is_answered_as_closed() {
+    let fixture = Fixture::new(Vec::new()).await;
+    let host = Host::new(fixture.runtime.clone(), serving());
+    with_editor(Arc::clone(&host), async |editor| {
+        let closed = closed_session(&fixture, &editor, Vec::new()).await;
+        for named in [
+            closed,
+            SessionId::new(Uuid::new_v4().to_string()),
+            SessionId::new("not an id"),
+        ] {
+            within(
+                editor
+                    .connection
+                    .send_request(CloseSessionRequest::new(named.clone()))
+                    .block_task(),
+            )
+            .await
+            .unwrap_or_else(|error| panic!("{named:?} is answered as closed: {error:?}"));
+        }
+    })
+    .await;
+}
+
+/// Each door that names roots takes them through the one acceptor: every entry that cannot be a
+/// root (missing, a file, one of Meka's own directories, a directory the sandbox masks) is named in
+/// one `InvalidParams`, and a directory named through a link is recorded, and listed, as the
+/// directory itself.
+#[tokio::test(start_paused = true)]
+async fn the_editor_s_roots_are_refused_by_name_unless_each_can_be_a_root_and_kept_canonical() {
+    let fixture = Fixture::new(Vec::new()).await;
+    let host = Host::new(fixture.runtime.clone(), Serving {
+        directories: fixture.directories(),
+        ..serving()
+    });
+    let work = fixture.work();
+    let shared = work.join("shared");
+    std::fs::create_dir(&shared).expect("a directory");
+    let file = work.join("file");
+    std::fs::write(&file, "x").expect("a file");
+    let own = fixture
+        .directories()
+        .config_dir()
+        .expect("the installation's config directory")
+        .to_path_buf();
+    let refused: Vec<_> = [work.join("missing"), file, own]
+        .into_iter()
+        .chain(cfg!(unix).then(|| std::path::PathBuf::from("/tmp")))
+        .collect();
+    #[cfg(unix)]
+    let named = {
+        let link = work.join("link");
+        std::os::unix::fs::symlink(&shared, &link).expect("a link");
+        link
+    };
+    #[cfg(not(unix))]
+    let named = shared.clone();
+    let canonical = meka_base::workspace::canonical_for_test(&shared);
+    let says_each = |answer: Result<(), agent_client_protocol::Error>, door: &str| {
+        let error = answer.expect_err(door);
+        assert_eq!(
+            error.code,
+            agent_client_protocol::ErrorCode::INVALID_PARAMS,
+            "{door}"
+        );
+        let data = error
+            .data
+            .as_ref()
+            .and_then(|data| data.as_str())
+            .unwrap_or_default();
+        for root in &refused {
+            assert!(
+                data.contains(&format!("'{}'", root.display())),
+                "{door} names {}: {data}",
+                root.display()
+            );
+        }
+    };
+    with_editor(Arc::clone(&host), async |editor| {
+        let listed = async |session: &SessionId| {
+            within(
+                editor
+                    .connection
+                    .send_request(ListSessionsRequest::new())
+                    .block_task(),
+            )
+            .await
+            .expect("listed")
+            .sessions
+            .into_iter()
+            .find(|listed| listed.session_id == *session)
+            .expect("its row")
+            .additional_directories
+        };
+        let new = |roots: Vec<std::path::PathBuf>| {
+            editor
+                .connection
+                .send_request(NewSessionRequest::new(fixture.work()).additional_directories(roots))
+                .block_task()
+        };
+        says_each(within(new(refused.clone())).await.map(drop), "session/new");
+        let created = within(new(vec![named.clone()])).await.expect("created");
+        assert_eq!(
+            listed(&created.session_id).await,
+            std::slice::from_ref(&canonical)
+        );
+
+        let source = closed_session(&fixture, &editor, Vec::new()).await;
+        let load = |roots| {
+            LoadSessionRequest::new(source.clone(), fixture.work()).additional_directories(roots)
+        };
+        let resume = |roots| {
+            ResumeSessionRequest::new(source.clone(), fixture.work()).additional_directories(roots)
+        };
+        let fork = |roots| {
+            ForkSessionRequest::new(source.clone(), fixture.work()).additional_directories(roots)
+        };
+        says_each(
+            within(
+                editor
+                    .connection
+                    .send_request(load(refused.clone()))
+                    .block_task(),
+            )
+            .await
+            .map(drop),
+            "session/load",
+        );
+        says_each(
+            within(
+                editor
+                    .connection
+                    .send_request(resume(refused.clone()))
+                    .block_task(),
+            )
+            .await
+            .map(drop),
+            "session/resume",
+        );
+        says_each(
+            within(
+                editor
+                    .connection
+                    .send_request(fork(refused.clone()))
+                    .block_task(),
+            )
+            .await
+            .map(drop),
+            "session/fork",
+        );
+        let forked = within(
+            editor
+                .connection
+                .send_request(fork(vec![named.clone()]))
+                .block_task(),
+        )
+        .await
+        .expect("forked");
+        assert_eq!(
+            listed(&forked.session_id).await,
+            std::slice::from_ref(&canonical)
+        );
+        within(
+            editor
+                .connection
+                .send_request(load(vec![named.clone()]))
+                .block_task(),
+        )
+        .await
+        .expect("loaded");
+        assert_eq!(listed(&source).await, std::slice::from_ref(&canonical));
     })
     .await;
 }
@@ -438,6 +745,7 @@ async fn the_marks_made_before_the_snapshot_are_the_translator_s_once_it_is_buil
             Early::Asking(SettingChange::Level(Permission::Workspace)),
             Early::Stopped(None, HostStop::new()),
         ],
+        cancels: 0,
     };
     translator.ready(Updates::new(
         snapshot,

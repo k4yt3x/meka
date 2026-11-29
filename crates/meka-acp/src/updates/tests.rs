@@ -360,8 +360,9 @@ fn a_turn_that_failed_after_the_host_s_stop_answers_cancelled() {
     );
 }
 
-/// A turn the editor's cancel stopped answers `cancelled` with what it spent, though it completed
-/// all the same; one the host stopped of its own, as a close stops it, answers how it ended.
+/// A turn the editor stopped answers `cancelled` with what it spent, though it completed all the
+/// same: its cancel, or its close, which the protocol has cancel the session's work as a cancel
+/// does; the next turn, which nothing stopped, answers how it ended.
 #[test]
 fn a_turn_the_editor_canceled_that_completed_answers_cancelled_with_its_spend() {
     let mut updates = translator();
@@ -377,7 +378,7 @@ fn a_turn_the_editor_canceled_that_completed_answers_cancelled_with_its_spend() 
         Event::Turn(TurnEvent::Ended(ended))
     };
     updates.take(&started(TurnSource::Client, OpenedOn::Nothing));
-    updates.host_stopped(None, HostStop::on_cancel());
+    updates.host_stopped(None, HostStop::new());
     let said = updates.take(&completed());
     assert_eq!(lines(&said), ["ended cancelled"]);
     let usage = said
@@ -390,7 +391,6 @@ fn a_turn_the_editor_canceled_that_completed_answers_cancelled_with_its_spend() 
     assert_eq!(usage.input_tokens, 42);
 
     updates.take(&started(TurnSource::Client, OpenedOn::Nothing));
-    updates.host_stopped(None, HostStop::new());
     assert_eq!(lines(&updates.take(&completed())), ["ended end_turn"]);
 }
 

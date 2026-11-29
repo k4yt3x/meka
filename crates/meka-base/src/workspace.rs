@@ -1538,6 +1538,28 @@ pub fn judge_directory(path: &Path) -> Result<PathBuf, String> {
     Ok(canonical)
 }
 
+/// Whether `path` names a directory that can be a workspace root, and its canonical spelling when
+/// it does; the failure is the reason, worded to follow the path as [`judge_directory`]'s are.
+///
+/// What an editor's `additionalDirectories` entry and a directory a confined sub-agent holds are
+/// both asked, so a root is admitted by one rule whichever door names it: a directory
+/// [`judge_directory`] holds for that [`refuse_masked_root`] does not refuse.
+pub fn accept_root(path: &Path, directories: &Directories) -> Result<PathBuf, String> {
+    let canonical = judge_directory(path)?;
+    refuse_masked_root(&canonical, directories)?;
+    Ok(canonical)
+}
+
+/// The refusal of a canonical directory the sandbox masks ([`is_system_root`]) as a workspace
+/// root, worded to follow the path: a boundary holding a masked directory holds nothing, and
+/// [`usable_roots`] drops it at every use.
+fn refuse_masked_root(canonical: &Path, directories: &Directories) -> Result<(), String> {
+    if is_system_root(canonical, directories) {
+        return Err("is a system directory the sandbox masks".to_string());
+    }
+    Ok(())
+}
+
 /// Where Meka was launched, which a new session of the screen or of a one-shot run opens in and a
 /// bare `/cd` returns to: the process directory as the shell gave it, `.` with a warning when it
 /// cannot be read. Refused when its path is not valid Unicode, as [`judge_directory`] refuses a
@@ -1644,9 +1666,10 @@ pub struct ParentReach<'a> {
 /// refusal names the spelling rather than where a link leads; then as a directory that is there
 /// ([`judge_directory`]), where a missing one inside the reach is told so, since the parent can
 /// see that much itself; then within the reach once more, canonical, so a link swapped between
-/// the two resolutions lands where it was judged. A directory the sandbox masks
-/// ([`is_system_root`]) is refused below `unrestricted`, since a boundary holding it holds
-/// nothing. The working directory and the workspace list are judged by what the worker does
+/// the two resolutions lands where it was judged. A directory the sandbox masks is refused below
+/// `unrestricted` ([`refuse_masked_root`]), since a boundary holding it holds nothing; with
+/// [`judge_directory`] that is the rule an editor's roots are admitted by ([`accept_root`]). The
+/// working directory and the workspace list are judged by what the worker does
 /// there, against the parent's writes when the worker writes and its reads otherwise; the
 /// readable list against its reads alone.
 ///
@@ -1686,16 +1709,12 @@ pub fn accept_worker_scope(
             admit_within_parent_reach(parent, writes, &resolved, directory)
                 .map_err(|error| format!("`{field}`: {error}"))
         };
+        let named = |reason: String| format!("`{field}`: '{}' {reason}", resolved.display());
         within_reach(&resolved)?;
-        let canonical = judge_directory(&resolved)
-            .map_err(|reason| format!("`{field}`: '{}' {reason}", resolved.display()))?;
+        let canonical = judge_directory(&resolved).map_err(named)?;
         within_reach(&canonical)?;
-        if masked && is_system_root(&canonical, &parent.reads.boundary.directories) {
-            return Err(format!(
-                "`{field}`: '{}' is a system directory the sandbox masks, so a sub-agent cannot \
-                 hold it",
-                resolved.display()
-            ));
+        if masked {
+            refuse_masked_root(&canonical, &parent.reads.boundary.directories).map_err(named)?;
         }
         Ok(canonical)
     };

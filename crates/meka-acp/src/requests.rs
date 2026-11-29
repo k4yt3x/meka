@@ -47,15 +47,15 @@ use super::{
         approvals_value, option_value, parse_mode_id, unknown_level, unknown_option,
     },
     params::{
-        SESSION_LIST_PAGE, already_loaded, fork_of_a_sub_agent, ignore_client_mcp_servers,
-        listing_fallback_cwd, parse_session_id, session_info, validate_additional_roots,
+        SESSION_LIST_PAGE, accept_roots, already_loaded, fork_of_a_sub_agent,
+        ignore_client_mcp_servers, listing_fallback_cwd, parse_session_id, session_info,
     },
     prompt::{
         LocalAnswer, LocalCommand, available_commands, images_refused, invocation_in, invoked,
         local_command, mcp_list_text, sent_prompt, sent_text, status_text, usage_text,
     },
     sessions::{ANSWERS, ChangeResponder, Host, Job, Opening, Session, no_id, nothing_spent},
-    updates::{AskedBy, HostStop},
+    updates::AskedBy,
 };
 
 /// Serve the editor on `transport` with `host`'s sessions until `main` ends.
@@ -204,9 +204,10 @@ fn new_session(
         Ok(cwd) => cwd,
         Err(error) => return responder.respond_with_error(acp_error_for(&error, false)),
     };
-    if let Err(error) = validate_additional_roots(&request.additional_directories) {
-        return responder.respond_with_error(error);
-    }
+    let roots = match accept_roots(&request.additional_directories, &host.serving.directories) {
+        Ok(roots) => roots,
+        Err(error) => return responder.respond_with_error(error),
+    };
     let installation = host.runtime.installation();
     // In the shell's words: an editor's user has a terminal beside it.
     if let Err(refusal) = installation.profiles().default_profile.clone() {
@@ -218,7 +219,6 @@ fn new_session(
     }
     ignore_client_mcp_servers("session/new", &request.mcp_servers);
     let levels = installation.levels();
-    let roots = request.additional_directories;
     let creating = host.runtime.create(NewSession {
         level: levels.default,
         approvals: levels.approvals,
@@ -276,9 +276,10 @@ where
         Ok(cwd) => cwd,
         Err(error) => return responder.respond_with_error(acp_error_for(&error, false)),
     };
-    if let Err(error) = validate_additional_roots(&roots) {
-        return responder.respond_with_error(error);
-    }
+    let roots = match accept_roots(&roots, &host.serving.directories) {
+        Ok(roots) => roots,
+        Err(error) => return responder.respond_with_error(error),
+    };
     let reopen = host.opened_with(cwd, roots);
     let handle = host.runtime.session_with(id, reopen.clone());
     host.open(id, handle, reopen, opening(responder), cx);
@@ -302,11 +303,11 @@ fn fork(
         Ok(cwd) => cwd,
         Err(error) => return responder.respond_with_error(acp_error_for(&error, false)),
     };
-    if let Err(error) = validate_additional_roots(&request.additional_directories) {
-        return responder.respond_with_error(error);
-    }
+    let roots = match accept_roots(&request.additional_directories, &host.serving.directories) {
+        Ok(roots) => roots,
+        Err(error) => return responder.respond_with_error(error),
+    };
     ignore_client_mcp_servers("session/fork", &request.mcp_servers);
-    let roots = request.additional_directories;
     let catalog = host.runtime.catalog();
     let spawned = catalog.spawn_terms(source);
     cx.spawn({
@@ -387,20 +388,21 @@ fn list(
 
 /// `session/close`: the session let go with what waits left waiting, the turn in flight stopped by
 /// the release as its holder going, the prompt in flight answered `cancelled` by its reader, then
-/// the close.
+/// the close, once the session's reader has ended. Closing is idempotent in the protocol, so a
+/// session the editor does not have open, whatever its id's shape, is answered as closed: one
+/// closed already, one whose opening was refused, and one that never existed alike.
 fn close(
     host: &Arc<Host>,
     request: &CloseSessionRequest,
     responder: Responder<CloseSessionResponse>,
     cx: &ConnectionTo<Client>,
 ) -> Result<(), agent_client_protocol::Error> {
-    let relay = host.serving.relay_provider_errors;
-    let id = match parse_session_id(request.session_id.0.as_ref()) {
-        Ok(id) => id,
-        Err(error) => return responder.respond_with_error(error),
-    };
-    let Some(session) = host.take(id) else {
-        return responder.respond_with_error(acp_error_for(&MekaError::SessionNotFound(id), false));
+    let named = request.session_id.0.as_ref();
+    let Some(session) = Uuid::parse_str(named).ok().and_then(|id| host.take(id)) else {
+        tracing::debug!(
+            "answered session/close of session '{named}', which is not open, as closed"
+        );
+        return responder.respond(CloseSessionResponse::new());
     };
     let releasing = session.close();
     cx.spawn(async move {
@@ -413,10 +415,7 @@ fn close(
             Err(error) => tracing::debug!("session/close: the release was not served: {error}"),
         }
         session.ended().await;
-        match session.failure() {
-            Some(error) => responder.respond_with_error(acp_error_for(&error, relay)),
-            None => responder.respond(CloseSessionResponse::new()),
-        }
+        responder.respond(CloseSessionResponse::new())
     })
 }
 
@@ -466,15 +465,15 @@ fn never_existed(named: impl std::fmt::Display, why: &dyn std::fmt::Display) {
     tracing::debug!("answered session/delete of session '{named}' as deleted: {why}");
 }
 
-/// `session/cancel`: the turn in flight stopped, or the one the prompt behind it starts. Dropped
-/// for a session the editor has not open; for one let go it is sent to nobody, since nothing runs
-/// there.
+/// `session/cancel`: every prompt not yet answered answers `cancelled`, and the turn in flight is
+/// stopped, or the one the prompt behind it starts. Dropped for a session the editor has not open;
+/// for one let go it is sent to nobody, since nothing runs there.
 fn cancel(host: &Arc<Host>, notification: &CancelNotification) {
     let Ok(id) = Uuid::parse_str(notification.session_id.0.as_ref()) else {
         return;
     };
     if let Some(session) = host.resident(id) {
-        session.stop_and_settle(None, HostStop::on_cancel());
+        session.cancel();
     }
 }
 
@@ -627,7 +626,7 @@ async fn prompt(
     });
     session.hand(Job::Prompted {
         admitted,
-        responder,
+        owed: session.owed(responder),
     });
     Ok(())
 }
@@ -655,6 +654,8 @@ fn local(
     };
     let host = Arc::clone(host);
     let session = session.clone();
+    // On the loop, so a cancel sent behind the command is counted after it.
+    let owed = session.owed(responder);
     cx.spawn(async move {
         let within = session.handle.id();
         let refused = |error: MekaError| acp_error_for(&error, relay);
@@ -673,10 +674,7 @@ fn local(
                     instructions,
                     ..Compact::default()
                 });
-                session.hand(Job::Compacted {
-                    compacted,
-                    responder,
-                });
+                session.hand(Job::Compacted { compacted, owed });
                 return Ok(());
             }
             None => match status {
@@ -695,9 +693,12 @@ fn local(
         };
         match answer {
             Ok(answer) => host.tell(&session, answer.update()),
-            Err(error) => return responder.respond_with_error(error),
+            Err(error) => return owed.responder.respond_with_error(error),
         }
-        responder.respond(PromptResponse::new(StopReason::EndTurn).usage(nothing_spent()))
+        // Through the door a turn's end answers by, so a cancel that reached the session while
+        // the command ran answers it `cancelled` too.
+        let ended = PromptResponse::new(StopReason::EndTurn).usage(nothing_spent());
+        session.answer(owed, Ok(ended), nothing_spent())
     })
 }
 

@@ -86,6 +86,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - On the screen, `/status`, `/usage`, `/import`, `/remove` and the `/mcp` verbs work during a turn.
 - On the screen, a fork whose copy cannot be opened leaves no copy behind.
 - Session archives are `format_version` 31; older archives are brought forward on import.
+- **Breaking:** Over ACP, closing a session that is not open answers `{}`, not an error.
+- **Breaking:** ACP refuses an `additionalDirectories` entry that is missing, a file or masked.
+- ACP records and lists `additionalDirectories` in their canonical spelling, as it does `cwd`.
 
 ### Removed
 
@@ -107,6 +110,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A `PATCH` whose write to the store fails is refused instead of changing the session.
 - The agent is refused a schedule at a level where none of its fires could run.
 - A stdio MCP server ignoring a closed stdin is terminated when Meka closes it, not left behind.
+- Over ACP, a prompt whose session is closed, or canceled after its turn ends, answers `cancelled`.
 
 ### Security
 

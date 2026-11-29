@@ -157,6 +157,14 @@ impl Fixture {
         self.root.path().join("work")
     }
 
+    /// The installation's own directories, which the runtime was opened over.
+    pub(super) fn directories(&self) -> meka_base::paths::Directories {
+        meka_base::paths::Directories::new(
+            Some(self.root.path().join("config")),
+            Some(self.root.path().join("data")),
+        )
+    }
+
     /// A session at `level` whose turns run `rounds`, its row written as an editor's is.
     pub(super) async fn session(
         &self,
@@ -631,6 +639,7 @@ async fn a_failure_answers_the_error_and_a_stop_cancelled() {
         lines(&[Said::Ended(Box::new(TurnAnswer {
             turn: stopped.turn,
             answer: stopped.answer.clone(),
+            usage: stopped.usage.clone(),
         }))]),
         ["ended cancelled"]
     );

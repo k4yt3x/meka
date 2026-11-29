@@ -10,7 +10,7 @@ use std::collections::{HashMap, HashSet};
 use agent_client_protocol::v1::schema::{
     ContentBlock, ContentChunk, CurrentModeUpdate, ImageContent, Plan, PromptResponse,
     ResourceLink, SessionInfoUpdate, SessionUpdate, StopReason, Terminal, TextContent, ToolCall,
-    ToolCallContent, ToolCallStatus, ToolCallUpdate, ToolCallUpdateFields, UsageUpdate,
+    ToolCallContent, ToolCallStatus, ToolCallUpdate, ToolCallUpdateFields, Usage, UsageUpdate,
 };
 use base64::Engine as _;
 use meka_base::{
@@ -74,6 +74,14 @@ pub(crate) enum Said {
 pub(crate) struct TurnAnswer {
     pub(crate) turn: Uuid,
     pub(crate) answer: std::result::Result<PromptResponse, agent_client_protocol::Error>,
+    /// What the turn's tree spent, which the prompt's answer carries also when a cancel that
+    /// arrives after the turn ended, and before the answer is written, answers it `cancelled`.
+    pub(crate) usage: Usage,
+}
+
+/// The answer of a prompt the editor canceled, with what its turn spent.
+pub(crate) fn cancelled(usage: Usage) -> PromptResponse {
+    PromptResponse::new(StopReason::Cancelled).usage(usage)
 }
 
 /// A prompt to put to the editor.
@@ -84,30 +92,18 @@ pub(crate) struct Ask {
     pub(crate) card: Option<(String, String)>,
 }
 
-/// One stop the host made, as the translator marks it: a stop that found nothing takes back its own
-/// mark and no other.
+/// One stop the host made on the editor's asking (its `session/cancel`, an approval it answered
+/// `cancelled`, its `session/close`), as the translator marks it: a stop that found nothing takes
+/// back its own mark and no other.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct HostStop {
     id: Uuid,
-    /// Made on the editor's cancel: its `session/cancel`, or an approval it answered `cancelled`.
-    on_cancel: bool,
 }
 
 impl HostStop {
-    /// A stop the host is about to make of its own: a close, or a turn nobody is left to see.
+    /// A stop the host is about to make on the editor's asking.
     pub(crate) fn new() -> Self {
-        Self {
-            id: Uuid::new_v4(),
-            on_cancel: false,
-        }
-    }
-
-    /// A stop the host is about to make on the editor's cancel.
-    pub(crate) fn on_cancel() -> Self {
-        Self {
-            on_cancel: true,
-            ..Self::new()
-        }
+        Self { id: Uuid::new_v4() }
     }
 }
 
@@ -439,10 +435,10 @@ impl Updates {
     }
 
     /// The host stopped the turn `turn` names, or with none the turn running or the next to start:
-    /// a turn that then fails answers `cancelled`, and a card the host opened for a prompt is the
-    /// editor's to mark. A named turn that is not the one running has ended, since a prompt's turn
-    /// has started by the time it is asked, and nothing is marked for it. The mark is `stop`'s,
-    /// which only [`Self::nothing_stopped`] for it and the turn's end take back.
+    /// the turn answers `cancelled` whatever it then ends on, and a card the host opened for a
+    /// prompt is the editor's to mark. A named turn that is not the one running has ended, since a
+    /// prompt's turn has started by the time it is asked, and nothing is marked for it. The mark is
+    /// `stop`'s, which only [`Self::nothing_stopped`] for it and the turn's end take back.
     pub(crate) fn host_stopped(&mut self, turn: Option<Uuid>, stop: HostStop) {
         let running = self.turn.as_ref().map(|opening| opening.turn_id);
         if turn.is_none() || turn == running {
@@ -531,9 +527,7 @@ impl Updates {
         self.close_unrun(closing.ending.reason == Some(CancelReason::Client), said);
         self.calls.clear();
         let opening = self.turn.take();
-        let stops = std::mem::take(&mut self.host_stops);
-        let stopped = !stops.is_empty();
-        let canceled = stops.iter().any(|stop| stop.on_cancel);
+        let stopped = !std::mem::take(&mut self.host_stops).is_empty();
         let failure = closing
             .failure
             .as_deref()
@@ -564,22 +558,19 @@ impl Updates {
         }
         let usage = usage_of(&closing.tree_usage);
         let answer = match closing.ending.status {
-            // A turn the editor's cancel stopped, a compaction a person asked for that went on to
-            // its summary among them: the protocol answers a canceled prompt `cancelled` however
-            // its work ended, and the turn's own updates have told what it made.
-            _ if canceled => Ok(PromptResponse::new(StopReason::Cancelled).usage(usage)),
+            // A turn the editor's cancel or close stopped, a compaction a person asked for that
+            // went on to its summary among them, or one that failed on its way out: the protocol
+            // answers a canceled prompt `cancelled` however its work ended, and the turn's own
+            // updates have told what it made.
+            _ if stopped => Ok(cancelled(usage.clone())),
             TurnStatus::Succeeded => Ok(PromptResponse::new(acp_stop_reason(
                 closing
                     .ending
                     .stop_reason
                     .unwrap_or(meka_base::conversation::StopReason::EndTurn),
             ))
-            .usage(usage)),
-            TurnStatus::Canceled => Ok(PromptResponse::new(StopReason::Cancelled).usage(usage)),
-            // A turn the host stopped that ended on a failure: the stop is what the editor asked.
-            TurnStatus::Failed if stopped => {
-                Ok(PromptResponse::new(StopReason::Cancelled).usage(usage))
-            }
+            .usage(usage.clone())),
+            TurnStatus::Canceled => Ok(cancelled(usage.clone())),
             TurnStatus::Failed => Err(match closing.failure.as_deref() {
                 Some(error) => acp_error_for(error, self.relay_provider_errors),
                 None => internal_error(failure.unwrap_or_default()),
@@ -588,6 +579,7 @@ impl Updates {
         said.push(Said::Ended(Box::new(TurnAnswer {
             turn: closing.turn_id,
             answer,
+            usage,
         })));
     }
 
