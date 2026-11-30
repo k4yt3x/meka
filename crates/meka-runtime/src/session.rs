@@ -1427,6 +1427,16 @@ impl Session {
         self.prompts.detached(observer, &self.observers);
         self.show_reasoning_if_anyone_does();
         self.abandon_if_nobody_is_attached();
+        // Said here, once the leave is served, never where the reader drops: until this step the
+        // session acts as if the observer were still attached.
+        if let Some(session) = self.id.get() {
+            let holding = self
+                .observers
+                .values()
+                .filter(|observer| !observer.holds_no_turn)
+                .count();
+            tracing::debug!("session {session}: an observer left; {holding} still hold its turn");
+        }
     }
 
     // Prompts.

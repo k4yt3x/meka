@@ -64,6 +64,8 @@ struct ServeTestHarness {
     /// The server's stderr, read to the end by a thread; printed when a test fails, since the
     /// reason for a refusal the server sanitized is in the log.
     stderr_handle: Option<std::thread::JoinHandle<String>>,
+    /// What the server has logged so far, for a test that waits on a line it logs as it acts.
+    logged: support::Logged,
     client: reqwest::blocking::Client,
 }
 
@@ -281,7 +283,14 @@ scopes = [{scopes_str}]
             support::drain(child.stdout.take().expect("stdout"));
             let stderr_pipe = child.stderr.take().expect("stderr");
 
-            match support::wait_for_serve(&bind, &mut child, stderr_pipe, Duration::from_secs(20)) {
+            let logged = support::Logged::default();
+            match support::wait_for_serve_logged(
+                &bind,
+                &mut child,
+                stderr_pipe,
+                Duration::from_secs(20),
+                &logged,
+            ) {
                 support::Started::Ready(stderr_handle) => {
                     let client = reqwest::blocking::Client::builder()
                         .timeout(Duration::from_secs(60))
@@ -294,6 +303,7 @@ scopes = [{scopes_str}]
                         base_url: format!("http://{bind}"),
                         token: token.to_string(),
                         stderr_handle: Some(stderr_handle),
+                        logged,
                         client,
                     };
                 }
@@ -423,6 +433,46 @@ scopes = [{scopes_str}]
         }
         panic!("session {id} was never deleted by the GC");
     }
+
+    /// [`Self::spawn`] whose server says each observer's leave as its session serves it, for
+    /// [`Self::wait_until_the_leave_is_served`].
+    fn spawn_saying_leaves(config_toml: &str, script: serde_json::Value) -> Self {
+        Self::spawn_with_env(
+            "",
+            config_toml,
+            script,
+            "sk_test_token",
+            &["sessions:r", "sessions:w"],
+            |_| vec![("RUST_LOG".to_string(), SAYS_LEAVES.to_string())],
+        )
+    }
+
+    /// How many observers' leaves session `id` has served so far, by the line it logs as it serves
+    /// one: the count [`Self::wait_until_the_leave_is_served`] waits past.
+    fn leaves_served(&self, id: &str) -> usize {
+        self.logged
+            .text()
+            .matches(&format!("session {id}: an observer left"))
+            .count()
+    }
+
+    /// Block until session `id` has served one more observer's leave than the `since` that
+    /// [`Self::leaves_served`] counted. A client's hang-up returning says only that the server
+    /// closed the connection: hyper drops the handler, and with it the client's observer, after
+    /// that, and the session takes the leave in an arm of its loop that a command sent later may
+    /// beat. Only the session's own word says the leave has reached what the turn and the prompts
+    /// do. Needs a server spawned with [`Self::spawn_saying_leaves`].
+    fn wait_until_the_leave_is_served(&self, id: &str, since: usize) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while self.leaves_served(id) <= since {
+            assert!(
+                Instant::now() < deadline,
+                "session {id} served no observer's leave within 10s; the server logged:\n{}",
+                self.logged.text()
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
 }
 
 impl Drop for ServeTestHarness {
@@ -437,6 +487,10 @@ impl Drop for ServeTestHarness {
         }
     }
 }
+
+/// The log filter of a server that says each observer's leave as its session serves it: the
+/// harness's own `meka=info`, and `debug` from the session's module, where that line is logged.
+const SAYS_LEAVES: &str = "meka=info,meka_runtime::session=debug";
 
 /// The assistant's words in a blocking response: the text blocks of its assistant messages, joined.
 fn assistant_text(body: &serde_json::Value) -> String {
@@ -1790,7 +1844,8 @@ fn streaming_turn_emits_turn_started_text_delta_and_finished() {
 /// the same key. That retry must replay the first turn's answer, not run a second one: the first
 /// already committed its messages, so re-running would duplicate its tool calls and its bill. The
 /// client hangs up once its turn is in flight, and the turn waits in a tool call the test releases
-/// after, so the leave lands while the turn runs.
+/// once the session has served the client's leave, which follows the drop of the handler and its
+/// answer's receiver: the turn ends after the client is gone, not merely after its connection is.
 #[test]
 fn retrying_after_a_timeout_replays_the_turn_instead_of_repeating_it() {
     let script = serde_json::json!([
@@ -1804,7 +1859,7 @@ fn retrying_after_a_timeout_replays_the_turn_instead_of_repeating_it() {
             { "type": "message_end", "stop_reason": "end_turn" }
         ]
     ]);
-    let harness = ServeTestHarness::spawn("", script);
+    let harness = ServeTestHarness::spawn_saying_leaves("", script);
     let (id, work) = session_in_the_work_dir(&harness);
     let path = format!("/v1/sessions/{id}/turns");
     let key = "timed-out-then-retried";
@@ -1817,7 +1872,9 @@ fn retrying_after_a_timeout_replays_the_turn_instead_of_repeating_it() {
         Some(&body),
     );
     harness.wait_until_in_flight(&id);
+    let leaves = harness.leaves_served(&id);
     hang_up(request);
+    harness.wait_until_the_leave_is_served(&id, leaves);
     release_the_round(&work);
 
     // The key answers 409 while its turn runs and until the turn's answer is committed against
@@ -1862,7 +1919,7 @@ fn retrying_after_a_timeout_replays_the_turn_instead_of_repeating_it() {
 /// keeps an assistant `tool_use` whose result never arrives, and no webhook ever reports the end.
 /// The turn must run to completion, exactly as the streaming path's already-documented behavior.
 /// The client hangs up once its turn is in flight, and the turn waits in a tool call the test
-/// releases after, so the leave lands while the turn runs.
+/// releases once the session has served the client's leave, so the leave lands while the turn runs.
 #[test]
 fn a_blocking_turn_survives_the_client_hanging_up() {
     let script = serde_json::json!([
@@ -1872,7 +1929,7 @@ fn a_blocking_turn_survives_the_client_hanging_up() {
             { "type": "message_end", "stop_reason": "end_turn" }
         ]
     ]);
-    let harness = ServeTestHarness::spawn("", script);
+    let harness = ServeTestHarness::spawn_saying_leaves("", script);
     let (id, work) = session_in_the_work_dir(&harness);
     let request = send_by_hand(
         &harness,
@@ -1882,7 +1939,9 @@ fn a_blocking_turn_survives_the_client_hanging_up() {
     );
     harness.wait_until_in_flight(&id);
     let turn_id = harness.newest_turn(&id, 1);
+    let leaves = harness.leaves_served(&id);
     hang_up(request);
+    harness.wait_until_the_leave_is_served(&id, leaves);
     release_the_round(&work);
 
     let ended = wait_for_turn_ending(&harness, &id, &turn_id);
@@ -8715,8 +8774,8 @@ fn a_refused_compaction_puts_no_turn_on_the_feed() {
 /// `turn.started` would leave the feed's turn open with no terminal and the conversation without
 /// its boundary. The client hangs up once the feed shows the compaction started, while the
 /// summarizer waits for the test's word and the store is held, so the boundary cannot be written
-/// before the client is gone; the feed still shows the turn end, and the store still holds the
-/// summary.
+/// before the server has closed the client's connection; the feed still shows the turn end, and
+/// the store still holds the summary.
 #[test]
 fn a_compaction_finishes_and_closes_its_turn_after_the_client_hangs_up() {
     let gate = tempfile::tempdir().expect("tempdir");
@@ -9120,7 +9179,8 @@ fn a_fork_finishes_and_is_announced_after_the_client_hangs_up() {
 
 /// A held turn whose client hangs up while a feed reader stays runs to its end for that reader, and
 /// its `Idempotency-Key` then answers 200 with the whole answer: the reply and the notices said
-/// after the client left.
+/// after the client left. The tool call is released once the session has served the client's
+/// leave, so what follows it is said after the client is gone.
 #[test]
 fn a_keyed_held_turn_left_by_its_client_runs_on_for_a_reader_and_replays_whole() {
     let script = serde_json::json!([
@@ -9137,7 +9197,7 @@ fn a_keyed_held_turn_left_by_its_client_runs_on_for_a_reader_and_replays_whole()
             { "type": "message_end", "stop_reason": "end_turn" }
         ]
     ]);
-    let harness = ServeTestHarness::spawn("stream_reattach_grace = \"0s\"\n", script);
+    let harness = ServeTestHarness::spawn_saying_leaves("stream_reattach_grace = \"0s\"\n", script);
     let work = harness.root().join("work");
     std::fs::create_dir_all(&work).expect("the session's directory");
     let id = harness
@@ -9161,7 +9221,9 @@ fn a_keyed_held_turn_left_by_its_client_runs_on_for_a_reader_and_replays_whole()
         Some(&body),
     );
     let (_, feed) = read_feed_until_open(feed, |text| text.contains("event: tool_call.executing"));
+    let leaves = harness.leaves_served(&id);
     hang_up(request);
+    harness.wait_until_the_leave_is_served(&id, leaves);
     std::fs::write(work.join("released"), "").expect("release the tool call");
 
     let rest = read_feed_until(feed, |text| {
@@ -21611,8 +21673,8 @@ fn profiles_report_whether_each_accepts_images() {
 /// A parked prompt waits out the reader's reattach grace, the window a streaming turn already
 /// gives its reader: an attending tab that reloads inside it finds its prompt still parked and
 /// answers it, where cancel-on-disconnect would have failed the call under it. The tab hangs up
-/// on a feed it opened by hand, and is back once the server has closed that connection, inside a
-/// grace no step here outlasts.
+/// on a feed it opened by hand, and is back once the session has served its leave, inside a grace
+/// no step here outlasts.
 #[test]
 fn a_parked_prompt_waits_for_its_attender_through_the_reattach_grace() {
     let workspace = tempfile::tempdir().expect("tempdir");
@@ -21628,7 +21690,8 @@ fn a_parked_prompt_waits_for_its_attender_through_the_reattach_grace() {
             { "type": "message_end", "stop_reason": "end_turn" }
         ]
     ]);
-    let harness = ServeTestHarness::spawn("stream_reattach_grace = \"60s\"\n", script);
+    let harness =
+        ServeTestHarness::spawn_saying_leaves("stream_reattach_grace = \"60s\"\n", script);
     let create = harness
         .request(reqwest::Method::POST, "/v1/sessions")
         .json(&serde_json::json!({
@@ -21672,8 +21735,10 @@ fn a_parked_prompt_waits_for_its_attender_through_the_reattach_grace() {
         .expect("request id")
         .to_string();
 
-    // The tab goes away: the hang-up returns once the server has closed the connection.
+    // The tab goes away, and the session has served its leave before the prompt is looked at.
+    let leaves = harness.leaves_served(&id);
     hang_up(feed);
+    harness.wait_until_the_leave_is_served(&id, leaves);
     let record: serde_json::Value = harness
         .request(reqwest::Method::GET, &format!("/v1/sessions/{id}"))
         .send()
@@ -24184,7 +24249,7 @@ fn a_detached_stream_keeps_running_when_dropped() {
 /// and its admission, and retry it once the turn has ended: the retry is answered the 202 the
 /// client never read, and the turn ran once. The server marks the start, and the store is held
 /// over the hang-up, so the turn waits for its row between the two and nothing can be answered
-/// before the client is gone.
+/// before the server has closed the client's connection.
 fn assert_a_detached_request_hung_up_on_after_its_start_keeps_its_key(body: serde_json::Value) {
     let harness = ServeTestHarness::spawn_with_env(
         "",
@@ -24297,9 +24362,9 @@ fn a_held_blocking_request_that_leaves_stops_its_turn_as_abandoned() {
         "the terminal says why: {terminal}"
     );
 
-    // The turn waits in a tool call the test releases once the client is gone, so the leave
-    // lands while the turn runs.
-    let harness = ServeTestHarness::spawn(
+    // The turn waits in a tool call the test releases once the session has served the client's
+    // leave, so the leave lands while the turn runs.
+    let harness = ServeTestHarness::spawn_saying_leaves(
         "stream_reattach_grace = \"0s\"\n",
         serde_json::json!([
             round_held_until_released(),
@@ -24319,7 +24384,9 @@ fn a_held_blocking_request_that_leaves_stops_its_turn_as_abandoned() {
     );
     let (_, listener) =
         read_feed_until_open(listener, |text| text.contains("event: tool_call.executing"));
+    let leaves = harness.leaves_served(&id);
     hang_up(request);
+    harness.wait_until_the_leave_is_served(&id, leaves);
     release_the_round(&work);
     let finished = read_feed_until(listener, |text| {
         text.contains("event: turn.finished") || text.contains("event: turn.canceled")
