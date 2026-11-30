@@ -1784,6 +1784,35 @@ fn a_failed_reconnect_carries_its_state_and_its_reason() {
     assert_eq!(refusal.kind(), meka_base::error::ErrorKind::Provider);
 }
 
+/// The reason a failed reconnect's sentence sends the operator to the log for is in the log at
+/// its default level, `warn`, whichever state the attempt was made from.
+#[test]
+fn the_reason_a_failed_reconnect_sends_the_operator_to_is_logged_at_the_default_level() {
+    let logs = meka_base::streams::capture::capture_logs(tracing::Level::WARN);
+    for (disabled, reason) in [
+        (false, "connection refused"),
+        (true, "the entry is disabled"),
+    ] {
+        let refusal = super::reconnect_refusal(
+            "remote",
+            disabled,
+            "failed",
+            MekaError::Internal(reason.to_string()),
+        );
+        assert!(
+            refusal
+                .sentence()
+                .ends_with("the reason is in the Meka log"),
+            "{refusal:?}"
+        );
+        let logged = logs.logged();
+        assert!(
+            logged.contains(reason),
+            "the reason is in the log: {logged}"
+        );
+    }
+}
+
 /// An attempt that failed for a login the server lacks keeps that cause as it is, for a surface
 /// with a login of its own to word, and reads as every failed attempt reads.
 #[test]

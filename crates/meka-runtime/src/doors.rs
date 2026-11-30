@@ -837,9 +837,10 @@ fn prompt_invocation(
 
 /// What a reconnect that did not connect is answered with, by the state it was attempted from,
 /// `disabled` or the one labeled `was`: what the attempt failed on is kept as it is, so a
-/// credential the server lacks stays one.
+/// credential the server lacks stays one. Logged at `warn`, the default level, since a caller's
+/// sentence sends the operator to the log for the reason.
 fn reconnect_refusal(name: &str, disabled: bool, was: &'static str, error: MekaError) -> MekaError {
-    tracing::debug!("failed to reconnect MCP server '{name}': {error}");
+    tracing::warn!("failed to reconnect MCP server '{name}': {error}");
     if disabled {
         return MekaError::McpServerDisabled {
             name: name.to_string(),

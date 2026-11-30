@@ -1017,6 +1017,27 @@ impl HostServing for RefusesOnceTold {
     fn serve(&self, _file: &ConfigFile) {}
 }
 
+/// A host's part of serving that, once told to, lets the next file it is asked to hold pass and
+/// refuses every one after: the next is the read a door decides on, and the one after it the
+/// serving's, as an edit from outside landing between a write and its serving leaves the file.
+struct RefusesAfterTheDoor {
+    told: Arc<AtomicBool>,
+    passed: AtomicBool,
+}
+
+impl HostServing for RefusesAfterTheDoor {
+    fn check(&self, _resolved: &ResolvedConfig) -> std::result::Result<(), Unservable> {
+        if !self.told.load(Ordering::SeqCst) || !self.passed.swap(true, Ordering::SeqCst) {
+            return Ok(());
+        }
+        Err(Unservable::Startup(MekaError::Config(
+            "the host's own section is broken".to_string(),
+        )))
+    }
+
+    fn serve(&self, _file: &ConfigFile) {}
+}
+
 /// A write that removes a login's subject and is then not served ends the login all the same.
 #[tokio::test(start_paused = true)]
 async fn a_write_not_served_ends_a_login_whose_subject_it_removed() {
@@ -1026,7 +1047,10 @@ async fn a_write_not_served_ends_a_login_whose_subject_it_removed() {
         .runtime_started(
             &Scripts::new(),
             CliOverrides::default(),
-            Some(Box::new(RefusesOnceTold(Arc::clone(&broken)))),
+            Some(Box::new(RefusesAfterTheDoor {
+                told: Arc::clone(&broken),
+                passed: AtomicBool::new(false),
+            })),
         )
         .await;
     let _flows = Flows::on(&runtime);
@@ -1050,7 +1074,7 @@ async fn a_write_not_served_ends_a_login_whose_subject_it_removed() {
 }
 
 /// A login begun on a file that cannot be served is refused with what startup refuses the file
-/// for, in the process's words.
+/// for, in the process's words, though `config.toml` has not moved since it was last read whole.
 #[tokio::test(start_paused = true)]
 async fn a_login_begun_on_an_unservable_file_is_refused_in_the_process_s_words() {
     let install = Install::with(LOGINS);
@@ -1063,9 +1087,7 @@ async fn a_login_begun_on_an_unservable_file_is_refused_in_the_process_s_words()
         )
         .await;
     let _flows = Flows::on(&runtime);
-    // Changed since it was read whole, the file is held to everything as the begin reads it.
     broken.store(true, Ordering::SeqCst);
-    install.file_moved_on();
     let refusal = within(runtime.logins().begin(docs(), Arc::new(Desk::default())))
         .await
         .expect_err("refused");

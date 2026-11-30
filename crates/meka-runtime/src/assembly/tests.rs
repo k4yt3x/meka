@@ -184,7 +184,7 @@ async fn recall_is_swept_by_the_shorter_window() {
     }
     let day = std::time::Duration::from_secs(86_400);
 
-    sweep_expired(RetentionWindows::default(), &store, None)
+    sweep_expired(RetentionWindows::default(), &store, None, |_| {})
         .await
         .expect("sweep");
     assert_eq!(recall.recent(0).expect("read").len(), 2);
@@ -196,26 +196,62 @@ async fn recall_is_swept_by_the_shorter_window() {
         },
         &store,
         None,
+        |_| {},
     )
     .await
     .expect("sweep");
     assert_eq!(recall.recent(0).expect("read"), ["three days ago"]);
 }
 
-/// A host that stays up re-applies the windows on the hour; what aged since startup goes at
-/// the next tick. The one path the startup sweep does not cover, so the wiring is the test.
+/// A session another process deletes lets go of its MCP resource subscriptions here within the
+/// hour, with no retention window set: nothing tells this process of the deletion, and the hourly
+/// round asks the store which holders it still has.
 #[tokio::test(start_paused = true)]
-async fn the_hourly_sweeper_takes_what_aged_since_startup() {
+async fn a_session_another_process_deletes_lets_go_of_its_resource_subscriptions_within_the_hour() {
+    use crate::process::tests::{Install, Scripts, stored};
+
+    let install = Install::with(
+        "\n[[mcp.servers]]\nname = \"srv\"\ntransport = \"stdio\"\ncommand = \"true\"\ndisabled = \
+         true\n",
+    );
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let store = runtime.store_for_test();
+    let manager = runtime.assembly().mcp_manager.clone().expect("a client");
+    let entry = manager.server_entry("srv").expect("the server's entry");
+    let id = stored(&install, &runtime).await;
+    entry.hold_for_test(id, "file:///a");
+    // Deleted as another process deletes it: through the store, telling nothing here.
+    assert!(store.delete_session(id).await.expect("deleted"));
+    assert!(manager.subscription_holders().contains(&id), "nothing told");
+
+    tokio::time::sleep(EXPIRY_SWEEP_INTERVAL).await;
+    // The round's reads run on the store's own thread, each answered ahead of the read here
+    // queued behind it, so a few turns see the round through.
+    let mut held = true;
+    for _ in 0..50 {
+        store.session_exists(id).await.expect("reads");
+        tokio::task::yield_now().await;
+        held = manager.subscription_holders().contains(&id);
+        if !held {
+            break;
+        }
+    }
+    assert!(!held, "let go within the hour");
+    assert!(
+        entry.subscribed_uris_for_test().is_empty(),
+        "nothing is left for the server to watch"
+    );
+}
+
+/// A turn of `session` that ended a hundred days ago, under a compaction boundary written after
+/// it: what a turn sweep of a shorter window takes.
+async fn an_expired_turn(store: &Store, session: uuid::Uuid) {
     use meka_base::{
         conversation::{Event, Message},
         turn::{TurnEnding, TurnUsage},
     };
 
-    let store = Store::for_test().await;
-    let session = store
-        .create_session(None, "test-profile".to_string())
-        .await
-        .expect("create session");
     let turn = uuid::Uuid::new_v4();
     let long_ago = (chrono::Utc::now() - chrono::TimeDelta::days(100)).to_rfc3339();
     store
@@ -269,9 +305,78 @@ async fn the_hourly_sweeper_takes_what_aged_since_startup() {
         )
         .await
         .expect("boundary");
+}
+
+/// Whether `feed` holds, now, the news that a sweep changed the session's history.
+fn told_swept(feed: &mut crate::observer::Subscription) -> bool {
+    use futures::FutureExt as _;
+    std::iter::from_fn(|| feed.next().now_or_never().flatten()).any(|published| {
+        matches!(&*published.event, crate::event::Event::HistoryChanged {
+            because: crate::event::HistoryChange::Swept,
+            ..
+        })
+    })
+}
+
+/// The store-wide turn sweep tells a session resident here whose history lost rows, as its own
+/// sweep at a turn's start would: the sweep at startup and the one at the hour alike, since an
+/// idle session runs no turn to sweep it.
+#[tokio::test(start_paused = true)]
+async fn the_store_wide_turn_sweep_tells_a_resident_session_whose_history_lost_rows() {
+    use crate::process::tests::{Install, Scripts, stored, within};
+
+    let install = Install::with("\n[session]\nturn_retention = \"30d\"\n");
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let store = runtime.store_for_test();
+    let resident = async || {
+        let id = stored(&install, &runtime).await;
+        let handle = runtime.session(id);
+        let mut feed = within(handle.attach(crate::observer::Observer::default()))
+            .await
+            .expect("attached");
+        told_swept(&mut feed);
+        (id, handle, feed)
+    };
+
+    let (id, handle, mut feed) = resident().await;
+    an_expired_turn(&store, id).await;
+    within(runtime.sweep_expired()).await.expect("swept");
+    // Answered after what the session was sent before it.
+    within(handle.status()).await.expect("status");
+    assert!(told_swept(&mut feed), "told by the sweep at startup");
+
+    let (id, handle, mut feed) = resident().await;
+    an_expired_turn(&store, id).await;
+    tokio::time::sleep(EXPIRY_SWEEP_INTERVAL).await;
+    // The round's reads run on the store's own thread, each answered ahead of the read here
+    // queued behind it, so a few turns see the round through.
+    let mut told = false;
+    for _ in 0..50 {
+        store.last_log_row(id).await.expect("reads");
+        tokio::task::yield_now().await;
+        within(handle.status()).await.expect("status");
+        told = told_swept(&mut feed);
+        if told {
+            break;
+        }
+    }
+    assert!(told, "told by the sweep at the hour");
+}
+
+/// A host that stays up re-applies the windows on the hour; what aged since startup goes at
+/// the next tick. The one path the startup sweep does not cover, so the wiring is the test.
+#[tokio::test(start_paused = true)]
+async fn the_hourly_sweeper_takes_what_aged_since_startup() {
+    let store = Store::for_test().await;
+    let session = store
+        .create_session(None, "test-profile".to_string())
+        .await
+        .expect("create session");
+    an_expired_turn(&store, session).await;
     assert_eq!(store.load_events(session).await.expect("load").len(), 2);
 
-    let unset = spawn_expiry_sweeper(RetentionWindows::default(), store.clone(), None);
+    let unset = spawn_expiry_sweeper(RetentionWindows::default(), store.clone(), None, |_| {});
     unset
         .await
         .expect("a sweeper with no window finishes at once");
@@ -283,6 +388,7 @@ async fn the_hourly_sweeper_takes_what_aged_since_startup() {
         },
         store.clone(),
         None,
+        |_| {},
     );
     // Polled once before the clock moves, so the task takes its immediate first tick now and
     // the advance below is what fires the hourly one. Advanced first, the interval is created

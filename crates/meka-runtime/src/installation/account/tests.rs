@@ -816,6 +816,16 @@ fn extract_codex_account_id_and_expiration() {
     assert_eq!(extract_jwt_expiration_millis(&jwt), Some(1_700_000_000_000));
 }
 
+/// An access token whose `exp` is past what milliseconds can hold reads as far future, never as a
+/// past instant that would expire the credential the exchange just stored.
+#[test]
+fn an_expiry_past_what_milliseconds_hold_reads_as_far_future() {
+    let payload = serde_json::json!({ "exp": i64::MAX / 1000 + 1 });
+    let body = URL_SAFE_NO_PAD.encode(payload.to_string().as_bytes());
+    let jwt = format!("h.{body}.s");
+    assert_eq!(extract_jwt_expiration_millis(&jwt), Some(i64::MAX));
+}
+
 /// Each subscription backend gets its *own* vendor's login, not merely "an OAuth flow": the
 /// client ids, scopes and callbacks differ and are not interchangeable.
 ///

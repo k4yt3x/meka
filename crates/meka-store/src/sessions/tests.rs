@@ -7062,7 +7062,11 @@ async fn an_expired_turn_before_the_latest_boundary_goes_whole() {
         .await
         .expect("sweep");
 
-    assert_eq!(sweep, TurnSweep { turns: 1, rows: 2 });
+    assert_eq!(sweep, TurnSweep {
+        turns: 1,
+        rows: 2,
+        sessions: [session].into()
+    });
     let mut expected = recent_rows.clone();
     expected.push(boundary);
     expected.extend(live_rows);
@@ -7104,7 +7108,7 @@ async fn an_expired_turn_keeps_its_record_while_rows_the_sweep_did_not_choose_na
         .await
         .expect("sweep");
 
-    assert_eq!(sweep, TurnSweep { turns: 0, rows: 0 });
+    assert_eq!(sweep, TurnSweep::default());
     let remaining = row_ids(&store, session).await;
     assert!(old_rows.iter().all(|id| remaining.contains(id)));
     assert!(
@@ -7290,7 +7294,11 @@ async fn the_latest_boundary_and_the_view_after_it_stay_whatever_their_age() {
         .await
         .expect("sweep");
 
-    assert_eq!(sweep, TurnSweep { turns: 0, rows: 1 });
+    assert_eq!(sweep, TurnSweep {
+        turns: 0,
+        rows: 1,
+        sessions: [session].into()
+    });
     let mut expected = vec![latest_boundary];
     expected.extend(live_rows);
     assert_eq!(row_ids(&store, session).await, expected);
@@ -7326,7 +7334,11 @@ async fn a_turn_split_by_a_compaction_inside_it_keeps_its_rows_after_the_boundar
         .await
         .expect("sweep");
 
-    assert_eq!(sweep, TurnSweep { turns: 0, rows: 2 });
+    assert_eq!(sweep, TurnSweep {
+        turns: 0,
+        rows: 2,
+        sessions: [session].into()
+    });
     assert_eq!(row_ids(&store, session).await, vec![boundary, late_row]);
     assert!(
         !row_ids(&store, session)
@@ -7405,7 +7417,11 @@ async fn rows_no_turn_names_and_turns_nobody_closed_go_by_the_stamp_they_have() 
         .await
         .expect("sweep");
 
-    assert_eq!(sweep, TurnSweep { turns: 1, rows: 3 });
+    assert_eq!(sweep, TurnSweep {
+        turns: 1,
+        rows: 3,
+        sessions: [session].into()
+    });
     assert_eq!(row_ids(&store, session).await, vec![
         recent_untracked,
         boundary
@@ -7431,7 +7447,11 @@ async fn a_scoped_sweep_leaves_other_sessions_alone() {
         .await
         .expect("sweep");
 
-    assert_eq!(sweep, TurnSweep { turns: 1, rows: 2 });
+    assert_eq!(sweep, TurnSweep {
+        turns: 1,
+        rows: 2,
+        sessions: [swept].into()
+    });
     assert_eq!(row_ids(&store, swept).await.len(), 1, "the boundary alone");
     assert_eq!(row_ids(&store, other).await, other_rows);
     assert_eq!(turn_ids(&store, other).await.len(), 1);
@@ -7486,7 +7506,15 @@ async fn a_sweep_reads_nothing_while_the_oldest_row_is_inside_the_window() {
         .await
         .expect("sweep");
     // The turn's three rows and the boundary inside it, all below the latest boundary.
-    assert_eq!(sweep, TurnSweep { turns: 1, rows: 4 }, "{turn_rows:?}");
+    assert_eq!(
+        sweep,
+        TurnSweep {
+            turns: 1,
+            rows: 4,
+            sessions: [session].into()
+        },
+        "{turn_rows:?}"
+    );
     assert_eq!(row_ids(&store, session).await, vec![latest]);
 }
 

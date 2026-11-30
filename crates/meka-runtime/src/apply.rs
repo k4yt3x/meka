@@ -292,7 +292,9 @@ enum Queued {
     Login(LoginCommit),
 }
 
-/// What an edit's door did beyond what serving answers.
+/// What an edit's door did beyond what serving answers, kept as the door returns, ahead of the
+/// serving: a clear the door committed is owed its revocation whether or not the file is served
+/// after it.
 #[derive(Default)]
 pub(super) struct Done {
     /// What it owes the server a grant was cleared for.
@@ -372,40 +374,44 @@ impl Runtime {
     }
 
     /// Run `queued` to its end, tell every session resident here to refit, then send the
-    /// revocation it owes.
+    /// revocation its door owes, whatever the edit answered.
     async fn run_queued(&self, queued: Queued) -> Result<Applied> {
+        let mut owed = Done::default();
         let ran = match queued {
-            Queued::Edit(edit) => self.run_edit(*edit).await,
-            Queued::Login(commit) => self.run_commit(commit).await.map(|applied| (applied, None)),
+            Queued::Edit(edit) => self.run_edit(*edit, &mut owed).await,
+            Queued::Login(commit) => self.run_commit(commit, &mut owed).await,
         };
         // Whatever the edit answered: a door that wrote and then failed serves the file all the
         // same, and a serving that fails past the catalog has replaced it.
         for handle in self.residents() {
             handle.refit();
         }
-        let (applied, revocation) = ran?;
         // Bounded by the revocation's own requests, ten seconds each, which the next edit waits
         // behind: the grant is cleared here already, and the request is the server's to answer.
-        if let Some(revocation) = revocation {
+        // Sent on a failed serving too: nothing undoes the clear, so nothing would send it later.
+        if let Some(revocation) = owed.revocation {
             revocation.send().await;
         }
-        Ok(applied)
+        ran
     }
 
     /// Run `edit` to its end: its door through the file's one sequence, or the store's call for a
-    /// project, and what a rename moved told.
-    async fn run_edit(&self, edit: InstallationEdit) -> Result<(Applied, Option<Revocation>)> {
+    /// project, and what a rename moved told. What the door owes is left in `owed` as it returns.
+    async fn run_edit(&self, edit: InstallationEdit, owed: &mut Done) -> Result<Applied> {
         let edited = edit.edited();
         let store = self.assembly().store.clone();
         let token_store = store.token_store();
         let directories = self.assembly().config.directories.clone();
-        let (applied, done) = match edit {
-            InstallationEdit::Reload => self.through_the_file(edited, async |_| Ok(())).await?,
+        let applied = match edit {
+            InstallationEdit::Reload => {
+                self.through_the_file(edited, owed, async |_| Ok(()))
+                    .await?
+            }
             InstallationEdit::AddAccount {
                 account,
                 credential,
             } => {
-                self.through_the_file(edited, async |_| {
+                self.through_the_file(edited, owed, async |_| {
                     account::add_account(
                         &account.as_new(),
                         credential.as_ref(),
@@ -417,7 +423,7 @@ impl Runtime {
                 .await?
             }
             InstallationEdit::RenameAccount { name, to } => {
-                self.through_the_file(edited, async |file| {
+                self.through_the_file(edited, owed, async |file| {
                     let configured = require_account(file, &name)?;
                     self.refuse_renaming_an_account_in_use(&name, configured)
                         .await?;
@@ -426,7 +432,7 @@ impl Runtime {
                 .await?
             }
             InstallationEdit::RemoveAccount { name } => {
-                self.through_the_file(edited, async |file| {
+                self.through_the_file(edited, owed, async |file| {
                     // A credential alone holds the name of an account removed from the file.
                     if !file.accounts.contains_key(&name) {
                         let orphaned =
@@ -440,7 +446,7 @@ impl Runtime {
                 .await?
             }
             InstallationEdit::StoreAccountCredential { name, credential } => {
-                self.through_the_file(edited, async |file| {
+                self.through_the_file(edited, owed, async |file| {
                     require_account(file, &name)?;
                     account::store_credential(file, &name, &credential, &token_store).await
                 })
@@ -453,7 +459,7 @@ impl Runtime {
                 tuning,
                 default,
             } => {
-                self.through_the_file(edited, async |_| {
+                self.through_the_file(edited, owed, async |_| {
                     self.refuse_under_the_started_profile(None, default)?;
                     profile::write_profile(&name, &account, &model, &tuning, default, &directories)
                 })
@@ -464,7 +470,7 @@ impl Runtime {
                 changes,
                 default,
             } => {
-                self.through_the_file(edited, async |file| {
+                self.through_the_file(edited, owed, async |file| {
                     meka_base::config::require_profile(&name, &file.profiles)?;
                     self.refuse_under_the_started_profile(None, default)?;
                     profile::edit_profile(&name, &changes, default, &directories)
@@ -475,7 +481,7 @@ impl Runtime {
                 let mut moved = Vec::new();
                 let mut taking = Vec::new();
                 let served = self
-                    .through_the_file(edited, async |file| {
+                    .through_the_file(edited, owed, async |file| {
                         meka_base::config::require_profile(&name, &file.profiles)?;
                         self.refuse_under_the_started_profile(Some(&name), false)?;
                         moved = profile::rename_profile(&name, &to, &store, &directories).await?;
@@ -494,7 +500,7 @@ impl Runtime {
                 served
             }
             InstallationEdit::RemoveProfile { name } => {
-                self.through_the_file(edited, async |file| {
+                self.through_the_file(edited, owed, async |file| {
                     meka_base::config::require_profile(&name, &file.profiles)?;
                     self.refuse_under_the_started_profile(Some(&name), false)?;
                     profile::remove_profile(&name, &store, &directories).await
@@ -502,13 +508,13 @@ impl Runtime {
                 .await?
             }
             InstallationEdit::AddServer { server, secrets } => {
-                self.through_the_file(edited, async |_| {
+                self.through_the_file(edited, owed, async |_| {
                     mcp::add_server(&server, &secrets, &token_store, &directories).await
                 })
                 .await?
             }
             InstallationEdit::EditServer { name, changes } => {
-                self.through_the_file(edited, async |file| {
+                self.through_the_file(edited, owed, async |file| {
                     require_server(file, &name)?;
                     mcp::edit_server(&name, &changes, &token_store, &directories)
                         .await
@@ -517,7 +523,7 @@ impl Runtime {
                 .await?
             }
             InstallationEdit::RemoveServer { name } => {
-                self.through_the_file(edited, async |file| {
+                self.through_the_file(edited, owed, async |file| {
                     if !token_store.has_mcp_credentials(&name).await? {
                         require_server(file, &name)?;
                     }
@@ -526,7 +532,7 @@ impl Runtime {
                 .await?
             }
             InstallationEdit::StoreServerSecret { name, kind, secret } => {
-                self.through_the_file(edited, async |file| {
+                self.through_the_file(edited, owed, async |file| {
                     require_server(file, &name)?;
                     mcp::store_server_secret(
                         &file.mcp_servers(),
@@ -540,7 +546,7 @@ impl Runtime {
                 .await?
             }
             InstallationEdit::LogoutServer { name } => {
-                self.through_the_file(edited, async |file| {
+                self.through_the_file(edited, owed, async |file| {
                     if !token_store.has_mcp_credentials(&name).await? {
                         require_server(file, &name)?;
                     }
@@ -567,49 +573,55 @@ impl Runtime {
                             error
                         }
                     })?;
-                (without_the_file(edited), Done::default())
+                without_the_file(edited)
             }
             InstallationEdit::AddProject { name } => {
                 store.add_project(&name).await?;
-                (without_the_file(edited), Done::default())
+                without_the_file(edited)
             }
             InstallationEdit::RenameProject { name, to } => {
                 let renamed = store.rename_project(&name, &to).await?;
                 let taking = self.tell_the_residents(Renaming::Project { from: name, to });
                 self.tell_the_records(&renamed.sessions, &taking).await;
-                (without_the_file(edited), Done::default())
+                without_the_file(edited)
             }
             InstallationEdit::RemoveProject { name } => {
                 store.remove_project(&name).await?;
-                (without_the_file(edited), Done::default())
+                without_the_file(edited)
             }
         };
-        Ok((applied, done.revocation))
+        Ok(applied)
     }
 
     /// Run `door` through the one sequence that writes `config.toml` and serves it, on the parse
-    /// it hands over, and answer what was applied with what the door did. A login whose subject
-    /// the file no longer names ends once the write has returned, however it returned.
+    /// it hands over, and answer what was applied. What the door did is left in `owed` as soon as
+    /// it returns, ahead of the serving, so a serving that fails after it does not lose it. A
+    /// login whose subject the file no longer names ends once the write has returned, however it
+    /// returned.
     pub(super) async fn through_the_file<D: Into<Done>>(
         &self,
         edit: Edited,
+        owed: &mut Done,
         door: impl AsyncFnOnce(&ConfigFile) -> Result<D>,
-    ) -> Result<(Applied, Done)> {
+    ) -> Result<Applied> {
         let (installation, _) = self.installation_edits();
-        let written = installation.write_installation(door).await;
+        let written = installation
+            .write_installation(async |file| {
+                *owed = door(file).await?.into();
+                Ok(())
+            })
+            .await;
         // After every return, a door's that wrote and then failed included: the check reads the
         // file itself and ends only a login whose subject the file lacks, so after a door that
         // wrote nothing it ends nothing.
         self.end_logins_whose_subject_is_gone();
-        let (done, servers) = written.map_err(|failure| self.installation_refusal(failure))?;
-        let done = done.into();
-        let applied = Applied {
+        let ((), servers) = written.map_err(|failure| self.installation_refusal(failure))?;
+        Ok(Applied {
             edit,
             servers,
             read_at: Some(installation.whole_read().at),
             restart_required: installation.sections_awaiting_restart(),
-        };
-        Ok((applied, done))
+        })
     }
 
     // What depends on what runs here.

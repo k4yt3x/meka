@@ -1110,7 +1110,10 @@ struct SecretChanges<'a> {
 /// `auth` block it was minted under or left it bound to an endpoint the entry no longer names,
 /// since nothing will present it again. Answers the revocation of that bundle, for the caller to
 /// send once the edit commits, read before any secret is written: it presents the client secret
-/// the grant was minted with, never one the edit stores for the new endpoint.
+/// the grant was minted with, never one the edit stores for the new endpoint. A write that fails
+/// puts back each secret written before it, as the entry is put back: a secret left stored beside
+/// the entry as it was can be a pair the edit refuses, a bearer beside an `auth` block. The bundle
+/// is cleared last, so nothing is written after it.
 async fn store_changed_secrets(
     name: &str,
     config: &McpServerConfig,
@@ -1136,41 +1139,70 @@ async fn store_changed_secrets(
     } else {
         meka_mcp::auth::Revocation::none()
     };
-    for (change, kind) in [
-        (changes.auth_token, meka_store::McpCredentialKind::Bearer),
-        (
-            changes.client_secret,
-            meka_store::McpCredentialKind::ClientSecret,
-        ),
-    ] {
-        match change {
-            Patch::Set(secret) => {
-                let endpoint = changes.endpoint.ok_or_else(|| {
-                    MekaError::Internal(format!(
-                        "a secret for '{name}' reached the store with no endpoint to bind it to"
-                    ))
-                })?;
-                token_store
-                    .save_mcp_credentials(name, kind, secret, endpoint)
-                    .await?;
-                tracing::info!("stored {kind} for '{name}'", kind = kind.label());
+    // Each kind written, with what it held before the write.
+    let mut written: Vec<(McpCredentialKind, Option<meka_store::McpCredential>)> = Vec::new();
+    let stored: Result<()> = async {
+        for (change, kind) in [
+            (changes.auth_token, McpCredentialKind::Bearer),
+            (changes.client_secret, McpCredentialKind::ClientSecret),
+        ] {
+            if matches!(change, Patch::Keep) {
+                continue;
             }
-            Patch::Remove => {
-                token_store
-                    .clear_mcp_credentials_of_kind(name, kind)
-                    .await?;
-                tracing::info!("cleared {kind} for '{name}'", kind = kind.label());
+            let before = token_store.load_mcp_credentials(name, kind).await?;
+            match change {
+                Patch::Set(secret) => {
+                    let endpoint = changes.endpoint.ok_or_else(|| {
+                        MekaError::Internal(format!(
+                            "a secret for '{name}' reached the store with no endpoint to bind it \
+                             to"
+                        ))
+                    })?;
+                    token_store
+                        .save_mcp_credentials(name, kind, secret, endpoint)
+                        .await?;
+                    tracing::info!("stored {kind} for '{name}'", kind = kind.label());
+                }
+                Patch::Remove => {
+                    token_store
+                        .clear_mcp_credentials_of_kind(name, kind)
+                        .await?;
+                    tracing::info!("cleared {kind} for '{name}'", kind = kind.label());
+                }
+                Patch::Keep => {}
             }
-            Patch::Keep => {}
+            written.push((kind, before));
         }
+        if clears_the_bundle {
+            token_store
+                .clear_mcp_credentials_of_kind(name, McpCredentialKind::OAuth)
+                .await?;
+            tracing::info!(
+                "cleared the OAuth tokens for '{name}', which its new entry does not present"
+            );
+        }
+        Ok(())
     }
-    if clears_the_bundle {
-        token_store
-            .clear_mcp_credentials_of_kind(name, meka_store::McpCredentialKind::OAuth)
-            .await?;
-        tracing::info!(
-            "cleared the OAuth tokens for '{name}', which its new entry does not present"
-        );
+    .await;
+    if let Err(error) = stored {
+        for (kind, before) in written.into_iter().rev() {
+            let undone = match &before {
+                Some(before) => {
+                    token_store
+                        .save_mcp_credentials(name, kind, &before.secret, &before.endpoint)
+                        .await
+                }
+                None => token_store.clear_mcp_credentials_of_kind(name, kind).await,
+            };
+            if let Err(undo) = undone {
+                tracing::warn!(
+                    "failed to put the {kind} for '{name}' back after a failed edit: {undo}; it \
+                     stands as the edit stored it",
+                    kind = kind.label()
+                );
+            }
+        }
+        return Err(error);
     }
     Ok(revocation)
 }
@@ -1494,7 +1526,8 @@ enum Purged {
 /// Wipe every trace of `name`: any stored credentials and the `[[mcp.servers]]` entry in
 /// `config.toml`. Silent: callers print their own user-facing line. Used by both `remove_server`
 /// (user-invoked) and `add`'s rollback path. Answers the revocation of the OAuth grant it cleared,
-/// read before the clear, for the caller to send once the removal commits.
+/// read before the clear, for the caller to send once the removal commits; a config write that
+/// fails after the clear sends it here, since the error it answers carries nothing to send.
 ///
 /// The credentials go first: removing an entry is refused for nothing once the name is known, so
 /// a removal that gets this far always logs the server out, and a config write failing after
@@ -1530,26 +1563,37 @@ async fn purge_server(
         return Ok((Purged::CredentialsOnly, revocation));
     }
 
-    let path = {
-        let (_config_lock, path, mut document) = super::account::open_document(directories)?;
-        let before = document.to_string();
-        let removed = document
-            .get_mut("mcp")
-            .and_then(|m| m.as_table_mut())
-            .and_then(|t| t.get_mut("servers"))
-            .and_then(|s| s.as_array_of_tables_mut())
-            .is_some_and(|servers| {
-                let original_len = servers.len();
-                servers.retain(|entry| entry.get("name").and_then(|v| v.as_str()) != Some(name));
-                servers.len() != original_len
-            });
-        if removed {
-            meka_base::fs::write_file_atomic(&path, &reparsed_edit(&before, &document)?)
-                .map_err(|error| MekaError::io(format!("failed to write config: {error}")))?;
+    match remove_entry(name, directories) {
+        Ok(path) => Ok((Purged::Server(path), revocation)),
+        Err(error) => {
+            // The clear has committed and nothing presents the grant again, nor is it stored for a
+            // second removal to find: owed now, whatever the file does.
+            revocation.send().await;
+            Err(error)
         }
-        path
-    };
-    Ok((Purged::Server(path), revocation))
+    }
+}
+
+/// Take the `[[mcp.servers]]` entry named `name` out of `config.toml`, answering the file's path;
+/// nothing written when the file states none. Under the config lock, dropped before it answers.
+fn remove_entry(name: &str, directories: &Directories) -> Result<std::path::PathBuf> {
+    let (_config_lock, path, mut document) = super::account::open_document(directories)?;
+    let before = document.to_string();
+    let removed = document
+        .get_mut("mcp")
+        .and_then(|m| m.as_table_mut())
+        .and_then(|t| t.get_mut("servers"))
+        .and_then(|s| s.as_array_of_tables_mut())
+        .is_some_and(|servers| {
+            let original_len = servers.len();
+            servers.retain(|entry| entry.get("name").and_then(|v| v.as_str()) != Some(name));
+            servers.len() != original_len
+        });
+    if removed {
+        meka_base::fs::write_file_atomic(&path, &reparsed_edit(&before, &document)?)
+            .map_err(|error| MekaError::io(format!("failed to write config: {error}")))?;
+    }
+    Ok(path)
 }
 
 /// The `[[mcp.servers]]` entry named `name` as the file states it, read alone off the raw document

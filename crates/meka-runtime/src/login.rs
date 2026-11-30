@@ -32,7 +32,7 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use super::{
-    apply::{Applied, Edited, require_account, require_server},
+    apply::{Applied, Done, Edited, require_account, require_server},
     assembly::InstallationFailure,
     handle::{Answer, Pending, answer_later, reply},
     process::{Runtime, WeakRuntime},
@@ -589,34 +589,33 @@ impl Runtime {
     }
 
     /// Store what a login obtained through the file's one sequence, held to what the login began
-    /// against: run by the edits' task, as an edit is.
-    pub(super) async fn run_commit(&self, commit: LoginCommit) -> Result<Applied> {
+    /// against: run by the edits' task, as an edit is, what its door owes left in `owed`.
+    pub(super) async fn run_commit(&self, commit: LoginCommit, owed: &mut Done) -> Result<Applied> {
         let token_store = self.assembly().store.token_store();
         let directories = self.assembly().config.directories.clone();
-        let (applied, _) = match commit {
+        match commit {
             LoginCommit::Account {
                 name,
                 began,
                 credential,
             } => {
                 let edit = Edited::AccountCredentialStored { name: name.clone() };
-                self.through_the_file(edit, async |file| {
+                self.through_the_file(edit, owed, async |file| {
                     account::commit_login(file, &name, &began, &credential, &token_store).await
                 })
-                .await?
+                .await
             }
             LoginCommit::Server { name, grant } => {
                 let edit = Edited::ServerSecretStored {
                     name,
                     kind: McpCredentialKind::OAuth,
                 };
-                self.through_the_file(edit, async |file| {
+                self.through_the_file(edit, owed, async |file| {
                     mcp::commit_login(file, *grant, &token_store, &directories).await
                 })
-                .await?
+                .await
             }
-        };
-        Ok(applied)
+        }
     }
 
     /// End every login waiting on an account or an MCP server the file no longer names: what

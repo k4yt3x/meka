@@ -786,13 +786,15 @@ pub struct CompactionRows {
 }
 
 /// What a turn sweep deleted, so its caller can say so at the level a configured deletion is
-/// reported at.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+/// reported at, and tell the sessions whose history lost rows.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TurnSweep {
     /// Turn records removed: turns now gone whole.
     pub(crate) turns: u64,
     /// Message rows removed: those turns' rows, and rows no turn names.
     pub(crate) rows: u64,
+    /// The sessions the rows were taken from.
+    pub(crate) sessions: std::collections::BTreeSet<Uuid>,
 }
 
 impl TurnSweep {
@@ -801,9 +803,14 @@ impl TurnSweep {
         self.turns == 0 && self.rows == 0
     }
 
+    /// The sessions the sweep took message rows from: those whose history changed.
+    pub fn sessions(&self) -> &std::collections::BTreeSet<Uuid> {
+        &self.sessions
+    }
+
     /// The one sentence every door logs for a sweep that deleted something.
     pub fn describe(&self, window: std::time::Duration) -> String {
-        let TurnSweep { turns, rows } = self;
+        let TurnSweep { turns, rows, .. } = self;
         let window = meka_base::text::format_duration_words(window);
         format!(
             "deleted {rows} row(s) of {turns} turn(s) older than {window} \
@@ -5194,7 +5201,7 @@ impl Store {
             MekaError::Database(format!("failed to delete expired turns: {error}"))
         };
 
-        let expired_rows: Vec<i64> = self
+        let (expired_rows, sessions): (Vec<i64>, std::collections::BTreeSet<String>) = self
             .connection
             .call({
                 let parameters = parameters.clone();
@@ -5205,18 +5212,18 @@ impl Store {
                     // before probing `due`, which is the whole archive on every empty sweep.
                     let mut statement = connection.prepare(&format!(
                         "WITH {latest_boundaries}, {due_sessions}
-                         SELECT m.id FROM due
+                         SELECT m.id, m.session_id FROM due
                          CROSS JOIN messages m
                            ON m.session_id = due.session_id AND m.id < due.boundary
                          WHERE {ROW_AGE_SQL} < ?1
                          ORDER BY m.id"
                     ))?;
-                    let ids = statement
+                    let rows = statement
                         .query_map(rusqlite::params_from_iter(parameters.iter()), |row| {
-                            row.get(0)
+                            Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
                         })?
-                        .collect::<rusqlite::Result<Vec<i64>>>()?;
-                    Ok(ids)
+                        .collect::<rusqlite::Result<Vec<(i64, String)>>>()?;
+                    Ok(rows.into_iter().unzip())
                 }
             })
             .await
@@ -5305,7 +5312,14 @@ impl Store {
             })
             .await
             .map_err(failed)?;
-        let sweep = TurnSweep { turns, rows };
+        let sweep = TurnSweep {
+            turns,
+            rows,
+            sessions: sessions
+                .iter()
+                .filter_map(|id| Uuid::parse_str(id).ok())
+                .collect(),
+        };
         // A session's own sweep runs at the start of its every turn; the merge is left to the
         // store-wide sweep, whose caller is not waiting to send a request.
         if sweep.rows > 0 && scope.is_none() {

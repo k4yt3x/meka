@@ -313,7 +313,7 @@ struct Parts {
     item_error_text: Option<ItemErrorText>,
     item_reason_text: Option<ItemErrorText>,
     stream: Arc<ProcessStream>,
-    registry: Registry,
+    registry: Arc<Registry>,
     sweeper: Option<tokio::task::JoinHandle<()>>,
     opened_store: Option<Store>,
     #[cfg(any(test, feature = "testing"))]
@@ -460,10 +460,19 @@ impl Runtime {
             assembly.config.network,
             &assembly.sandbox,
         );
+        let registry = Arc::new(Registry::default());
         let sweeper = spawn_expiry_sweeper(
             RetentionWindows::from_config(&assembly.config),
             assembly.store.clone(),
             assembly.mcp_manager.as_ref().map(Arc::downgrade),
+            {
+                let registry = Arc::downgrade(&registry);
+                move |swept: &std::collections::BTreeSet<Uuid>| {
+                    if let Some(registry) = registry.upgrade() {
+                        registry.tell_the_swept(swept);
+                    }
+                }
+            },
         );
         let opened_store = assembly.store.clone();
         let runtime = Self::over(Parts {
@@ -475,7 +484,7 @@ impl Runtime {
             item_error_text,
             item_reason_text,
             stream,
-            registry: Registry::default(),
+            registry,
             sweeper: Some(sweeper),
             opened_store: Some(opened_store),
             #[cfg(any(test, feature = "testing"))]
@@ -520,7 +529,7 @@ impl Runtime {
             item_error_text: None,
             item_reason_text: None,
             stream,
-            registry: Registry::opening_no_session(),
+            registry: Arc::new(Registry::opening_no_session()),
             sweeper: None,
             opened_store: None,
             #[cfg(any(test, feature = "testing"))]
@@ -569,7 +578,7 @@ impl Runtime {
                 item_reason_text,
                 mark: HighWaterMark::default(),
                 stream,
-                registry: Arc::new(registry),
+                registry,
                 slots,
                 sweeper,
                 opened_store,
@@ -803,10 +812,12 @@ impl Runtime {
         let windows = RetentionWindows::from_config(&self.process.assembly.config);
         let store = self.process.assembly.store.clone();
         let manager = self.process.assembly.mcp_manager.clone();
+        let registry = Arc::clone(&self.process.registry);
         tokio::spawn(async move {
+            let told = |swept: &std::collections::BTreeSet<Uuid>| registry.tell_the_swept(swept);
             reply(
                 answer,
-                sweep_expired(windows, &store, manager.as_deref()).await,
+                sweep_expired(windows, &store, manager.as_deref(), told).await,
             );
         });
         pending
@@ -1123,6 +1134,19 @@ impl Registry {
             .filter(|resident| resident.phase != Phase::Editing && !resident.handle.is_gone())
             .map(|resident| resident.handle.clone())
             .collect()
+    }
+
+    /// Tell each session resident here whose history a retention sweep took rows from, of those
+    /// `swept` names: it tells its observers, as its own sweep at a turn's start does.
+    fn tell_the_swept(&self, swept: &std::collections::BTreeSet<Uuid>) {
+        if swept.is_empty() {
+            return;
+        }
+        for handle in self.residents() {
+            if handle.id().is_some_and(|id| swept.contains(&id)) {
+                handle.swept();
+            }
+        }
     }
 
     /// The catalog's claims, each with the task of the edit that holds it.
@@ -2273,7 +2297,7 @@ impl Opening {
             context_overhead: Arc::new(AtomicU64::new(0)),
             context_window: Arc::new(AtomicU64::new(0)),
             project,
-            resolved: Some(resolved),
+            resolved,
         })
         .await?;
         #[cfg(any(test, feature = "testing"))]

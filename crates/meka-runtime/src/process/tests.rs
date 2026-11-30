@@ -276,17 +276,6 @@ impl Install {
         self.directories.config_file().expect("a config file")
     }
 
-    /// Move the modification time of `config.toml` on, as an edit from outside leaves it: the file
-    /// reads as changed since it was last read whole, whatever the file system's clock resolves.
-    pub(crate) fn file_moved_on(&self) {
-        let later = std::time::SystemTime::now() + Duration::from_secs(3600);
-        std::fs::File::options()
-            .write(true)
-            .open(self.config_file())
-            .and_then(|file| file.set_modified(later))
-            .expect("its time moved on");
-    }
-
     pub(crate) fn work(&self) -> PathBuf {
         self.root.path().join("work")
     }

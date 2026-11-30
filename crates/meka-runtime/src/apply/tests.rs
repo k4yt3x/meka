@@ -194,6 +194,36 @@ impl HostServing for RefusesOnceTold {
     fn serve(&self, _file: &ConfigFile) {}
 }
 
+/// A host's part of serving that, once told to, lets the next file it is asked to hold pass and
+/// refuses every one after: the next is the read a door decides on, and the one after it the
+/// serving's, as an edit from outside landing between a write and its serving leaves the file.
+struct RefusesAfterTheDoor {
+    told: Arc<AtomicBool>,
+    passed: AtomicBool,
+}
+
+impl RefusesAfterTheDoor {
+    fn told_by(told: &Arc<AtomicBool>) -> Box<Self> {
+        Box::new(Self {
+            told: Arc::clone(told),
+            passed: AtomicBool::new(false),
+        })
+    }
+}
+
+impl HostServing for RefusesAfterTheDoor {
+    fn check(&self, _resolved: &ResolvedConfig) -> std::result::Result<(), Unservable> {
+        if !self.told.load(Ordering::SeqCst) || !self.passed.swap(true, Ordering::SeqCst) {
+            return Ok(());
+        }
+        Err(Unservable::Startup(MekaError::Config(
+            "the host's own section is broken".to_string(),
+        )))
+    }
+
+    fn serve(&self, _file: &ConfigFile) {}
+}
+
 /// An authorization server that names its revocation endpoint and holds each revocation it is
 /// sent until it is let go: where the revocation an edit owes goes.
 struct Issuer {
@@ -815,6 +845,34 @@ async fn an_edit_of_a_file_that_cannot_be_served_writes_nothing() {
     assert_eq!(file_of(&install), broken);
 }
 
+/// An edit is refused with nothing written while what startup refuses holds of the file, though
+/// `config.toml` has not moved since it was last read whole: what the host's startup reads beside
+/// it, a token file `[serve]` names, has gone.
+#[tokio::test(start_paused = true)]
+async fn an_edit_is_refused_unwritten_while_startup_would_refuse_the_file_unchanged_since_its_read()
+{
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let broken = Arc::new(AtomicBool::new(false));
+    let runtime = install
+        .runtime_started(
+            &scripts,
+            CliOverrides::default(),
+            Some(Box::new(RefusesOnceTold(Arc::clone(&broken)))),
+        )
+        .await;
+    let before = file_of(&install);
+    broken.store(true, Ordering::SeqCst);
+    let refusal = refused(&runtime, a_profile("third", false)).await;
+    assert!(
+        refusal
+            .to_string()
+            .starts_with("config.toml holds a setting Meka refuses at startup; repair it first"),
+        "{refusal}"
+    );
+    assert_eq!(file_of(&install), before, "nothing of the edit is written");
+}
+
 /// An edit whose file turns unservable between its write and its serving, as an edit from outside
 /// leaves it, is answered as written and not served, and the file holds it.
 #[tokio::test(start_paused = true)]
@@ -826,10 +884,9 @@ async fn an_edit_whose_file_turns_unservable_before_its_serving_is_answered_writ
         .runtime_started(
             &scripts,
             CliOverrides::default(),
-            Some(Box::new(RefusesOnceTold(Arc::clone(&broken)))),
+            Some(RefusesAfterTheDoor::told_by(&broken)),
         )
         .await;
-    // Unchanged since it was read whole, the file is asked of the hook only as it is served.
     broken.store(true, Ordering::SeqCst);
     let refusal = refused(&runtime, a_profile("third", false)).await;
     assert!(
@@ -851,11 +908,10 @@ async fn what_startup_refuses_an_unservable_file_for_reads_in_the_process_s_word
     let runtime = install
         .runtime_started_wording(
             &scripts,
-            Box::new(RefusesOnceTold(Arc::clone(&broken))),
+            RefusesAfterTheDoor::told_by(&broken),
             Arc::new(|_: &MekaError| "the host's own words".to_string()),
         )
         .await;
-    // Unchanged since it was read whole, the file is asked of the hook only as it is served.
     broken.store(true, Ordering::SeqCst);
     let after_the_write = refused(&runtime, a_profile("third", false)).await;
     assert!(
@@ -864,8 +920,6 @@ async fn what_startup_refuses_an_unservable_file_for_reads_in_the_process_s_word
             .ends_with("repair it: the host's own words"),
         "{after_the_write}"
     );
-    // Changed since then, it is held to everything as the next edit reads it, ahead of its write.
-    install.file_moved_on();
     let ahead_of_it = refused(&runtime, a_profile("fourth", false)).await;
     assert!(
         ahead_of_it
@@ -890,7 +944,7 @@ async fn a_rename_written_and_not_served_reaches_the_resident_sessions_all_the_s
         .runtime_started(
             &scripts,
             CliOverrides::default(),
-            Some(Box::new(RefusesOnceTold(Arc::clone(&broken)))),
+            Some(RefusesAfterTheDoor::told_by(&broken)),
         )
         .await;
     let written = resident_on(&install, &runtime, "other-profile", WriteRow::Now).await;
@@ -974,6 +1028,109 @@ async fn a_revocation_is_sent_once_the_edit_is_served_and_the_edit_answered_afte
     assert_eq!(issuer.revoked.load(Ordering::SeqCst), 1);
 }
 
+/// A grant a logout clears is revoked at the provider even when the file is not served after the
+/// clear: the clear has committed, and the grant is stored nowhere a later logout could find it.
+#[tokio::test]
+async fn a_grant_a_logout_clears_is_revoked_even_when_its_serving_is_refused() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let broken = Arc::new(AtomicBool::new(false));
+    let runtime = soon(install.runtime_started(
+        &scripts,
+        CliOverrides::default(),
+        Some(RefusesAfterTheDoor::told_by(&broken)),
+    ))
+    .await;
+    let issuer = soon(Issuer::start()).await;
+    soon(issuer.grant(&runtime, "docs")).await;
+    // Answered as it arrives: the edit is answered once its revocation is.
+    issuer.release.notify_one();
+    broken.store(true, Ordering::SeqCst);
+    let refusal = soon(runtime.apply(InstallationEdit::LogoutServer {
+        name: "docs".to_string(),
+    }))
+    .await
+    .expect_err("written and not served");
+    assert!(
+        refusal
+            .to_string()
+            .starts_with("the change is written, but"),
+        "{refusal}"
+    );
+    assert!(
+        !soon(
+            runtime
+                .store_for_test()
+                .token_store()
+                .has_mcp_credentials("docs")
+        )
+        .await
+        .expect("reads"),
+        "the grant is cleared from the store"
+    );
+    assert_eq!(
+        issuer.revoked.load(Ordering::SeqCst),
+        1,
+        "the cleared grant is revoked at the provider"
+    );
+}
+
+/// A grant a removal clears is revoked at the provider even when the write of `config.toml` that
+/// follows the clear fails: the entry stays, with nothing stored to present or to revoke later.
+#[tokio::test]
+async fn a_grant_a_removal_clears_is_revoked_even_when_its_config_write_fails() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    // Root writes through a read-only directory, so there is nothing to observe there.
+    // SAFETY: `geteuid` reads a process attribute and has no preconditions.
+    if unsafe { libc::geteuid() } == 0 {
+        return;
+    }
+    let install = Install::with(DOCS);
+    let scripts = Scripts::new();
+    let runtime = soon(install.runtime(&scripts)).await;
+    let issuer = soon(Issuer::start()).await;
+    soon(issuer.grant(&runtime, "docs")).await;
+    issuer.release.notify_one();
+    // The file is a link into a read-only directory: the atomic write follows the link and
+    // creates its temporary file beside the target, which is where it fails.
+    let file = install.config_file();
+    let managed = file.parent().expect("the config directory").join("managed");
+    std::fs::create_dir(&managed).expect("managed directory");
+    std::fs::rename(&file, managed.join("config.toml")).expect("moved");
+    std::os::unix::fs::symlink(managed.join("config.toml"), &file).expect("linked");
+    std::fs::set_permissions(&managed, std::fs::Permissions::from_mode(0o555))
+        .expect("read-only directory");
+
+    let removal = soon(runtime.apply(InstallationEdit::RemoveServer {
+        name: "docs".to_string(),
+    }))
+    .await;
+    std::fs::set_permissions(&managed, std::fs::Permissions::from_mode(0o755))
+        .expect("writable again");
+    removal.expect_err("the config write fails");
+    assert!(
+        file_of(&install).contains("name = \"docs\""),
+        "the entry stays"
+    );
+    assert!(
+        !soon(
+            runtime
+                .store_for_test()
+                .token_store()
+                .has_mcp_credentials("docs")
+        )
+        .await
+        .expect("reads"),
+        "the grant is cleared from the store"
+    );
+    assert_eq!(
+        issuer.revoked.load(Ordering::SeqCst),
+        1,
+        "the cleared grant is revoked at the provider"
+    );
+}
+
 /// No edit starts once leaving has begun: one that waited behind the edit running is answered
 /// as leaving and writes nothing, and the one running ends.
 #[tokio::test]
@@ -1051,6 +1208,74 @@ impl HostServing for CountsServings {
     fn serve(&self, _file: &ConfigFile) {
         self.0.fetch_add(1, Ordering::SeqCst);
     }
+}
+
+/// A host's part of serving that, once told to, appends `text` to `config.toml` as it is handed
+/// the next file to serve: an edit from outside landing after the serving's read.
+struct EditsOnceTold {
+    told: Arc<AtomicBool>,
+    file: std::path::PathBuf,
+    text: &'static str,
+}
+
+impl HostServing for EditsOnceTold {
+    fn check(&self, _resolved: &ResolvedConfig) -> std::result::Result<(), Unservable> {
+        Ok(())
+    }
+
+    fn serve(&self, _file: &ConfigFile) {
+        if self.told.swap(false, Ordering::SeqCst) {
+            let mut written = std::fs::read_to_string(&self.file).expect("config.toml");
+            written.push_str(self.text);
+            std::fs::write(&self.file, written).expect("the edit from outside");
+        }
+    }
+}
+
+/// A device id a serving writes into the file is Meka's own write and reads as served; an edit
+/// from outside that the write carried along, landed after the serving's read, reads as unread.
+#[tokio::test(start_paused = true)]
+async fn an_edit_from_outside_carried_by_a_device_id_s_write_reads_as_unread() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let outside = Arc::new(AtomicBool::new(false));
+    let runtime = install
+        .runtime_started(
+            &scripts,
+            CliOverrides::default(),
+            Some(Box::new(EditsOnceTold {
+                told: Arc::clone(&outside),
+                file: install.config_file(),
+                text: "\n[profiles.from-outside]\naccount = \"test\"\nmodel = \"m\"\n",
+            })),
+        )
+        .await;
+    let subscription = |name: &str| InstallationEdit::AddAccount {
+        account: AccountToAdd {
+            name: name.to_string(),
+            backend: Backend::ClaudeSubscription,
+            base_url: None,
+            settings: OAuthSettings::default(),
+            endpoint: EndpointSettings::default(),
+        },
+        credential: None,
+    };
+
+    applied(&runtime, subscription("first")).await;
+    assert!(
+        file_of(&install).contains("device_id"),
+        "{}",
+        file_of(&install)
+    );
+    assert!(!runtime.installation().file().changed, "Meka's own write");
+
+    outside.store(true, Ordering::SeqCst);
+    applied(&runtime, subscription("second")).await;
+    assert!(file_of(&install).contains("[profiles.from-outside]"));
+    assert!(
+        runtime.installation().file().changed,
+        "the edit from outside is not served"
+    );
 }
 
 /// A host's part of serving that says each time it is asked to hold the file.
@@ -1220,18 +1445,21 @@ struct ReadsAtTheServing {
     stream: Mutex<Option<ProcessSubscription>>,
     /// What the stream held as each file was served, oldest first.
     seen: Mutex<Vec<Vec<Arc<ProcessEvent>>>>,
-    /// Refuses every file it is asked to hold, once set.
+    /// Once set, lets the next file it is asked to hold pass, the read a door decides on, and
+    /// refuses every one after, the serving's.
     broken: AtomicBool,
+    /// The file the door read was let pass.
+    passed: AtomicBool,
 }
 
 impl HostServing for Arc<ReadsAtTheServing> {
     fn check(&self, _resolved: &ResolvedConfig) -> std::result::Result<(), Unservable> {
-        if self.broken.load(Ordering::SeqCst) {
-            return Err(Unservable::Startup(MekaError::Config(
-                "the host's own section is broken".to_string(),
-            )));
+        if !self.broken.load(Ordering::SeqCst) || !self.passed.swap(true, Ordering::SeqCst) {
+            return Ok(());
         }
-        Ok(())
+        Err(Unservable::Startup(MekaError::Config(
+            "the host's own section is broken".to_string(),
+        )))
     }
 
     fn serve(&self, _file: &ConfigFile) {

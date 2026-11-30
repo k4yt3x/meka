@@ -1886,11 +1886,9 @@ impl CreateProfileRequest {
 #[serde(deny_unknown_fields)]
 pub(crate) struct PatchProfileRequest {
     /// The name the profile moves to, taking every session recorded on it along. Sent on its
-    /// own: a rename moves rows in the store, and is not combined with a change to the file.
-    #[serde(
-        default,
-        deserialize_with = "meka_base::text::deserialize_blank_as_none"
-    )]
+    /// own: a rename moves rows in the store, and is not combined with a change to the file. A
+    /// blank one is a rename the door refuses, as an account's is, never a rename left out.
+    #[serde(default)]
     pub(crate) name: Option<String>,
     /// `true` makes the profile the one a session gets when it names none. `false` is refused:
     /// the default is unset by removing the profile or choosing another.

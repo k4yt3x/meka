@@ -176,6 +176,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `memory_write` refuses the tier of a project that no longer exists.
 - `agent_list` shows what a sub-agent was asked without control characters.
 - A running sub-agent's writes narrow at once when its parent's level or directory changes.
+- A config write is refused, nothing written, while a file `[serve]` or `[web]` names is gone.
+- A cleared MCP OAuth grant is revoked even when serving or writing `config.toml` then fails.
+- A failed MCP server edit takes back the bearer token or client secret it had already stored.
+- `config_changed` reads true for an outside edit that lands while Meka writes a device id.
+- `PATCH /v1/profiles/{name}` with a blank `name` is a `422`, as it is on an account.
 
 ### Security
 

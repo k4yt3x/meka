@@ -138,6 +138,9 @@ pub(super) enum Command {
     /// The installation may have been served again: the session tells its record when what its
     /// profile serves changed. No answer.
     Refit,
+    /// A retention sweep the process ran took rows of the session's history: the session tells
+    /// its observers. No answer.
+    Swept,
     /// A prompt its root holds for a sub-agent's work opened or closed: the sub-agent publishes
     /// it. No answer.
     Mirror(PromptEvent),
@@ -552,6 +555,14 @@ impl SessionHandle {
     pub(super) fn refit(&self) {
         if self.mailbox.send(Command::Refit).is_err() {
             tracing::debug!("a refit reached a session that is gone");
+        }
+    }
+
+    /// Tell the session that a retention sweep the process ran took rows of its history, so it
+    /// tells its observers: what the store-wide sweep sends, and waits on nothing.
+    pub(super) fn swept(&self) {
+        if self.mailbox.send(Command::Swept).is_err() {
+            tracing::debug!("a sweep reached a session that is gone");
         }
     }
 

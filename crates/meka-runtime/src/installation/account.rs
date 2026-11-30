@@ -1499,7 +1499,10 @@ fn extract_jwt_expiration_millis(jwt: &str) -> Option<i64> {
     let payload = jwt.split('.').nth(1)?;
     let bytes = URL_SAFE_NO_PAD.decode(payload).ok()?;
     let value: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
-    Some(value.get("exp")?.as_i64()? * 1000)
+    // Saturating, as the Claude exchange's `expires_in` is: a nonsense `exp` from the token
+    // endpoint reads as far future and lets the 401 correct it, rather than wrapping to a past
+    // instant that expires the credential at once.
+    Some(value.get("exp")?.as_i64()?.saturating_mul(1000))
 }
 
 #[cfg(test)]

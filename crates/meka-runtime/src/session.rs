@@ -420,6 +420,7 @@ async fn refuse_every_command(mut mailbox: mpsc::UnboundedReceiver<Command>, fai
             | Command::Renamed(_)
             | Command::RenamesServed
             | Command::Refit
+            | Command::Swept
             | Command::Mirror(_) => {}
             #[cfg(test)]
             Command::AbortTurn
@@ -1096,6 +1097,7 @@ impl Session {
             Command::Renamed(renaming) => self.renamed(renaming),
             Command::RenamesServed => self.renames_served().await,
             Command::Refit => self.refit().await,
+            Command::Swept => self.swept().await,
             Command::Mirror(event) => self.mirrored(event),
             Command::Release {
                 leave,
@@ -1337,6 +1339,14 @@ impl Session {
             Err(error) => {
                 tracing::warn!("failed to read the session's row after a serving: {error}")
             }
+        }
+    }
+
+    /// A retention sweep the process ran took rows of the session's history: told to the
+    /// observers as the session's own sweep at a turn's start tells it.
+    async fn swept(&mut self) {
+        if let Some(session) = self.id.get().copied() {
+            self.take(Report::Swept { session }).await;
         }
     }
 
@@ -4088,6 +4098,7 @@ fn is_activity(command: &Command) -> bool {
         | Command::Renamed(_)
         | Command::RenamesServed
         | Command::Refit
+        | Command::Swept
         | Command::Mirror(_)
         | Command::Attach { quietly: true, .. }
         | Command::Release { .. } => false,

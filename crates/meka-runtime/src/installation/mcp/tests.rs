@@ -279,6 +279,65 @@ async fn an_edit_tolerates_an_unknown_key_elsewhere_in_the_file() {
     );
 }
 
+/// An edit whose store half fails partway puts back the secrets it had stored with the entry, so
+/// a failed edit leaves neither the file nor the store changed: a bearer stored for an edit that
+/// drops the `auth` block never stays beside the block put back.
+#[tokio::test]
+async fn an_edit_that_fails_in_the_store_puts_back_the_secrets_it_stored() {
+    use meka_store::McpCredentialKind;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let file = dir.path().join("config.toml");
+    let before = "[[mcp.servers]]\nname = \"x\"\ntransport = \"http\"\nurl = \
+                  \"https://a.test/mcp\"\n\n[mcp.servers.auth]\ntype = \"oauth\"\n";
+    std::fs::write(&file, before).expect("write config");
+    let store = meka_store::Store::for_test().await;
+    let tokens = store.token_store();
+    tokens
+        .save_mcp_credentials(
+            "x",
+            McpCredentialKind::OAuth,
+            r#"{"client_id":"c","token_response":{"access_token":"at","token_type":"bearer"}}"#,
+            "https://a.test/mcp",
+        )
+        .await
+        .expect("seed");
+    // The bundle's clear, the store's last write, fails.
+    store
+        .run_sql_for_test(
+            "CREATE TRIGGER keep_the_bundle BEFORE DELETE ON mcp_credentials \
+             WHEN OLD.kind = 'oauth' BEGIN SELECT RAISE(ABORT, 'the store refuses'); END",
+        )
+        .await;
+
+    let directories = meka_base::paths::Directories::new(Some(dir.path().to_path_buf()), None);
+    let edited = edit_server(
+        "x",
+        &ServerChanges {
+            auth: Patch::Remove,
+            auth_token: Patch::Set("t".to_string()),
+            ..ServerChanges::default()
+        },
+        &tokens,
+        &directories,
+    )
+    .await;
+
+    assert!(edited.is_err(), "the bundle's clear fails");
+    assert_eq!(
+        std::fs::read_to_string(&file).expect("read"),
+        before,
+        "the entry is put back"
+    );
+    assert!(
+        tokens
+            .load_mcp_credentials("x", McpCredentialKind::Bearer)
+            .await
+            .expect("load")
+            .is_none(),
+        "the bearer the edit stored is taken back out"
+    );
+}
+
 /// An http server with nothing but a URL, as `meka mcp add <name> --url` writes one.
 fn server_named(name: &str) -> McpServerConfig {
     let mut config = McpServerConfig::for_test(name);

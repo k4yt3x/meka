@@ -408,8 +408,7 @@ async fn attached(
 /// publishes into rather than a copy something re-stores beside every provider switch; `serve`
 /// keeps them so `GET /v1/sessions/{id}/context` never waits on a turn.
 pub(crate) struct SessionSpec {
-    /// Which session this agent serves, or `None` for one that does not exist yet. It decides
-    /// which profile the agent runs on: see `meka_provider::resolve_session_profile`.
+    /// Which session this agent serves, or `None` for one that does not exist yet.
     pub(crate) session_id: Option<uuid::Uuid>,
     pub(crate) permission: SharedPermission,
     pub(crate) events: Arc<dyn meka_base::ports::Events>,
@@ -427,9 +426,10 @@ pub(crate) struct SessionSpec {
     /// at creation. Beside a `session_id` the row is read instead, since the row is the carrier,
     /// so a value here is at most the row's own repeated.
     pub(crate) project: Option<String>,
-    /// The profile the session runs on, already resolved by a caller that resolves it its own way;
-    /// none to resolve the one the row names, or the default for a session with no row.
-    pub(crate) resolved: Option<meka_provider::ResolvedProfile>,
+    /// The profile the session runs on, resolved by the caller: the one the row names, or for a
+    /// session with no row the default of the catalog the process serves now, which follows an
+    /// edit of the installation where the configuration it started on does not.
+    pub(crate) resolved: meka_provider::ResolvedProfile,
 }
 /// A session's lifetime counters, its turn position and the tools it called: the row's, when it
 /// has one, so a resumed session continues them wherever it is resumed; fresh for a session with
@@ -476,17 +476,6 @@ pub(crate) async fn build_session_agent(
         resolved,
     } = spec;
     refuse_a_spawned_session(&shared.store, session_id).await?;
-    let resolved = match resolved {
-        Some(resolved) => resolved,
-        None => {
-            meka_provider::resolved_profile(
-                &shared.providers,
-                meka_provider::profile_for_config(&shared.store, &shared.config, session_id)
-                    .await?,
-            )
-            .await?
-        }
-    };
     // The row's project where there is a row, refused by name when the store no longer has it,
     // as the profile is: a session cannot be opened on a tier that does not exist.
     let project = match session_id {
@@ -695,9 +684,10 @@ pub(crate) async fn claim_session(store: &Store, session_id: uuid::Uuid) {
 
 /// Let go of the MCP resource subscriptions every session the store no longer has held, so a
 /// server stops watching what only a deleted session asked for. Asked after each deletion this
-/// process makes, whichever door it came through, and asked of the store rather than told the ids,
-/// since a sweep deletes sessions it does not name. A session let go for idleness keeps its row,
-/// and with it its subscriptions, for its next opening.
+/// process makes, whichever door it came through, and every [`EXPIRY_SWEEP_INTERVAL`] for the
+/// deletions another process makes, which nothing tells this one of; asked of the store rather
+/// than told the ids, since a sweep deletes sessions it does not name. A session let go for
+/// idleness keeps its row, and with it its subscriptions, for its next opening.
 pub(crate) async fn release_what_the_deleted_held(
     store: &Store,
     manager: Option<&meka_mcp::McpClientManager>,
@@ -752,14 +742,15 @@ pub(crate) async fn sweep_expired_sessions(
 }
 
 /// Delete, in every session, the turns `[session].turn_retention` has expired and a compaction
-/// has summarized. No session is spared for being open: the sweep takes nothing from the view a
-/// process works from. Reported at `warn` for the reason the session sweep is.
-pub(crate) async fn sweep_expired_turns(
+/// has summarized, answering the sessions whose history lost rows. No session is spared for being
+/// open: the sweep takes nothing from the view a process works from. Reported at `warn` for the
+/// reason the session sweep is.
+async fn sweep_expired_turns(
     turn_retention: Option<std::time::Duration>,
     store: &Store,
-) -> Result<()> {
+) -> Result<std::collections::BTreeSet<uuid::Uuid>> {
     let Some(window) = turn_retention else {
-        return Ok(());
+        return Ok(std::collections::BTreeSet::new());
     };
     let cutoff = meka_base::text::horizon_before(store.clock().now(), window);
     let sweep = store.delete_expired_turns(cutoff, None).await?;
@@ -767,7 +758,7 @@ pub(crate) async fn sweep_expired_turns(
         let line = sweep.describe(window);
         tracing::warn!("{line}");
     }
-    Ok(())
+    Ok(sweep.sessions().clone())
 }
 
 /// The two retention windows of `[session]`, read off the configuration once so the sweeps and
@@ -795,17 +786,20 @@ impl RetentionWindows {
 
 /// What a crash left half copied, then both retention sweeps, in the order that leaves the second
 /// the least to read: a session gone whole has no turns to date. What the sessions deleted held on
-/// `manager`'s servers goes with them, whether or not the sweep finished.
+/// `manager`'s servers goes with them, whether or not the sweep finished, and `told` is handed the
+/// sessions whose history the turn sweep took rows from as soon as it has, for the process to tell
+/// the ones resident in it, whose observers hold that history.
 pub(crate) async fn sweep_expired(
     windows: RetentionWindows,
     store: &Store,
     manager: Option<&meka_mcp::McpClientManager>,
+    told: impl Fn(&std::collections::BTreeSet<uuid::Uuid>),
 ) -> Result<()> {
     sweep_unfinished_copies(store).await;
     let swept = sweep_expired_sessions(windows.sessions, store).await;
     release_what_the_deleted_held(store, manager).await;
     swept?;
-    sweep_expired_turns(windows.turns, store).await?;
+    told(&sweep_expired_turns(windows.turns, store).await?);
     sweep_expired_recall(windows, store).await
 }
 
@@ -851,13 +845,17 @@ pub(crate) const EXPIRY_SWEEP_INTERVAL: std::time::Duration = std::time::Duratio
 
 /// Re-run [`sweep_expired`] every [`EXPIRY_SWEEP_INTERVAL`] for as long as the task lives, which
 /// is the caller's to end. A host that stays up for months would otherwise apply a retention
-/// window once, at startup, and never again. Finished at once when neither window is set.
+/// window once, at startup, and never again. With neither window set, each round lets go of what
+/// the sessions the store no longer has held on `manager`'s servers and nothing else: a session
+/// another process deletes is told to nobody here. Finished at once with neither a window nor a
+/// manager. `told` is [`sweep_expired`]'s, at every round.
 pub(crate) fn spawn_expiry_sweeper(
     windows: RetentionWindows,
     store: Store,
     manager: Option<std::sync::Weak<meka_mcp::McpClientManager>>,
+    told: impl Fn(&std::collections::BTreeSet<uuid::Uuid>) + Send + Sync + 'static,
 ) -> tokio::task::JoinHandle<()> {
-    if windows.is_unset() {
+    if windows.is_unset() && manager.is_none() {
         return tokio::spawn(async {});
     }
     tokio::spawn(async move {
@@ -871,8 +869,13 @@ pub(crate) fn spawn_expiry_sweeper(
             ticker.tick().await;
             // Unguarded, one panicking sweep ends retention for the life of the process, silently.
             let manager = manager.as_ref().and_then(std::sync::Weak::upgrade);
-            let sweep =
-                std::panic::AssertUnwindSafe(sweep_expired(windows, &store, manager.as_deref()));
+            let sweep = std::panic::AssertUnwindSafe(async {
+                if windows.is_unset() {
+                    release_what_the_deleted_held(&store, manager.as_deref()).await;
+                    return Ok(());
+                }
+                sweep_expired(windows, &store, manager.as_deref(), &told).await
+            });
             match futures::FutureExt::catch_unwind(sweep).await {
                 Ok(Ok(())) => {}
                 Ok(Err(error)) => tracing::warn!("retention sweep failed: {error}"),
@@ -1015,6 +1018,57 @@ type ServeHook = Box<dyn HostServing>;
 pub(crate) struct WholeRead {
     pub(crate) at: chrono::DateTime<chrono::Utc>,
     pub(crate) modified: Option<std::time::SystemTime>,
+}
+
+/// The modification time to record a whole read of `config.toml` with once the preload of device
+/// ids has written the file: the file's own now when it states what the read did, `read`, and the
+/// ids written into the `claude-subscription` accounts that stated none, since that write is
+/// Meka's own; the read's own, `modified`, otherwise. The write rewrites the file as it finds it,
+/// so an edit from outside that landed after the read is in the file the write leaves, and taking
+/// that file's time would record the edit as read where nothing served it.
+fn modified_through_device_ids(
+    read: &toml::Table,
+    modified: Option<std::time::SystemTime>,
+    directories: &meka_base::paths::Directories,
+) -> Option<std::time::SystemTime> {
+    let now = meka_base::config::ConfigRead::now(directories);
+    let Some(written) = now.sections() else {
+        return modified;
+    };
+    let unstated: Vec<String> = read
+        .get("accounts")
+        .and_then(toml::Value::as_table)
+        .into_iter()
+        .flatten()
+        .filter(|(_, account)| {
+            account.get("backend").and_then(toml::Value::as_str)
+                == Some(meka_base::config::Backend::ClaudeSubscription.name())
+                && account
+                    .get("device_id")
+                    .and_then(toml::Value::as_str)
+                    .is_none_or(str::is_empty)
+        })
+        .map(|(name, _)| name.clone())
+        .collect();
+    let without_them = |table: &toml::Table| {
+        let mut table = table.clone();
+        if let Some(accounts) = table
+            .get_mut("accounts")
+            .and_then(toml::Value::as_table_mut)
+        {
+            for name in &unstated {
+                if let Some(account) = accounts.get_mut(name).and_then(toml::Value::as_table_mut) {
+                    account.remove("device_id");
+                }
+            }
+        }
+        table
+    };
+    if without_them(&written) == without_them(read) {
+        now.modified
+    } else {
+        modified
+    }
 }
 
 /// Why `config.toml` cannot be served as it stands: it fails to parse, holds an MCP server entry
@@ -1176,12 +1230,12 @@ impl SharedDeps {
 
     /// Write the installation: the one sequence every edit of `config.toml`'s accounts, profiles
     /// and MCP servers, and of the credentials stored for them, runs through on a host that
-    /// serves the file. Under [`Self::installation_doors`], the file is read once and refused as
-    /// [`Unservable`] when it could not be served; `edit` is handed that parse to decide on, the
-    /// existence of what it names included, and runs its door; the file is then read whole,
-    /// held to everything startup holds it to, and served ([`Self::serve_installation`]). An
-    /// `edit` that changes nothing serves the file as it stands, which is a reload. The parse is
-    /// [`Self::servable`]'s.
+    /// serves the file. Under [`Self::installation_doors`], the file is read once, held to
+    /// everything startup holds it to and refused as [`Unservable`] when it could not be served;
+    /// `edit` is handed that parse to decide on, the existence of what it names included, and runs
+    /// its door; the file is then read whole, held to everything again, and served
+    /// ([`Self::serve_installation`]). An `edit` that changes nothing serves the file as it
+    /// stands, which is a reload. The parse is [`Self::servable`]'s.
     ///
     /// An `edit` that fails undoes what it wrote, and the file is served all the same when it has
     /// moved since the read, so the host never runs something other than what the file states.
@@ -1192,7 +1246,7 @@ impl SharedDeps {
         let _doors = self.installation_doors.lock().await;
         let read = meka_base::config::ConfigRead::now(&self.config.directories);
         let config_file = self
-            .servable(&read, read.modified != self.whole_read().modified)
+            .servable(&read)
             .map_err(InstallationFailure::Unservable)?;
         let value = match edit(&config_file).await {
             Ok(value) => value,
@@ -1229,25 +1283,24 @@ impl SharedDeps {
     }
 
     /// The file as parsed, or why it could not be served, which a write is refused for and a door
-    /// that begins what it later commits asks first: a parse error, an MCP server entry the
-    /// manager would refuse, and, when the file changed since it was last read whole, whatever
-    /// else startup refuses, asked of the file resolved under the command line this process
-    /// started with. A file unchanged since then was held to that already, by startup or by the
-    /// serving that recorded the read.
+    /// that begins what it later commits asks first: [`Self::servable`] of the file as it stands.
     pub(crate) fn installation_as_written(
         &self,
     ) -> std::result::Result<meka_base::config::ConfigFile, Unservable> {
-        let read = meka_base::config::ConfigRead::now(&self.config.directories);
-        self.servable(&read, read.modified != self.whole_read().modified)
+        self.servable(&meka_base::config::ConfigRead::now(
+            &self.config.directories,
+        ))
     }
 
     /// `read` as parsed, or why it could not be served: a parse error, an MCP server entry the
-    /// manager would refuse, and, when `in_full`, whatever else startup refuses, asked of the file
-    /// resolved under the command line this process started with.
+    /// manager would refuse, and whatever else startup refuses, asked of the file resolved under
+    /// the command line this process started with. Asked in full of every read, changed since the
+    /// last whole read or not: what startup refuses also turns on files `config.toml` only names
+    /// (a `[[serve.tokens]]` `token_file`, a webhook's `secret_file`, `[web].ca_cert_file`),
+    /// which can go without the file's modification time moving.
     fn servable(
         &self,
         read: &meka_base::config::ConfigRead,
-        in_full: bool,
     ) -> std::result::Result<meka_base::config::ConfigFile, Unservable> {
         if let Some(refusal) = read.parse_refusal() {
             return Err(Unservable::Parse(refusal));
@@ -1257,25 +1310,23 @@ impl SharedDeps {
             .map_err(|error| Unservable::Parse(error.sentence()))?;
         meka_mcp::sanitize::validate_server_entries(&config_file.mcp_servers())
             .map_err(Unservable::Entry)?;
-        if in_full {
-            let resolved = meka_base::config::ResolvedConfig::resolve_from(
-                self.config.overrides.clone(),
-                &self.config.environment,
-                &self.config.directories,
-                read,
-            );
-            resolved.validate().map_err(Unservable::Startup)?;
-            // Each reason names an operator's path or an expanded URL, a webhook's carrying its
-            // secret, so it goes to the log and the refusal names the section.
-            refuse_an_unbuildable_web_client(&resolved).map_err(|error| {
-                tracing::warn!("config.toml's `[web]` cannot be started on: {error}");
-                Unservable::Startup(meka_base::error::MekaError::Config(
-                    "the `[web]` settings build no client; the server log says why".to_string(),
-                ))
-            })?;
-            if let Some(hook) = self.serve_also.get() {
-                hook.check(&resolved)?;
-            }
+        let resolved = meka_base::config::ResolvedConfig::resolve_from(
+            self.config.overrides.clone(),
+            &self.config.environment,
+            &self.config.directories,
+            read,
+        );
+        resolved.validate().map_err(Unservable::Startup)?;
+        // Each reason names an operator's path or an expanded URL, a webhook's carrying its
+        // secret, so it goes to the log and the refusal names the section.
+        refuse_an_unbuildable_web_client(&resolved).map_err(|error| {
+            tracing::warn!("config.toml's `[web]` cannot be started on: {error}");
+            Unservable::Startup(meka_base::error::MekaError::Config(
+                "the `[web]` settings build no client; the server log says why".to_string(),
+            ))
+        })?;
+        if let Some(hook) = self.serve_also.get() {
+            hook.check(&resolved)?;
         }
         Ok(config_file)
     }
@@ -1287,11 +1338,9 @@ impl SharedDeps {
     /// [`Self::installation_doors`] by [`Self::write_installation`] alone.
     async fn serve_installation(&self) -> std::result::Result<ServedServers, ServeFailure> {
         let read = meka_base::config::ConfigRead::now(&self.config.directories);
-        // In full whatever changed: a door validates what it writes, and an edit from outside
-        // landing between the read a door decided on and this one is in the file served.
-        let config_file = self
-            .servable(&read, true)
-            .map_err(ServeFailure::Unservable)?;
+        // Held again: an edit from outside landing between the read a door decided on and this
+        // one is in the file served.
+        let config_file = self.servable(&read).map_err(ServeFailure::Unservable)?;
         let wanted = config_file.mcp_servers();
         self.providers.replace_catalog(&config_file);
         if let Some(hook) = self.serve_also.get() {
@@ -1299,18 +1348,20 @@ impl SharedDeps {
         }
         // As at startup, so a session's first use of an account writes nothing into the file this
         // read did not see; the write is Meka's own and counts as read.
-        let wrote_device_ids = self.providers.preload_device_ids().await;
+        let modified = if self.providers.preload_device_ids().await {
+            read.sections().map_or(read.modified, |table| {
+                modified_through_device_ids(&table, read.modified, &self.config.directories)
+            })
+        } else {
+            read.modified
+        };
         let served = self
             .reconcile_servers(&wanted)
             .await
             .map_err(ServeFailure::Fault)?;
         *meka_base::sync::lock(&self.whole_read) = WholeRead {
             at: read.at,
-            modified: if wrote_device_ids {
-                meka_base::config::config_file_modified(&self.config.directories)
-            } else {
-                read.modified
-            },
+            modified,
         };
         // The file is read and served; the standing instructions are another source's, read next.
         // One that cannot be read keeps the last text in force and is the log's to say: the write
@@ -1408,12 +1459,16 @@ impl SharedDeps {
         serving: Option<Box<dyn HostServing>>,
     ) -> Self {
         let config = &assembly.config;
-        // A device id the preload wrote is Meka's own write of the file this read saw, so the read
-        // takes the file's time after it rather than reporting the write as an edit unread.
+        // A device id the preload wrote is Meka's own write, so the read takes the file's time
+        // after it, unless the file then states more than the read and the ids.
         let whole_read = Arc::new(std::sync::Mutex::new(WholeRead {
             at: config.read_at,
             modified: if wrote_device_ids {
-                meka_base::config::config_file_modified(&config.directories)
+                modified_through_device_ids(
+                    &config.started_on,
+                    config.file_modified,
+                    &config.directories,
+                )
             } else {
                 config.file_modified
             },
