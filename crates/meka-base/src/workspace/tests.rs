@@ -536,7 +536,9 @@ fn a_private_directory_refuses_roots_at_or_under_it_but_not_above() {
 
 /// A private directory is one that exists, is a directory, and is not already a system mask.
 /// The last case is what an override pointed at `/tmp` itself would produce: taking `/tmp` as
-/// private would mask every working directory under it.
+/// private would mask every working directory under it. The one kept is listed first, and every
+/// path listed is that directory: on macOS each directory has a second path, through the data
+/// volume, which is listed with it.
 #[test]
 fn a_private_directory_is_an_existing_directory_that_is_not_a_system_mask() {
     let temp = tempfile::tempdir().expect("tempdir");
@@ -550,7 +552,16 @@ fn a_private_directory_is_an_existing_directory_that_is_not_a_system_mask() {
         candidates.push(PathBuf::from("/tmp"));
     }
 
-    assert_eq!(private_directories_among(candidates), vec![kept]);
+    let private = private_directories_among(candidates);
+    assert_eq!(private.first(), Some(&kept), "{private:?}");
+    let the_kept_one = DirectoryId::of(&kept);
+    assert!(the_kept_one.is_some(), "{kept:?}");
+    assert!(
+        private
+            .iter()
+            .all(|path| DirectoryId::of(path) == the_kept_one),
+        "a candidate that is missing, a file or a system mask is listed: {private:?}"
+    );
 }
 
 /// A released lock is pruned on the next acquisition and a held one is not, so the map is
