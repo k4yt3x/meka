@@ -1284,7 +1284,16 @@ impl Session {
             }
             None => (self.settings.profile.clone(), self.settings.project.clone()),
         };
-        let resolved = self.profiles.resolve(&profile).await?;
+        let resolved = match self.profiles.resolve(&profile).await {
+            // The row moved under the session onto a name this process has not read from the
+            // file, as another process's act moves it: only reading the file again serves it.
+            Err(MekaError::ProfileNotConfigured { name, .. })
+                if name == profile && profile != self.settings.profile =>
+            {
+                return Err(MekaError::ProfileNotServed { name });
+            }
+            resolved => resolved?,
+        };
         if let Some(name) = &project {
             self.store.require_project(name).await?;
         }

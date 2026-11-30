@@ -858,8 +858,9 @@ impl Runtime {
     /// The handle of session `id`, at once: the one resident here, or a session opened in a task of
     /// its own with what `options` asks, served once it has opened, every command sent meanwhile
     /// answered by its refusal if it cannot be. A session that is leaving is succeeded by one that
-    /// opens once it is gone. One already resident is handed out as it is, and `options` asks
-    /// nothing of it.
+    /// opens once it is gone, its release given the process's grace when it named none
+    /// ([`behind`]). One already resident is handed out as it is, and `options` asks nothing of
+    /// it.
     pub fn session_with(&self, id: Uuid, options: OpenOptions) -> SessionHandle {
         let mut residents = self.process.registry.lock();
         residents.index_written();
@@ -971,7 +972,8 @@ impl Runtime {
     /// is. The attach is sent under the registry's lock, so the session is not let go for idleness
     /// between being found and being asked. One that closes for another reason with the attach
     /// unread, a sub-agent whose turn has ended or a session its holder lets go, is resident no
-    /// longer and is refused by its row too.
+    /// longer and is refused by its row too, as is one whose opening fails: why it could not open
+    /// is its opener's answer.
     pub fn observe(&self, id: Uuid, observer: Observer) -> Pending<Subscription> {
         let mut residents = self.process.registry.lock();
         residents.index_written();
@@ -980,7 +982,12 @@ impl Runtime {
             .by_id
             .get(&id)
             .filter(|resident| resident.serves())
-            .map(|resident| resident.handle.attach_quietly(observer));
+            .map(|resident| {
+                (
+                    resident.handle.attach_quietly(observer),
+                    resident.handle.clone(),
+                )
+            });
         drop(residents);
         let (answer, pending) = answer_later();
         if attached.is_none() && leaving {
@@ -990,8 +997,8 @@ impl Runtime {
         let store = self.process.assembly.store.clone();
         tokio::spawn(async move {
             let answered = match attached {
-                Some(attached) => match attached.await {
-                    Err(MekaError::SessionClosed) => Err(not_resident(&store, id).await),
+                Some((attached, to)) => match attached.await {
+                    answered if never_served(&to, &answered) => Err(not_resident(&store, id).await),
                     answered => answered,
                 },
                 None => Err(not_resident(&store, id).await),
@@ -1577,18 +1584,71 @@ impl Runtime {
 pub(super) enum Route<T> {
     /// The session is resident here: the edit was sent to its task under the registry's lock, so
     /// it is served in the order it came, behind an opening too, and an idle release that would
-    /// leave it unanswered is ruled out in that step.
-    Sent(Pending<T>),
+    /// leave it unanswered is ruled out in that step. With the session it was sent to, which
+    /// [`never_served`] asks of its answer.
+    Sent(Pending<T>, SessionHandle),
     /// Nothing here holds the session: the edit holds this claim on it until it ends.
     Claimed(Claim),
     /// The session is leaving, or another edit holds a claim on it: asked again once it is gone.
     After(SessionHandle),
 }
 
+/// Whether `answered`, what `handle`'s session answered a command sent to it, says the session
+/// never served it: it closed first, or its opening failed, every command then answered with why.
+/// Such an answer is the opening's, never the command's, so a caller that sent it to whatever is
+/// resident here asks again where nothing here holds the session.
+pub(super) fn never_served<T>(handle: &SessionHandle, answered: &Result<T>) -> bool {
+    match answered {
+        Ok(_) => false,
+        Err(MekaError::SessionClosed) => true,
+        Err(_) => handle.failed().get().is_some(),
+    }
+}
+
+/// Wait for `before`, a session leaving here or an edit's claim, to be gone, as whatever asks for
+/// its session next does: a release that named no grace is given `grace`, the process's, so a
+/// turn that ignores its stop is given up on once it has passed rather than holding what waits
+/// behind it for good. A release that named one keeps its own.
+pub(super) async fn behind(before: &SessionHandle, grace: Duration) {
+    // Its answer is the first release's caller's; a claim never reads it.
+    drop(before.release_within(grace, Undelivered::Stay));
+    before.closed().await;
+}
+
+/// How long the opener of a session nothing here holds waits to ask for its lock once more when it
+/// is refused as held. The schedule sweep and the watcher ask whether another process holds a
+/// dormant session by taking its lock and letting it go at once, two system calls with nothing
+/// awaited between, so an opener refused in that instant was refused for nobody; a holder holds
+/// it far longer than this.
+pub(super) const PROBE_GRACE: Duration = Duration::from_millis(50);
+
+/// What `take`, a door that takes the lock of a session nothing here holds, answers: asked once
+/// more after [`PROBE_GRACE`] when it is refused as [`MekaError::SessionLocked`], since what held
+/// the lock may have been a probe of it. How every opener of a dormant session and every edit of
+/// its rows under its lock takes it.
+pub(super) async fn past_a_probe<T, Taken>(take: impl Fn() -> Taken) -> Result<T>
+where
+    Taken: Future<Output = Result<T>>,
+{
+    match take().await {
+        Err(MekaError::SessionLocked(_)) => {
+            tokio::time::sleep(PROBE_GRACE).await;
+            take().await
+        }
+        taken => taken,
+    }
+}
+
 impl Runtime {
     /// What the sessions share.
     pub(super) fn assembly(&self) -> &Assembly {
         &self.process.assembly
+    }
+
+    /// How long a shutdown waits for what runs, which [`behind`] gives a release that named no
+    /// grace.
+    pub(super) fn shutdown_grace(&self) -> Duration {
+        self.process.settings.shutdown_grace
     }
 
     /// The profiles session `id` moves to by name, as its opening resolves them.
@@ -1641,7 +1701,9 @@ impl Runtime {
         let mut residents = self.process.registry.lock();
         residents.index_written();
         match residents.by_id.get(&id) {
-            Some(resident) if resident.serves() => return Ok(Route::Sent(send(&resident.handle))),
+            Some(resident) if resident.serves() => {
+                return Ok(Route::Sent(send(&resident.handle), resident.handle.clone()));
+            }
             Some(resident) if !resident.handle.is_gone() => {
                 return Ok(Route::After(resident.handle.clone()));
             }
@@ -1966,12 +2028,18 @@ impl Opening {
     ) -> Result<SessionParts> {
         let residence = handed.await.map_err(|_| unplaced())?;
         if let Some(predecessor) = predecessor {
-            predecessor.closed().await;
+            behind(&predecessor, self.settings.shutdown_grace).await;
         }
         // What a claim on a fork's copy left as it ended stays there until the session holds it:
         // an opening refused before then leaves it for the fork, which takes the copy back under
         // it.
         let lock_left = lock_left.filter(|left| meka_base::sync::lock(left).is_some());
+        // Only a fork's copy is opened on a lock its fork left, and its fork tells it created once
+        // it is open.
+        let entering = match lock_left {
+            Some(_) => Entering::Copy(id),
+            None => Entering::Stored(id),
+        };
         let store = &self.assembly.store;
         let config = &self.assembly.config;
         if let Some(level) = options.level {
@@ -1998,7 +2066,7 @@ impl Opening {
         let (lock, row) = match &lock_left {
             Some(_) => (None, session_row(store, id).await?),
             None => {
-                let (lock, row) = store.open_session_row(id).await?;
+                let (lock, row) = past_a_probe(|| store.open_session_row(id)).await?;
                 (Some(lock), row)
             }
         };
@@ -2099,7 +2167,7 @@ impl Opening {
             profiles,
             answers,
             residence,
-            Entering::Stored(id),
+            entering,
         ))
     }
 

@@ -302,6 +302,16 @@ pub enum MekaError {
     #[error("{}", crate::text::unknown_name("profile", name, known))]
     ProfileNotConfigured { name: String, known: Vec<String> },
 
+    /// A session's row moved, while it was resident here, onto a profile this process does not
+    /// serve: another process's act, `meka profile rename` in a shell among them, onto a name it
+    /// read from `config.toml` and this one has not. Only a process that reads the file again goes
+    /// on. The display is the shell's sentence; a host that reads it again without a restart words
+    /// it from the field.
+    #[error(
+        "this session was moved to profile '{name}' after Meka read `config.toml`; start Meka again"
+    )]
+    ProfileNotServed { name: String },
+
     /// A project name the store does not have, with the names it does.
     #[error("{}", crate::text::unknown_name("project", name, known))]
     UnknownProject { name: String, known: Vec<String> },
@@ -1214,6 +1224,7 @@ impl MekaError {
             | Self::EmptyPrompt
             | Self::DisabledLevel { .. }
             | Self::ProfileNotConfigured { .. }
+            | Self::ProfileNotServed { .. }
             | Self::UnknownProject { .. }
             | Self::ProfileDefaultStillNeeded { .. }
             | Self::AccountLoginRequired { .. }
@@ -1348,6 +1359,7 @@ impl MekaError {
             Self::EmptyPrompt
             | Self::DisabledLevel { .. }
             | Self::ProfileNotConfigured { .. }
+            | Self::ProfileNotServed { .. }
             | Self::UnknownProject { .. }
             | Self::ProfileDefaultStillNeeded { .. }
             | Self::AccountLoginRequired { .. }

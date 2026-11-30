@@ -452,6 +452,26 @@ fn a_login_or_an_import_refusal_names_the_route_that_fixes_it() {
     assert!(detail.contains("POST /v1/projects"), "{detail}");
 }
 
+/// A session moved to a profile the server has not read from `config.toml` is refused naming the
+/// route that reads the file again, not the restart the shell's sentence asks for.
+#[test]
+fn a_session_moved_to_a_profile_the_server_has_not_read_names_the_reload_route() {
+    let problem = ProblemDetail::for_error(
+        &MekaError::ProfileNotServed {
+            name: "renamed".to_string(),
+        },
+        false,
+    );
+    assert_eq!(problem.status, 422);
+    assert_eq!(problem.type_uri, "https://meka.bot/errors/invalid-body");
+    let detail = problem.detail.unwrap_or_default();
+    assert!(
+        detail.contains("'renamed'") && detail.contains("POST /v1/config/reload"),
+        "{detail}"
+    );
+    assert!(!detail.contains("start Meka again"), "{detail}");
+}
+
 /// A route refused because the server is leaving says so in this API's words, whatever it was
 /// asked: the process's own sentence is about turns.
 #[test]

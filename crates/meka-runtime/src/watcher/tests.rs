@@ -1367,7 +1367,7 @@ async fn a_session_another_runtime_holds_starts_no_opening() {
     resident(&other, id).await;
 
     let mut openings = Openings::new();
-    watching(&here.store_for_test(), Serves::Unheld).open(&here, id, Waiting::Item, &mut openings);
+    watching(&here.store_for_test(), Serves::Unheld).serve(&here, id, Waiting::Item, &mut openings);
     assert!(openings.is_empty(), "an opening was started");
     assert!(!here.is_registered(id), "the session was registered");
 }

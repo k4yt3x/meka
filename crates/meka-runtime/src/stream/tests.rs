@@ -784,7 +784,7 @@ async fn the_items_a_wake_refused_for_its_profile_puts_off_are_told_with_the_ref
     assert!(
         matches!(
             put_off.failure.as_deref(),
-            Some(MekaError::ProfileNotConfigured { .. })
+            Some(MekaError::ProfileNotServed { .. })
         ),
         "{put_off:?}"
     );

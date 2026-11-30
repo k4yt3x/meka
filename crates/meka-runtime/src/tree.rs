@@ -62,7 +62,7 @@ use super::{
     arrivals::SessionArrivals,
     children::{
         WorkerPlacement, build_worker, create_worker_session, encoded_spec, follow_up_turn,
-        lock_worker, pinned_profile, record_follow_up, spawn_turn, unless_built,
+        lock_worker, pinned_profile, record_follow_up, spawn_turn, unless_started,
         worker_conversation,
     },
     event::{InboxChange, OpenedOn},
@@ -70,7 +70,9 @@ use super::{
         Answer, Leave, LetGoBy, NewInboxItem, Pending, SessionHandle, Undelivered, answer_later,
         reply,
     },
-    process::{ChildPlace, Residence, Runtime, Tree, WeakRuntime, retire_what_was_left},
+    process::{
+        ChildPlace, Residence, Runtime, Tree, WeakRuntime, never_served, retire_what_was_left,
+    },
     prompt::{self, Asking, Work},
     session::{ParentCall, Residency, Stays, edit_died},
     sink::{Intake, Report, Sink},
@@ -1031,13 +1033,23 @@ impl SessionChildren {
             turn,
             spawned,
         } = built;
-        let store = &runtime.assembly().store;
-        *meka_base::sync::lock(&agent.cells().session_lock) = lock;
-        let intake = Intake::open(store.clone(), Some(child)).await?;
-        let row = super::process::session_row(store, child).await?;
-        let (send_turn, sent) = oneshot::channel();
         #[cfg(any(test, feature = "testing"))]
         let holds = runtime.child_holds_for_test();
+        #[cfg(any(test, feature = "testing"))]
+        if let Some(held) = &holds.built {
+            held.here().await;
+        }
+        let store = &runtime.assembly().store;
+        // Read while the lock is still this call's, so a spawn's row is rolled back under it.
+        let read = async {
+            let intake = Intake::open(store.clone(), Some(child)).await?;
+            let row = super::process::session_row(store, child).await?;
+            Ok((intake, row))
+        }
+        .await;
+        let (intake, row) = unless_opened(store, child, spawned, read).await?;
+        *meka_base::sync::lock(&agent.cells().session_lock) = lock;
+        let (send_turn, sent) = oneshot::channel();
         let parent_call = ParentCall::new(
             parent_session,
             child,
@@ -1079,8 +1091,12 @@ impl SessionChildren {
         {
             tracing::debug!("a child started for a parent that is gone");
         }
-        if place.parts.send(opened).is_err() {
-            return Err(edit_died(RUNNING_ITS_TURN));
+        if let Err(parts) = place.parts.send(opened) {
+            // Its session is gone without them, and they hold its lock until dropped.
+            let refused =
+                unless_opened(store, child, spawned, Err(edit_died(RUNNING_ITS_TURN))).await;
+            drop(parts);
+            return refused;
         }
         let hold = ChildHold {
             turn: Some(send_turn),
@@ -1176,7 +1192,7 @@ impl ChildSessions for SessionChildren {
             &wiring,
         )
         .await;
-        let agent = unless_built(store, child, built).await?;
+        let agent = unless_started(store, child, built).await?;
         // What `agent_list` reads to say the child is running.
         let running = parent.materials.core.running_subagents.run(child);
         let built = Built {
@@ -1290,15 +1306,15 @@ pub(super) async fn steer_a_child(
         key: None,
     };
     let runtime = runtime.upgrade();
-    let sent = runtime
-        .as_ref()
-        .and_then(|runtime| runtime.send_if_resident(child, |handle| handle.enqueue(item)));
-    if let Some(sent) = sent {
+    let sent = runtime.as_ref().and_then(|runtime| {
+        runtime.send_if_resident(child, |handle| (handle.enqueue(item), handle.clone()))
+    });
+    if let Some((sent, to)) = sent {
         match sent.await {
             Ok(enqueued) => return Ok(Some(enqueued.item)),
-            // Closing, or an opening that is not the child at work, refused as one: what it
-            // would have read waits for its next follow-up.
-            Err(MekaError::SessionClosed | MekaError::SessionNotDrivable(_)) => {}
+            // Closing, or an opening that is not the child at work, refused: what it would have
+            // read waits for its next follow-up.
+            answered if never_served(&to, &answered) => {}
             Err(error) => return Err(error),
         }
     }
@@ -1344,6 +1360,16 @@ struct Built {
     turn: meka_agent::TurnInput,
     /// A spawn's, whose row was written now.
     spawned: bool,
+}
+
+/// `step` of opening `child`, a spawn's row rolled back when it failed ([`unless_started`]): a
+/// followed-up child's row holds its conversation, and stays.
+async fn unless_opened<T>(store: &Store, child: Uuid, spawned: bool, step: Result<T>) -> Result<T> {
+    if spawned {
+        unless_started(store, child, step).await
+    } else {
+        step
+    }
 }
 
 /// A child's engine and what was built with it, which its session's parts are made of.
@@ -1562,11 +1588,14 @@ impl Held {
     }
 }
 
-/// Where a test holds the children a runtime opens from now on: each one's call before it sends
-/// the turn, and each one's session as it begins to close and once it has answered the call.
+/// Where a test holds the children a runtime opens from now on: each one's call once its worker is
+/// built and before it sends the turn, and each one's session as it begins to close and once it
+/// has answered the call.
 #[cfg(any(test, feature = "testing"))]
 #[derive(Clone, Default)]
 pub struct ChildHolds {
+    /// Each one's call once its worker is built, before its session is opened on it.
+    pub built: Option<Arc<Held>>,
     pub turn: Option<Arc<Held>>,
     pub closing: Option<Arc<Held>>,
     pub answered: Option<Arc<Held>>,

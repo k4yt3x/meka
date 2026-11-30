@@ -1963,6 +1963,49 @@ async fn a_sub_agent_spawned_inside_a_call_runs_as_a_session_of_its_own() {
     assert!(lock_is_free(&store, *child).await);
 }
 
+/// A spawn whose sub-agent's session is gone before it is opened on what was built, as a shutdown
+/// aborts it, leaves no row: what `agent_list` would advertise and `agent_followup` resume never
+/// ran a turn.
+#[tokio::test(start_paused = true)]
+async fn a_spawn_whose_sub_agent_s_session_is_gone_before_it_opens_leaves_no_row() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let built = Arc::new(Held::default());
+    runtime.hold_children_for_test(ChildHolds {
+        built: Some(Arc::clone(&built)),
+        ..ChildHolds::default()
+    });
+    let (root, root_id) = a_root(&install, &scripts, &runtime, vec![
+        tool_round(vec![spawning("s1", "look around", false)]),
+        text_round("done"),
+    ])
+    .await;
+    let mut events = watch(&root).await;
+    within(root.start(says("delegate")))
+        .await
+        .expect("admitted");
+    within(built.reached.notified()).await;
+    let store = runtime.store_for_test();
+    let [child] = crate::session::tree_ids(&store, root_id)
+        .await
+        .into_iter()
+        .filter(|id| *id != root_id)
+        .collect::<Vec<_>>()[..]
+    else {
+        panic!("one sub-agent's row is written");
+    };
+    assert!(runtime.is_registered(child), "its place is taken");
+    runtime.abort_for_test(child);
+
+    built.open.notify_one();
+    until_ended(&mut events).await;
+    assert!(
+        !store.session_exists(child).await.expect("reads"),
+        "the row of a sub-agent that never ran stays"
+    );
+}
+
 /// A reply that streams its start and holds the rest until `gate`, ending at once on a stop.
 pub(crate) fn held_until(gate: &tokio_util::sync::CancellationToken) -> Vec<MockEvent> {
     vec![
@@ -4864,6 +4907,36 @@ async fn a_steer_to_an_opening_refused_as_not_drivable_is_left_for_its_next_foll
     )]);
 }
 
+/// A steer sent to an opening of a dormant sub-agent that is refused for what it asked, ahead of
+/// being refused as a sub-agent's, is left for its next follow-up all the same: the opening never
+/// served it.
+#[tokio::test(start_paused = true)]
+async fn a_steer_to_an_opening_refused_for_what_it_asked_is_left_for_its_next_follow_up() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let root = stored(&install, &runtime).await;
+    let child = a_child_of(&install, &runtime, root).await;
+    let store = runtime.store_for_test();
+
+    // A level the configuration does not enable, which the opening refuses first.
+    let opening = runtime.session_with(child, OpenOptions {
+        level: Some(Permission::Unrestricted),
+        ..OpenOptions::default()
+    });
+    let refused = opening.status();
+    let weak = runtime.downgrade();
+    let steered = steer_a_child(&weak, &store, child, InboxClass::Steer, "next".to_string());
+    let item = within(steered).await.expect("left").expect("its row");
+
+    let refused = within(refused).await;
+    assert!(
+        matches!(refused, Err(MekaError::DisabledLevel { .. })),
+        "{refused:?}"
+    );
+    assert_eq!(item.state(), InboxState::Pending);
+}
+
 /// A steer to a sub-agent that is not at work is left for its next follow-up, told on the process
 /// stream once; with no process there is no stream, and it is left all the same.
 #[tokio::test(start_paused = true)]
@@ -5439,7 +5512,8 @@ async fn a_worker_gauges_against_the_window_its_parent_runs_on_now() {
 }
 
 /// A follow-up on a sub-agent whose lock something else holds, as a second process running it
-/// does, is refused naming the sub-agent and what it is doing, and the sub-agent is not run.
+/// does, is refused naming the sub-agent and that another process holds it, not as running here,
+/// and the sub-agent is not run.
 #[tokio::test(start_paused = true)]
 async fn a_followup_is_refused_while_something_else_holds_the_worker() {
     let install = Install::new();
@@ -5460,17 +5534,19 @@ async fn a_followup_is_refused_while_something_else_holds_the_worker() {
 
     let results = results_of(&a_turn(&root, "carry on").await);
     assert!(
-        results
-            .iter()
-            .any(|result| result.contains(&child.to_string()) && result.contains("still running")),
-        "the refusal has to name the sub-agent and what it is doing: {results:?}"
+        results.iter().any(|result| {
+            result.contains(&child.to_string())
+                && result.contains("another process")
+                && !result.contains("agent_steer")
+        }),
+        "the refusal has to name the sub-agent and what holds it: {results:?}"
     );
     assert!(child_script.streams().is_empty(), "the sub-agent never ran");
 }
 
 /// A follow-up the lock refuses leaves the sub-agent's row on the profile it was on, which is not
-/// its parent's: the row is the billing record of a turn, and this one never ran. The refusal names
-/// the door that is open.
+/// its parent's: the row is the billing record of a turn, and this one never ran. The refusal says
+/// another process holds the sub-agent.
 #[tokio::test(start_paused = true)]
 async fn a_refused_followup_leaves_the_workers_profile_alone() {
     let install = Install::new();
@@ -5498,8 +5574,8 @@ async fn a_refused_followup_leaves_the_workers_profile_alone() {
     assert!(
         results
             .iter()
-            .any(|result| result.contains("still running") && result.contains("`agent_steer`")),
-        "the refusal says what is happening and names the door that is open: {results:?}"
+            .any(|result| result.contains("another process")),
+        "the refusal says what holds the sub-agent: {results:?}"
     );
     assert_eq!(
         profile_of(&store, child).await,
@@ -7999,6 +8075,61 @@ async fn followup_applies_denials_config_gained_since_the_spawn() {
         meka_base::config::MemoryAccess::Write
     );
     assert_eq!(recorded, granted, "the stored terms are the spawn's");
+}
+
+/// A `[subagents].max_depth` lowered since a sub-agent was spawned reaches it on a follow-up: one
+/// whose terms let it nest is followed up under `max_depth = 1`, which lets the root spawn and
+/// nothing below it, and is given no `agent_spawn`. The stored terms still record the spawn's.
+#[tokio::test(start_paused = true)]
+async fn followup_applies_a_max_depth_lowered_since_the_spawn() {
+    let install = Install::with("\n[subagents]\nmax_depth = 1\n");
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let store = runtime.store_for_test();
+    let (root, root_id) = a_root(&install, &scripts, &runtime, Vec::new()).await;
+    // As a spawn under the default `max_depth = 3` records them.
+    let mut granted = meka_tools::subagent::testing::bare_spec_for_test(
+        Permission::Read,
+        vec![Permission::Read],
+        meka_base::config::MemoryAccess::None,
+    );
+    granted.remaining_depth = 2;
+    let (worker, lock) = store
+        .create_child_session_for_test(
+            root_id,
+            Some(install.work()),
+            Vec::new(),
+            Some(serde_json::to_string(&granted).expect("the terms")),
+            "read".to_string(),
+            "test-profile".to_string(),
+        )
+        .await
+        .expect("a sub-agent's row");
+    drop(lock);
+    within(root.release(Undelivered::Stay))
+        .await
+        .expect("released");
+    scripts.give(root_id, vec![
+        follow_up_round("f1", worker),
+        text_round("done"),
+    ]);
+    let worker_script = scripts.give(worker, vec![text_round("ok")]);
+    let root = runtime.session(root_id);
+
+    let answers = answered_in_a_turn(&root).await;
+
+    assert_eq!(agent_named(the_one(&answers)), worker);
+    let asked = tools_asked(&worker_script, 0);
+    assert!(
+        asked.iter().any(|name| name == "file_read")
+            && !asked.iter().any(|name| name.starts_with("agent_")),
+        "under `max_depth = 1` the followed-up sub-agent spawns nothing: {asked:?}"
+    );
+    assert_eq!(
+        terms_of(&store, worker).await,
+        granted,
+        "the stored terms are the spawn's"
+    );
 }
 
 // A sub-agent's life, its grants, its steers and what its requests say.

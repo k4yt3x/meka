@@ -103,28 +103,27 @@ pub(super) async fn create_worker_session(
     Ok((sub_session_id, sub_session_lock))
 }
 
-/// The spawned worker `built` on the row `sub_session_id`, or the error its build failed with once
-/// that row is rolled back.
-pub(super) async fn unless_built(
+/// What `step`, a step of starting the spawned worker on the row `sub_session_id`, answered, or the
+/// error it failed with once that row is rolled back: asked of every step from the row's write to
+/// the worker's session taking its parts (the build, the reads its session opens on, the handoff),
+/// each made while the caller holds the worker's lock, so nothing takes the row in between.
+pub(super) async fn unless_started<T>(
     store: &meka_store::Store,
     sub_session_id: Uuid,
-    built: Result<Agent>,
-) -> Result<Agent> {
-    // The last step that can fail before the worker exists in its own right. Nothing here is
-    // reachable in practice (the web client is built from config the root already used, and a
-    // fresh registry cannot collide), but the row is already on disk, so a failure would leave
-    // a childless session that `agent_list` advertises and `agent_followup` would resume into
-    // an empty conversation. Roll it back rather than rely on the failure staying unreachable.
+    step: Result<T>,
+) -> Result<T> {
+    // A failure before the worker's session runs leaves a row on disk with no turn, a session
+    // that `agent_list` advertises and `agent_followup` would resume into an empty conversation.
     //
     // Deliberately *not* extended to the worker's turn, which comes after: once the worker has
     // started, a provider error or a cancellation leaves a real conversation the parent may still
     // want to read or follow up on, and deleting that would discard work.
-    match built {
-        Ok(agent) => Ok(agent),
+    match step {
+        Ok(done) => Ok(done),
         Err(error) => {
             if let Err(cleanup) = store.delete_session(sub_session_id).await {
                 tracing::warn!(
-                    "failed to build sub-agent {sub_session_id} and then failed to remove its \
+                    "failed to start sub-agent {sub_session_id} and then failed to remove its \
                      session row: {cleanup}"
                 );
             }
@@ -166,7 +165,7 @@ pub(super) async fn pinned_profile(
     ))
 }
 
-/// The followed-up worker's lock, refused while another turn holds it.
+/// The followed-up worker's lock, refused while another process holds it.
 pub(super) fn lock_worker(
     parent: &ToolBuilderParams,
     child: Uuid,
@@ -182,17 +181,24 @@ pub(super) fn lock_worker(
     //
     // A refusal here, where spawn only warns, and the asymmetry is the point: spawn's id is
     // brand new, so a failure can only be a filesystem problem, while this id already exists
-    // and a refusal genuinely means somebody else is running a turn on this worker. Two turns
-    // interleaved into one conversation is the thing the lock is for.
+    // and a refusal genuinely means somebody else holds this worker. Two turns interleaved into
+    // one conversation is the thing the lock is for.
     parent
         .materials
         .store
         .lock_session(child)
         .map_err(|error| match error {
-            // The holder is a turn on this worker: its spawn or follow-up detached with
-            // `background: true`, still running. The model wants to reach it, and the door for
-            // that is the inbox, not a second turn.
-            MekaError::SessionLocked(_) => still_running(child),
+            // The holder is another process: a parent there following the worker up, or a
+            // command editing its rows under its lock. A turn of it here is refused as still
+            // running before the lock is asked for (`Runtime::open_child`), and its session
+            // leaving here, or an edit's claim on it, is waited behind.
+            MekaError::SessionLocked(_) => MekaError::ToolExecution {
+                tool_name: "agent_followup".to_string(),
+                message: format!(
+                    "sub-agent '{child}' is held by another process; follow up on it once that \
+                     process lets it go."
+                ),
+            },
             error => MekaError::ToolExecution {
                 tool_name: "agent_followup".to_string(),
                 message: format!("cannot follow up on sub-agent {child}: {error}"),
@@ -424,8 +430,20 @@ pub(super) async fn build_worker(
     // `max_depth`-tunable budget; `absolute_depth` is the hard cap that guarantees termination.
     // The three lifecycle tools ride the same gate: a worker that cannot spawn has no children to
     // list, follow up on, or delete.
+    //
+    // The soft budget is the spec's, held to what `[subagents].max_depth` leaves at this depth
+    // now, as a follow-up holds the deny lists and the memory grant to what applies now: the
+    // spec records the budget of its spawn, and a cap lowered since takes back the nesting it no
+    // longer allows. A spawn's spec is within it already. The stored terms are left alone.
+    let remaining_depth = spec.remaining_depth.min(
+        params
+            .materials
+            .subagents
+            .max_depth
+            .saturating_sub(spec.absolute_depth),
+    );
     let allow_nested_spawn =
-        spec.remaining_depth >= 1 && spec.absolute_depth < SUBAGENT_ABSOLUTE_MAX_DEPTH;
+        remaining_depth >= 1 && spec.absolute_depth < SUBAGENT_ABSOLUTE_MAX_DEPTH;
     if allow_nested_spawn {
         let child_params = ToolBuilderParams {
             materials: params.materials.clone(),
@@ -463,7 +481,7 @@ pub(super) async fn build_worker(
             parent_permission: sub_shared_perm.clone(),
             tool_builder_params: child_params,
             inherited_scope: tool_scope,
-            remaining_depth: spec.remaining_depth,
+            remaining_depth,
             absolute_depth: spec.absolute_depth,
         })?;
     }

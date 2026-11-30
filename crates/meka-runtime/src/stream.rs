@@ -37,8 +37,9 @@ pub enum ProcessEvent {
         id: Uuid,
         /// Whether the session is a root's or a sub-agent's.
         whose: Sharing,
-        /// Whether it was created here, which `SessionCreated` told ahead of this, rather than
-        /// opened from its row.
+        /// Whether its creation is told by `SessionCreated`, so being resident is no news of its
+        /// own: created here, told ahead of this, or a fork's copy, which its fork tells once it
+        /// is open; rather than opened from its row.
         created: bool,
     },
     /// A session told resident here was let go, its close complete: one whose close deleted it was
@@ -226,6 +227,8 @@ pub(crate) enum Entering {
     Created(Box<SessionRecord>),
     /// Created, its row left to its first turn.
     Unwritten,
+    /// A fork's copy, opened from its row before its fork tells it created.
+    Copy(Uuid),
 }
 
 /// What a resident session shares with the process stream of what it publishes, which only the
@@ -240,7 +243,8 @@ pub(crate) struct Tee {
     slots: Arc<dyn TurnSlots>,
     /// The session's id, once it has a row: what is shared is named by it.
     session: Option<Uuid>,
-    /// Whether the session was created here rather than opened from its row.
+    /// Whether the session's creation is told by `SessionCreated`, rather than its opening from
+    /// its row being news.
     created: bool,
     /// Whether the session is open.
     open: bool,
@@ -250,8 +254,8 @@ pub(crate) struct Tee {
 
 impl Tee {
     /// A tee on `stream`, which tells at once what `entering` is: a session created with its row
-    /// created, and nothing yet of a stored session or of one whose row is not written. `slots`
-    /// says whether the process is leaving.
+    /// created, and nothing yet of a stored session, a fork's copy or one whose row is not
+    /// written. `slots` says whether the process is leaving.
     pub(crate) fn new(
         stream: &Arc<ProcessStream>,
         sharing: Sharing,
@@ -269,6 +273,10 @@ impl Tee {
         };
         match entering {
             Entering::Stored(id) => tee.session = Some(id),
+            Entering::Copy(id) => {
+                tee.session = Some(id);
+                tee.created = true;
+            }
             Entering::Created(record) => tee.created(record),
             Entering::Unwritten => {}
         }

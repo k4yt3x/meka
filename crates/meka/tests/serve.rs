@@ -9188,6 +9188,34 @@ fn a_fork_finishes_and_is_announced_after_the_client_hangs_up() {
     assert_eq!(copy["turn_count"], 1, "{copy}");
 }
 
+/// A fork's copy is announced on the server feed as created before anything says it changed: a
+/// client keeping a list of sessions learns of the copy from its `session.created`.
+#[test]
+fn the_server_feed_tells_a_fork_created_before_it_tells_it_updated() {
+    let harness = ServeTestHarness::spawn("", mock_turns(1));
+    let id = session_with_one_turn(&harness);
+    let feed = open_server_feed(&harness, None);
+    let forked = harness
+        .request(reqwest::Method::POST, &format!("/v1/sessions/{id}/fork"))
+        .send()
+        .expect("send");
+    assert_eq!(forked.status(), 201);
+    let fork = forked.json::<serde_json::Value>().expect("parse")["id"]
+        .as_str()
+        .expect("id")
+        .to_string();
+    let body = read_feed_until(feed, |text| {
+        sse_events(text)
+            .iter()
+            .any(|(name, data)| name == "session.created" && data["id"] == fork.as_str())
+    });
+    let first = sse_events(&body)
+        .into_iter()
+        .find(|(_, data)| data["id"] == fork.as_str())
+        .map(|(name, _)| name);
+    assert_eq!(first.as_deref(), Some("session.created"), "{body}");
+}
+
 /// A held turn whose client hangs up while a feed reader stays runs to its end for that reader, and
 /// its `Idempotency-Key` then answers 200 with the whole answer: the reply and the notices said
 /// after the client left. The tool call is released once the session has served the client's

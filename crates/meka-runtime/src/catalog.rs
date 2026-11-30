@@ -47,7 +47,8 @@ use super::{
     },
     history::{HistoryEdge, HistoryPage, history, written_at},
     process::{
-        Claim, OpenOptions, Route, Runtime, Tree, refuse_a_disabled_level, session_row, settings_of,
+        Claim, OpenOptions, Route, Runtime, Tree, behind, never_served, past_a_probe,
+        refuse_a_disabled_level, session_row, settings_of,
     },
     session::{Checked, Checking, check_change, leave_item, owned_item, take_back_item, tree_ids},
     stream::{ProcessEvent, Sharing},
@@ -586,7 +587,7 @@ impl Catalog {
             move |catalog, mut claim| async move {
                 catalog.require(id).await?;
                 let whose = whose(catalog.store(), id).await?;
-                claim.hold(catalog.store().lock_session(id)?);
+                claim.hold(lock_dormant(catalog.store(), id).await?);
                 let (rewound, offered) =
                     edits::rewind_rows(catalog.store(), id, to, unless_changed).await?;
                 for change in offered
@@ -701,7 +702,7 @@ impl Catalog {
             move |catalog, mut claim| async move {
                 catalog.require(id).await?;
                 let store = catalog.store();
-                claim.hold(store.lock_session(id)?);
+                claim.hold(lock_dormant(store, id).await?);
                 let forked = edits::fork(
                     store,
                     id,
@@ -727,7 +728,7 @@ impl Catalog {
             SessionHandle::export,
             move |catalog, mut claim| async move {
                 catalog.require(id).await?;
-                claim.hold(catalog.store().lock_session(id)?);
+                claim.hold(lock_dormant(catalog.store(), id).await?);
                 meka_store::export::build_session_export(catalog.store(), id).await
             },
         )
@@ -742,7 +743,7 @@ impl Catalog {
             SessionHandle::transcript,
             move |catalog, mut claim| async move {
                 catalog.require(id).await?;
-                claim.hold(catalog.store().lock_session(id)?);
+                claim.hold(lock_dormant(catalog.store(), id).await?);
                 edits::transcript(catalog.store(), id).await
             },
         )
@@ -775,7 +776,7 @@ impl Catalog {
                 catalog.held_dormant(id).await;
                 // Not held by the claim: the store locks the tree itself, and a lock this process
                 // held would refuse it.
-                if !store.delete_session_unless_attached(id).await? {
+                if !past_a_probe(|| store.delete_session_unless_attached(id)).await? {
                     return Err(MekaError::SessionNotFound(id));
                 }
                 catalog.let_go_of_what_the_deleted_held().await;
@@ -865,7 +866,7 @@ impl Catalog {
             move |catalog, mut claim| async move {
                 catalog.require(id).await?;
                 let store = catalog.store();
-                claim.hold(store.lock_session(id)?);
+                claim.hold(lock_dormant(store, id).await?);
                 let enqueued = leave_item(store, id, item).await?;
                 // An opening the watcher makes would wait behind the claim.
                 drop(claim);
@@ -1015,7 +1016,7 @@ impl Catalog {
             );
         }
         if !labels {
-            claim.hold(store.lock_session(id)?);
+            claim.hold(lock_dormant(store, id).await?);
         }
         let settings = settings_of(&session_row(store, id).await?, config);
         let changes = Checked::held_all(&checked, &settings) != settings;
@@ -1031,8 +1032,9 @@ impl Catalog {
     /// An edit of session `id`, routed as it is called, in one step under the registry's lock:
     /// `send` sends it to the session's task when the session is resident here; `dormant` runs it
     /// under a claim when nothing here holds the session; and one that finds the session leaving
-    /// or claimed, or whose session closed without serving it, is routed again once that is gone.
-    /// Never answered [`MekaError::SessionClosed`]: the caller named a stored session.
+    /// or claimed, or whose session closed or failed to open without serving it, is routed again
+    /// once that is gone. Never answered [`MekaError::SessionClosed`], nor with an opening's
+    /// refusal: the caller named a stored session.
     pub(super) fn edit<T, Dormant>(
         &self,
         id: Uuid,
@@ -1055,12 +1057,12 @@ impl Catalog {
                 };
                 loop {
                     match route {
-                        // Sent behind a release, it was never served: the session is leaving or
-                        // gone, so it is routed again, behind its end, to its rows. A change the
-                        // session made and could not answer for is made again there, and writes
-                        // nothing.
-                        Ok(Route::Sent(sent)) => match sent.await {
-                            Err(MekaError::SessionClosed) => {
+                        // Sent behind a release, or into an opening that failed, it was never
+                        // served: the session is leaving or gone, so it is routed again, behind
+                        // its end, to its rows. A change the session made and could not answer
+                        // for is made again there, and writes nothing.
+                        Ok(Route::Sent(sent, to)) => match sent.await {
+                            answered if never_served(&to, &answered) => {
                                 route = catalog.runtime.route(id, &task, &*send);
                             }
                             answered => return reply(answer, answered),
@@ -1069,7 +1071,7 @@ impl Catalog {
                             return reply(answer, dormant(catalog, claim).await);
                         }
                         Ok(Route::After(before)) => {
-                            before.closed().await;
+                            behind(&before, catalog.runtime.shutdown_grace()).await;
                             route = catalog.runtime.route(id, &task, &*send);
                         }
                         Err(refused) => return reply(answer, Err(refused)),
@@ -1220,6 +1222,12 @@ async fn open_then_tell(
         runtime.announce(told);
     }
     opened
+}
+
+/// Session `id`'s lock, for an edit of its rows while nothing here holds it, taken past a probe of
+/// it: refused as [`MekaError::SessionLocked`] while another process holds it.
+async fn lock_dormant(store: &Store, id: Uuid) -> Result<meka_base::fs::FileLock> {
+    past_a_probe(|| std::future::ready(store.lock_session(id))).await
 }
 
 /// Whose session `id` is, as its row records it: a sub-agent's when it was spawned, an imported

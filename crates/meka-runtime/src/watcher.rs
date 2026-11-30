@@ -316,58 +316,49 @@ impl Watching {
     }
 
     /// Tell `session` that `waiting` waits for it, a root: no item, fire or outcome the watcher is
-    /// told names a sub-agent, whose turns only its parent's call runs. Wake it when it is resident
-    /// here and serves, asked of the registry first; open it, then wake it, when the process serves
-    /// the sessions no other process holds, the work is an item or a fire that is due now, and
-    /// nothing here or elsewhere holds it. Work `due` does not say is due is asked of the store
-    /// first, ahead of any probe: a fire that joined one waiting out a retry, or an item put off,
-    /// opens nothing, and the poll finds it once it is due. Nothing for a session leaving or held:
-    /// what waits is found again at the next pass. Answers what became of the work; the session it
-    /// is handed to tells a fire, its answer handed back for the caller to tell it should the
+    /// told names a sub-agent, whose turns only its parent's call runs. Work `due` does not say is
+    /// due, for a session not resident here, is asked of the store first, ahead of any probe: a
+    /// fire that joined one waiting out a retry, or an item put off, opens nothing, and the poll
+    /// finds it once it is due. Then [`Self::serve`]. Answers what became of the work; the session
+    /// it is handed to tells a fire, its answer handed back for the caller to tell it should the
     /// session close first, and the caller tells one handed to nobody.
     async fn reach(
         &self,
         runtime: &Runtime,
         session: Uuid,
         waiting: Waiting,
-        mut due: Due,
+        due: Due,
         openings: &mut Openings,
     ) -> Reached {
-        loop {
-            if runtime.is_leaving() {
-                return Reached::Neither;
-            }
-            if let Some((handle, _)) = runtime.lookup_in(session, Tree::Roots) {
-                return Reached::Handed(waiting.tell(&handle));
-            }
-            if self.serves != Serves::Unheld || matches!(waiting, Waiting::Outcome) {
-                return Reached::Neither;
-            }
-            if due == Due::Now {
-                return self.open(runtime, session, waiting, openings);
-            }
-            if !self.has_work_due(session).await {
-                return Reached::Neither;
-            }
-            // Asked of the registry again: the read awaited, and the session may be resident or
-            // the process leaving since.
-            due = Due::Now;
+        if due == Due::Unasked
+            && !matches!(waiting, Waiting::Outcome)
+            && runtime.lookup_in(session, Tree::Roots).is_none()
+            && !self.has_work_due(session).await
+        {
+            return Reached::Neither;
         }
+        self.serve(runtime, session, waiting, openings)
     }
 
-    /// Open `session`, which has work due and no entry in the registry, then tell it of
-    /// `waiting`, when no other process holds its lock; the opening's answer joins `openings`,
-    /// with the fire it was started for. Answers whether an opening was started.
-    fn open(
+    /// Tell `session` of `waiting` when the process serves it, as [`takes`] says: handed to it
+    /// when it is resident here, which reads its own inbox; otherwise opened first, for an item or
+    /// a fire, the opening's answer joining `openings` with the fire it was started for. An outcome
+    /// never opens a dormant session: it waits for the session's next opening. Nothing for a
+    /// session leaving or held: what waits is found again at the next pass.
+    fn serve(
         &self,
         runtime: &Runtime,
         session: Uuid,
         waiting: Waiting,
         openings: &mut Openings,
     ) -> Reached {
-        // Never probed with an entry here, in whatever phase: this process may hold its lock, and
-        // a probe would take it for another's.
-        if runtime.is_registered(session) || !lock_is_free(&self.store, session) {
+        if !takes(runtime, &self.store, self.serves, session) {
+            return Reached::Neither;
+        }
+        if let Some((handle, _)) = runtime.lookup_in(session, Tree::Roots) {
+            return Reached::Handed(waiting.tell(&handle));
+        }
+        if matches!(waiting, Waiting::Outcome) {
             return Reached::Neither;
         }
         let handle = runtime.session(session);
@@ -498,9 +489,9 @@ impl Watching {
     }
 }
 
-/// Whether no process holds session `id`'s lock, asked by taking it and letting it go. Asked only
-/// of a session with no entry in the registry: this process's own lock refuses it as another's
-/// would.
+/// Whether no process holds session `id`'s lock, asked by taking it and letting it go, which an
+/// opener refused in that instant steps past (`process::past_a_probe`). Asked only of a session
+/// with no entry in the registry: this process's own lock refuses it as another's would.
 fn lock_is_free(store: &Store, id: Uuid) -> bool {
     match store.lock_session(id) {
         Ok(lock) => {
@@ -534,7 +525,11 @@ fn sweep(
     let scope = SchedulerScope::Schedules(Arc::new({
         let runtime = runtime.downgrade();
         let store = store.clone();
-        move |schedule: &Schedule| takes(&runtime, &store, serves, schedule.session_id)
+        move |schedule: &Schedule| {
+            runtime
+                .upgrade()
+                .is_some_and(|runtime| takes(&runtime, &store, serves, schedule.session_id))
+        }
     }));
     crate::scheduler::spawn(
         Arc::new(store),
@@ -554,15 +549,13 @@ fn sweep(
     )
 }
 
-/// Whether the sweep takes a schedule of `session`'s, a root, since no schedule is a sub-agent's,
-/// asked again at every sweep: none once the process is leaving, since nothing would read its fire;
-/// one resident here that serves, asked of the registry first; and, when the process serves the
+/// Whether `session`, a root, is this process's to serve: what the sweep asks of a schedule's
+/// session, since no schedule is a sub-agent's, again at every sweep, and the watcher of a session
+/// it would hand work to. None once the process is leaving, since nothing would read its work; one
+/// resident here that serves, asked of the registry first; and, when the process serves the
 /// sessions no other holds, one with no entry here whose lock is free. A schedule this process
 /// cannot serve has its gate run for nothing.
-fn takes(runtime: &WeakRuntime, store: &Store, serves: Serves, session: Uuid) -> bool {
-    let Some(runtime) = runtime.upgrade() else {
-        return false;
-    };
+fn takes(runtime: &Runtime, store: &Store, serves: Serves, session: Uuid) -> bool {
     if runtime.is_leaving() {
         return false;
     }

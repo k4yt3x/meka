@@ -4187,6 +4187,42 @@ async fn a_fork_s_copy_opened_for_its_caller_is_open_when_it_is_told_created() {
     assert_eq!(record.id(), Some(copy));
 }
 
+/// A fork's copy that its caller goes on in is told created before anything tells it changed: its
+/// opening, which its fork tells as its creation, is no news of its own.
+#[tokio::test(start_paused = true)]
+async fn a_fork_s_copy_opened_for_its_caller_is_told_created_before_it_is_told_changed() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let id = with_turns(&install, &runtime, &scripts, &["one"], vec![]).await;
+    let mut process = runtime.subscribe(ReadFrom::Now);
+
+    let copy = within(
+        runtime
+            .catalog()
+            .fork_and_open(id, Fork::default(), OpenOptions::default()),
+    )
+    .await
+    .expect("forked")
+    .expect("the copy opened")
+    .id()
+    .expect("the copy's row");
+    let mut told = Vec::new();
+    while let Some(Some(published)) = process.next().now_or_never() {
+        match &*published.event {
+            ProcessEvent::SessionCreated(record) if record.id() == Some(copy) => {
+                told.push("created");
+            }
+            ProcessEvent::Session(record) if record.id() == Some(copy) => told.push("changed"),
+            ProcessEvent::Resident {
+                id, created: false, ..
+            } if *id == copy => told.push("changed"),
+            _ => {}
+        }
+    }
+    assert_eq!(told.first(), Some(&"created"), "{told:?}");
+}
+
 /// A fork whose copy cannot be opened, here because the row it copies names a profile the
 /// configuration lost, is answered with the opening's refusal, and the copy is taken back: no row
 /// of it is left and it is told created to nobody, whether the source is resident here or dormant,
@@ -4709,4 +4745,80 @@ async fn token_of(store: &meka_store::Store, id: Uuid) -> Option<String> {
             })
         })
         .await
+}
+
+/// A label set while an opening of the session here is in flight, which another process's lock
+/// then refuses, is written all the same: a label needs no lock, and an edit the opening never
+/// served is made on the rows.
+#[tokio::test(start_paused = true)]
+async fn a_label_routed_into_an_opening_that_is_refused_is_still_written() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let holder = install.runtime(&scripts).await;
+    let id = stored(&install, &holder).await;
+    within(holder.session(id).status()).await.expect("held");
+    let other = install.runtime(&scripts).await;
+    let store = other.store_for_test();
+
+    // An opening here, as a turn or a feed asks for one, which the holder's lock refuses.
+    let opening = other.session(id);
+    let titled = other
+        .catalog()
+        .set(id, SettingChange::Title(Some("Named".to_string())));
+    let refused = within(opening.status()).await;
+    assert!(
+        matches!(&refused, Err(MekaError::SessionLocked(locked)) if *locked == id),
+        "{refused:?}"
+    );
+    within(titled).await.expect("the label is written");
+    assert_eq!(row(&store, id).await.title, "Named");
+}
+
+/// A delete of a stored session routed into an opening that fails deletes the session: the
+/// opening's refusal is no answer to an edit it never served.
+#[tokio::test(start_paused = true)]
+async fn a_delete_routed_into_an_opening_that_fails_still_deletes() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let store = runtime.store_for_test();
+    let id = stored(&install, &runtime).await;
+    lose_its_profile(&store, id).await;
+
+    let opening = runtime.session(id);
+    let deleted = runtime.catalog().delete(id);
+    let refused = within(opening.status()).await;
+    assert!(
+        matches!(&refused, Err(MekaError::ProfileNotConfigured { .. })),
+        "{refused:?}"
+    );
+    within(deleted).await.expect("deleted");
+    assert!(!store.session_exists(id).await.expect("reads"), "deleted");
+}
+
+/// A change of profile routed into an opening that the session's lost profile refuses moves the
+/// row onto the profile named, so the session opens on it after.
+#[tokio::test(start_paused = true)]
+async fn a_profile_change_routed_into_an_opening_its_lost_profile_refuses_repairs_the_row() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let store = runtime.store_for_test();
+    let id = stored(&install, &runtime).await;
+    lose_its_profile(&store, id).await;
+
+    let opening = runtime.session(id);
+    let repaired = runtime
+        .catalog()
+        .set(id, SettingChange::Profile("other-profile".to_string()));
+    let refused = within(opening.status()).await;
+    assert!(
+        matches!(&refused, Err(MekaError::ProfileNotConfigured { .. })),
+        "{refused:?}"
+    );
+    within(repaired).await.expect("moved");
+    assert_eq!(row(&store, id).await.profile, "other-profile");
+    within(runtime.session(id).status())
+        .await
+        .expect("opens on the profile it was moved to");
 }

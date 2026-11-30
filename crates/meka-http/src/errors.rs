@@ -168,6 +168,10 @@ fn api_sentence(error: &MekaError) -> Option<String> {
             "account '{account}' was renamed or removed while in use; read the file again with \
              `POST /v1/config/reload`"
         ),
+        MekaError::ProfileNotServed { name } => format!(
+            "this session was moved to profile '{name}' after the server read `config.toml`; read \
+             the file again with `POST /v1/config/reload`"
+        ),
         MekaError::ImportNamesUnknownProfile { name, known } => format!(
             "{}; the archive names it, so add it with `POST /v1/profiles` first",
             meka_base::text::unknown_name("profile", name, known)

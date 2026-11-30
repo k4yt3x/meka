@@ -1040,7 +1040,7 @@ disabled_servers = ["mekabridge"]
 disabled_tools = ["mcp__notion__create_page"]
 ```
 
-`max_depth` bounds nesting through [`agent_spawn`](../tools/overview.md#agent_spawn). The root agent spawns at depth 1, its sub-agents at depth 2, and so on; each level below the cap is granted its own `agent_spawn`. `1` lets the root spawn and nothing below it; `0` withholds `agent_spawn` from everyone, and the four lifecycle tools with it. An agent can narrow a subtree with the tool's `max_depth` parameter, never widen it, and a built-in absolute cap bounds real nesting whatever either says.
+`max_depth` bounds nesting through [`agent_spawn`](../tools/overview.md#agent_spawn). The root agent spawns at depth 1, its sub-agents at depth 2, and so on; each level below the cap is granted its own `agent_spawn`. `1` lets the root spawn and nothing below it; `0` withholds `agent_spawn` from everyone, and the four lifecycle tools with it. An agent can narrow a subtree with the tool's `max_depth` parameter, never widen it, and a built-in absolute cap bounds real nesting whatever either says. A follow-up holds a sub-agent spawned under a higher cap to the one in force then.
 
 **`disabled_servers` is the one that matters.** Naming a server removes everything it offers from every sub-agent: its tools, its resources, and its prompts. Reach for it when a server exists to talk to *you* or to act on your behalf. The motivating case is a server that can message the user: without this, a sub-agent three levels down can send a message the user has no way to distinguish from the one they are actually talking to.
 

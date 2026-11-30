@@ -138,6 +138,10 @@ Two consequences worth knowing:
   added, changed or removed through [its own API](../usage/http-api.md#managing-the-installation)
   is served from the next session on, because the server reads the whole file again after each
   write of its own, which also serves an edit made in a shell before it.
+- **`meka profile rename` while a host runs moves its sessions' rows at once, and the host only
+  once it reads the file again.** Until then the next turn of a session it holds on the profile
+  is refused as moved to a profile the host has not read, naming the remedy: a reload on
+  `meka serve`, a restart of the screen, of `meka acp` or of a one-shot run.
 - **Editing your instructions files does not reach it either.** They are read once and go into the
   cached prompt prefix that every session shares. The same exception applies: `instructions.md`
   written through `PUT /v1/instructions` is read again by the server that wrote it, for the
