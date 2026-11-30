@@ -194,6 +194,28 @@ impl Item {
     }
 }
 
+/// The row that says what a turn failed on, worded the same live and on a replay: the sentence
+/// the turn's record keeps, a refusal with its remedy in the shell's words, and under it, live
+/// alone, what `error` itself says beyond that, the provider's own text first, which the record
+/// leaves out.
+pub(crate) fn failure_row(
+    failure: &meka_base::error::RecordedFailure,
+    error: Option<&meka_base::error::MekaError>,
+) -> Item {
+    let sentence = failure.sentence(meka_base::error::MekaError::sentence);
+    let more = error
+        .map(|error| {
+            error
+                .upstream_body()
+                .map_or_else(|| error.to_string(), str::to_string)
+        })
+        .filter(|more| !more.trim().is_empty() && *more != sentence);
+    Item::Error(match more {
+        Some(more) => format!("{sentence}\n{more}"),
+        None => sentence,
+    })
+}
+
 /// What a sent prompt ran under, which the bar down its left edge shows in color.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RanUnder {
@@ -625,13 +647,10 @@ impl Transcript {
             // A compaction's turn is said by its divider, as the live screen says it.
             .filter(|record| record.source != meka_base::turn::TurnSource::Compaction)
             .and_then(|record| match record.status? {
-                TurnStatus::Failed => record.error.as_ref().map(|error| {
-                    Item::Error(
-                        error
-                            .failure
-                            .sentence(meka_base::error::MekaError::sentence),
-                    )
-                }),
+                TurnStatus::Failed => record
+                    .error
+                    .as_ref()
+                    .map(|error| failure_row(&error.failure, None)),
                 TurnStatus::Canceled => Some(Item::interrupted()),
                 TurnStatus::Succeeded => None,
             });

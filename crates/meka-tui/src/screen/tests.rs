@@ -1153,6 +1153,250 @@ async fn a_screen_that_cannot_take_the_terminal_starts_no_turn() {
     );
 }
 
+/// Attach a one-pixel image to the composer, read: the picture the composer draws of it.
+fn attach_a_dot(screen: &mut Screen<'_>) -> draw::Picture {
+    let png = png_from_rgba(1, 1, vec![0, 0, 0, 255]).expect("a png");
+    let source =
+        meka_base::image::prepare_image_source(meka_base::image::classify_bytes(&png), &png)
+            .expect("an image");
+    let picture = draw::Picture::from_bytes(&png);
+    screen.composer.attach_reading(1, "dot.png".to_string());
+    screen
+        .composer
+        .attached(1, super::super::input::Attachment {
+            source,
+            label: "dot.png".to_string(),
+            picture: picture.clone(),
+        });
+    picture
+}
+
+/// Whether `event` is the session's read of a turn's start.
+fn reads_a_turn_start(event: &UiEvent) -> bool {
+    matches!(
+        event,
+        UiEvent::Posted(Posted::Read { read: Read::Event(event), .. })
+            if matches!(&**event, SessionEvent::Turn(TurnEvent::Started(_)))
+    )
+}
+
+/// A screen holding a stored session that reads images, whose turns `rounds` answer, with the
+/// skill `demo` installed, its opening read taken.
+async fn invoking_for_test(
+    rounds: Vec<Vec<meka_provider::mock::MockEvent>>,
+) -> (
+    tempfile::TempDir,
+    Held,
+    Box<Snapshot>,
+    meka_base::sandbox::SandboxState,
+    tokio::sync::mpsc::UnboundedReceiver<UiEvent>,
+    UiSender,
+) {
+    let held = held_scripted_for_test(
+        true,
+        "vision = true\n\n[schedule]\npoll_interval = \"30m\"\n",
+        rounds,
+        Vec::new(),
+    )
+    .await;
+    held.1
+        .runtime()
+        .skills()
+        .write(meka_base::skills::SkillWrite::Fields {
+            name: "demo".to_string(),
+            description: Some("A demo.".to_string()),
+            priority: None,
+            body: Some("Steps.".to_string()),
+            author: None,
+        })
+        .await
+        .expect("the skill is written");
+    held
+}
+
+/// What an invocation sent with images took from the composer comes back when its start is
+/// refused, as a prompt's does, whichever the screen hears first of the refusal and the start of
+/// the turn that took the invocation's place: here one the session opened on what another client
+/// left the moment before.
+#[tokio::test]
+async fn an_invocation_whose_start_is_refused_gives_its_images_and_words_back() {
+    for start_read_first in [true, false] {
+        let gate = tokio_util::sync::CancellationToken::new();
+        let (_root, mut held, snapshot, sandbox, mut receiver, sender) =
+            invoking_for_test(vec![vec![meka_provider::mock::MockEvent::Hold {
+                gate: gate.clone(),
+            }]])
+            .await;
+        let logs = meka_host::relay::RELAY.attach_screen(8);
+        let mut screen = screen_for_test(
+            &mut held,
+            snapshot,
+            sandbox,
+            receiver_for_test(),
+            sender,
+            logs,
+        );
+        run_until_settled(&mut screen, &mut receiver, u64::MAX).await;
+        attach_a_dot(&mut screen);
+        screen.composer.insert("/skill demo look");
+        screen.submit().await;
+        let mut rendered = Vec::new();
+        while !rendered
+            .iter()
+            .any(|event| matches!(event, UiEvent::Posted(Posted::Rendered(Some(_)))))
+        {
+            rendered.push(receiver.recv().await.expect("the render answers"));
+        }
+        // The session opens a turn on what another client left the moment before the start the
+        // render's end asks reaches it.
+        let go_on = screen.held.session().stall_for_test();
+        let left = screen
+            .held
+            .session()
+            .enqueue(meka_runtime::handle::NewInboxItem {
+                class: InboxClass::Steer,
+                source: Some("elsewhere".to_string()),
+                body: "WAITING".to_string(),
+                key: None,
+            });
+        for event in rendered {
+            screen.handle_ui(event);
+        }
+        go_on.send(()).expect("the session is stalled");
+        left.await.expect("left");
+        // The start's answer and the session's reads come on two tasks, in either order.
+        let (mut reads, mut answers) = (Vec::new(), Vec::new());
+        let (mut started, mut refused, mut done) = (false, false, false);
+        while !(started && refused && done) {
+            let event = receiver.recv().await.expect("the holder answers");
+            started |= reads_a_turn_start(&event);
+            refused |= matches!(event, UiEvent::Posted(Posted::StartRefused));
+            done |= refused && matches!(event, UiEvent::Posted(Posted::Done));
+            match &event {
+                UiEvent::Posted(Posted::Read { .. }) => reads.push(event),
+                _ => answers.push(event),
+            }
+        }
+        let (first, then) = match start_read_first {
+            true => (reads, answers),
+            false => (answers, reads),
+        };
+        for event in first.into_iter().chain(then) {
+            screen.handle_ui(event);
+        }
+        gate.cancel();
+        assert!(
+            screen.composer.has_attachments(),
+            "the image is back, the turn's start read first: {start_read_first}"
+        );
+        assert_eq!(
+            screen.composer.text(),
+            "/skill demo look",
+            "and the line, the turn's start read first: {start_read_first}"
+        );
+    }
+}
+
+/// An invocation sent with images whose render is refused gives back what it took at once, ahead
+/// of the turn the words said during the render open.
+#[tokio::test]
+async fn an_invocation_whose_render_is_refused_gives_its_images_and_words_back() {
+    let (_root, mut held, snapshot, sandbox, mut receiver, sender) =
+        invoking_for_test(vec![meka_provider::mock::text_round("Answered.")]).await;
+    let logs = meka_host::relay::RELAY.attach_screen(8);
+    let mut screen = screen_for_test(
+        &mut held,
+        snapshot,
+        sandbox,
+        receiver_for_test(),
+        sender,
+        logs,
+    );
+    run_until_settled(&mut screen, &mut receiver, u64::MAX).await;
+    attach_a_dot(&mut screen);
+    screen.composer.insert("/skill missing look");
+    screen.submit().await;
+    screen.send_while_busy("HELD_WORDS".to_string());
+    run_until_settled(&mut screen, &mut receiver, u64::MAX).await;
+    assert_eq!(
+        drawn_with(&screen, "Answered."),
+        1,
+        "the held words' turn ran"
+    );
+    assert!(screen.composer.has_attachments(), "the image is back");
+    assert_eq!(
+        screen.composer.text(),
+        "/skill missing look",
+        "and the line"
+    );
+}
+
+/// An invocation's images are drawn on its turn's opening as the composer drew them, whether the
+/// screen hears its start admitted before or after it reads the turn's start, and none comes back.
+#[tokio::test]
+async fn an_admitted_invocation_s_images_are_drawn_on_its_opening() {
+    for admitted_first in [true, false] {
+        let (_root, mut held, snapshot, sandbox, mut receiver, sender) =
+            invoking_for_test(vec![meka_provider::mock::text_round("Looked.")]).await;
+        let logs = meka_host::relay::RELAY.attach_screen(8);
+        let mut screen = screen_for_test(
+            &mut held,
+            snapshot,
+            sandbox,
+            receiver_for_test(),
+            sender,
+            logs,
+        );
+        run_until_settled(&mut screen, &mut receiver, u64::MAX).await;
+        let picture = attach_a_dot(&mut screen);
+        screen.composer.insert("/skill demo look");
+        screen.submit().await;
+        let mut rendered = false;
+        while !rendered {
+            let event = receiver.recv().await.expect("the render answers");
+            rendered = matches!(event, UiEvent::Posted(Posted::Rendered(Some(_))));
+            screen.handle_ui(event);
+        }
+        // The start's answer and the session's reads come on two tasks, in either order.
+        let (mut reads, mut answers) = (Vec::new(), Vec::new());
+        let (mut ended, mut admitted, mut done) = (false, false, false);
+        while !(ended && done) {
+            let event = receiver.recv().await.expect("the holder answers");
+            ended |= matches!(
+                &event,
+                UiEvent::Posted(Posted::Read { read: Read::Event(event), .. })
+                    if matches!(&**event, SessionEvent::Turn(TurnEvent::Ended(_)))
+            );
+            done |= admitted && matches!(event, UiEvent::Posted(Posted::Done));
+            admitted |= matches!(event, UiEvent::Posted(Posted::Admitted(_)));
+            match &event {
+                UiEvent::Posted(Posted::Read { .. }) => reads.push(event),
+                _ => answers.push(event),
+            }
+        }
+        let (first, then) = match admitted_first {
+            true => (answers, reads),
+            false => (reads, answers),
+        };
+        for event in first.into_iter().chain(then) {
+            screen.handle_ui(event);
+        }
+        run_until_settled(&mut screen, &mut receiver, u64::MAX).await;
+        assert!(
+            screen
+                .launch
+                .transcript
+                .drawn()
+                .any(|entry| entry.item == Item::Image(picture.clone())),
+            "the opening draws the picture, admitted first: {admitted_first}"
+        );
+        assert!(
+            !screen.composer.has_attachments(),
+            "nothing comes back, admitted first: {admitted_first}"
+        );
+    }
+}
+
 /// Hand the screen what reaches its channel until `done` holds of it.
 async fn pump_until(
     screen: &mut Screen<'_>,

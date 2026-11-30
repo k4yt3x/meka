@@ -210,8 +210,8 @@ opening the result keeps.
 Everything else on the transcript is what it was when it happened: the prompts, the checklist as
 it stood (the item in progress marked `›`, the rest `□`, a deferred one `»` with its reason),
 the notices, the stage directions, `! Interrupted` where a turn was stopped, and what a failed turn
-failed on, live and on a resume alike; a resume says the failure in the words the turn's record
-keeps, without the provider's own text the live row may carry. A slash command's answer is not on
+failed on, in the words the turn's record keeps, live and on a resume alike; live, the provider's
+own text follows under them, which the record leaves out. A slash command's answer is not on
 the transcript at all; see [Slash commands](#slash-commands).
 
 ## Folded steps
@@ -252,11 +252,11 @@ read beside the screen; **Backspace** on an empty composer drops the last one. *
 with the words once every one is read; pressed before then, it sends nothing and the row above the
 composer says an image is still being read. A photo is drawn the way up it was taken, and so is a
 copy Meka makes of it for the model, shrunk or converted; one sent as it is keeps the orientation it
-records, for the provider to read. A skill or an MCP prompt typed with them takes them, and gives
-them back when it cannot run; any other command is refused while they are attached. A prompt whose
-turn cannot start gives its words and images back to the composer too. The profile has to accept
-images (`[profiles.<name>].vision`), the limits are the HTTP API's, and an image waits for the turn
-to end rather than riding on a steer.
+records, for the provider to read. A skill or an MCP prompt typed with them takes them; any other
+command is refused while they are attached. A prompt, a skill or an MCP prompt that cannot run, or
+whose turn cannot start, gives the line and the images back to the composer. The profile has to
+accept images (`[profiles.<name>].vision`), the limits are the HTTP API's, and an image waits for
+the turn to end rather than riding on a steer.
 
 The transcript draws each image sent, live and on a resume, in colored half-block characters, two
 pixels to a row: scaled down to the text width and at most 20 rows, its proportions kept, and

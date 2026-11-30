@@ -295,13 +295,15 @@ impl Transcript {
         }
         // Left to the replay, which draws each from the turn's record ([`Self::turn_end_entries`]).
         match closing.ending.status {
-            // The error as the screen's loop says one, `Ui::error`'s words, the provider's own text
-            // among them, which the record leaves out.
-            TurnStatus::Failed => match &closing.failure {
-                Some(failure) => self.push_left_to_replay(Item::Error(failure.to_string())),
+            // In the words the turn's record keeps, which the replay draws, and the live error's
+            // own beyond them.
+            TurnStatus::Failed => match (&closing.failure, &closing.ending.error) {
+                (Some(failure), Some(error)) => {
+                    self.push_left_to_replay(super::failure_row(&error.failure, Some(failure)));
+                }
                 // The session closes a turn that returned with nothing on record of how it ended as
                 // failed, with no error to say.
-                None => self.flush_turn_end(),
+                _ => self.flush_turn_end(),
             },
             TurnStatus::Canceled => self.push_left_to_replay(Item::interrupted()),
             TurnStatus::Succeeded => {}

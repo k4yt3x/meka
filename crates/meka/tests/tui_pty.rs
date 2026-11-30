@@ -1407,9 +1407,14 @@ fn a_failed_turn_shows_its_partial_answer_in_its_own_turn() {
         .iter()
         .position(|row| row.contains("partial answer before the failure"))
         .unwrap_or_else(|| panic!("what streamed stays: {rows:#?}"));
+    // The failure in the words its record keeps, the provider's own under them.
     let error = rows
         .iter()
-        .position(|row| row.starts_with("■ ") && row.contains("provider exploded"))
+        .position(|row| row.starts_with("■ "))
+        .filter(|at| {
+            rows.get(at + 1)
+                .is_some_and(|row| row.contains("provider exploded"))
+        })
         .unwrap_or_else(|| panic!("the failure is said: {rows:#?}"));
     let recovered = rows
         .iter()
@@ -5772,9 +5777,13 @@ fn a_failed_inbox_turn_says_its_error_its_end_then_the_retry() {
             .position(found)
             .unwrap_or_else(|| panic!("no row shows {what}: {rows:#?}"))
     };
-    let error = position("the error", &|row: &String| {
-        row.starts_with("■ ") && row.contains("insufficient_quota")
-    });
+    // The failure in the words its record keeps, the provider's own under them.
+    let error = position("the error", &|row: &String| row.starts_with("■ "));
+    assert!(
+        rows.get(error + 1)
+            .is_some_and(|row| row.contains("insufficient_quota")),
+        "{rows:#?}"
+    );
     let ended = position("the end row", &|row: &String| {
         row.starts_with("• Failed at ")
     });

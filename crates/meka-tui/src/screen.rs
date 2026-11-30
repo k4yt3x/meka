@@ -427,12 +427,34 @@ impl Drop for ShellRun {
     }
 }
 
-/// What an image prompt's start took from the composer: the text as typed, the images, and the
-/// rows drawn for them.
-struct SentWithImages {
+/// What a start of the screen's took from the composer with images, an image prompt's or an
+/// invocation's: the text as typed, the images, the rows drawn for them (none for an invocation,
+/// which is said where its message is appended), and whether their pictures were offered to a
+/// turn's opening yet. Given back as it was when the start is refused.
+struct Sent {
     text: String,
     attachments: Vec<super::input::Attachment>,
     rows: Vec<u64>,
+    offered: bool,
+}
+
+impl Sent {
+    fn new(text: String, attachments: Vec<super::input::Attachment>, rows: Vec<u64>) -> Self {
+        Self {
+            text,
+            attachments,
+            rows,
+            offered: false,
+        }
+    }
+
+    /// The pictures the composer drew of the images, in the order they were sent.
+    fn pictures(&self) -> Vec<meka_host::render::tui::Picture> {
+        self.attachments
+            .iter()
+            .map(|attachment| attachment.picture.clone())
+            .collect()
+    }
 }
 
 /// What is drawn in place of the composer and the status row.
@@ -676,8 +698,8 @@ struct Screen<'held> {
     switching: bool,
     /// The prompt row a start of the screen's draws its words as, until the start is answered.
     typed: Option<(u64, String)>,
-    /// What an image prompt's start took from the composer, until the start is answered.
-    sent_with_images: Option<SentWithImages>,
+    /// What a start took from the composer with images, until the start is answered.
+    sent: Option<Sent>,
     /// The word of the command the screen asked of the holder last, which a refusal names while
     /// the screen waits on its answer and no turn runs; none for a start, whose wait is a turn's.
     waiting_on: Option<String>,
@@ -702,9 +724,6 @@ struct Screen<'held> {
     /// The `!command` running, if one is.
     shell: Option<ShellRun>,
     next_shell_run: u64,
-    /// The images an invocation took from the composer, until its turn starts: an invocation
-    /// refused before its turn hands them back to the composer.
-    invoked_with: Vec<super::input::Attachment>,
     /// The hint on the row above the composer, and when it was given.
     hint: Option<(String, Instant)>,
     /// When the open question was asked, for the grace it takes no answer in.
@@ -770,7 +789,7 @@ impl<'held> Screen<'held> {
             holding: None,
             switching: false,
             typed: None,
-            sent_with_images: None,
+            sent: None,
             waiting_on: None,
             presses: std::collections::VecDeque::new(),
             children: std::collections::HashSet::new(),
@@ -781,7 +800,6 @@ impl<'held> Screen<'held> {
             questions: std::collections::VecDeque::new(),
             shell: None,
             next_shell_run: 0,
-            invoked_with: Vec::new(),
             hint: None,
             question_opened: None,
             history_generation: 0,
@@ -1044,13 +1062,8 @@ impl<'held> Screen<'held> {
 
     /// What the screen does once nothing it waits on is left: it is free again.
     fn finish(&mut self) {
-        // An invocation refused ahead of its turn hands its images back, and so does an image
-        // prompt whose start was never answered.
-        let refused = std::mem::take(&mut self.invoked_with);
-        if !refused.is_empty() {
-            self.composer.give_back(refused);
-        }
-        self.give_back_images_sent();
+        // A start that was never answered gives back what it took.
+        self.give_back_sent();
         self.launch.transcript.flush_turn_end();
         self.launch.transcript.settle_unopened_prompts();
         self.typed = None;
@@ -1547,12 +1560,16 @@ impl<'held> Screen<'held> {
             }
             Posted::Read { .. } => {}
             Posted::Admitted(turn) => {
-                // The words drawn for the start are the turn's now, whose opening row takes them.
+                // The words drawn for the start are the turn's now, whose opening row takes them,
+                // and so are its images, whose pictures it draws unless the turn's start offered
+                // them already.
                 self.typed = None;
-                self.sent_with_images = None;
+                if let Some(sent) = self.sent.take().filter(|sent| !sent.offered) {
+                    self.launch.transcript.offer_pictures(sent.pictures());
+                }
                 self.waits.admitted(turn);
             }
-            Posted::StartRefused => self.give_back_images_sent(),
+            Posted::StartRefused => self.give_back_sent(),
             Posted::Queued(item) => self.queued(*item),
             Posted::Stopped(found) => self.climb(found),
             Posted::Done => self.waits.done(),
@@ -1588,12 +1605,14 @@ impl<'held> Screen<'held> {
     fn take_event(&mut self, event: &SessionEvent) {
         match event {
             SessionEvent::Turn(TurnEvent::Started(opening)) => {
-                // The turn took the images; its opening draws them as the composer did.
-                let pictures = std::mem::take(&mut self.invoked_with)
-                    .into_iter()
-                    .map(|attachment| attachment.picture)
-                    .collect();
-                self.launch.transcript.offer_pictures(pictures);
+                // The opening of a start's turn draws its images as the composer did. The turn
+                // read starting may be one that took the start's place, so the start keeps them
+                // until it is answered.
+                if let Some(sent) = self.sent.as_mut().filter(|sent| !sent.offered) {
+                    sent.offered = true;
+                    let pictures = sent.pictures();
+                    self.launch.transcript.offer_pictures(pictures);
+                }
                 self.waits.started(opening.turn_id);
                 // Each turn's clock starts at its own start.
                 self.since = Some(Instant::now());
@@ -1762,6 +1781,11 @@ impl<'held> Screen<'held> {
         let started = self.held.rendered(rendered);
         if started != RenderStarted::Nothing {
             self.waits.asked();
+        }
+        // An invocation that will not start gives back what it took, before a start of the words
+        // held through its render is answered.
+        if started != RenderStarted::Invocation {
+            self.give_back_sent();
         }
         self.let_go_of_held_words(started == RenderStarted::Words);
     }
@@ -2631,7 +2655,7 @@ impl<'held> Screen<'held> {
         self.back_to_bottom();
         // Not echoed here, as no command line is: the appended message says it.
         if let Some(command) = routed {
-            self.invoked_with = attachments;
+            self.sent = Some(Sent::new(text, attachments, Vec::new()));
             self.ask_command(command, trimmed);
             return;
         }
@@ -2679,11 +2703,7 @@ impl<'held> Screen<'held> {
                 .collect();
             match TurnInput::sent(parts, images) {
                 Ok(input) => {
-                    self.sent_with_images = Some(SentWithImages {
-                        text,
-                        attachments,
-                        rows,
-                    });
+                    self.sent = Some(Sent::new(text, attachments, rows));
                     self.start(Typed::Images(input));
                 }
                 Err(empty) => self.push(Item::Error(empty.to_string())),
@@ -2702,11 +2722,11 @@ impl<'held> Screen<'held> {
         self.start(Typed::Words(trimmed));
     }
 
-    /// Give an image prompt's words and images back to the composer, its start refused, and take
-    /// away the rows drawn for them: the refusal says to send them again. Words typed since stay,
-    /// the prompt's being in recall.
-    fn give_back_images_sent(&mut self) {
-        let Some(sent) = self.sent_with_images.take() else {
+    /// Give what a start took from the composer back to it, the start refused or never asked,
+    /// and take away the rows drawn for it: the refusal says to send it again. Words typed since
+    /// stay, what was sent being in recall.
+    fn give_back_sent(&mut self) {
+        let Some(sent) = self.sent.take() else {
             return;
         };
         for row in sent.rows {

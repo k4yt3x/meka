@@ -96,6 +96,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A failed tool call reads `Tool error: …`, where it read `Error: …`, another label or none.
 - The refusal of an image on a profile without vision names the command or route that turns it on.
 - A workspace directory a symlink has since replaced is left out with a warning until named again.
+- The screen's row for a failed turn says what its record keeps, the provider's text under it.
 
 ### Removed
 
@@ -157,7 +158,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - An editor's approval prompt shows the call without control characters or bidi overrides.
 - Ctrl+C on the screen no longer denies an approval a background task asked and nobody saw.
 - The `/mcp` server list no longer replaces an open approval on the screen, which hung the turn.
-- A screen prompt with images whose turn cannot start gives its words and images back.
+- A screen prompt, skill or MCP prompt with images that cannot start gives them and its line back.
 - A resumed or reloaded screen shows a failed turn's error and `! Interrupted`, as live.
 - Screen refusals while it waits on its own command name that command, not a running turn.
 - An approval answered after its question closed leaves no `Allowed` row on the screen.

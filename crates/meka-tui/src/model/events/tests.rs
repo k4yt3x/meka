@@ -1065,7 +1065,8 @@ async fn a_steer_typed_during_a_reply_replays_where_it_landed_through_the_runtim
     screen.done().await;
 }
 
-/// A turn the provider fails says its error as the screen's loop says one, then its closing row.
+/// A turn the provider fails says its error in the words its record keeps, the provider's own text
+/// under them, then its closing row.
 #[tokio::test(start_paused = true)]
 async fn a_failed_turn_says_its_error_then_its_end_through_the_runtime() {
     let mut screen = Screen::open(
@@ -1099,7 +1100,7 @@ async fn a_failed_turn_says_its_error_then_its_end_through_the_runtime() {
     assert_eq!(said_lines(&screen.new), [
         "prompt \"work\" None delivered=true Level(Read)",
         "text \"Half of it\"",
-        "error provider error: the provider is down",
+        "error the provider rejected or failed this turn\nthe provider is down",
         "turn end Failed",
     ]);
     // The runtime tells no thought that showed nothing, so the working row keeps the answer's
@@ -1142,6 +1143,49 @@ async fn a_stopped_turn_says_it_was_interrupted_then_its_end_through_the_runtime
         "turn end Interrupted",
     ]);
     screen.done().await;
+}
+
+/// A failed turn's error reads the same live and replayed: the sentence its record keeps, a
+/// refusal with its remedy as the record words it, and under it, live alone, the provider's own
+/// text, which the record leaves out.
+#[tokio::test(start_paused = true)]
+async fn a_failed_turn_s_error_reads_the_same_live_and_replayed_through_the_runtime() {
+    let errors = |transcript: &Transcript| -> Vec<String> {
+        transcript
+            .drawn()
+            .filter_map(|entry| match &entry.item {
+                Item::Error(text) => Some(text.clone()),
+                _ => None,
+            })
+            .collect()
+    };
+    for (failing, provider_said) in [
+        (
+            MockEvent::FailLoginSpent {
+                account: "mock".to_string(),
+                message: "THE_TOKEN_WAS_REFUSED".to_string(),
+            },
+            "THE_TOKEN_WAS_REFUSED",
+        ),
+        (
+            MockEvent::Fail {
+                message: "THE_PROVIDER_IS_DOWN".to_string(),
+            },
+            "THE_PROVIDER_IS_DOWN",
+        ),
+    ] {
+        let mut screen = Screen::open(vec![vec![failing]], Vec::new()).await;
+        screen.typed("work").await;
+        let replayed = errors(&screen.replayed().await);
+        let [recorded] = replayed.as_slice() else {
+            panic!("one error replayed: {replayed:?}");
+        };
+        assert!(!recorded.contains(provider_said), "{recorded}");
+        assert_eq!(errors(&screen.new), [format!(
+            "{recorded}\n{provider_said}"
+        )]);
+        screen.done().await;
+    }
 }
 
 /// A failed turn's error is drawn where the live screen drew it on a replay and on a reload in
@@ -1578,7 +1622,7 @@ async fn a_failed_inbox_turn_says_when_its_items_are_tried_again_after_its_end_t
         Some(
             &[
                 "prompt \"when you can\" Some(Followup) delivered=false Level(Read)".to_string(),
-                "error provider quota exhausted: out of credit".to_string(),
+                "error the profile's quota or credit is exhausted\nout of credit".to_string(),
                 "turn end Failed".to_string(),
             ][..]
         )
@@ -1618,7 +1662,7 @@ async fn a_failed_inbox_turn_says_what_it_gave_up_on_after_its_end_through_the_r
         Some(
             &[
                 "prompt \"when you can\" None delivered=false Unrecorded".to_string(),
-                "error provider error: the request is wrong".to_string(),
+                "error the provider rejected or failed this turn\nthe request is wrong".to_string(),
                 "turn end Failed".to_string(),
             ][..]
         )
@@ -2171,7 +2215,7 @@ async fn a_prompt_whose_opening_never_lands_takes_its_level_at_the_first_part_th
     assert_eq!(said_lines(&screen.new), [
         "prompt \"work\" None delivered=true Level(Read)",
         "text \"Half\"",
-        "error database error: failed to save message: refused",
+        "error internal server error; consult server logs\ndatabase error: failed to save message: refused",
         "turn end Failed",
     ]);
     screen.done().await;
