@@ -145,7 +145,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A compaction summary quotes the request in flight line by line, as it quotes received messages.
 - A request over `max_request_bytes` after a switch or under a fallback fails, not degrades.
 - Meka's own refusal of a request over `max_request_bytes` is no longer worded as the provider's.
-- A stop while a turn waits for MCP servers to connect ends it at once and records nothing.
 - A stopped background task no longer leaves scratchpad entries its outcome would have written.
 - An image redaction is counted and announced once when the round that reported it is retried.
 - A degrade undone because its retry failed says the content is back in the session.

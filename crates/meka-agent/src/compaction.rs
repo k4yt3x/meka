@@ -1366,18 +1366,21 @@ impl Agent {
                         } else {
                             super::dispatch::CallDoor::Checkpoint
                         };
-                        self.run_admitted_call(
-                            tool,
-                            super::dispatch::ResolvedCall {
-                                tool_call_id: &shown_as,
-                                name: &name,
-                                input: &input,
-                                unparsed: unparsed.as_ref(),
-                            },
-                            &loaded,
-                            &attribution,
-                            cancellation.clone(),
-                            door,
+                        super::dispatch::catch_tool_panic(
+                            &name,
+                            self.run_admitted_call(
+                                tool,
+                                super::dispatch::ResolvedCall {
+                                    tool_call_id: &shown_as,
+                                    name: &name,
+                                    input: &input,
+                                    unparsed: unparsed.as_ref(),
+                                },
+                                &loaded,
+                                &attribution,
+                                cancellation.clone(),
+                                door,
+                            ),
                         )
                         .await
                     }

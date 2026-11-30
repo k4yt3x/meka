@@ -90,6 +90,8 @@ pub(crate) struct Setup {
     window: Option<u64>,
     opens_turns: bool,
     mcp_down: bool,
+    /// With an optional MCP server that never connects, waited for up to this grace.
+    mcp_connecting: Option<Duration>,
     /// The background ceiling, when background work is on.
     background: Option<usize>,
     answers: Option<ClientAnswers>,
@@ -204,6 +206,7 @@ impl Setup {
             window: None,
             opens_turns: true,
             mcp_down: false,
+            mcp_connecting: None,
             background: None,
             answers: None,
             asker: None,
@@ -336,6 +339,12 @@ impl Setup {
     /// With a required MCP server that is down, which refuses every turn at its admission.
     fn gated_by_a_server_down(mut self) -> Self {
         self.mcp_down = true;
+        self
+    }
+
+    /// With an optional MCP server that never connects, which a turn waits for up to `grace`.
+    fn waiting_on_a_server_for(mut self, grace: Duration) -> Self {
+        self.mcp_connecting = Some(grace);
         self
     }
 
@@ -512,6 +521,8 @@ impl Setup {
             let mut bridge = meka_base::config::McpServerConfig::for_test("bridge");
             bridge.required = Some(true);
             vec![bridge]
+        } else if self.mcp_connecting.is_some() {
+            vec![meka_base::config::McpServerConfig::for_test("slow")]
         } else {
             self.following
                 .iter()
@@ -589,6 +600,9 @@ impl Setup {
         }
         if let Some(max) = self.background {
             agent.enable_background_for_test(max);
+        }
+        if let Some(grace) = self.mcp_connecting {
+            agent = agent.with_mcp_grace_for_test(grace);
         }
         if self.blocking {
             agent = agent.blocking_for_test();
@@ -6201,6 +6215,96 @@ async fn an_opening_that_cannot_start_claims_nothing() {
         "nothing claimed, nothing told: {seen:?}"
     );
     assert!(!delivered(&session.store, &task).await, "still waiting");
+}
+
+/// How long the tests of the MCP grace wait for a server still connecting.
+const MCP_GRACE: Duration = Duration::from_secs(10);
+
+/// With background work on, a turn waits its MCP grace once: the claim of the outcomes it would
+/// carry waits for a server still connecting, and the turn's own admission checks the servers
+/// without waiting a second time.
+#[tokio::test(start_paused = true)]
+async fn a_turn_with_background_work_waits_the_mcp_grace_once() {
+    let session = Setup::new(vec![text_round("done")])
+        .with_background()
+        .waiting_on_a_server_for(MCP_GRACE)
+        .open()
+        .await;
+    let asked = tokio::time::Instant::now();
+    within(session.handle.start(says("go")))
+        .await
+        .expect("the turn starts");
+    let waited = asked.elapsed();
+    assert!(
+        waited >= MCP_GRACE && waited < MCP_GRACE * 2,
+        "one grace before the turn started: {waited:?}"
+    );
+}
+
+/// A stop while a turn's task waits its MCP grace in the claim of the outcomes the turn would
+/// carry ends the turn at once: nothing is claimed, and the turn's own admission refuses it before
+/// anything is written for it.
+#[tokio::test(start_paused = true)]
+async fn a_stop_during_the_claims_mcp_grace_ends_the_turn_with_nothing_claimed_or_written() {
+    let (mut parts, store, provider, row, _mcp, _reports) =
+        Setup::new(vec![text_round("never asked")])
+            .with_background()
+            .waiting_on_a_server_for(MCP_GRACE)
+            .parts()
+            .await;
+    let row = row.expect("the row");
+    let task = finished_outcome(&store, row).await;
+    let cancellation = TurnCancellation::new();
+    let begun = Begun {
+        prepared: Prepared::Input(
+            meka_agent::TurnInput::from_parts("go".to_string(), Vec::new()).expect("a prompt"),
+        ),
+        id: Uuid::new_v4(),
+        held: false,
+        work: None,
+        ledger: TurnLedger::default(),
+        hold: None,
+    };
+    let asked = tokio::time::Instant::now();
+    let ((_, ran), ()) = within(async {
+        tokio::join!(
+            run_turn(
+                Arc::clone(&parts.agent),
+                Arc::clone(&parts.arrivals),
+                store.clone(),
+                Some(Conversation::new()),
+                begun,
+                cancellation.clone(),
+            ),
+            async {
+                tokio::time::sleep(MCP_GRACE / 2).await;
+                cancellation.cancel(CancelReason::Client);
+            }
+        )
+    })
+    .await;
+    assert!(matches!(ran, Err(MekaError::Interrupted)), "{ran:?}");
+    assert_eq!(asked.elapsed(), MCP_GRACE / 2, "the stop ended the wait");
+    assert!(
+        !std::iter::from_fn(|| parts.reports.try_recv().ok())
+            .any(|report| matches!(report, Report::Claim(_))),
+        "nothing was claimed"
+    );
+    assert!(!delivered(&store, &task).await, "the outcome still waits");
+    assert!(provider.streams().is_empty(), "nothing was asked");
+    assert!(
+        store
+            .turn_store()
+            .load_turns_for_test(row)
+            .await
+            .expect("turns")
+            .is_empty(),
+        "no turn row"
+    );
+    assert!(
+        store.load_events(row).await.expect("events").is_empty(),
+        "no message"
+    );
 }
 
 /// An item is refused for a session whose row is not written yet: an item belongs to a row.

@@ -4546,15 +4546,18 @@ async fn run_turn(
         ..
     } = begun;
     let input = match prepared {
-        Prepared::Input(input) => input.riding(claim_outcomes(&agent, &arrivals).await),
+        Prepared::Input(input) => {
+            let (outcomes, waited) = claim_outcomes(&agent, &arrivals, cancellation.token()).await;
+            input.riding(outcomes).grace_waited(waited)
+        }
         Prepared::Outcomes => {
-            let outcomes = claim_outcomes(&agent, &arrivals).await;
+            let (outcomes, waited) = claim_outcomes(&agent, &arrivals, cancellation.token()).await;
             // Another claimer, a turn's pause or another process, took them first, or a turn
             // cannot start now: they wait for one that can.
             if outcomes.is_empty() {
                 return (Some(conversation), Err(MekaError::EmptyPrompt));
             }
-            meka_agent::TurnInput::outcomes(outcomes)
+            meka_agent::TurnInput::outcomes(outcomes).grace_waited(waited)
         }
         Prepared::Compaction(compact) => {
             let compacted = compact_between_turns(
@@ -4617,16 +4620,26 @@ async fn compact_between_turns(
 /// The session's outcomes not delivered yet, claimed for a turn to carry when one can: none when
 /// the session runs no background work, has no row, or a turn could not start now, so that a
 /// claim, which is one-way, is not made for nothing. The session makes the claim, asked through
-/// `arrivals`, and tells it.
-async fn claim_outcomes(agent: &Agent, arrivals: &SessionArrivals) -> Vec<BackgroundTask> {
+/// `arrivals`, and tells it. Beside them, the turn's MCP grace when the question waited it out, so
+/// the turn does not wait it again; a `stop` ends the wait, and the turn's own admission refuses.
+async fn claim_outcomes(
+    agent: &Agent,
+    arrivals: &SessionArrivals,
+    stop: &tokio_util::sync::CancellationToken,
+) -> (Vec<BackgroundTask>, Option<meka_agent::GraceWaited>) {
     if agent.session_id().is_none() || !agent.background_enabled() {
-        return Vec::new();
+        return (Vec::new(), None);
     }
-    if let Err(error) = agent.ensure_ready_for_turn().await {
-        tracing::warn!("holding background task outcomes: a turn cannot start right now: {error}");
-        return Vec::new();
+    match agent.ensure_ready_for_turn(stop).await {
+        meka_agent::Readiness::Ready(waited) => (arrivals.claim().await, Some(waited)),
+        meka_agent::Readiness::Refused(waited, error) => {
+            tracing::warn!(
+                "holding background task outcomes: a turn cannot start right now: {error}"
+            );
+            (Vec::new(), Some(waited))
+        }
+        meka_agent::Readiness::Stopped => (Vec::new(), None),
     }
-    arrivals.claim().await
 }
 
 /// Settle a turn whose task died, then read the conversation again, which died with the task.

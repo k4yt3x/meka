@@ -255,7 +255,25 @@ impl Agent {
         }
     }
 
+    /// Resolve a round's call by its name and run it through [`Self::run_admitted_call`], a panic
+    /// anywhere in either answered as the call's failure ([`catch_tool_panic`]).
     pub(super) async fn resolve_and_execute_tool(
+        &self,
+        call: ResolvedCall<'_>,
+        loaded: &[String],
+        attribution: &meka_provider::Attribution,
+        cancellation: CancellationToken,
+    ) -> meka_tools::ToolOutput {
+        let name = call.name;
+        catch_tool_panic(
+            name,
+            self.resolve_and_run(call, loaded, attribution, cancellation),
+        )
+        .await
+    }
+
+    /// [`Self::resolve_and_execute_tool`] without the catch.
+    async fn resolve_and_run(
         &self,
         call: ResolvedCall<'_>,
         loaded: &[String],
@@ -315,32 +333,9 @@ impl Agent {
     /// `SharedChecklist::in_turn_order` queue them in that order; an await added to this prelude
     /// would have to keep it.
     ///
-    /// A tool that panics fails its call, as a background run's panic fails its outcome. The
-    /// caller's `tool_use` is already in memory, so a panic that took the turn's or the
-    /// compaction's task down would leave the conversation ending on a call with no result.
+    /// Each door runs it under [`catch_tool_panic`]: a round's call with its resolution, a
+    /// checkpoint's call alone.
     pub(super) async fn run_admitted_call(
-        &self,
-        tool: &Arc<dyn meka_tools::Tool>,
-        call: ResolvedCall<'_>,
-        loaded: &[String],
-        attribution: &meka_provider::Attribution,
-        cancellation: CancellationToken,
-        door: CallDoor,
-    ) -> meka_tools::ToolOutput {
-        use futures::FutureExt;
-        let name = call.name;
-        let run = self.admit_and_run(tool, call, loaded, attribution, cancellation, door);
-        match std::panic::AssertUnwindSafe(run).catch_unwind().await {
-            Ok(output) => output,
-            Err(_) => {
-                tracing::error!("tool '{name}' panicked");
-                meka_tools::ToolOutput::failed(format!("the tool '{name}' panicked while running."))
-            }
-        }
-    }
-
-    /// [`Self::run_admitted_call`] without the catch.
-    async fn admit_and_run(
         &self,
         tool: &Arc<dyn meka_tools::Tool>,
         call: ResolvedCall<'_>,
@@ -695,8 +690,8 @@ impl Agent {
                 Err(error) => ControlFlow::Break(Err(error)),
             }
         };
-        // A panic is caught here only to take the row and the slot with it, and carried on to
-        // `run_admitted_call`, which words it as it words any tool's.
+        // A panic is caught here only to take the row and the slot with it, and carried on to the
+        // door's catch, which words it as it words any tool's.
         use futures::FutureExt;
         let running = match std::panic::AssertUnwindSafe(begun).catch_unwind().await {
             Ok(std::ops::ControlFlow::Continue(running)) => running,
@@ -821,6 +816,24 @@ impl Agent {
                 meka_tools::ToolOutput::failed("the call was interrupted")
             }
             Err(error) => meka_tools::ToolOutput::from_error(&error),
+        }
+    }
+}
+
+/// `call`, a call to `name` on its way through a door, with a panic in it answered as the call's
+/// failure, as a background run's panic fails its outcome. The caller's `tool_use` is already in
+/// memory, so a panic that took the turn's or the compaction's task down would leave the
+/// conversation ending on a call with no result, which every later request is rejected for.
+pub(super) async fn catch_tool_panic(
+    name: &str,
+    call: impl std::future::Future<Output = meka_tools::ToolOutput>,
+) -> meka_tools::ToolOutput {
+    use futures::FutureExt;
+    match std::panic::AssertUnwindSafe(call).catch_unwind().await {
+        Ok(output) => output,
+        Err(_) => {
+            tracing::error!("tool '{name}' panicked");
+            meka_tools::ToolOutput::failed(format!("the tool '{name}' panicked while running."))
         }
     }
 }

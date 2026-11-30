@@ -7222,24 +7222,113 @@ async fn a_degrade_whose_retry_fails_otherwise_says_the_content_is_back() {
         .await
         .expect_err("the retry failed");
     assert!(
-        messages
-            .as_slice()
-            .iter()
-            .flat_map(|message| &message.content)
-            .any(|block| matches!(block, ContentBlock::Image { .. })),
+        holds_an_image(&messages),
         "precondition: the image is back in the conversation"
     );
     let said = notices(&recorder);
+    assert!(
+        said_the_degrade_then_its_undo(&said),
+        "the degrade and then its undo are said: {said:?}"
+    );
+}
+
+/// Whether `said` tells of a degrade and then of its content back in the session.
+fn said_the_degrade_then_its_undo(said: &[String]) -> bool {
     let degraded = said
         .iter()
         .position(|notice| notice.contains("retrying without some of it"));
     let back = said
         .iter()
         .position(|notice| notice.contains("is back in the session"));
+    degraded.is_some() && back > degraded
+}
+
+/// Whether the image a turn attached is in `messages`.
+fn holds_an_image(messages: &Conversation) -> bool {
+    messages
+        .as_slice()
+        .iter()
+        .flat_map(|message| &message.content)
+        .any(|block| matches!(block, ContentBlock::Image { .. }))
+}
+
+/// A turn stopped once it has announced a degrade, before the degraded retry goes, puts the
+/// content back and says so.
+#[tokio::test]
+async fn a_turn_stopped_before_its_degraded_retry_says_the_content_is_back() {
+    let (mut agent, provider, _store, _session_id, _recorder) = agent_with_session(vec![
+        vec![MockEvent::FailInvalidRequest {
+            message: REJECTION.to_string(),
+        }],
+        text_round("never asked"),
+    ])
+    .await;
+    let cancellation = crate::TurnCancellation::new();
+    let events = Arc::new(StopsAt {
+        awaited: |event| {
+            matches!(event, EngineEvent::Notice(notice)
+                if notice.text.contains("retrying without some of it"))
+        },
+        cancellation: cancellation.clone(),
+        told: meka_base::ports::testing::Recorder::new(),
+    });
+    agent.cells.events = events.clone();
+    let mut messages = Conversation::new();
+    let outcome = agent
+        .run_turn(
+            &mut messages,
+            crate::TurnInput::from_parts("look".to_string(), vec![image_source()])
+                .expect("a prompt"),
+            cancellation,
+        )
+        .await;
     assert!(
-        degraded.is_some() && back > degraded,
-        "the degrade and then its undo are said: {said:?}"
+        matches!(outcome, Err(MekaError::Interrupted)),
+        "{outcome:?}"
     );
+    assert_eq!(provider.streams().len(), 1, "the degraded retry never went");
+    assert!(holds_an_image(&messages), "precondition: the image is back");
+    let said = notices(&events.told);
+    assert!(said_the_degrade_then_its_undo(&said), "{said:?}");
+}
+
+/// A degraded retry the provider accepts, whose prompt then still cannot be saved, puts the
+/// content back as the turn fails, and says so.
+#[tokio::test]
+async fn a_degrade_put_back_for_a_prompt_the_store_cannot_take_says_the_content_is_back() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let path = temp.path().join("meka.db");
+    let provider = Arc::new(MockProvider::from_rounds(vec![
+        vec![MockEvent::FailInvalidRequest {
+            message: REJECTION.to_string(),
+        }],
+        text_round("without the image"),
+    ]));
+    let (mut agent, store) =
+        agent_at_for_test(Arc::clone(&provider) as Arc<dyn Provider>, &path).await;
+    let recorder = Arc::new(meka_base::ports::testing::Recorder::new());
+    agent.cells.record_for_test(&recorder);
+    let session_id = store
+        .create_session(None, "test-profile".to_string())
+        .await
+        .expect("create session");
+    agent.cells().session_id.set(session_id);
+    hide_messages_table(&path, true);
+
+    let mut messages = Conversation::new();
+    let outcome = ask(&agent, &mut messages, "look", vec![image_source()]).await;
+    assert!(
+        matches!(outcome, Err(MekaError::Database(_))),
+        "{outcome:?}"
+    );
+    assert_eq!(
+        provider.streams().len(),
+        2,
+        "precondition: the degraded retry was accepted"
+    );
+    assert!(holds_an_image(&messages), "precondition: the image is back");
+    let said = notices(&recorder);
+    assert!(said_the_degrade_then_its_undo(&said), "{said:?}");
 }
 
 /// A redaction is counted against the session the request belonged to, from the notice the
@@ -13079,12 +13168,16 @@ async fn an_image_sent_among_a_prompts_parts_is_refused_on_a_profile_that_reads_
 struct StopsAt {
     awaited: fn(&EngineEvent) -> bool,
     cancellation: crate::TurnCancellation,
+    /// Every event told, the awaited one among them.
+    told: meka_base::ports::testing::Recorder,
 }
 
 #[async_trait::async_trait]
 impl meka_base::ports::Events for StopsAt {
     async fn emit(&self, event: EngineEvent) {
-        if (self.awaited)(&event) {
+        let awaited = (self.awaited)(&event);
+        self.told.emit(event).await;
+        if awaited {
             self.cancellation.cancel(CancelReason::Client);
         }
     }
@@ -13118,6 +13211,7 @@ async fn a_rejection_after_a_prompt_withdrawn_past_an_accepted_request_is_still_
         agent.cells.events = Arc::new(StopsAt {
             awaited: |event| matches!(event, EngineEvent::ThinkingDelta(_)),
             cancellation: cancellation.clone(),
+            told: meka_base::ports::testing::Recorder::new(),
         });
         let mut messages = Conversation::new();
         let stopped = agent

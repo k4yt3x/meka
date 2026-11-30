@@ -1227,6 +1227,12 @@ pub mod testing {
             self.options.streaming = false;
             self
         }
+
+        /// This agent waiting up to `grace` for MCP servers still connecting, for a test above.
+        pub fn with_mcp_grace_for_test(mut self, grace: std::time::Duration) -> Self {
+            self.options.mcp_grace = grace;
+            self
+        }
     }
 
     /// A tool that enqueues an inbox item for its own session while it runs: the one way to land

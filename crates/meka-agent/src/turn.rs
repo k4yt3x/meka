@@ -101,6 +101,25 @@ pub struct TurnInput {
     /// Where the turn records what its ending accounts for, for whoever holds a clone of it: a
     /// fresh one unless the caller handed its own in with [`Self::ledger`].
     ledger: crate::ledger::TurnLedger,
+    /// The turn's MCP grace, when a claimer waited it out already ([`Self::grace_waited`]).
+    grace_waited: Option<GraceWaited>,
+}
+
+/// That the MCP grace of a turn was waited out, which [`Agent::ensure_ready_for_turn`] alone
+/// makes. The turn's input carries it ([`TurnInput::grace_waited`]), and the turn's admission then
+/// checks the servers as they stand without waiting a second grace.
+#[derive(Debug)]
+pub struct GraceWaited(());
+
+/// What [`Agent::ensure_ready_for_turn`] found.
+#[derive(Debug)]
+pub enum Readiness {
+    /// The grace was waited out, and the servers let a turn start.
+    Ready(GraceWaited),
+    /// The grace was waited out, and a required server is not connected.
+    Refused(GraceWaited, MekaError),
+    /// A stop ended the wait. The turn's own admission refuses it.
+    Stopped,
 }
 
 /// Whether `parts` say anything: a block that is not words, or words that are not blank. The test
@@ -146,6 +165,7 @@ impl TurnInput {
             origin: meka_base::turn::TurnSource::Client,
             turn_id: Uuid::new_v4(),
             ledger: crate::ledger::TurnLedger::default(),
+            grace_waited: None,
         })
     }
 
@@ -170,6 +190,7 @@ impl TurnInput {
             origin: meka_base::turn::TurnSource::Client,
             turn_id: Uuid::new_v4(),
             ledger: crate::ledger::TurnLedger::default(),
+            grace_waited: None,
         })
     }
 
@@ -194,6 +215,7 @@ impl TurnInput {
             origin,
             turn_id: Uuid::new_v4(),
             ledger: crate::ledger::TurnLedger::default(),
+            grace_waited: None,
         })
     }
 
@@ -211,6 +233,7 @@ impl TurnInput {
             origin: meka_base::turn::TurnSource::Background,
             turn_id: Uuid::new_v4(),
             ledger: crate::ledger::TurnLedger::default(),
+            grace_waited: None,
         }
     }
 
@@ -240,6 +263,13 @@ impl TurnInput {
         self.retention = meka_tools::background::retention_carrying(&outcomes, self.retention);
         self.riding = outcomes;
         self.begin_the_ledger();
+        self
+    }
+
+    /// Carry `waited`, the turn's MCP grace a claimer waited out, so the turn's admission does not
+    /// wait it again. `None` leaves the admission to wait.
+    pub fn grace_waited(mut self, waited: Option<GraceWaited>) -> Self {
+        self.grace_waited = waited;
         self
     }
 
@@ -1194,14 +1224,21 @@ impl Agent {
     }
 
     /// Whether a turn could start right now as far as its MCP servers go, asked before anything is
-    /// done for it.
+    /// done for it: the turn's grace waited out, a stop on `stop` ending the wait, then the
+    /// servers checked.
     ///
     /// [`Self::run_turn`] gates on this itself, deliberately before it touches the conversation, so
     /// a refused turn leaves no trace and puts back the outcomes it was to carry. A claimer asks it
-    /// first so as not to claim a batch only for it to go back, which is why the answer is public.
-    /// The claimer's wait hears no stop: the turn's own admission does.
-    pub async fn ensure_ready_for_turn(&self) -> Result<()> {
-        self.await_mcp_ready(&CancellationToken::new()).await
+    /// first so as not to claim a batch only for it to go back, which is why the answer is public,
+    /// and hands the turn the [`GraceWaited`] it answers, so the turn waits its grace once.
+    pub async fn ensure_ready_for_turn(&self, stop: &CancellationToken) -> Readiness {
+        if self.wait_out_the_grace(stop).await.is_err() {
+            return Readiness::Stopped;
+        }
+        match self.check_mcp_servers().await {
+            Ok(()) => Readiness::Ready(GraceWaited(())),
+            Err(refused) => Readiness::Refused(GraceWaited(()), refused),
+        }
     }
 
     /// Per-turn MCP readiness gate. Applies to every turn (not just the first) so mid-session
@@ -1212,19 +1249,21 @@ impl Agent {
     ///
     /// No-op when no MCP manager is attached (e.g. sub-agents).
     pub(super) async fn await_mcp_ready(&self, cancellation: &CancellationToken) -> Result<()> {
+        self.wait_out_the_grace(cancellation).await?;
+        self.check_mcp_servers().await
+    }
+
+    /// Wait up to the grace for Pending servers to finish connecting, at once when none is;
+    /// [`MekaError::Interrupted`] when a stop on `cancellation` ends the wait.
+    async fn wait_out_the_grace(&self, cancellation: &CancellationToken) -> Result<()> {
         let Some(manager) = self.mcp_manager() else {
             return Ok(());
         };
         if manager.all_ready() {
-            let not_ready = manager.enabled_not_connected().await;
-            if not_ready.is_empty() {
-                return Ok(());
-            }
-            return self.handle_mcp_not_ready(not_ready);
+            return Ok(());
         }
-
-        // Best-effort grace wait. We re-check readiness below regardless of whether `await_settled`
-        // returned in time. The timeout result is intentionally discarded.
+        // Best-effort: readiness is checked after it whether or not `await_settled` returned in
+        // time.
         tokio::select! {
             biased;
             () = cancellation.cancelled() => return Err(MekaError::Interrupted),
@@ -1236,12 +1275,15 @@ impl Agent {
                 }
             }
         }
+        Ok(())
+    }
 
-        let not_ready = manager.enabled_not_connected().await;
-        if not_ready.is_empty() {
+    /// Refuse a turn a required server that is not connected gates, as the servers stand now.
+    async fn check_mcp_servers(&self) -> Result<()> {
+        let Some(manager) = self.mcp_manager() else {
             return Ok(());
-        }
-        self.handle_mcp_not_ready(not_ready)
+        };
+        self.handle_mcp_not_ready(manager.enabled_not_connected().await)
     }
 
     pub(super) fn handle_mcp_not_ready(
@@ -1271,16 +1313,20 @@ impl Agent {
 
     /// Whether the engine would open a turn on `input` over `messages` now. Two questions, asked
     /// before anything is written for the turn, so a refusal leaves no trace: whether the required
-    /// MCP servers are up, waited for up to the grace, which `cancellation` ends; and whether the
-    /// serving profile reads every image the request would carry, the history's and the prompt's
-    /// own. Changes nothing and says nothing.
+    /// MCP servers are up, waited for up to the grace, which `cancellation` ends, unless the input
+    /// carries the grace a claimer waited out already; and whether the serving profile reads every
+    /// image the request would carry, the history's and the prompt's own. Changes nothing and says
+    /// nothing.
     pub(crate) async fn admit_turn(
         &self,
         messages: &Conversation,
         input: &TurnInput,
         cancellation: &CancellationToken,
     ) -> Result<()> {
-        self.await_mcp_ready(cancellation).await?;
+        match input.grace_waited {
+            Some(_) => self.check_mcp_servers().await?,
+            None => self.await_mcp_ready(cancellation).await?,
+        }
         self.refuse_images_the_profile_cannot_read(messages)?;
         self.refuse_the_prompt_s_images(input.image_count())
     }
