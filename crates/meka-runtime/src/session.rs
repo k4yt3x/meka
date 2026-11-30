@@ -1759,9 +1759,11 @@ impl Session {
     /// its rows deleted in [`Self::close`], once nothing of it runs any more, which answers. A
     /// session with no row has none to delete.
     async fn delete(&mut self, answer: Answer<()>) {
-        if self.id.get().is_none() {
+        let Some(session) = self.id.get().copied() else {
             return reply(answer, Err(MekaError::SessionNotStored));
-        }
+        };
+        // Said as the delete is taken, ahead of anything it writes.
+        tracing::debug!("session {session}: deleting");
         // Its children at work are no refusal, as they are a fork's (`ChildrenAtWork`): they are
         // let go with it, as its runs are stopped.
         self.release(Leave::ASKED, Undelivered::Stay, None);

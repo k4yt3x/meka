@@ -434,16 +434,17 @@ scopes = [{scopes_str}]
         panic!("session {id} was never deleted by the GC");
     }
 
-    /// [`Self::spawn`] whose server says each observer's leave as its session serves it, for
-    /// [`Self::wait_until_the_leave_is_served`].
-    fn spawn_saying_leaves(config_toml: &str, script: serde_json::Value) -> Self {
+    /// [`Self::spawn`] whose server logs what its sessions say at debug: an observer's leave as its
+    /// session serves it ([`Self::wait_until_the_leave_is_served`]), a delete as its session takes
+    /// it ([`Self::wait_until_logged`]).
+    fn spawn_logging_sessions(config_toml: &str, script: serde_json::Value) -> Self {
         Self::spawn_with_env(
             "",
             config_toml,
             script,
             "sk_test_token",
             &["sessions:r", "sessions:w"],
-            |_| vec![("RUST_LOG".to_string(), SAYS_LEAVES.to_string())],
+            |_| vec![("RUST_LOG".to_string(), SESSIONS_AT_DEBUG.to_string())],
         )
     }
 
@@ -461,13 +462,27 @@ scopes = [{scopes_str}]
     /// closed the connection: hyper drops the handler, and with it the client's observer, after
     /// that, and the session takes the leave in an arm of its loop that a command sent later may
     /// beat. Only the session's own word says the leave has reached what the turn and the prompts
-    /// do. Needs a server spawned with [`Self::spawn_saying_leaves`].
+    /// do. Needs a server spawned with [`Self::spawn_logging_sessions`].
     fn wait_until_the_leave_is_served(&self, id: &str, since: usize) {
         let deadline = Instant::now() + Duration::from_secs(10);
         while self.leaves_served(id) <= since {
             assert!(
                 Instant::now() < deadline,
                 "session {id} served no observer's leave within 10s; the server logged:\n{}",
+                self.logged.text()
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// Block until the server has logged `line`, which it logs as it acts. Bounded, and the log is
+    /// what the panic says. Needs a server that logs the line's module at its level.
+    fn wait_until_logged(&self, line: &str) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !self.logged.text().contains(line) {
+            assert!(
+                Instant::now() < deadline,
+                "the server did not log {line:?} within 10s; it logged:\n{}",
                 self.logged.text()
             );
             std::thread::sleep(Duration::from_millis(10));
@@ -488,9 +503,9 @@ impl Drop for ServeTestHarness {
     }
 }
 
-/// The log filter of a server that says each observer's leave as its session serves it: the
-/// harness's own `meka=info`, and `debug` from the session's module, where that line is logged.
-const SAYS_LEAVES: &str = "meka=info,meka_runtime::session=debug";
+/// The log filter of a server whose sessions say what they do: the harness's own `meka=info`, and
+/// `debug` from the session's module.
+const SESSIONS_AT_DEBUG: &str = "meka=info,meka_runtime::session=debug";
 
 /// The assistant's words in a blocking response: the text blocks of its assistant messages, joined.
 fn assistant_text(body: &serde_json::Value) -> String {
@@ -1859,7 +1874,7 @@ fn retrying_after_a_timeout_replays_the_turn_instead_of_repeating_it() {
             { "type": "message_end", "stop_reason": "end_turn" }
         ]
     ]);
-    let harness = ServeTestHarness::spawn_saying_leaves("", script);
+    let harness = ServeTestHarness::spawn_logging_sessions("", script);
     let (id, work) = session_in_the_work_dir(&harness);
     let path = format!("/v1/sessions/{id}/turns");
     let key = "timed-out-then-retried";
@@ -1929,7 +1944,7 @@ fn a_blocking_turn_survives_the_client_hanging_up() {
             { "type": "message_end", "stop_reason": "end_turn" }
         ]
     ]);
-    let harness = ServeTestHarness::spawn_saying_leaves("", script);
+    let harness = ServeTestHarness::spawn_logging_sessions("", script);
     let (id, work) = session_in_the_work_dir(&harness);
     let request = send_by_hand(
         &harness,
@@ -9058,19 +9073,19 @@ fn a_rewind_finishes_and_is_announced_after_the_client_hangs_up() {
     );
 }
 
-/// A delete outlives the request that asked for it: hung up on while the row's delete waits for the
+/// A delete outlives the request that asked for it: hung up on while the delete waits for the
 /// store, the session is still removed, let go of and announced, where a delete dropped there would
-/// never release the session or tell the listing. Its request has no body to pace the hang-up on,
-/// and what a closing session has done is read from the store it waits on, so the hang-up is paced
-/// on the delete stopping the session's background command, which comes ahead of its rows.
-#[cfg(unix)]
+/// never release the session or tell the listing. The session runs a background command, so the
+/// delete has a run to stop and to wait for ahead of its rows. The store is held from before the
+/// request, and the client hangs up once the session says it has taken the delete: whatever the
+/// delete writes waits for the store, so none of it has landed when the client goes.
 #[test]
 fn a_delete_finishes_and_is_announced_after_the_client_hangs_up() {
     let script = serde_json::json!([
         [
             { "type": "tool_use_start", "id": "tu_1", "name": "shell_execute" },
             { "type": "tool_use_end", "input": {
-                "command": "trap 'touch stopping' TERM; while true; do sleep 0.05; done",
+                "command": support::wait_for_file_command("never-written"),
                 "background": true
             }},
             { "type": "message_end", "stop_reason": "tool_use" }
@@ -9080,7 +9095,8 @@ fn a_delete_finishes_and_is_announced_after_the_client_hangs_up() {
             { "type": "message_end", "stop_reason": "end_turn" }
         ]
     ]);
-    let harness = ServeTestHarness::spawn("\n[background]\nenabled = true\n", script);
+    let harness =
+        ServeTestHarness::spawn_logging_sessions("\n[background]\nenabled = true\n", script);
     let work = harness.root().join("work");
     let id = harness
         .request(reqwest::Method::POST, "/v1/sessions")
@@ -9109,14 +9125,7 @@ fn a_delete_finishes_and_is_announced_after_the_client_hangs_up() {
     });
     let feed = open_server_feed(&harness, None);
 
-    let request = send_by_hand(&harness, "DELETE", &format!("/v1/sessions/{id}"), None);
-    support::wait_until(
-        "the delete to stop the session's command",
-        Duration::from_secs(20),
-        || work.join("stopping").exists(),
-    );
-    // The store must be taken within the 200 ms the server gives the command before `SIGKILL`.
-    // Waited for, since the server writes as the command ends.
+    // Waited for, since the server may be writing as the turn that started the command ends.
     let store =
         rusqlite::Connection::open(harness.install.database()).expect("open the server's store");
     store
@@ -9125,6 +9134,8 @@ fn a_delete_finishes_and_is_announced_after_the_client_hangs_up() {
     store
         .execute_batch("BEGIN IMMEDIATE")
         .expect("hold the store's write lock");
+    let request = send_by_hand(&harness, "DELETE", &format!("/v1/sessions/{id}"), None);
+    harness.wait_until_logged(&format!("session {id}: deleting"));
     hang_up(request);
     release_the_store(&store);
 
@@ -9197,7 +9208,8 @@ fn a_keyed_held_turn_left_by_its_client_runs_on_for_a_reader_and_replays_whole()
             { "type": "message_end", "stop_reason": "end_turn" }
         ]
     ]);
-    let harness = ServeTestHarness::spawn_saying_leaves("stream_reattach_grace = \"0s\"\n", script);
+    let harness =
+        ServeTestHarness::spawn_logging_sessions("stream_reattach_grace = \"0s\"\n", script);
     let work = harness.root().join("work");
     std::fs::create_dir_all(&work).expect("the session's directory");
     let id = harness
@@ -21691,7 +21703,7 @@ fn a_parked_prompt_waits_for_its_attender_through_the_reattach_grace() {
         ]
     ]);
     let harness =
-        ServeTestHarness::spawn_saying_leaves("stream_reattach_grace = \"60s\"\n", script);
+        ServeTestHarness::spawn_logging_sessions("stream_reattach_grace = \"60s\"\n", script);
     let create = harness
         .request(reqwest::Method::POST, "/v1/sessions")
         .json(&serde_json::json!({
@@ -24364,7 +24376,7 @@ fn a_held_blocking_request_that_leaves_stops_its_turn_as_abandoned() {
 
     // The turn waits in a tool call the test releases once the session has served the client's
     // leave, so the leave lands while the turn runs.
-    let harness = ServeTestHarness::spawn_saying_leaves(
+    let harness = ServeTestHarness::spawn_logging_sessions(
         "stream_reattach_grace = \"0s\"\n",
         serde_json::json!([
             round_held_until_released(),
