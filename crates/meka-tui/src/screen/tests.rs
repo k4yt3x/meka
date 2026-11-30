@@ -96,6 +96,7 @@ fn a_sub_agent_s_heading_draws_the_tool_s_name_as_the_session_s_own_does() {
                 input: serde_json::Value::Null,
                 subagent_id,
                 prompt: PromptId(uuid::Uuid::new_v4()),
+                turn: None,
             },
             80,
         )
@@ -453,14 +454,34 @@ async fn held_on_for_test(
     tokio::sync::mpsc::UnboundedReceiver<UiEvent>,
     UiSender,
 ) {
+    held_scripted_for_test(stored, "", Vec::new(), Vec::new()).await
+}
+
+/// [`held_on_for_test`] over an installation whose `config.toml` goes on with `more` from inside
+/// the profile's table, whose sessions `rounds` answer, with `tools` beside the built-ins.
+async fn held_scripted_for_test(
+    stored: bool,
+    more: &str,
+    rounds: Vec<Vec<meka_provider::mock::MockEvent>>,
+    tools: Vec<std::sync::Arc<dyn meka_tools::Tool>>,
+) -> (
+    tempfile::TempDir,
+    Held,
+    Box<Snapshot>,
+    meka_base::sandbox::SandboxState,
+    tokio::sync::mpsc::UnboundedReceiver<UiEvent>,
+    UiSender,
+) {
     let root = tempfile::tempdir().expect("a temporary directory");
     let config_directory = root.path().join("config");
     std::fs::create_dir_all(&config_directory).expect("the config directory");
     std::fs::write(
         config_directory.join("config.toml"),
-        "default_profile = \"mock\"\n\n[accounts.mock]\nbackend = \"openai-chat-completions\"\n\
-         base_url = \"http://127.0.0.1:9/\"\n\n[profiles.mock]\naccount = \"mock\"\nmodel = \
-         \"mock-model\"\n",
+        format!(
+            "default_profile = \"mock\"\n\n[accounts.mock]\nbackend = \
+             \"openai-chat-completions\"\nbase_url = \"http://127.0.0.1:9/\"\n\n\
+             [profiles.mock]\naccount = \"mock\"\nmodel = \"mock-model\"\n{more}"
+        ),
     )
     .expect("config.toml");
     let directories =
@@ -477,7 +498,7 @@ async fn held_on_for_test(
             &directories,
         )
     };
-    let provider = std::sync::Arc::new(meka_provider::mock::MockProvider::from_rounds(Vec::new()));
+    let provider = std::sync::Arc::new(meka_provider::mock::MockProvider::from_rounds(rounds));
     let opened = meka_runtime::process::Runtime::open(meka_runtime::process::RuntimeSetup {
         config,
         clock: meka_base::clock::Clock::system(),
@@ -500,7 +521,7 @@ async fn held_on_for_test(
         providers: Some(std::sync::Arc::new(move |_| {
             std::sync::Arc::clone(&provider) as std::sync::Arc<dyn meka_provider::Provider>
         })),
-        tools: Vec::new(),
+        tools,
     })
     .await
     .expect("the runtime opens");
@@ -546,6 +567,20 @@ fn screen_for_test<'held>(
     logs: meka_host::relay::ScreenLogs,
 ) -> Screen<'held> {
     Screen::new(
+        launch_for_test(snapshot, sandbox_state, ui_receiver, sender, logs),
+        held,
+    )
+}
+
+/// What the screen is launched with on a new session, its log queue `logs`.
+fn launch_for_test(
+    snapshot: Box<Snapshot>,
+    sandbox_state: meka_base::sandbox::SandboxState,
+    ui_receiver: tokio::sync::mpsc::UnboundedReceiver<UiEvent>,
+    sender: UiSender,
+    logs: meka_host::relay::ScreenLogs,
+) -> ScreenLaunch {
+    {
         ScreenLaunch {
             ui_receiver,
             sender,
@@ -575,9 +610,8 @@ fn screen_for_test<'held>(
             wheel_rows: 3,
             pick_session: false,
             pick_project: None,
-        },
-        held,
-    )
+        }
+    }
 }
 
 /// What a session the screen let go of says late is no news of the one it holds: a read posted
@@ -780,12 +814,11 @@ fn receiver_for_test() -> tokio::sync::mpsc::UnboundedReceiver<UiEvent> {
     tokio::sync::mpsc::unbounded_channel().1
 }
 
-/// A key's stop withdraws the question on screen and those waiting behind it, which the turn's own
-/// stop may not reach: a login's form behind a form a background run asked, whose asker is told
-/// the safe answer rather than left waiting on a question nobody will be shown.
+/// A key's stop withdraws the screen's own login form, which nothing else would answer, and leaves
+/// a form a background run asked on screen for the person: the stop reaches the turn alone.
 #[tokio::test]
-async fn a_stop_withdraws_the_question_on_screen() {
-    let (_root, mut held, snapshot, sandbox, _receiver, sender) = held_for_test().await;
+async fn a_stop_withdraws_the_login_s_form_and_leaves_a_background_run_s() {
+    let (_root, mut held, snapshot, sandbox, mut receiver, sender) = held_for_test().await;
     let session = held.session().id();
     let logs = meka_host::relay::RELAY.attach_screen(8);
     let mut screen = screen_for_test(
@@ -799,8 +832,9 @@ async fn a_stop_withdraws_the_question_on_screen() {
     let form = || ElicitationKind::Form {
         schema: serde_json::json!({"properties": {"name": {"type": "string"}}}),
     };
+    let run_s = PromptId(Uuid::new_v4());
     screen.prompt_opened(meka_runtime::event::Prompt {
-        id: PromptId(Uuid::new_v4()),
+        id: run_s,
         asked_by: session.unwrap_or_else(Uuid::new_v4),
         turn_id: None,
         opened_at: chrono::Utc::now(),
@@ -828,13 +862,451 @@ async fn a_stop_withdraws_the_question_on_screen() {
         1,
         "the login's form waits behind the first"
     );
-    screen.presses.push_back(false);
-    screen.climb(None);
-    assert!(!screen.overlay_is_question(), "the question is withdrawn");
-    assert!(screen.questions.is_empty(), "and the one behind it");
+    screen.press(false);
+    pump_until(&mut screen, &mut receiver, |screen| {
+        screen.presses.is_empty()
+    })
+    .await;
+    assert!(
+        matches!(
+            &screen.overlay,
+            Some(Overlay::Elicitation(elicitation)) if elicitation.responder.prompt() == Some(run_s)
+        ),
+        "the run's form stays on screen"
+    );
+    assert!(screen.questions.is_empty(), "the login's form is withdrawn");
     assert!(
         matches!(asker.try_recv(), Ok(ElicitationResponse::Decline)),
-        "the form's asker is told it was declined"
+        "the login is told its form was declined"
+    );
+}
+
+/// The `/mcp` picker, answered off the screen's task, never takes the place of a question the
+/// session opened meanwhile: the approval stays on screen, where nothing but the person answers it.
+#[tokio::test]
+async fn the_mcp_picker_landing_behind_an_approval_keeps_the_approval() {
+    let (_root, mut held, snapshot, sandbox, _receiver, sender) = held_for_test().await;
+    let session = held.session().id();
+    let logs = meka_host::relay::RELAY.attach_screen(8);
+    let mut screen = screen_for_test(
+        &mut held,
+        snapshot,
+        sandbox,
+        receiver_for_test(),
+        sender,
+        logs,
+    );
+    let prompt = PromptId(Uuid::new_v4());
+    screen.prompt_opened(meka_runtime::event::Prompt {
+        id: prompt,
+        asked_by: session.unwrap_or_else(Uuid::new_v4),
+        turn_id: None,
+        opened_at: chrono::Utc::now(),
+        expires_at: None,
+        kind: PromptKind::Approval {
+            tool_name: "shell_execute".to_string(),
+            input: serde_json::json!({"command": "rm -rf build"}),
+            primary_param: None,
+            call: None,
+        },
+    });
+    assert!(screen.overlay_is_question());
+    // `/mcp`, typed a moment before the approval opened, answers now.
+    screen.handle_ui(UiEvent::McpServers(vec![
+        super::super::channel::McpServerRow {
+            name: "stub".to_string(),
+            state: "connected".to_string(),
+        },
+    ]));
+    assert!(
+        matches!(
+            &screen.overlay,
+            Some(Overlay::Panel { kind: PanelKind::Approval(request), .. }) if request.prompt == prompt
+        ),
+        "the approval is still on screen"
+    );
+}
+
+/// An image prompt whose start is refused gives back what it took: the images and the words go
+/// back to the composer, and the rows drawn for them go, here behind a turn the session opened on
+/// what another client left the moment before the start reached it.
+#[tokio::test]
+async fn an_image_prompt_whose_start_is_refused_gives_its_images_and_words_back() {
+    let gate = tokio_util::sync::CancellationToken::new();
+    let (_root, mut held, snapshot, sandbox, mut receiver, sender) = held_scripted_for_test(
+        true,
+        "vision = true\n\n[schedule]\npoll_interval = \"30m\"\n",
+        vec![vec![meka_provider::mock::MockEvent::Hold {
+            gate: gate.clone(),
+        }]],
+        Vec::new(),
+    )
+    .await;
+    let logs = meka_host::relay::RELAY.attach_screen(8);
+    let mut screen = screen_for_test(
+        &mut held,
+        snapshot,
+        sandbox,
+        receiver_for_test(),
+        sender,
+        logs,
+    );
+    run_until_settled(&mut screen, &mut receiver, u64::MAX).await;
+    let png = png_from_rgba(1, 1, vec![0, 0, 0, 255]).expect("a png");
+    let source =
+        meka_base::image::prepare_image_source(meka_base::image::classify_bytes(&png), &png)
+            .expect("an image");
+    screen.composer.attach_reading(1, "dot.png".to_string());
+    screen
+        .composer
+        .attached(1, super::super::input::Attachment {
+            source,
+            label: "dot.png".to_string(),
+            picture: draw::Picture::from_bytes(&png),
+        });
+    screen.composer.insert("LOOK_AT_THIS");
+    // The session opens a turn on what another client left the moment before the screen's start
+    // reaches it, which the screen has not read start yet.
+    let go_on = screen.held.session().stall_for_test();
+    let left = screen
+        .held
+        .session()
+        .enqueue(meka_runtime::handle::NewInboxItem {
+            class: InboxClass::Steer,
+            source: Some("elsewhere".to_string()),
+            body: "WAITING".to_string(),
+            key: None,
+        });
+    screen.submit().await;
+    go_on.send(()).expect("the session is stalled");
+    left.await.expect("left");
+    pump_until(&mut screen, &mut receiver, |screen| !screen.waits.is_owed()).await;
+    gate.cancel();
+    assert!(screen.composer.has_attachments(), "the image is back");
+    assert_eq!(screen.composer.text(), "LOOK_AT_THIS", "and the words");
+    assert_eq!(
+        drawn_with(&screen, "LOOK_AT_THIS"),
+        0,
+        "the prompt's row went with them"
+    );
+}
+
+/// Words held through an invocation's render that a press stops after it has ended start as a
+/// turn of their own, and are drawn as the prompt that turn opens on.
+#[tokio::test]
+async fn words_held_through_a_render_stopped_after_it_ended_are_drawn() {
+    let (_root, mut held, snapshot, sandbox, mut receiver, sender) = held_scripted_for_test(
+        true,
+        "\n[schedule]\npoll_interval = \"30m\"\n",
+        vec![meka_provider::mock::text_round("ANSWERED")],
+        Vec::new(),
+    )
+    .await;
+    let logs = meka_host::relay::RELAY.attach_screen(8);
+    let mut screen = screen_for_test(
+        &mut held,
+        snapshot,
+        sandbox,
+        receiver_for_test(),
+        sender,
+        logs,
+    );
+    run_until_settled(&mut screen, &mut receiver, u64::MAX).await;
+    let input = TurnInput::sent(
+        vec![meka_base::conversation::ContentBlock::Text {
+            text: "SKILL_BODY".to_string(),
+            provider_fields: None,
+        }],
+        Vec::new(),
+    )
+    .expect("words");
+    screen.invoke("/skill demo".to_string(), async move { Ok(input) });
+    screen.send_while_busy("HELD_WORDS".to_string());
+    // The render ends and says so; the press lands before the screen takes what it said.
+    let mut kept = Vec::new();
+    loop {
+        let event = receiver.recv().await.expect("the render answers");
+        let rendered = matches!(event, UiEvent::Posted(Posted::Rendered(Some(_))));
+        kept.push(event);
+        if rendered {
+            break;
+        }
+    }
+    screen.press(false);
+    for event in kept {
+        screen.handle_ui(event);
+    }
+    run_until_settled(&mut screen, &mut receiver, u64::MAX).await;
+    assert_eq!(drawn_with(&screen, "ANSWERED"), 1, "the words' turn ran");
+    assert_eq!(
+        drawn_with(&screen, "HELD_WORDS"),
+        1,
+        "the prompt the turn opened on is drawn"
+    );
+}
+
+/// An approval's answer is drawn once the session has taken it: one that lost its race with the
+/// prompt's close leaves no row saying it was given, and the hint says the question had closed.
+#[tokio::test]
+async fn an_answer_to_a_question_already_closed_draws_no_decision() {
+    let (_root, mut held, snapshot, sandbox, mut receiver, sender) = held_for_test().await;
+    let logs = meka_host::relay::RELAY.attach_screen(8);
+    let mut screen = screen_for_test(
+        &mut held,
+        snapshot,
+        sandbox,
+        receiver_for_test(),
+        sender,
+        logs,
+    );
+    screen.decide(
+        ApprovalRequest {
+            tool_name: "file_write".to_string(),
+            input: serde_json::json!({"path": "notes.txt"}),
+            subagent_id: None,
+            prompt: PromptId(Uuid::new_v4()),
+            turn: None,
+        },
+        ApprovalDecision::Allow,
+    );
+    pump_until(&mut screen, &mut receiver, |screen| screen.hint.is_some()).await;
+    assert_eq!(
+        drawn_with(&screen, "file_write"),
+        0,
+        "no row says the call was allowed"
+    );
+}
+
+/// While the screen waits on something of its own and no turn runs, a refusal names what it waits
+/// on, never a turn: a command the holder answers, and an image sent with a prompt.
+#[tokio::test]
+async fn a_refusal_while_the_screen_waits_on_its_own_names_no_turn() {
+    let (_root, mut held, snapshot, sandbox, _receiver, sender) = held_for_test().await;
+    let logs = meka_host::relay::RELAY.attach_screen(8);
+    let mut screen = screen_for_test(
+        &mut held,
+        snapshot,
+        sandbox,
+        receiver_for_test(),
+        sender,
+        logs,
+    );
+    // Its answer is never handed to the screen here, which waits on it from now on.
+    screen.run_command_line("/usage".to_string()).await;
+    assert!(screen.waits.is_owed() && screen.waits.flight.is_none());
+    screen.run_command_line("/status".to_string()).await;
+    let refused = panel_shows(&mut screen);
+    assert!(
+        refused.contains("`/usage`") && !refused.contains("turn"),
+        "{refused}"
+    );
+    screen.close_overlay();
+    let png = png_from_rgba(1, 1, vec![0, 0, 0, 255]).expect("a png");
+    let source =
+        meka_base::image::prepare_image_source(meka_base::image::classify_bytes(&png), &png)
+            .expect("an image");
+    screen.composer.attach_reading(1, "dot.png".to_string());
+    screen
+        .composer
+        .attached(1, super::super::input::Attachment {
+            source,
+            label: "dot.png".to_string(),
+            picture: draw::Picture::from_bytes(&png),
+        });
+    screen.submit().await;
+    let refused = panel_shows(&mut screen);
+    assert!(
+        refused.contains("`/usage`") && !refused.contains("turn"),
+        "{refused}"
+    );
+}
+
+/// The screen takes the terminal before it starts anything: one that cannot take it fails with
+/// that, and the turn its opening prompt would have opened is never started.
+#[tokio::test]
+async fn a_screen_that_cannot_take_the_terminal_starts_no_turn() {
+    let gate = tokio_util::sync::CancellationToken::new();
+    let (_root, mut held, snapshot, sandbox, _receiver, sender) = held_scripted_for_test(
+        false,
+        "",
+        vec![vec![meka_provider::mock::MockEvent::Hold {
+            gate: gate.clone(),
+        }]],
+        Vec::new(),
+    )
+    .await;
+    let logs = meka_host::relay::RELAY.attach_screen(8);
+    let mut launch = launch_for_test(snapshot, sandbox, receiver_for_test(), sender, logs);
+    launch.opening = Some(Typed::Words("go".to_string()));
+    let (_send, mut interruptions) = Interruptions::for_test();
+    let ran = run_screen_on(launch, &mut held, &mut interruptions, |_| {
+        Err(std::io::Error::other("no terminal"))
+    })
+    .await;
+    assert!(ran.is_err(), "the failure is the screen's");
+    let status = held.session().status().await.expect("the session answers");
+    gate.cancel();
+    assert_eq!(
+        status.state,
+        meka_runtime::event::SessionState::Idle,
+        "no turn was started"
+    );
+}
+
+/// Hand the screen what reaches its channel until `done` holds of it.
+async fn pump_until(
+    screen: &mut Screen<'_>,
+    receiver: &mut tokio::sync::mpsc::UnboundedReceiver<UiEvent>,
+    done: impl Fn(&Screen<'_>) -> bool,
+) {
+    while !done(screen) {
+        let event = receiver.recv().await.expect("the screen's channel");
+        screen.handle_ui(event);
+    }
+}
+
+/// A tool that asks for an approval once `go` is told, and keeps the answer it is given.
+struct Asker {
+    name: &'static str,
+    go: tokio::sync::Notify,
+    answered: std::sync::Mutex<Option<meka_base::ports::PermissionOutcome>>,
+}
+
+impl Asker {
+    fn new(name: &'static str) -> std::sync::Arc<Self> {
+        std::sync::Arc::new(Self {
+            name,
+            go: tokio::sync::Notify::new(),
+            answered: std::sync::Mutex::new(None),
+        })
+    }
+}
+
+#[async_trait::async_trait]
+impl meka_tools::Tool for Asker {
+    fn definition(&self) -> meka_provider::ToolDefinition {
+        meka_provider::ToolDefinition {
+            name: self.name.to_string(),
+            description: "Ask.".to_string(),
+            parameters: serde_json::json!({"type": "object", "properties": {}}),
+            ..Default::default()
+        }
+    }
+
+    fn required_permission(&self) -> meka_base::permission::Permission {
+        meka_base::permission::Permission::Read
+    }
+
+    async fn execute(
+        &self,
+        _input: serde_json::Value,
+        context: meka_tools::ToolContext,
+    ) -> meka_base::error::Result<meka_tools::ToolOutput> {
+        self.go.notified().await;
+        let outcome = context
+            .asks
+            .approve(meka_base::ports::PermissionRequest {
+                tool_name: format!("{}_call", self.name),
+                primary_param: None,
+                input: serde_json::json!({"command": "make release"}),
+                cancellation: context.cancellation.clone(),
+                tool_call: None,
+            })
+            .await;
+        *self.answered.lock().expect("the answer") = Some(outcome);
+        Err(meka_base::error::MekaError::Interrupted)
+    }
+}
+
+/// The first press of a turn stops the turn and leaves the background work running, as the
+/// ladder's first rung says: an approval a background run asked, waiting behind the turn's own and
+/// never shown, is not answered for the person by the press aimed at the turn, and is put to them
+/// once the turn's is gone.
+#[tokio::test]
+async fn a_press_aimed_at_the_turn_leaves_a_background_run_s_approval_unanswered() {
+    let gate = tokio_util::sync::CancellationToken::new();
+    let background = Asker::new("background_asker");
+    let inline = Asker::new("turn_asker");
+    let rounds = vec![
+        meka_agent::testing::tool_round(vec![meka_agent::testing::call(
+            "c1",
+            "background_asker",
+            serde_json::json!({"background": true}),
+        )]),
+        meka_provider::mock::text_round("Started."),
+        meka_agent::testing::tool_round(vec![meka_agent::testing::call(
+            "c2",
+            "turn_asker",
+            serde_json::json!({}),
+        )]),
+        vec![meka_provider::mock::MockEvent::Hold { gate: gate.clone() }],
+    ];
+    let tools: Vec<std::sync::Arc<dyn meka_tools::Tool>> = vec![
+        std::sync::Arc::new(meka_tools::DetachableForTest(
+            std::sync::Arc::clone(&background) as std::sync::Arc<dyn meka_tools::Tool>,
+        )),
+        std::sync::Arc::clone(&inline) as std::sync::Arc<dyn meka_tools::Tool>,
+    ];
+    let (_root, mut held, snapshot, sandbox, mut receiver, sender) = held_scripted_for_test(
+        false,
+        "\n[permissions]\ndefault = \"read\"\nenabled = [\"read\"]\n\n[background]\nenabled = \
+         true\n\n[schedule]\npoll_interval = \"30m\"\n",
+        rounds,
+        tools,
+    )
+    .await;
+    let logs = meka_host::relay::RELAY.attach_screen(8);
+    let mut screen = screen_for_test(
+        &mut held,
+        snapshot,
+        sandbox,
+        receiver_for_test(),
+        sender,
+        logs,
+    );
+    run_until_settled(&mut screen, &mut receiver, u64::MAX).await;
+    // A turn that sends the background asker off, and ends with its run still to ask.
+    screen.start(Typed::Words("first".to_string()));
+    pump_until(&mut screen, &mut receiver, |screen| !screen.is_busy()).await;
+    // The next turn asks; its approval is on screen.
+    screen.start(Typed::Words("second".to_string()));
+    inline.go.notify_one();
+    pump_until(&mut screen, &mut receiver, |screen| {
+        screen.overlay_is_question()
+    })
+    .await;
+    // The run asks now: its approval waits behind the turn's.
+    background.go.notify_one();
+    pump_until(&mut screen, &mut receiver, |screen| {
+        screen.questions.len() == 1
+    })
+    .await;
+    screen.press(false);
+    pump_until(&mut screen, &mut receiver, |screen| {
+        screen.presses.is_empty() && !screen.is_busy()
+    })
+    .await;
+    gate.cancel();
+    screen.open_pending_question();
+    assert!(
+        matches!(
+            &screen.overlay,
+            Some(Overlay::Panel { kind: PanelKind::Approval(request), .. })
+                if request.tool_name == "background_asker_call"
+        ),
+        "the run's approval is put to the person"
+    );
+    screen
+        .held
+        .session()
+        .status()
+        .await
+        .expect("the session answers");
+    assert_eq!(
+        screen.held.session().live().prompts_open,
+        1,
+        "the run's approval was answered: {:?}",
+        background.answered.lock().expect("the answer")
     );
 }
 

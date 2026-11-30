@@ -21,9 +21,9 @@ use meka_base::{
 use meka_host::{
     terminal,
     terminal::{
-        BACKGROUND_EXIT_GRACE, Escalation, Heard, INTERRUPT_DRAIN_GRACE, Interruption,
-        Interruptions, Ladder, Leaving, Opening, Rung, SIGNALED_EXIT_BOUND,
-        background_cancellation_notice, until,
+        BACKGROUND_EXIT_GRACE, Escalation, Heard, Hearing, INTERRUPT_DRAIN_GRACE, Interruption,
+        Interruptions, Leaving, Opening, Rung, SIGNALED_EXIT_BOUND, background_cancellation_notice,
+        until,
     },
 };
 use meka_runtime::{
@@ -46,11 +46,20 @@ const TERMINAL_SOURCE: &str = "terminal";
 /// they keep, so a filter on a target still finds them.
 const SCREEN_TARGET: &str = "meka_tui";
 
-/// What the screen says of an image sent while a turn runs: the inbox a turn reads carries words.
-const AN_IMAGE_WAITS: &str = "An image goes with the next prompt; wait for the turn to end";
+/// What the screen says of an image sent while it is busy: on the turn running, whose inbox carries
+/// words, or on `waited_on`, what it waits on of its own while no turn runs.
+pub(crate) fn an_image_waits(waited_on: Option<&str>) -> String {
+    match waited_on {
+        Some(waited_on) => {
+            format!("An image goes with the next prompt; wait for {waited_on} to end")
+        }
+        None => "An image goes with the next prompt; wait for the turn to end".to_string(),
+    }
+}
 
-/// What the screen says of an answer to a prompt the turn's stop has closed.
-const ANSWER_DISCARDED: &str = "Discarded: the turn had already been stopped";
+/// What the screen says of an answer to a prompt that had closed, whatever closed it: the turn's
+/// stop, the end of the run that asked, or the deadline of a form.
+const ANSWER_DISCARDED: &str = "The question had already closed";
 
 /// What the holder posts to the screen, in the order it happened.
 pub(crate) enum Posted {
@@ -59,6 +68,8 @@ pub(crate) enum Posted {
     Read { generation: u64, read: Read },
     /// A start was admitted as the turn with this id.
     Admitted(Uuid),
+    /// A start was refused, whatever said why: what it took from the composer goes back.
+    StartRefused,
     /// Words became this inbox item, as the session's inbox holds it: what Enter left during a
     /// turn, a followup held through a switch or a render, or a followup for a start a turn the
     /// session opened an instant earlier took the place of.
@@ -135,10 +146,62 @@ pub(crate) enum Typed {
     Invocation { input: TurnInput, line: String },
 }
 
+/// The start a render's end asked of the session held.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RenderStarted {
+    /// None: the render was refused or stopped, and no words were held through it.
+    Nothing,
+    /// The invocation, the words held through the render left behind it as followups.
+    Invocation,
+    /// The first of the words held through the render, as the turn's prompt.
+    Words,
+}
+
 /// What a start does when a turn the session opened itself an instant earlier refuses it.
 enum IfBusy {
     Queue(String),
-    Refuse(String),
+    Refuse(CannotWait),
+}
+
+/// A start that cannot wait for a turn to end: an image prompt, or an invocation typed as its line.
+enum CannotWait {
+    Image,
+    Invocation(String),
+}
+
+impl CannotWait {
+    /// The refusal while the turn runs, or while `waited_on`, the screen's own wait, is under way.
+    fn sentence(&self, waited_on: Option<&str>) -> String {
+        match (self, waited_on) {
+            (Self::Image, waited_on) => an_image_waits(waited_on),
+            (Self::Invocation(line), Some(waited_on)) => {
+                SlashCommand::refusal_while(line, waited_on)
+            }
+            (Self::Invocation(line), None) => SlashCommand::busy_refusal(line),
+        }
+    }
+}
+
+/// A switch or an invocation's render under way: the word of the command that asked for it, and
+/// the words said meanwhile, for the session the switch ends on, or for the turn behind the
+/// invocation.
+struct Switching {
+    command: String,
+    said: Vec<String>,
+}
+
+impl Switching {
+    fn new(command: &str) -> Self {
+        Self {
+            command: super::commands::command_word(command).to_string(),
+            said: Vec::new(),
+        }
+    }
+
+    /// The switch or render, as a refusal names what is under way.
+    fn named(&self) -> String {
+        format!("`{}`", self.command)
+    }
 }
 
 /// Why the session a run asks for could not be held, and the stored session it named, when it
@@ -185,15 +248,14 @@ pub(crate) struct Held {
     generation: u64,
     asked: Arc<Asked>,
     post: Post,
-    /// A switch or an invocation's render is under way: the words said meanwhile, for the session
-    /// the switch ends on, or for the turn behind the invocation.
-    switching: Option<Vec<String>>,
+    /// A switch or an invocation's render under way.
+    switching: Option<Switching>,
     /// An invocation's render under way: what a press finds to stop in place of the turn it would
     /// open, and the stop that ends it.
     rendering: Option<(Uuid, CancellationToken)>,
     /// What opens a link an elicitation asks to be visited.
     opens: Opens,
-    ladder: Ladder,
+    hearing: Hearing,
     /// The turn whose start a reader read last, which the ladder's count starts over for.
     started: Arc<Mutex<Option<Uuid>>>,
     /// What the last press's task says once it has posted its answer, which the next one posts
@@ -243,7 +305,7 @@ impl Held {
             switching: None,
             rendering: None,
             opens: Arc::new(super::screen::open_in_browser),
-            ladder: Ladder::default(),
+            hearing: Hearing::default(),
             started: Arc::default(),
             last_press: None,
             bound: None,
@@ -301,16 +363,17 @@ impl Held {
                     }
                 }
             }
-            Typed::Images(input) => (input, IfBusy::Refuse(AN_IMAGE_WAITS.to_string())),
+            Typed::Images(input) => (input, IfBusy::Refuse(CannotWait::Image)),
             Typed::Invocation { input, line } => {
-                (input, IfBusy::Refuse(SlashCommand::busy_refusal(&line)))
+                (input, IfBusy::Refuse(CannotWait::Invocation(line)))
             }
         };
-        if let Some(said) = &mut self.switching {
+        if let Some(switching) = &mut self.switching {
             match if_busy {
-                IfBusy::Queue(words) => said.push(words),
-                IfBusy::Refuse(sentence) => {
-                    (self.post)(Posted::Reply(sentence));
+                IfBusy::Queue(words) => switching.said.push(words),
+                IfBusy::Refuse(refused) => {
+                    (self.post)(Posted::StartRefused);
+                    (self.post)(Posted::Reply(refused.sentence(Some(&switching.named()))));
                     (self.post)(Posted::Done);
                 }
             }
@@ -336,9 +399,13 @@ impl Held {
                         let queued = session.enqueue(item_typed(InboxClass::Followup, words));
                         say_queued(queued.await, &post);
                     }
-                    IfBusy::Refuse(sentence) => post(Posted::Reply(sentence)),
+                    IfBusy::Refuse(refused) => {
+                        post(Posted::StartRefused);
+                        post(Posted::Reply(refused.sentence(None)));
+                    }
                 },
                 Err(error) => {
+                    post(Posted::StartRefused);
                     if let Some(sentence) = refusal(&error, "") {
                         post(Posted::Item(Box::new(Item::Error(sentence))));
                     }
@@ -355,8 +422,8 @@ impl Held {
     /// became, or the refusal. Words said while a switch or a render is under way wait for what it
     /// ends with, as a start's do.
     pub(crate) fn enqueue(&mut self, class: InboxClass, words: String) {
-        if let Some(said) = &mut self.switching {
-            said.push(words);
+        if let Some(switching) = &mut self.switching {
+            switching.said.push(words);
             return;
         }
         let queued = self.session.enqueue(item_typed(class, words));
@@ -365,15 +432,25 @@ impl Held {
     }
 
     /// Answer the session's prompt `prompt` as the screen: posts why the answer was not taken, and
-    /// opens `link`, the link an elicitation asked to be visited, once the session has taken the
-    /// answer: the asker hears what was picked before a browser can take its time starting.
-    pub(crate) fn answer_prompt(&self, prompt: PromptId, answer: Answer, link: Option<String>) {
+    /// once the session has taken it posts `said`, the row that says what was answered, and opens
+    /// `link`, the link an elicitation asked to be visited: the asker hears what was picked before
+    /// a browser can take its time starting.
+    pub(crate) fn answer_prompt(
+        &self,
+        prompt: PromptId,
+        answer: Answer,
+        link: Option<String>,
+        said: Option<Item>,
+    ) {
         let answered = self.session.answer(self.observer, prompt, answer);
         let post = Arc::clone(&self.post);
         let opens = Arc::clone(&self.opens);
         tokio::spawn(async move {
             match answered.await {
                 Ok(()) => {
+                    if let Some(said) = said {
+                        post(Posted::Item(Box::new(said)));
+                    }
                     if let Some(link) = link {
                         opens(link);
                     }
@@ -431,12 +508,15 @@ impl Held {
         line: String,
         render: impl Future<Output = std::result::Result<TurnInput, Option<String>>> + Send + 'static,
     ) {
-        if self.switching.is_some() {
-            (self.post)(Posted::Reply(SlashCommand::busy_refusal(&line)));
+        if let Some(switching) = &self.switching {
+            (self.post)(Posted::Reply(SlashCommand::refusal_while(
+                &line,
+                &switching.named(),
+            )));
             (self.post)(Posted::Done);
             return;
         }
-        self.switching = Some(Vec::new());
+        self.switching = Some(Switching::new(&line));
         let stop = CancellationToken::new();
         self.rendering = Some((Uuid::new_v4(), stop.clone()));
         let post = Arc::clone(&self.post);
@@ -466,24 +546,32 @@ impl Held {
     /// Take what a render posted as it ended: the invocation, started on the session held with the
     /// words said meanwhile left behind it as followups, or none for a render refused, after which
     /// those words start as they do after a switch refused. A render a press stopped after it had
-    /// ended is refused here, as one stopped before. Answers whether a start was asked, which posts
-    /// its [`Posted::Done`].
-    pub(crate) fn rendered(&mut self, rendered: Option<Box<Typed>>) -> bool {
-        let said = self.switching.take().unwrap_or_default();
+    /// ended is refused here, as one stopped before. Answers which start was asked, if any, which
+    /// posts its [`Posted::Done`].
+    pub(crate) fn rendered(&mut self, rendered: Option<Box<Typed>>) -> RenderStarted {
+        let said = self
+            .switching
+            .take()
+            .map(|switching| switching.said)
+            .unwrap_or_default();
         let stopped = self
             .rendering
             .take()
             .is_some_and(|(_, stop)| stop.is_cancelled());
+        let words = |started: bool| match started {
+            true => RenderStarted::Words,
+            false => RenderStarted::Nothing,
+        };
         match rendered {
             Some(typed) if !stopped => {
                 self.start_then(*typed, said);
-                true
+                RenderStarted::Invocation
             }
             Some(_) => {
                 (self.post)(Posted::Item(Box::new(Item::interrupted())));
-                self.start_said(said)
+                words(self.start_said(said))
             }
-            None => self.start_said(said),
+            None => words(self.start_said(said)),
         }
     }
 
@@ -506,12 +594,15 @@ impl Held {
     /// Words said meanwhile wait for the session the switch ends on; a second switch asked
     /// meanwhile is refused.
     pub(crate) fn switch(&mut self, to: SwitchTo) {
-        if self.switching.is_some() {
-            (self.post)(Posted::Reply(SlashCommand::busy_refusal(to.command())));
+        if let Some(switching) = &self.switching {
+            (self.post)(Posted::Reply(SlashCommand::refusal_while(
+                to.command(),
+                &switching.named(),
+            )));
             (self.post)(Posted::Done);
             return;
         }
-        self.switching = Some(Vec::new());
+        self.switching = Some(Switching::new(to.command()));
         let runtime = self.runtime.clone();
         let held = self.session.clone();
         let asked = Arc::clone(&self.asked);
@@ -578,15 +669,20 @@ impl Held {
             self.observer = observer;
             self.generation = generation;
         }
-        let said = self.switching.take().unwrap_or_default();
+        let said = self
+            .switching
+            .take()
+            .map(|switching| switching.said)
+            .unwrap_or_default();
         self.start_said(said)
     }
 
     /// Ctrl+C while the screen runs: the stop is sent now and its answer awaited off the screen's
     /// task, posted as [`Posted::Stopped`] in the order the presses were made, which the screen
     /// hands to [`Self::stopped`]. A render under way is stopped too, and found in place of the
-    /// turn it would have opened when the session runs none.
-    pub(crate) fn press(&mut self) {
+    /// turn it would have opened when the session runs none. Answers the rungs climbed now,
+    /// oldest press first: none unless the press before this one still waits on its answer.
+    pub(crate) fn press(&mut self) -> Vec<Escalation> {
         let stopping = self.session.stop(None);
         let render = self.rendering.as_ref().map(|(render, stop)| {
             stop.cancel();
@@ -607,59 +703,62 @@ impl Held {
                 tracing::trace!("no press waits behind this one");
             }
         });
-    }
-
-    /// Climb the ladder on what a press's stop found, as [`Posted::Stopped`] hands it back: on the
-    /// second rung every background task is asked to stop, off the screen's task, and its note
-    /// posted; past the ladder the way out is bounded by the drain's grace from now. Answers the
-    /// rung, which the screen goes on from.
-    pub(crate) fn stopped(&mut self, found: Option<Uuid>) -> Escalation {
         self.catch_up_with_starts();
-        let rung = self.ladder.press(found);
-        match rung {
-            Escalation::CancelTurn => {}
-            Escalation::CancelBackgroundTasks => {
-                let stopping = self.runtime.stop_every_background_task();
-                let post = Arc::clone(&self.post);
-                tokio::spawn(async move { say_tasks_stopped(&stopping.await, &post) });
-            }
-            Escalation::Leave => self.leave_within(INTERRUPT_DRAIN_GRACE, "the last press"),
-        }
-        rung
+        let climbed = self.hearing.pressed(&self.runtime);
+        self.climb(climbed)
     }
 
-    /// What a press or a signal asks of the session held and the runtime, awaited: what the way
-    /// out hears, and what a signal, or a terminal found gone, which is one, calls as the screen
-    /// leaves. A signal begins leaving first and bounds the way out; the second rung's note is
-    /// posted; past the ladder the way out is bounded by the drain's grace.
-    pub(crate) async fn hear(&mut self, heard: Interruption) -> Heard {
+    /// Climb the ladder on what a press's stop found, as [`Posted::Stopped`] hands it back. Answers
+    /// the rung, which the screen goes on from, unless the press was counted already.
+    pub(crate) fn stopped(&mut self, found: Option<Uuid>) -> Option<Escalation> {
+        self.catch_up_with_starts();
+        let climbed = self.hearing.stopped(&self.runtime, found);
+        self.climb(climbed.into_iter().collect()).pop()
+    }
+
+    /// What a press or a signal asks of the session held and the runtime, asked now and never
+    /// awaited: what the way out hears, and what a signal, or a terminal found gone, which is one,
+    /// calls as the screen leaves. A signal begins leaving first and bounds the way out.
+    pub(crate) fn hear(&mut self, heard: Interruption) {
         if heard == Interruption::Signal {
             self.runtime.begin_leaving();
             self.leave_within(SIGNALED_EXIT_BOUND, "the signal");
         }
         self.catch_up_with_starts();
-        let answered = terminal::hear(&self.runtime, &self.session, &mut self.ladder, heard).await;
-        match &answered {
-            Heard::Press {
-                rung: Rung::Tasks(stopped),
-                ..
-            } => say_tasks_stopped(stopped, &self.post),
-            Heard::Press {
-                rung: Rung::Leave, ..
-            } => self.leave_within(INTERRUPT_DRAIN_GRACE, "the last press"),
-            Heard::Press {
-                rung: Rung::Turn, ..
-            }
-            | Heard::Signal => {}
+        let climbed = self.hearing.hear(&self.runtime, &self.session, heard);
+        self.climb(climbed);
+    }
+
+    /// Climb the rungs presses reached, oldest first: on the second every background task is
+    /// asked to stop, its note posted once it is answered, off the screen's task; past the ladder
+    /// the way out is bounded by the drain's grace from now. Answers each press's rung.
+    fn climb(&mut self, climbed: Vec<Heard>) -> Vec<Escalation> {
+        let mut rungs = Vec::new();
+        for heard in climbed {
+            let Heard::Press { rung, .. } = heard else {
+                continue;
+            };
+            rungs.push(match rung {
+                Rung::Turn => Escalation::CancelTurn,
+                Rung::Tasks(stopping) => {
+                    let post = Arc::clone(&self.post);
+                    tokio::spawn(async move { say_tasks_stopped(&stopping.await, &post) });
+                    Escalation::CancelBackgroundTasks
+                }
+                Rung::Leave => {
+                    self.leave_within(INTERRUPT_DRAIN_GRACE, "the last press");
+                    Escalation::Leave
+                }
+            });
         }
-        answered
+        rungs
     }
 
     /// Start the ladder's count over for a turn a reader has read start since the last press,
     /// whatever the screen has drawn of it.
     fn catch_up_with_starts(&mut self) {
         if let Some(turn) = *meka_base::sync::lock(&self.started) {
-            self.ladder.started(turn);
+            self.hearing.started(turn);
         }
     }
 
@@ -726,9 +825,10 @@ impl Held {
             let bound = self.bound.map(|(bound, ..)| bound);
             tokio::select! {
                 biased;
-                heard = interruptions.next() => {
-                    self.hear(heard).await;
+                heard = self.hearing.answered(&self.runtime) => {
+                    self.climb(vec![heard]);
                 }
+                heard = interruptions.next() => self.hear(heard),
                 () = until(bound), if bound.is_some() => return None,
                 output = &mut future => return Some(output),
             }

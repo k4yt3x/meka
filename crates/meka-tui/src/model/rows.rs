@@ -461,10 +461,10 @@ impl Transcript {
             && !below.starts_with_turn_end
             && let Some(ended) = last_turn
             && below.first_turn != Some(ended)
-            && let Some(entry) = self.turn_end_entry(ended)
         {
-            entries.push(entry);
-            ends_with_turn_end = true;
+            let closing = self.turn_end_entries(ended);
+            ends_with_turn_end |= !closing.is_empty();
+            entries.extend(closing);
         }
         self.pages.push_front(Page {
             first_row,
@@ -543,23 +543,24 @@ impl Transcript {
         }
         // The join with the page above: the turn its last row belongs to ends here when this page
         // opens another, unless that page already closes it.
-        let mut starts_with_turn_end = false;
+        let mut closed = 0;
         if let Some(above) = self.pages.back()
             && !above.ends_with_turn_end
             && let Some(ended) = above.last_turn
             && first_turn != Some(ended)
-            && let Some(entry) = self.turn_end_entry(ended)
         {
-            entries.insert(0, entry);
-            starts_with_turn_end = true;
+            let closing = self.turn_end_entries(ended);
+            closed = closing.len();
+            entries.splice(0..0, closing);
         }
+        let starts_with_turn_end = closed > 0;
         self.pages.push_back(Page {
             first_row,
             last_row,
             entries: entries.len(),
             first_turn,
             last_turn,
-            last_turn_start: last_turn_start + usize::from(starts_with_turn_end),
+            last_turn_start: last_turn_start + closed,
             starts_with_turn_end,
             ends_with_turn_end,
         });
@@ -604,9 +605,8 @@ impl Transcript {
             if written != turn {
                 if let Some(ended) = turn {
                     self.take_out_unrun_calls(&mut out, turn_start, ended);
-                    if let Some(entry) = self.turn_end_entry(ended) {
-                        out.push(entry);
-                    }
+                    let closing = self.turn_end_entries(ended);
+                    out.extend(closing);
                 }
                 stop = ReplyStop::default();
                 turn_start = out.len();
@@ -660,10 +660,9 @@ impl Transcript {
         let mut ends_with_turn_end = false;
         if closes_log && let Some(ended) = turn {
             self.take_out_unrun_calls(&mut out, turn_start, ended);
-            if let Some(entry) = self.turn_end_entry(ended) {
-                out.push(entry);
-                ends_with_turn_end = true;
-            }
+            let closing = self.turn_end_entries(ended);
+            ends_with_turn_end = !closing.is_empty();
+            out.extend(closing);
         }
         (out, ends_with_turn_end, turn_start)
     }

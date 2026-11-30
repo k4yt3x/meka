@@ -365,22 +365,29 @@ async fn go(
     )))
     .await;
     let leaving = held.leave(interruptions).await;
-    match ran {
-        Ok(Ok(())) => {}
-        Ok(Err(error)) => tracing::warn!("the screen ended with an error: {error}"),
+    Ok(ended(ran, leaving))
+}
+
+/// How the run leaves once the screen has ended `ran` and the way out has `left`: as the way out
+/// says, unless the screen ended on a failure, such as a terminal it could not take, or a panic,
+/// which is then the run's.
+fn ended(ran: std::thread::Result<anyhow::Result<()>>, left: Leaving) -> Leaving {
+    let failed = match ran {
+        Ok(Ok(())) => return left,
+        Ok(Err(error)) => error,
         Err(panic) => {
             let said = panic
                 .downcast_ref::<&str>()
                 .map(ToString::to_string)
                 .or_else(|| panic.downcast_ref::<String>().cloned())
                 .unwrap_or_default();
-            return Ok(Leaving {
-                result: Err(anyhow::anyhow!("the screen stopped: {said}")),
-                now: leaving.now,
-            });
+            anyhow::anyhow!("the screen stopped: {said}")
         }
+    };
+    Leaving {
+        result: Err(failed),
+        now: left.now,
     }
-    Ok(leaving)
 }
 
 /// The inbox class a configured send class names. Two enums for one set of words, because the

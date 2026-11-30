@@ -615,6 +615,31 @@ impl Transcript {
         Some(self.entry(Item::TurnEnd(text)))
     }
 
+    /// The rows a recorded turn ends on, as the live screen drew them: what it failed on, in the
+    /// words its record keeps, or that it was interrupted; then its closing row, when the summary
+    /// draws one. None while the turn is still open, or when its record is unknown.
+    fn turn_end_entries(&mut self, turn: Uuid) -> Vec<Entry> {
+        let said = self
+            .turn_records
+            .get(&turn)
+            // A compaction's turn is said by its divider, as the live screen says it.
+            .filter(|record| record.source != meka_base::turn::TurnSource::Compaction)
+            .and_then(|record| match record.status? {
+                TurnStatus::Failed => record.error.as_ref().map(|error| {
+                    Item::Error(
+                        error
+                            .failure
+                            .sentence(meka_base::error::MekaError::sentence),
+                    )
+                }),
+                TurnStatus::Canceled => Some(Item::interrupted()),
+                TurnStatus::Succeeded => None,
+            });
+        let mut entries: Vec<Entry> = said.map(|item| self.entry(item)).into_iter().collect();
+        entries.extend(self.turn_end_entry(turn));
+        entries
+    }
+
     /// Add an item to the tail and return where in the tail it landed, for the streams that
     /// append to it by position.
     fn push_entry(&mut self, item: Item) -> usize {

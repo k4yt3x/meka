@@ -1144,6 +1144,115 @@ async fn a_stopped_turn_says_it_was_interrupted_then_its_end_through_the_runtime
     screen.done().await;
 }
 
+/// A failed turn's error is drawn where the live screen drew it on a replay and on a reload in
+/// place, once, in the words the turn's record keeps, whether or not the summary draws a closing
+/// row after it.
+#[tokio::test(start_paused = true)]
+async fn a_failed_turn_s_error_is_drawn_once_on_a_replay_and_a_reload_through_the_runtime() {
+    for summary in [vec![TurnEndFact::Usage], Vec::new()] {
+        let closes = !summary.is_empty();
+        let mut screen = Screen::with(
+            vec![vec![
+                MockEvent::Text {
+                    text: "Half of it".to_string(),
+                },
+                MockEvent::Fail {
+                    message: "the provider is down".to_string(),
+                },
+            ]],
+            Vec::new(),
+            Settings {
+                turn_end_summary: summary,
+                ..settings()
+            },
+            WriteRow::Now,
+        )
+        .await;
+        screen.typed("work").await;
+        let failure = within(screen.runtime.catalog().turns(screen.id, None, usize::MAX))
+            .await
+            .expect("the turns")
+            .turns
+            .first()
+            .and_then(|turn| turn.error.clone())
+            .expect("the failure recorded");
+        let error = format!(
+            "error {}",
+            failure
+                .failure
+                .sentence(meka_base::error::MekaError::sentence)
+        );
+        let mut expected = vec![
+            "prompt \"work\" None delivered=true Level(Read)".to_string(),
+            "text \"Half of it\"".to_string(),
+            error,
+        ];
+        if closes {
+            expected.push("turn end Failed".to_string());
+            assert_eq!(said_lines(&screen.replayed().await), expected);
+        }
+        let log_end = screen.log_end().await;
+        let mut reloaded = std::mem::replace(&mut screen.new, Transcript::new(settings()));
+        reloaded.reset(log_end);
+        screen.read_back(&mut reloaded).await;
+        assert_eq!(said_lines(&reloaded), expected, "closes: {closes}");
+        screen.done().await;
+    }
+}
+
+/// A turn the person stopped reads on a replay and on a reload in place as it did live:
+/// `Interrupted`, once, then its closing row when the summary draws one.
+#[tokio::test(start_paused = true)]
+async fn a_stopped_turn_replays_as_drawn_through_the_runtime() {
+    for summary in [vec![TurnEndFact::Usage], Vec::new()] {
+        let closes = !summary.is_empty();
+        let gate = CancellationToken::new();
+        let mut screen = Screen::with(
+            vec![vec![
+                MockEvent::Text {
+                    text: "Half".to_string(),
+                },
+                MockEvent::Hold { gate: gate.clone() },
+                MockEvent::MessageEnd {
+                    stop_reason: MockStopReason::EndTurn,
+                },
+            ]],
+            Vec::new(),
+            Settings {
+                turn_end_summary: summary,
+                ..settings()
+            },
+            WriteRow::Now,
+        )
+        .await;
+        screen.draw(|screen| {
+            screen.push(typed("work"));
+        });
+        screen
+            .start(TurnInput::words("work".to_string(), Vec::new()).expect("words"))
+            .await;
+        screen.until(|event| streams(event, "Half")).await;
+        within(screen.handle.stop(None)).await.expect("stopped");
+        screen.ended().await;
+        let mut expected = vec![
+            "prompt \"work\" None delivered=true Level(Read)",
+            "text \"Half\"",
+            "notice Warn Interrupted",
+        ];
+        if closes {
+            expected.push("turn end Interrupted");
+            assert_eq!(said_lines(&screen.replayed().await), expected);
+        }
+        assert_eq!(said_lines(&screen.new), expected, "live");
+        let log_end = screen.log_end().await;
+        let mut reloaded = std::mem::replace(&mut screen.new, Transcript::new(settings()));
+        reloaded.reset(log_end);
+        screen.read_back(&mut reloaded).await;
+        assert_eq!(said_lines(&reloaded), expected, "closes: {closes}");
+        screen.done().await;
+    }
+}
+
 /// A call a stream announced on an attempt it then retried, which did not come again, goes: the
 /// round runs what its message holds.
 #[tokio::test(start_paused = true)]

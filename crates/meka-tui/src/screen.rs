@@ -44,7 +44,7 @@ use uuid::Uuid;
 use super::{
     channel::{self, ApprovalDecision, ApprovalRequest, UiEvent, UiSender},
     commands::{Answerer, SlashCommand, parse_slash_command, unknown_command_message},
-    held::{Held, Posted, Read, SwitchTo, Typed},
+    held::{Held, Posted, Read, RenderStarted, SwitchTo, Typed},
     input::{
         Action, Completer, Composer, ComposerState, DrawnText, Focus, action_for,
         shorten_path_with_tilde,
@@ -200,10 +200,12 @@ enum PanelKind {
     OpenUrl(UrlQuestion),
 }
 
-/// A URL a server wants opened, and the session's prompt that asks it.
+/// A URL a server wants opened, the session's prompt that asks it, and the turn whose work asks,
+/// if a turn's does.
 struct UrlQuestion {
     url: String,
     prompt: PromptId,
+    turn: Option<Uuid>,
 }
 
 /// What the `index`th pick of the URL picker answers the server with, and whether it opens the URL.
@@ -234,18 +236,31 @@ const URL_CHOICES: [(&str, Option<char>); 3] = [
     ("Decline", Some('n')),
 ];
 
-/// Who hears what a form is answered with: the session, for a prompt its work opened, or the
-/// screen's own MCP login, which asks for a pasted callback.
+/// Who hears what a form is answered with: the session, for a prompt its work opened (a turn's,
+/// or a background run's with no turn), or the screen's own MCP login, which asks for a pasted
+/// callback.
 enum Responder {
-    Prompt(PromptId),
+    Prompt {
+        prompt: PromptId,
+        turn: Option<Uuid>,
+    },
     Login(tokio::sync::oneshot::Sender<ElicitationResponse>),
+}
+
+/// Whether a key's stop of the turn `stopped` withdraws a question the turn `asked` asks: only
+/// that turn's own, never a background run's, which the stop does not reach and which waits for
+/// the person.
+fn is_withdrawn_by_the_stop_of(asked: Option<Uuid>, stopped: Option<Uuid>) -> bool {
+    stopped.is_some() && asked == stopped
 }
 
 impl Responder {
     /// Tell whoever asked `response`.
     fn answer(self, held: &Held, response: ElicitationResponse) {
         match self {
-            Self::Prompt(prompt) => held.answer_prompt(prompt, Answer::Elicitation(response), None),
+            Self::Prompt { prompt, .. } => {
+                held.answer_prompt(prompt, Answer::Elicitation(response), None, None);
+            }
             Self::Login(responder) => {
                 if responder.send(response).is_err() {
                     tracing::trace!("the login that asked has already ended");
@@ -257,7 +272,7 @@ impl Responder {
     /// Answer the safe way without asking, for a question a stop withdraws.
     fn withdraw(self, held: &Held) {
         match self {
-            Self::Prompt(prompt) => {
+            Self::Prompt { prompt, .. } => {
                 held.withdraw_prompt(prompt, Answer::Elicitation(ElicitationResponse::Decline))
             }
             Self::Login(responder) => {
@@ -271,8 +286,17 @@ impl Responder {
     /// The session's prompt this answers, if it is one.
     fn prompt(&self) -> Option<PromptId> {
         match self {
-            Self::Prompt(prompt) => Some(*prompt),
+            Self::Prompt { prompt, .. } => Some(*prompt),
             Self::Login(_) => None,
+        }
+    }
+
+    /// Whether a key's stop of the turn `stopped` withdraws it: the turn's own prompt, and the
+    /// screen's login, which the press stops waiting on.
+    fn is_withdrawn_by_the_stop_of(&self, stopped: Option<Uuid>) -> bool {
+        match self {
+            Self::Prompt { turn, .. } => is_withdrawn_by_the_stop_of(*turn, stopped),
+            Self::Login(_) => true,
         }
     }
 
@@ -280,7 +304,7 @@ impl Responder {
     /// is told by its session.
     fn is_closed(&self) -> bool {
         match self {
-            Self::Prompt(_) => false,
+            Self::Prompt { .. } => false,
             Self::Login(responder) => responder.is_closed(),
         }
     }
@@ -324,6 +348,16 @@ impl Question {
             Question::Elicitation { responder, .. } => responder.prompt(),
         }
     }
+
+    /// Whether a key's stop of the turn `stopped` withdraws it.
+    fn is_withdrawn_by_the_stop_of(&self, stopped: Option<Uuid>) -> bool {
+        match self {
+            Question::Approval(request) => is_withdrawn_by_the_stop_of(request.turn, stopped),
+            Question::Elicitation { responder, .. } => {
+                responder.is_withdrawn_by_the_stop_of(stopped)
+            }
+        }
+    }
 }
 
 /// The question a prompt of `session`'s puts to the person: a sub-agent's asks under its name.
@@ -337,6 +371,7 @@ fn question_of(prompt: meka_runtime::event::Prompt, session: Option<Uuid>) -> Qu
             input,
             subagent_id,
             prompt: prompt.id,
+            turn: prompt.turn_id,
         }),
         PromptKind::Elicitation {
             server,
@@ -350,7 +385,10 @@ fn question_of(prompt: meka_runtime::event::Prompt, session: Option<Uuid>) -> Qu
                 deadline: tokio::time::Instant::now(),
                 subagent_id,
             },
-            responder: Responder::Prompt(prompt.id),
+            responder: Responder::Prompt {
+                prompt: prompt.id,
+                turn: prompt.turn_id,
+            },
         },
     }
 }
@@ -387,6 +425,14 @@ impl Drop for ShellRun {
             self.kill();
         }
     }
+}
+
+/// What an image prompt's start took from the composer: the text as typed, the images, and the
+/// rows drawn for them.
+struct SentWithImages {
+    text: String,
+    attachments: Vec<super::input::Attachment>,
+    rows: Vec<u64>,
 }
 
 /// What is drawn in place of the composer and the status row.
@@ -630,7 +676,12 @@ struct Screen<'held> {
     switching: bool,
     /// The prompt row a start of the screen's draws its words as, until the start is answered.
     typed: Option<(u64, String)>,
-    /// Where each press not yet answered came from: a signal's or a key's.
+    /// What an image prompt's start took from the composer, until the start is answered.
+    sent_with_images: Option<SentWithImages>,
+    /// The word of the command the screen asked of the holder last, which a refusal names while
+    /// the screen waits on its answer and no turn runs; none for a start, whose wait is a turn's.
+    waiting_on: Option<String>,
+    /// Where the press waiting on its stop's answer came from: a signal's or a key's.
     presses: std::collections::VecDeque<bool>,
     /// The session held, as it last told its record.
     record: SessionRecord,
@@ -719,6 +770,8 @@ impl<'held> Screen<'held> {
             holding: None,
             switching: false,
             typed: None,
+            sent_with_images: None,
+            waiting_on: None,
             presses: std::collections::VecDeque::new(),
             children: std::collections::HashSet::new(),
             asked_level: None,
@@ -991,11 +1044,13 @@ impl<'held> Screen<'held> {
 
     /// What the screen does once nothing it waits on is left: it is free again.
     fn finish(&mut self) {
-        // An invocation refused ahead of its turn hands its images back.
+        // An invocation refused ahead of its turn hands its images back, and so does an image
+        // prompt whose start was never answered.
         let refused = std::mem::take(&mut self.invoked_with);
         if !refused.is_empty() {
             self.composer.give_back(refused);
         }
+        self.give_back_images_sent();
         self.launch.transcript.flush_turn_end();
         self.launch.transcript.settle_unopened_prompts();
         self.typed = None;
@@ -1418,6 +1473,18 @@ impl<'held> Screen<'held> {
                 self.dirty = true;
             }
             UiEvent::McpServers(servers) => {
+                // Answered off the screen's task, so a question may have opened meanwhile: the
+                // picker never takes its place, since closing a question answers it, and the
+                // servers are said above it instead, as an answer is ([`Self::answer`]).
+                self.close_stopped_question();
+                if self.overlay_is_question() {
+                    let listed: Vec<String> = servers
+                        .iter()
+                        .map(|server| format!("{} ({})", server.name, server.state))
+                        .collect();
+                    self.show_hint(format!("MCP servers: {}", listed.join(", ")));
+                    return;
+                }
                 let names = servers.iter().map(|server| server.name.clone()).collect();
                 let choices = servers
                     .into_iter()
@@ -1482,8 +1549,10 @@ impl<'held> Screen<'held> {
             Posted::Admitted(turn) => {
                 // The words drawn for the start are the turn's now, whose opening row takes them.
                 self.typed = None;
+                self.sent_with_images = None;
                 self.waits.admitted(turn);
             }
+            Posted::StartRefused => self.give_back_images_sent(),
             Posted::Queued(item) => self.queued(*item),
             Posted::Stopped(found) => self.climb(found),
             Posted::Done => self.waits.done(),
@@ -1689,11 +1758,11 @@ impl<'held> Screen<'held> {
     /// An invocation's render has ended: its turn started, the words said meanwhile behind it, or,
     /// refused, those words started as a switch refused starts them.
     fn rendered(&mut self, rendered: Option<Box<Typed>>) {
-        let invoked = rendered.is_some();
-        if self.held.rendered(rendered) {
+        let started = self.held.rendered(rendered);
+        if started != RenderStarted::Nothing {
             self.waits.asked();
         }
-        self.let_go_of_held_words(!invoked);
+        self.let_go_of_held_words(started == RenderStarted::Words);
     }
 
     /// The approval prompt as a panel: the call's row as its heading, its arguments under it, the
@@ -1772,14 +1841,14 @@ impl<'held> Screen<'held> {
                         description: None,
                     })
                     .collect();
-                let Some(prompt) = responder.prompt() else {
+                let Responder::Prompt { prompt, turn } = responder else {
                     // Only a session's prompt asks a link to be visited.
                     responder.answer(self.held, ElicitationResponse::Decline);
                     return;
                 };
                 self.open_panel(
                     Panel::with_choices(body, choices, 0).with_heading(attribution),
-                    PanelKind::OpenUrl(UrlQuestion { url, prompt }),
+                    PanelKind::OpenUrl(UrlQuestion { url, prompt, turn }),
                 );
                 return;
             }
@@ -1870,6 +1939,7 @@ impl<'held> Screen<'held> {
             question.prompt,
             Answer::Elicitation(response),
             opens.then_some(question.url),
+            None,
         );
     }
 
@@ -2016,17 +2086,23 @@ impl<'held> Screen<'held> {
         });
     }
 
+    /// Answer an approval as the person decided: the row that says so is drawn once the session
+    /// has taken the answer, since a prompt that closed meanwhile was answered by nobody here.
     fn decide(&mut self, request: ApprovalRequest, decision: ApprovalDecision) {
-        self.push(Item::note(meka_base::ports::approval_answered(
+        let said = Item::note(meka_base::ports::approval_answered(
             &one_line(&request.tool_name, 64),
             decision.allows(),
             matches!(
                 decision,
                 ApprovalDecision::AllowAlways | ApprovalDecision::DenyAlways
             ),
-        )));
-        self.held
-            .answer_prompt(request.prompt, Answer::Approval(decision.answer()), None);
+        ));
+        self.held.answer_prompt(
+            request.prompt,
+            Answer::Approval(decision.answer()),
+            None,
+            Some(said),
+        );
     }
 
     /// Esc while a filter is being typed: the keys are the panel's again, and what was typed
@@ -2121,12 +2197,26 @@ impl<'held> Screen<'held> {
         }
     }
 
-    /// Every question open or waiting is withdrawn with its safe answer: what a stop does for
-    /// the questions the turn's own stop does not reach, an MCP form or URL among them.
-    fn withdraw_questions(&mut self) {
-        if self.overlay_is_question()
-            && let Some(overlay) = self.overlay.take()
-        {
+    /// The questions a key's stop of the turn `stopped` withdraws, open or waiting, each with its
+    /// safe answer: the turn's own, which its stop closes only once the turn has ended, and the
+    /// screen's login form. A background run's question is left for the person, since the stop
+    /// does not reach the run.
+    fn withdraw_questions(&mut self, stopped: Option<Uuid>) {
+        let on_screen = match &self.overlay {
+            Some(Overlay::Panel {
+                kind: PanelKind::Approval(request),
+                ..
+            }) => is_withdrawn_by_the_stop_of(request.turn, stopped),
+            Some(Overlay::Panel {
+                kind: PanelKind::OpenUrl(question),
+                ..
+            }) => is_withdrawn_by_the_stop_of(question.turn, stopped),
+            Some(Overlay::Elicitation(elicitation)) => {
+                elicitation.responder.is_withdrawn_by_the_stop_of(stopped)
+            }
+            _ => false,
+        };
+        if on_screen && let Some(overlay) = self.overlay.take() {
             self.overlay_area = None;
             match overlay {
                 Overlay::Panel {
@@ -2145,8 +2235,12 @@ impl<'held> Screen<'held> {
             }
             self.show_hint(QUESTION_WITHDRAWN_HINT);
         }
-        while let Some(question) = self.questions.pop_front() {
-            question.withdraw(self.held);
+        for question in std::mem::take(&mut self.questions) {
+            if question.is_withdrawn_by_the_stop_of(stopped) {
+                question.withdraw(self.held);
+            } else {
+                self.questions.push_back(question);
+            }
         }
     }
 
@@ -2391,19 +2485,37 @@ impl<'held> Screen<'held> {
     }
 
     /// A press, from a key or a signal: the stop is sent now, and the ladder climbed on what it
-    /// found once it is answered.
+    /// found once it is answered; at once, with the press still waiting, when that one's stop has
+    /// not been answered yet.
     fn press(&mut self, signaled: bool) {
-        self.held.press();
-        self.presses.push_back(signaled);
+        let climbed = self.held.press();
+        if climbed.is_empty() {
+            self.presses.push_back(signaled);
+            return;
+        }
+        let waiting = (climbed.len() > 1).then(|| self.presses.pop_front().unwrap_or(false));
+        for (rung, signaled) in climbed
+            .into_iter()
+            .zip(waiting.into_iter().chain([signaled]))
+        {
+            self.climb_to(rung, None, signaled);
+        }
     }
 
-    /// Climb the ladder on what a press's stop found.
+    /// Climb the ladder on what a press's stop found, unless the press was counted already.
     fn climb(&mut self, found: Option<Uuid>) {
-        let signaled = self.presses.pop_front().unwrap_or(false);
-        match self.held.stopped(found) {
+        if let Some(rung) = self.held.stopped(found) {
+            let signaled = self.presses.pop_front().unwrap_or(false);
+            self.climb_to(rung, found, signaled);
+        }
+    }
+
+    /// Go on from the rung a press climbed to, on the turn its stop `found`, if any.
+    fn climb_to(&mut self, rung: Escalation, found: Option<Uuid>, signaled: bool) {
+        match rung {
             // A key's stop withdraws the questions, which a turn's stop does not all reach.
             Escalation::CancelTurn if !signaled => {
-                self.withdraw_questions();
+                self.withdraw_questions(found);
                 // Nothing ran, so the press stopped nothing; what the next ones do is said.
                 if found.is_none() && !self.is_busy() {
                     self.show_hint("Ctrl+C again stops background tasks, a third leaves");
@@ -2433,8 +2545,8 @@ impl<'held> Screen<'held> {
     /// write first, and a terminal held through another process sends no signal at all. Every way
     /// of noticing ends the same way, as the signal does: the process begins leaving before the
     /// turn is stopped, so the inbox items a stopped turn was opened on wait for the next start.
-    async fn hang_up(&mut self) {
-        self.held.hear(Interruption::Signal).await;
+    fn hang_up(&mut self) {
+        self.held.hear(Interruption::Signal);
         self.leave();
     }
 
@@ -2471,7 +2583,7 @@ impl<'held> Screen<'held> {
         // An image rides on a prompt that opens a turn; the inbox a busy turn reads carries
         // words alone.
         if self.is_busy() && self.composer.has_attachments() && !leaves && shell.is_none() {
-            self.reply("An image goes with the next prompt; wait for the turn to end");
+            self.reply(super::held::an_image_waits(self.own_wait().as_deref()));
             return;
         }
         // Asked ahead of taking anything, so a command that takes no image leaves the line and the
@@ -2534,18 +2646,24 @@ impl<'held> Screen<'held> {
             return;
         }
         if !attachments.is_empty() {
+            let mut rows = Vec::new();
             if !trimmed.is_empty() {
-                self.push(Item::Prompt {
+                rows.push(self.launch.transcript.push(Item::Prompt {
                     text: trimmed.clone(),
                     class: None,
                     inbox_id: None,
                     delivered: true,
                     ran_under: super::model::RanUnder::Pending,
-                });
+                }));
             }
             for attachment in &attachments {
-                self.push(Item::Image(attachment.picture.clone()));
+                rows.push(
+                    self.launch
+                        .transcript
+                        .push(Item::Image(attachment.picture.clone())),
+                );
             }
+            self.dirty = true;
             let parts = if trimmed.is_empty() {
                 Vec::new()
             } else {
@@ -2555,11 +2673,18 @@ impl<'held> Screen<'held> {
                 }]
             };
             let images = attachments
-                .into_iter()
-                .map(|attachment| attachment.source)
+                .iter()
+                .map(|attachment| attachment.source.clone())
                 .collect();
             match TurnInput::sent(parts, images) {
-                Ok(input) => self.start(Typed::Images(input)),
+                Ok(input) => {
+                    self.sent_with_images = Some(SentWithImages {
+                        text,
+                        attachments,
+                        rows,
+                    });
+                    self.start(Typed::Images(input));
+                }
                 Err(empty) => self.push(Item::Error(empty.to_string())),
             }
             return;
@@ -2576,9 +2701,27 @@ impl<'held> Screen<'held> {
         self.start(Typed::Words(trimmed));
     }
 
+    /// Give an image prompt's words and images back to the composer, its start refused, and take
+    /// away the rows drawn for them: the refusal says to send them again. Words typed since stay,
+    /// the prompt's being in recall.
+    fn give_back_images_sent(&mut self) {
+        let Some(sent) = self.sent_with_images.take() else {
+            return;
+        };
+        for row in sent.rows {
+            self.launch.transcript.remove_item(row);
+        }
+        self.composer.give_back(sent.attachments);
+        if self.composer.text().is_empty() {
+            self.composer.set_text(&sent.text);
+        }
+        self.dirty = true;
+    }
+
     /// Open a turn on what the person typed: words are drawn as the prompt they are before the
     /// start is asked, and the turn's opening row takes them once it lands.
     fn start(&mut self, typed: Typed) {
+        self.waiting_on = None;
         if let Typed::Words(words) = &typed {
             let row = self.launch.transcript.push(Item::Prompt {
                 text: words.clone(),
@@ -2599,6 +2742,7 @@ impl<'held> Screen<'held> {
     /// invocation are the holder's own to run, and the rest is answered off the screen's task, its
     /// answer posted and then its `Done`.
     fn ask_command(&mut self, command: SlashCommand, line: String) {
+        self.waiting_on = Some(super::commands::command_word(&line).to_string());
         let runtime = self.held.runtime().clone();
         match command {
             SlashCommand::Resume(Some(value)) => self.switch(SwitchTo::Resume(value)),
@@ -2673,7 +2817,7 @@ impl<'held> Screen<'held> {
             Some(command) => match command.answered_by() {
                 Answerer::Screen => self.answer_locally(command).await,
                 Answerer::Host if self.is_refused_now(&command) => {
-                    self.reply(SlashCommand::busy_refusal(&line));
+                    self.reply(self.busy_refusal(&line));
                 }
                 Answerer::Host => self.ask_command(command, line),
             },
@@ -2694,6 +2838,33 @@ impl<'held> Screen<'held> {
             | SlashCommand::McpPrompt { .. } => self.is_busy(),
             _ => self.waits_on_its_own(),
         }
+    }
+
+    /// The refusal of `line`, a command the holder answers, while the screen is busy: on the turn
+    /// running, or on what the screen waits on of its own when none runs.
+    fn busy_refusal(&self, line: &str) -> String {
+        match self.own_wait() {
+            Some(waited_on) => SlashCommand::refusal_while(line, &waited_on),
+            None => SlashCommand::busy_refusal(line),
+        }
+    }
+
+    /// What the screen waits on of its own while no turn runs, as a refusal names it: the command
+    /// it asked last, or the transcript it reads again; none while a turn runs or starts.
+    fn own_wait(&self) -> Option<String> {
+        if self.waits.ours.is_some() || self.waits.flight.is_some() {
+            return None;
+        }
+        if self.waits.is_owed() {
+            return self
+                .waiting_on
+                .as_deref()
+                .map(|command| format!("`{command}`"));
+        }
+        self.reading
+            .as_ref()
+            .is_some_and(|reading| reading.kind != WholeRead::Opening)
+            .then(|| "a reload of the transcript".to_string())
     }
 
     /// Enter while a turn runs: the words are left for the session, of the class the screen sends,
@@ -4538,9 +4709,19 @@ pub(crate) async fn run_screen(
     held: &mut Held,
     interruptions: &mut Interruptions,
 ) -> anyhow::Result<()> {
-    let mouse = launch.mouse;
+    run_screen_on(launch, held, interruptions, enter_terminal).await
+}
+
+/// [`run_screen`] on the terminal `enter` takes, which it takes before anything starts: a screen
+/// that cannot take it starts no turn, and its failure is the run's.
+async fn run_screen_on(
+    launch: ScreenLaunch,
+    held: &mut Held,
+    interruptions: &mut Interruptions,
+    enter: impl FnOnce(bool) -> std::io::Result<std::mem::ManuallyDrop<DefaultTerminal>>,
+) -> anyhow::Result<()> {
+    let mut terminal = enter(launch.mouse)?;
     let mut screen = Screen::new(launch, held);
-    let mut terminal = enter_terminal(mouse)?;
     // `meka -r` with no session named: the picker is the first thing on the screen.
     if screen.launch.pick_session {
         let project = screen.launch.pick_project.clone();
@@ -4568,21 +4749,21 @@ pub(crate) async fn run_screen(
                     if crossterm::terminal::size().is_ok_and(|size| size == (columns, rows))
                         && !draw_screen(&mut screen, &mut terminal)
                     {
-                        screen.hang_up().await;
+                        screen.hang_up();
                     }
                 }
                 Some(Ok(_)) => {}
                 Some(Err(error)) => {
                     tracing::error!("failed to read the terminal: {error}");
-                    screen.hang_up().await;
+                    screen.hang_up();
                 }
-                None => screen.hang_up().await,
+                None => screen.hang_up(),
             },
             // In raw mode Ctrl+C is a key; a SIGINT is sent from outside, and climbs the same
             // ladder. A hangup or a termination leaves.
             heard = interruptions.next() => match heard {
                 Interruption::Press => screen.press(true),
-                Interruption::Signal => screen.hang_up().await,
+                Interruption::Signal => screen.hang_up(),
             },
             event = screen.launch.ui_receiver.recv() => match event {
                 Some(event) => screen.handle_ui(event),
@@ -4596,14 +4777,14 @@ pub(crate) async fn run_screen(
                 screen.withdraw_stopped_questions();
                 screen.open_pending_question();
                 if screen.dirty && !draw_screen(&mut screen, &mut terminal) {
-                    screen.hang_up().await;
+                    screen.hang_up();
                 }
             }
             // A terminal that goes with no signal is otherwise noticed by a write that fails, and
             // a screen at rest writes nothing; the read that would tell answers with no bytes from
             // then on, which the event reader takes for nothing typed and asks again at once.
             _ = terminal_check.tick() => if meka_base::streams::input_hung_up() {
-                screen.hang_up().await;
+                screen.hang_up();
             },
         }
     }

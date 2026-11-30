@@ -293,19 +293,17 @@ impl Transcript {
         {
             self.turn_end_row(closing.ending.status, text);
         }
+        // Left to the replay, which draws each from the turn's record ([`Self::turn_end_entries`]).
         match closing.ending.status {
-            // The error as the screen's loop says one, `Ui::error`'s words.
+            // The error as the screen's loop says one, `Ui::error`'s words, the provider's own text
+            // among them, which the record leaves out.
             TurnStatus::Failed => match &closing.failure {
-                Some(failure) => {
-                    self.push(Item::Error(failure.to_string()));
-                }
+                Some(failure) => self.push_left_to_replay(Item::Error(failure.to_string())),
                 // The session closes a turn that returned with nothing on record of how it ended as
                 // failed, with no error to say.
                 None => self.flush_turn_end(),
             },
-            TurnStatus::Canceled => {
-                self.push(Item::interrupted());
-            }
+            TurnStatus::Canceled => self.push_left_to_replay(Item::interrupted()),
             TurnStatus::Succeeded => {}
         }
         for item in std::mem::take(&mut self.live.given_up) {

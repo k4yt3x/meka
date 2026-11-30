@@ -154,6 +154,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `meka serve` and `meka acp` no longer drain at startup when a signal cannot be listened for.
 - An editor's error answer to an approval prompt denies that call instead of stopping every turn.
 - An editor's approval prompt shows the call without control characters or bidi overrides.
+- Ctrl+C on the screen no longer denies an approval a background task asked and nobody saw.
+- The `/mcp` server list no longer replaces an open approval on the screen, which hung the turn.
+- A screen prompt with images whose turn cannot start gives its words and images back.
+- A resumed or reloaded screen shows a failed turn's error and `! Interrupted`, as live.
+- Screen refusals while it waits on its own command name that command, not a running turn.
+- An approval answered after its question closed leaves no `Allowed` row on the screen.
+- The screen takes the terminal before it starts `--prompt`'s turn, and fails if it cannot.
 
 ### Security
 

@@ -104,3 +104,27 @@ fn a_press_that_finds_no_turn_after_one_that_did_starts_a_ladder_of_its_own() {
     assert_eq!(ladder.press(None), Escalation::CancelTurn);
     assert_eq!(ladder.press(None), Escalation::CancelBackgroundTasks);
 }
+
+/// A press heard while the one before it waits on its stop's answer finds a session that is not
+/// answering: both are counted at once, so no rung waits on the session. The answers that come
+/// later count nothing again, and name the turn whose ladder the count is on.
+#[test]
+fn a_press_heard_while_the_one_before_waits_on_its_answer_is_counted_at_once() {
+    let turn = Some(uuid::Uuid::new_v4());
+    let mut ladder = Ladder::default();
+    assert_eq!(ladder.pressed(), [], "a press alone waits on its answer");
+    assert_eq!(ladder.pressed(), [
+        Escalation::CancelTurn,
+        Escalation::CancelBackgroundTasks
+    ]);
+    assert_eq!(ladder.pressed(), [Escalation::Leave]);
+    for _ in 0..3 {
+        assert_eq!(ladder.answered(turn), None);
+    }
+    assert_eq!(ladder.pressed(), []);
+    assert_eq!(
+        ladder.answered(turn),
+        Some(Escalation::Leave),
+        "the turn the late answers found is the one the count was on"
+    );
+}

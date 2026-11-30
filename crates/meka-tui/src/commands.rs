@@ -747,9 +747,25 @@ impl SlashCommand {
     /// The refusal for a host-answered command typed while a turn runs: the command word alone,
     /// since that is what the rule is about.
     pub(crate) fn busy_refusal(line: &str) -> String {
-        let command = line.split(char::is_whitespace).next().unwrap_or(line);
-        format!("`{command}` cannot run while a turn is running")
+        format!(
+            "`{}` cannot run while a turn is running",
+            command_word(line)
+        )
     }
+
+    /// The refusal for a host-answered command typed while the screen waits on `waited_on`,
+    /// something of its own, and no turn runs.
+    pub(crate) fn refusal_while(line: &str, waited_on: &str) -> String {
+        format!(
+            "`{}` cannot run while {waited_on} is under way",
+            command_word(line)
+        )
+    }
+}
+
+/// The command word `line` opens with, which a refusal names.
+pub(crate) fn command_word(line: &str) -> &str {
+    line.split(char::is_whitespace).next().unwrap_or(line)
 }
 
 /// The command a typed line names; `None` for a line that is not one the screen knows.

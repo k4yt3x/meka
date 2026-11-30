@@ -320,6 +320,7 @@ async fn press(held: &mut Held, screen: &mut Screen) -> Escalation {
     held.press();
     let found = screen.stopped().await;
     held.stopped(found)
+        .expect("a press alone is counted on its answer")
 }
 
 fn describe(posted: &Posted) -> String {
@@ -333,6 +334,7 @@ fn describe(posted: &Posted) -> String {
             read: Read::Note(note),
         } => format!("{generation}: note: {note}"),
         Posted::Admitted(_) => "admitted".to_string(),
+        Posted::StartRefused => "start refused".to_string(),
         Posted::Queued(_) => "queued".to_string(),
         Posted::Stopped(found) => format!(
             "stopped {}",
@@ -621,7 +623,10 @@ async fn a_second_switch_asked_during_one_is_refused() {
     let go_on = held.session().stall_for_test();
     held.switch(SwitchTo::Resume(other.to_string()));
     held.switch(SwitchTo::Resume(third.to_string()));
-    let refusal = format!("reply: {}", SlashCommand::busy_refusal("/resume"));
+    let refusal = format!(
+        "reply: {}",
+        SlashCommand::refusal_while("/resume", "`/resume`")
+    );
     screen.saw(&refusal).await;
     go_on.send(()).expect("the session is stalled");
     let moved = screen.switch_ended().await.expect("moved");
@@ -736,7 +741,7 @@ async fn words_said_during_a_render_ride_behind_the_invocation() {
         Posted::Rendered(rendered) => rendered,
         _ => unreachable!("until hands back what it waited for"),
     };
-    assert!(held.rendered(rendered));
+    assert_eq!(held.rendered(rendered), RenderStarted::Invocation);
     let admitted = screen.saw("admitted").await;
     assert!(admitted < screen.saw("queued").await, "{:#?}", screen.seen);
     screen.saw("0: ended Succeeded").await;
@@ -769,7 +774,7 @@ async fn words_said_during_a_refused_render_start_on_the_session_held() {
         _ => unreachable!("until hands back what it waited for"),
     };
     assert!(rendered.is_none());
-    assert!(held.rendered(rendered));
+    assert_eq!(held.rendered(rendered), RenderStarted::Words);
     screen.saw("admitted").await;
     screen.saw("0: ended Succeeded").await;
     assert!(fixture.request(0).contains("said meanwhile"));
@@ -804,10 +809,14 @@ async fn a_press_while_an_invocation_renders_stops_the_render() {
     }
     let found = found.flatten();
     assert!(found.is_some(), "the press found the render to stop");
-    assert_eq!(held.stopped(found), Escalation::CancelTurn);
+    assert_eq!(held.stopped(found), Some(Escalation::CancelTurn));
     let rendered = rendered.flatten();
     assert!(rendered.is_none(), "{:#?}", screen.seen);
-    assert!(!held.rendered(rendered), "nothing is started");
+    assert_eq!(
+        held.rendered(rendered),
+        RenderStarted::Nothing,
+        "nothing is started"
+    );
     let done = screen.saw("done").await;
     let interrupted = screen.at("notice: Interrupted").expect("the stop is said");
     let refused = screen
@@ -847,7 +856,11 @@ async fn a_press_before_the_screen_takes_a_render_stops_it() {
     };
     assert!(rendered.is_some());
     held.press();
-    assert!(!held.rendered(rendered), "nothing is started");
+    assert_eq!(
+        held.rendered(rendered),
+        RenderStarted::Nothing,
+        "nothing is started"
+    );
     screen.saw("notice: Interrupted").await;
     assert!(
         screen.stopped().await.is_some(),
@@ -1043,9 +1056,9 @@ async fn words_a_turn_the_session_opened_took_the_place_of_become_a_followup() {
     );
 }
 
-/// An image or an invocation is refused while a switch is under way, and when a turn the session
-/// opened took its place, in its sentence and then `Done`; a start the session refuses for another
-/// reason is an error row.
+/// An image or an invocation is refused while a switch is under way, in a sentence naming the
+/// switch, and when a turn the session opened took its place, in one naming the turn, each said to
+/// be refused and then `Done`; a start the session refuses for another reason is an error row.
 #[tokio::test(start_paused = true)]
 async fn a_start_refused_says_why_and_is_done() {
     let gate = CancellationToken::new();
@@ -1059,10 +1072,22 @@ async fn a_start_refused_says_why_and_is_done() {
         input: sent("a skill"),
         line: "/skill demo".to_string(),
     });
-    let invocation = format!("reply: {}", SlashCommand::busy_refusal("/skill demo"));
     screen.saw_times("done", 2).await;
-    let image = format!("reply: {AN_IMAGE_WAITS}");
-    assert_eq!(screen.seen, [image.as_str(), "done", &invocation, "done"]);
+    // Refused on the switch under way, which they would cross; no turn runs.
+    let image = format!("reply: {}", an_image_waits(Some("`/resume`")));
+    let crossing = format!(
+        "reply: {}",
+        SlashCommand::refusal_while("/skill demo", "`/resume`")
+    );
+    assert_eq!(screen.seen, [
+        "start refused",
+        image.as_str(),
+        "done",
+        "start refused",
+        &crossing,
+        "done"
+    ]);
+    let invocation = format!("reply: {}", SlashCommand::busy_refusal("/skill demo"));
     go_on.send(()).expect("the session is stalled");
     let moved = screen.switch_ended().await;
     assert!(!held.switch_ended(moved));
@@ -1077,7 +1102,7 @@ async fn a_start_refused_says_why_and_is_done() {
     });
     go_on.send(()).expect("the session is stalled");
     within(left).await.expect("left");
-    screen.saw_times(&invocation, 2).await;
+    screen.saw(&invocation).await;
     screen.saw_times("done", 4).await;
 
     // Refused for another reason: the session is gone.
@@ -1103,19 +1128,24 @@ async fn a_command_whose_task_panics_is_still_done() {
     screen.saw("done").await;
 }
 
-/// An answer to a prompt that is no longer open is said to have been discarded, above the composer.
+/// An answer to a prompt that is no longer open says, above the composer, that the question had
+/// closed, whatever closed it, and nothing says the answer was given.
 #[tokio::test(start_paused = true)]
-async fn an_answer_to_a_prompt_gone_is_said_to_be_discarded() {
+async fn an_answer_to_a_prompt_gone_says_the_question_had_closed() {
     let fixture = Fixture::new(Vec::new(), true).await;
     let (held, mut screen) = fixture.hold(None).await;
     held.answer_prompt(
         PromptId(Uuid::new_v4()),
         Answer::Approval(meka_runtime::event::ApprovalAnswer::Allow),
         None,
+        Some(Item::note("Allowed file_write")),
     );
-    screen
-        .saw("hint: Discarded: the turn had already been stopped")
-        .await;
+    screen.saw("hint: The question had already closed").await;
+    assert!(
+        !screen.seen.iter().any(|seen| seen.contains("Allowed")),
+        "{:#?}",
+        screen.seen
+    );
 }
 
 /// The screen attaches as the person at the terminal: one who misses nothing of what the session
@@ -1197,6 +1227,7 @@ async fn an_answer_opens_its_link_once_the_session_has_taken_it() {
         PromptId(Uuid::new_v4()),
         Answer::Approval(meka_runtime::event::ApprovalAnswer::Allow),
         Some("https://example.test/gone".to_string()),
+        None,
     );
     held.start(words("write it"));
     let asked = screen
@@ -1220,6 +1251,7 @@ async fn an_answer_opens_its_link_once_the_session_has_taken_it() {
         prompt.id,
         Answer::Approval(meka_runtime::event::ApprovalAnswer::Allow),
         Some("https://example.test/login".to_string()),
+        None,
     );
     for _ in 0..64 {
         tokio::task::yield_now().await;
@@ -1233,6 +1265,64 @@ async fn an_answer_opens_its_link_once_the_session_has_taken_it() {
     assert_eq!(*meka_base::sync::lock(&opened), [
         "https://example.test/login".to_string()
     ]);
+}
+
+/// The row that says what an answer was is posted once the session has taken the answer, and not
+/// before.
+#[tokio::test(start_paused = true)]
+async fn an_answer_s_row_is_posted_once_the_session_has_taken_it() {
+    let fixture = Fixture::new(
+        vec![
+            tool_round(vec![call(
+                "w1",
+                "file_write",
+                serde_json::json!({"path": "noted.txt", "content": "noted"}),
+            )]),
+            text_round("Written."),
+        ],
+        true,
+    )
+    .await;
+    let first = fixture.stored().await;
+    let (mut held, mut screen) = fixture.hold(Some(first)).await;
+    within(
+        held.session()
+            .set(meka_runtime::handle::SettingChange::Approvals(true)),
+    )
+    .await
+    .expect("approvals on");
+    held.start(words("write it"));
+    let asked = screen
+        .until(|posted| {
+            matches!(posted, Posted::Read { read: Read::Event(event), .. }
+                if matches!(&**event, Event::Prompt(PromptEvent::Opened(_))))
+        })
+        .await;
+    let Posted::Read {
+        read: Read::Event(event),
+        ..
+    } = asked
+    else {
+        unreachable!("until hands back what it waited for");
+    };
+    let Event::Prompt(PromptEvent::Opened(prompt)) = &*event else {
+        unreachable!("until hands back what it waited for");
+    };
+    let go_on = held.session().stall_for_test();
+    held.answer_prompt(
+        prompt.id,
+        Answer::Approval(meka_runtime::event::ApprovalAnswer::Allow),
+        None,
+        Some(Item::note("Allowed file_write")),
+    );
+    screen.read_what_was_posted();
+    assert!(
+        !screen.seen.iter().any(|seen| seen.contains("Allowed")),
+        "{:#?}",
+        screen.seen
+    );
+    go_on.send(()).expect("the session is stalled");
+    screen.saw("notice: Allowed file_write").await;
 }
 
 // Presses, stops and wakes.
@@ -1254,7 +1344,7 @@ async fn the_ladder_climbs_on_what_the_stop_found() {
     within(left).await.expect("left");
     let found = screen.stopped().await;
     assert!(found.is_some(), "{:#?}", screen.seen);
-    assert_eq!(held.stopped(found), Escalation::CancelTurn);
+    assert_eq!(held.stopped(found), Some(Escalation::CancelTurn));
     screen.saw("0: ended Canceled").await;
     assert_eq!(
         press(&mut held, &mut screen).await,
@@ -1285,7 +1375,7 @@ async fn a_press_whose_stop_is_held_returns_at_once_and_climbs_once_it_is_answer
     go_on.send(()).expect("the session is stalled");
     let found = screen.stopped().await;
     assert_eq!(found, Some(turn));
-    assert_eq!(held.stopped(found), Escalation::CancelTurn);
+    assert_eq!(held.stopped(found), Some(Escalation::CancelTurn));
 }
 
 /// The count starts over at each turn's start: a press in each of two turns in a row is the first
@@ -1412,7 +1502,7 @@ async fn the_way_out_says_its_lines_and_stays_within_its_bound() {
     within(fixture.build.reached.notified()).await;
     within(fixture.provider.streams_reach(2)).await;
     let signaled = Instant::now();
-    within(held.hear(Interruption::Signal)).await;
+    held.hear(Interruption::Signal);
     let (_send, mut interruptions) = Interruptions::for_test();
     let (left, printed) = within(meka_base::streams::capture_for_test(
         held.leave(&mut interruptions),
@@ -1455,6 +1545,71 @@ async fn the_way_out_hears_three_presses_and_leaves_at_the_drain_s_grace() {
     assert_eq!(pressed.elapsed(), INTERRUPT_DRAIN_GRACE);
     assert!(left.now);
     assert!(interrupted(&left), "{:?}", left.result);
+}
+
+/// The way out never waits on the session's answer: past a session stuck in a call, a signal is
+/// heard at once and bounds it.
+#[tokio::test(start_paused = true)]
+async fn a_signal_bounds_the_way_out_of_a_session_stuck_in_a_call() {
+    let fixture = Fixture::new(vec![unwinding()], true).await;
+    let first = fixture.stored().await;
+    let (mut held, mut screen) = fixture.hold(Some(first)).await;
+    held.start(words("go"));
+    screen.admitted().await;
+    within(fixture.provider.streams_reach(1)).await;
+    let go_on = held.session().stall_for_test();
+    let (send, mut interruptions) = Interruptions::for_test();
+    send.send(Interruption::Signal)
+        .expect("the way out listens");
+    let signaled = Instant::now();
+    let left = within(held.leave(&mut interruptions)).await;
+    drop(go_on);
+    assert_eq!(signaled.elapsed(), SIGNALED_EXIT_BOUND);
+    assert!(left.now);
+    assert!(interrupted(&left), "{:?}", left.result);
+}
+
+/// Past a session stuck in a call, three presses heard on the way out end it at the drain's grace
+/// from the third: no press waits on the session's answer to the one before it.
+#[tokio::test(start_paused = true)]
+async fn three_presses_end_the_way_out_of_a_session_stuck_in_a_call() {
+    let fixture = Fixture::new(vec![unwinding()], true).await;
+    let first = fixture.stored().await;
+    let (mut held, mut screen) = fixture.hold(Some(first)).await;
+    held.start(words("go"));
+    screen.admitted().await;
+    within(fixture.provider.streams_reach(1)).await;
+    let go_on = held.session().stall_for_test();
+    let (send, mut interruptions) = Interruptions::for_test();
+    for _ in 0..3 {
+        send.send(Interruption::Press).expect("the way out listens");
+    }
+    let pressed = Instant::now();
+    let left = within(held.leave(&mut interruptions)).await;
+    drop(go_on);
+    assert_eq!(pressed.elapsed(), INTERRUPT_DRAIN_GRACE);
+    assert!(left.now);
+    assert!(interrupted(&left), "{:?}", left.result);
+}
+
+/// The screen's presses climb whether or not the session answers: past a session stuck in a call,
+/// the second stops the background tasks and the third leaves, each at once.
+#[tokio::test(start_paused = true)]
+async fn presses_on_a_session_stuck_in_a_call_climb_at_once() {
+    let fixture = Fixture::new(vec![unwinding()], true).await;
+    let first = fixture.stored().await;
+    let (mut held, mut screen) = fixture.hold(Some(first)).await;
+    held.start(words("go"));
+    screen.admitted().await;
+    within(fixture.provider.streams_reach(1)).await;
+    let go_on = held.session().stall_for_test();
+    assert_eq!(held.press(), Vec::new(), "the first waits on its answer");
+    assert_eq!(held.press(), [
+        Escalation::CancelTurn,
+        Escalation::CancelBackgroundTasks
+    ]);
+    assert_eq!(held.press(), [Escalation::Leave]);
+    drop(go_on);
 }
 
 /// The way out answers as it was told to leave: interrupted and ended within its bound, as an

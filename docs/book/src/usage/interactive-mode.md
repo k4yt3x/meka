@@ -209,8 +209,10 @@ opening the result keeps.
 
 Everything else on the transcript is what it was when it happened: the prompts, the checklist as
 it stood (the item in progress marked `›`, the rest `□`, a deferred one `»` with its reason),
-the notices, the stage directions, and `! Interrupted` where a turn was stopped. A slash command's
-answer is not on the transcript at all; see [Slash commands](#slash-commands).
+the notices, the stage directions, `! Interrupted` where a turn was stopped, and what a failed turn
+failed on, live and on a resume alike; a resume says the failure in the words the turn's record
+keeps, without the provider's own text the live row may carry. A slash command's answer is not on
+the transcript at all; see [Slash commands](#slash-commands).
 
 ## Folded steps
 
@@ -251,9 +253,10 @@ with the words once every one is read; pressed before then, it sends nothing and
 composer says an image is still being read. A photo is drawn the way up it was taken, and so is a
 copy Meka makes of it for the model, shrunk or converted; one sent as it is keeps the orientation it
 records, for the provider to read. A skill or an MCP prompt typed with them takes them, and gives
-them back when it cannot run; any other command is refused while they are attached. The profile has
-to accept images (`[profiles.<name>].vision`), the limits are the HTTP API's, and an image waits for
-the turn to end rather than riding on a steer.
+them back when it cannot run; any other command is refused while they are attached. A prompt whose
+turn cannot start gives its words and images back to the composer too. The profile has to accept
+images (`[profiles.<name>].vision`), the limits are the HTTP API's, and an image waits for the turn
+to end rather than riding on a steer.
 
 The transcript draws each image sent, live and on a resume, in colored half-block characters, two
 pixels to a row: scaled down to the text width and at most 20 rows, its proportions kept, and
@@ -354,7 +357,9 @@ listings and pickers (`/skill`, `/memory`, `/schedule`, `/task`, `/session`, `/h
 settings (`/permission`, `/approvals`, `/title`, `/pin`), `/task cancel` and `/schedule cancel`, and `/exit`.
 A change of level, approvals, title or pin takes effect once the session has served it, a moment after the
 key, and is refused when the session's row cannot record it.
-`/status`, `/usage`, `/import`, `/remove`, `/mcp` and its verbs work while a turn runs too. A
+`/status`, `/usage`, `/import`, `/remove`, `/mcp` and its verbs work while a turn runs too, but
+not while the screen still waits on an answer of its own (a slow `/usage`, an `/mcp login` waiting
+on the browser, a switch, a reload): they are refused then, in a panel naming what it waits on. A
 command that needs the agent's turn to be over (`/compact`, `/rewind`, `/export`, `/cd`,
 `/profile <name>`, `/project open <name>` and `/project close`), and one that leaves the session or
 opens a turn of its own (`/resume <id>`, `/fork`, `/skill <name>` and an MCP prompt), is refused
@@ -417,8 +422,9 @@ accepted for `--all`, and cancelling a task that has already finished says so; a
 the `/schedule` picker says `held` when its gate says it cannot fire; `/schedule cancel`,
 `/task cancel` and the two `show`s take an id or any unique prefix; `/remove <session>` takes a
 session's id or unique prefix as `/resume` does, and refuses the session the screen is on; `/cd ~`
-still goes home; `/export` writes `session-<id>.md` in the working directory and prints where it
-landed; `/import <file>` reads a relative path from the session's working directory and `~` as
+still goes home; `/export` writes `session-<id>.md` in the directory Meka was started in, not the
+one `/cd` moved to, and prints its full path; `/import <file>` reads a relative path from the
+session's working directory, the one `/cd` moved to, and `~` as
 home, as `/cd` does, imports the [archive](./sessions.md#importing-a-session) as
 `meka session import` does without `--profile`, and names the root it wrote for `/resume`, leaving
 the screen on the session it is on; `/title` and `/pin` before the first turn say there is no
@@ -586,6 +592,8 @@ ladder, and presses escalate:
 2. A second press during the same turn stops every running background task, records each as canceled, and says how many it stopped.
 3. A third press leaves, the way `/exit` does: what was canceled is given its moment to unwind, the background tasks are stopped, and the exit status is 130.
 
+Each press counts on the turn its stop found. A press made while the session has not answered the one before it, stuck in a call, counts at once, so the second and third presses still stop the background tasks and leave.
+
 The count starts over with each new turn, so the first press of the next turn cancels that turn whatever happened during the last one, and it ends with the turn: a press during a wait that is not a turn (`/usage`, a stuck `/mcp reconnect`) starts a count of its own from the first step. When nothing is running, Esc goes back to the bottom of the transcript, and Ctrl+C clears a composer with text in it; on an empty one it counts on the ladder, so a second press stops the background tasks and a third leaves.
 
 A question the agent asks replaces the composer until it is answered. An approval prompt is a
@@ -606,5 +614,8 @@ declines. A message longer than either question scrolls with the same keys. Unde
 message fits, those keys scroll the transcript, as they do with no question open.
 
 While any of these is open, Esc answers it rather than stopping the turn; Ctrl+C stops the turn,
-which withdraws the question. Questions are put one at a time: when two tool calls dispatched
-together both ask, the second waits until the first is answered.
+which withdraws the turn's questions and an `/mcp login`'s paste field. A question a background
+task asked is not the turn's: it stays to be answered. Questions are put one at a time: when two
+tool calls dispatched together both ask, the second waits until the first is answered. A command's
+answer that arrives while a question is open, the `/mcp` picker included, never takes the
+question's place: it is said in the hint above the question instead.

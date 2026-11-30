@@ -21,8 +21,8 @@ use meka_base::{
 use meka_host::{
     terminal,
     terminal::{
-        BACKGROUND_EXIT_GRACE, Heard, INTERRUPT_DRAIN_GRACE, Interruption, Interruptions, Ladder,
-        Leaving, Opening, Rung, SIGNALED_EXIT_BOUND, background_cancellation_notice, until,
+        BACKGROUND_EXIT_GRACE, Heard, Hearing, Interruption, Interruptions, Leaving, Opening, Rung,
+        SIGNALED_EXIT_BOUND, background_cancellation_notice, until,
     },
 };
 use meka_runtime::{
@@ -118,7 +118,7 @@ pub(crate) async fn run(
         session: None,
         held: false,
         interruptions,
-        ladder: Ladder::default(),
+        hearing: Hearing::default(),
         signal_bound: None,
         pressed_idle: false,
         after: None,
@@ -147,7 +147,7 @@ pub(crate) async fn compact(
         session: None,
         held: false,
         interruptions,
-        ladder: Ladder::default(),
+        hearing: Hearing::default(),
         signal_bound: None,
         pressed_idle: false,
         after: None,
@@ -167,7 +167,7 @@ struct Run {
     /// Whether the run holds its session: from then on every way out lets it go.
     held: bool,
     interruptions: Interruptions,
-    ladder: Ladder,
+    hearing: Hearing,
     /// When a hangup or a termination arrived, the run leaves by this however far it got.
     signal_bound: Option<Instant>,
     /// A press found no turn: a wait at exit after it ends at once, as one it lands in does.
@@ -527,7 +527,16 @@ impl Run {
             let bound = self.signal_bound;
             tokio::select! {
                 biased;
-                heard = self.interruptions.next() => return self.hear(heard).await,
+                heard = self.hearing.answered(&self.runtime) => {
+                    if let Some(raced) = self.climbed(vec![heard]) {
+                        return raced;
+                    }
+                }
+                heard = self.interruptions.next() => {
+                    if let Some(raced) = self.hear(heard) {
+                        return raced;
+                    }
+                }
                 () = until(bound), if bound.is_some() => {
                     signal_overrun();
                     return Raced::Leave(Leaving::now());
@@ -542,50 +551,60 @@ impl Run {
         }
     }
 
-    /// What a press or a signal asks of the runtime, said as it is asked.
-    async fn hear<T>(&mut self, heard: Interruption) -> Raced<T> {
+    /// What a press or a signal asks of the runtime, asked now and said as it is climbed: what the
+    /// wait it came in ends with, or none while the press waits on its stop's answer.
+    fn hear<T>(&mut self, heard: Interruption) -> Option<Raced<T>> {
         let Some(session) = self.session.clone() else {
-            return Raced::Interrupted;
+            return Some(Raced::Interrupted);
         };
         if heard == Interruption::Signal && self.signal_bound.is_none() {
             self.signal_bound = Some(Instant::now() + SIGNALED_EXIT_BOUND);
         }
-        let Heard::Press { found, rung } =
-            terminal::hear(&self.runtime, &session, &mut self.ladder, heard).await
-        else {
-            return Raced::Interrupted;
-        };
-        self.pressed_idle |= found.is_none();
-        match rung {
-            Rung::Turn => {}
-            Rung::Tasks(Ok(stopped)) => {
-                if let Some(notice) = background_cancellation_notice(stopped) {
-                    tracing::warn!("{line}", line = meka_base::text::as_log_line(&notice));
+        let climbed = self.hearing.hear(&self.runtime, &session, heard);
+        self.climbed(climbed)
+    }
+
+    /// Say what presses and signals climbed, oldest first: what the wait they came in ends with,
+    /// none for nothing climbed.
+    fn climbed<T>(&mut self, climbed: Vec<Heard>) -> Option<Raced<T>> {
+        let mut raced = None;
+        for heard in climbed {
+            raced = Some(Raced::Interrupted);
+            let Heard::Press { found, rung } = heard else {
+                continue;
+            };
+            self.pressed_idle |= found.is_none();
+            match rung {
+                Rung::Turn => {}
+                // Read off the path that hears the next press, which a session stuck in a call
+                // would otherwise hold.
+                Rung::Tasks(stopping) => {
+                    tokio::spawn(async move {
+                        match stopping.await {
+                            Ok(stopped) => {
+                                if let Some(notice) = background_cancellation_notice(stopped) {
+                                    tracing::warn!(
+                                        "{line}",
+                                        line = meka_base::text::as_log_line(&notice)
+                                    );
+                                }
+                            }
+                            Err(error) => {
+                                tracing::warn!("failed to stop the background tasks: {error}");
+                            }
+                        }
+                    });
                 }
-            }
-            Rung::Tasks(Err(error)) => {
-                tracing::warn!("failed to stop the background tasks: {error}");
-            }
-            Rung::Leave => {
-                tracing::warn!("{line}", line = meka_base::text::as_log_line("Interrupted"));
-                // The background tasks get their moment to unwind and the turn none: a third press
-                // is for a turn that ignores its stop.
-                let mut live = session.watch_live();
-                let unwound = live.wait_for(|live| live.tasks_running == 0);
-                if tokio::time::timeout(INTERRUPT_DRAIN_GRACE, unwound)
-                    .await
-                    .is_err()
-                {
-                    tracing::warn!(
-                        target: "meka_host::terminal",
-                        "background tasks did not unwind within {INTERRUPT_DRAIN_GRACE:?}; exiting \
-                         anyway"
-                    );
+                // Nothing is waited for: a third press is for a turn that ignores its stop, and
+                // what the second stopped was recorded as it was stopped, its process tree killed
+                // as the process's exit drops it.
+                Rung::Leave => {
+                    tracing::warn!("{line}", line = meka_base::text::as_log_line("Interrupted"));
+                    return Some(Raced::Leave(Leaving::now()));
                 }
-                return Raced::Leave(Leaving::now());
             }
         }
-        Raced::Interrupted
+        raced
     }
 }
 

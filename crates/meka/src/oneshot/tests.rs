@@ -843,6 +843,109 @@ async fn a_signal_bounds_the_way_out() {
     );
 }
 
+/// The session a run holds, once its turn has streamed: the handle the run's runtime holds it by.
+async fn held_session(fixture: &Fixture, runtime: &Runtime) -> SessionHandle {
+    let id = fixture
+        .store()
+        .await
+        .last_session_id(None)
+        .await
+        .expect("the sessions read")
+        .expect("a session");
+    runtime.lookup(id).expect("resident").0
+}
+
+/// A signal bounds the way out whatever holds it, a session stuck in a call included: the run
+/// leaves at the bound rather than waiting on the session's answer to the stop.
+#[tokio::test(start_paused = true)]
+async fn a_signal_bounds_the_way_out_of_a_session_stuck_in_a_call() {
+    let gate = CancellationToken::new();
+    let mut fixture = Fixture::new(vec![held_reply(&gate)], true).await;
+    let runtime = fixture
+        .opened
+        .as_ref()
+        .expect("not run yet")
+        .runtime
+        .clone();
+    let (signal, running) = fixture.run("go");
+    let mut running = std::pin::pin!(running);
+    tokio::select! {
+        left = &mut running => panic!("the run ended before its turn streamed: {left:?}"),
+        () = fixture.provider.streams_reach(1) => {}
+    }
+    let go_on = held_session(&fixture, &runtime).await.stall_for_test();
+    let signaled = Instant::now();
+    signal.send(Interruption::Signal).expect("the run listens");
+    let left = within(running).await;
+    drop(go_on);
+    assert_eq!(signaled.elapsed(), SIGNALED_EXIT_BOUND);
+    assert!(interrupted(&left), "{left:?}");
+}
+
+/// The ladder's third press leaves whatever holds the session, a session stuck in a call
+/// included: no press waits on the session's answer to the one before it.
+#[tokio::test(start_paused = true)]
+async fn the_third_press_leaves_a_session_stuck_in_a_call() {
+    let gate = CancellationToken::new();
+    let mut fixture = Fixture::new(vec![held_reply(&gate)], true).await;
+    let runtime = fixture
+        .opened
+        .as_ref()
+        .expect("not run yet")
+        .runtime
+        .clone();
+    let (press, running) = fixture.run("go");
+    let mut running = std::pin::pin!(running);
+    tokio::select! {
+        left = &mut running => panic!("the run ended before its turn streamed: {left:?}"),
+        () = fixture.provider.streams_reach(1) => {}
+    }
+    let go_on = held_session(&fixture, &runtime).await.stall_for_test();
+    let pressed = Instant::now();
+    for _ in 0..3 {
+        press.send(Interruption::Press).expect("the run listens");
+    }
+    let left = within(running).await;
+    drop(go_on);
+    assert_eq!(pressed.elapsed(), Duration::ZERO);
+    assert!(interrupted(&left), "{left:?}");
+}
+
+/// The press that leaves waits for nothing: what the second press stopped was recorded as it was
+/// stopped and dies with the process, so the run leaves at once, background work the stop has not
+/// reached yet included, here behind a session stuck in a call.
+#[tokio::test(start_paused = true)]
+async fn the_press_that_leaves_waits_for_no_background_task() {
+    let (logged, _guard) = logged();
+    let gate = CancellationToken::new();
+    let mut fixture = Fixture::new(building_then(held_reply(&gate)), true).await;
+    let runtime = fixture
+        .opened
+        .as_ref()
+        .expect("not run yet")
+        .runtime
+        .clone();
+    let (press, running) = fixture.run("go");
+    let (provider, build) = (Arc::clone(&fixture.provider), Arc::clone(&fixture.build));
+    let mut running = std::pin::pin!(running);
+    tokio::select! {
+        left = &mut running => panic!("the run ended before its turn streamed: {left:?}"),
+        () = async {
+            build.reached.notified().await;
+            provider.streams_reach(2).await;
+        } => {}
+    }
+    let go_on = held_session(&fixture, &runtime).await.stall_for_test();
+    let pressed = Instant::now();
+    for _ in 0..3 {
+        press.send(Interruption::Press).expect("the run listens");
+    }
+    let left = within(running).await;
+    drop(go_on);
+    assert_eq!(pressed.elapsed(), Duration::ZERO, "{}", logged.text());
+    assert!(interrupted(&left), "{left:?}");
+}
+
 /// A gap in what the session tells fails the run with its own sentence, and nothing of the turn is
 /// printed as its answer.
 #[test]

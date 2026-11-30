@@ -173,6 +173,16 @@ impl Fixture {
             .await;
     }
 
+    /// Record client turn `id` as [`Self::turn`] does, failed on `error`.
+    async fn failed_turn(&mut self, id: Uuid, error: &MekaError) {
+        self.turn(id, None).await;
+        self.store
+            .turn_store()
+            .close_turn(id, &TurnEnding::failed(error, TurnUsage::default()))
+            .await
+            .expect("the turn ends");
+    }
+
     /// Write a compaction run by `turn` (none between turns): its boundary over `replaced_count`
     /// messages, then a copy of each message of `kept`.
     async fn compact(&self, turn: Option<Uuid>, replaced_count: usize, kept: &[Message]) {
@@ -1289,15 +1299,16 @@ async fn a_boundary_and_a_rewind_are_rows_and_a_repair_is_not_through_the_runtim
         matches!(&shown[1].0, Item::Notice { text, .. } if text == "Rewound 1 turn"),
         "{shown:#?}"
     );
+    // The failed turn's error, as the live screen drew it, then its closing row.
     assert_eq!(
-        kinds(&read)[2..4],
-        ["prompt", "end"],
+        kinds(&read)[2..5],
+        ["prompt", "other", "end"],
         "the withdrawn prompt's repair draws nothing: {shown:#?}"
     );
     assert!(
-        matches!(&shown[4..6], [
+        matches!(&shown[5..7], [
             (Item::Compaction { .. }, None, ..),
-            (Item::ToolCall { name, input: Some(input), .. }, Some(4), ..),
+            (Item::ToolCall { name, input: Some(input), .. }, Some(5), ..),
         ] if name == "memory_write" && input["name"] == "release-notes"),
         "a boundary that recorded no rounds shows the memories its record names: {shown:#?}"
     );
@@ -1757,9 +1768,10 @@ async fn a_replayed_turn_closes_where_its_rows_end_through_the_runtime() {
         .write(Some(last), vec![asked("five?"), said("Five.")])
         .await;
     let read = fixture.drawn_whole().await;
+    // The stopped turn says so ahead of its closing row, as the live screen did.
     assert_eq!(kinds(&read), vec![
-        "prompt", "text", "end", "prompt", "text", "end", "prompt", "text", "prompt", "text",
-        "other", "prompt", "text", "end"
+        "prompt", "text", "end", "prompt", "text", "note", "end", "prompt", "text", "prompt",
+        "text", "other", "prompt", "text", "end"
     ]);
     let texts = turn_end_texts(&read);
     assert!(
@@ -1844,7 +1856,7 @@ async fn a_page_read_back_below_the_window_does_not_close_a_turn_twice_through_t
     let back = [up.as_slice(), &[Read::Below(newest[1])]].concat();
     let read = fixture.drawing(transcript, |_| {}, &back).await;
     assert_eq!(kinds(&read), vec![
-        "prompt", "text", "end", "prompt", "text", "end"
+        "prompt", "text", "end", "prompt", "text", "note", "end"
     ]);
     let texts = turn_end_texts(&read);
     assert!(
@@ -2386,5 +2398,40 @@ async fn a_page_read_back_above_a_closing_row_does_not_close_its_turn_twice_thro
         ["text", "end", "prompt"],
         "the first turn closes once, ahead of the second's prompt: {shown:#?}"
     );
+    fixture.done().await;
+}
+
+/// A turn's end reads on a replay as it did live: what a failed turn failed on, in the words its
+/// record keeps, and `Interrupted` for a stopped one, each ahead of its closing row, and each drawn
+/// with no closing row when the summary is switched off.
+#[tokio::test]
+async fn a_failed_and_a_stopped_turn_end_on_a_replay_as_they_did_live_through_the_runtime() {
+    let mut fixture = Fixture::new().await;
+    let (failed, stopped) = (Uuid::new_v4(), Uuid::new_v4());
+    let failure = MekaError::AccountCredentialGone {
+        account: "work".to_string(),
+    };
+    fixture.failed_turn(failed, &failure).await;
+    fixture.turn(stopped, Some(TurnStatus::Canceled)).await;
+    fixture.write(Some(failed), vec![asked("one?")]).await;
+    fixture.write(Some(stopped), vec![asked("two?")]).await;
+    let read = fixture.drawn_whole().await;
+    assert_eq!(kinds(&read), [
+        "prompt", "other", "end", "prompt", "note", "end"
+    ]);
+    let said: Vec<Item> = items_of(&read)
+        .into_iter()
+        .filter(|item| matches!(item, Item::Error(_) | Item::Notice { .. }))
+        .collect();
+    assert!(
+        matches!(&said[..], [Item::Error(error), interrupted]
+            if *error == failure.sentence()
+                && format!("{interrupted:?}") == format!("{:?}", Item::interrupted())),
+        "{said:?}"
+    );
+    let read = fixture
+        .drawing(|| with_summary(Vec::new()), |_| {}, &WHOLE)
+        .await;
+    assert_eq!(kinds(&read), ["prompt", "other", "prompt", "note"]);
     fixture.done().await;
 }

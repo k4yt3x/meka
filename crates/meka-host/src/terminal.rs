@@ -3,9 +3,10 @@
 
 use meka_base::config::ResolvedConfig;
 
-/// Grace given to background tasks on the press that leaves. Long enough for a child to die and its
-/// row to be written, short enough that a user who has pressed Ctrl+C three times is not made to
-/// wait: `exit` on the spot orphans the process group and leaves the row reading `running`.
+/// How long the screen's way out has from the ladder's last press before it leaves where it stands:
+/// time for the release to see the turn and the background tasks already stopped end, short enough
+/// that a person who has pressed Ctrl+C three times is not made to wait. What it cuts short was
+/// recorded as it was stopped, and its process tree is killed as the process's exit drops it.
 pub const INTERRUPT_DRAIN_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
 /// How long a one-shot run that a hangup or a termination told to leave has to go out through its
 /// own exit path before it exits where it stands. It covers the turn's unwind (five seconds for the
@@ -31,7 +32,8 @@ pub enum Escalation {
     /// unrecoverable and is not what the keystroke meant.
     CancelTurn,
     CancelBackgroundTasks,
-    /// Leave -- but let what was already canceled finish unwinding first.
+    /// Leave: the one-shot where it stands, the screen through a way out
+    /// [`INTERRUPT_DRAIN_GRACE`] bounds.
     Leave,
 }
 pub(crate) fn escalation_for(press: usize) -> Escalation {
@@ -162,12 +164,21 @@ impl Interruptions {
 /// The ladder of Ctrl+C: what the nth press means, counted per turn. The count starts over at each
 /// turn's start, and a ladder a turn started ends with the turn: the next press that finds none
 /// starts a new one instead of being its next rung.
+///
+/// A press is counted on the turn its stop found, which is the session's answer and not what the
+/// host last saw. A press heard while the one before it still waits on that answer finds a session
+/// that is not answering: both are counted at once, from where the count stands, so the presses
+/// that stop the background tasks and leave never wait on a session stuck in a call.
 #[derive(Default)]
 pub struct Ladder {
     presses: usize,
     had_turn: bool,
     /// The turn the count is on.
     turn: Option<uuid::Uuid>,
+    /// How many presses' stops are sent and not answered yet.
+    unanswered: usize,
+    /// Whether the one press among them is still to be counted, on its answer.
+    waiting: bool,
 }
 
 impl Ladder {
@@ -176,13 +187,47 @@ impl Ladder {
         if self.turn != Some(turn) {
             *self = Self {
                 turn: Some(turn),
+                unanswered: self.unanswered,
+                waiting: self.waiting,
                 ..Self::default()
             };
         }
     }
 
+    /// A press whose stop has just been sent: the rungs climbed now, oldest press first. None
+    /// while no press before it waits on its answer, since this one is counted on its own
+    /// ([`Self::answered`]); else the press still waiting and this one.
+    pub fn pressed(&mut self) -> Vec<Escalation> {
+        self.unanswered += 1;
+        if self.unanswered == 1 {
+            self.waiting = true;
+            return Vec::new();
+        }
+        let mut rungs = Vec::new();
+        if std::mem::take(&mut self.waiting) {
+            rungs.push(self.climb());
+        }
+        rungs.push(self.climb());
+        rungs
+    }
+
+    /// The oldest stop not answered yet found `found` running, or none: the rung of the press it
+    /// was sent for, unless that press was counted already.
+    pub fn answered(&mut self, found: Option<uuid::Uuid>) -> Option<Escalation> {
+        self.unanswered = self.unanswered.saturating_sub(1);
+        if std::mem::take(&mut self.waiting) {
+            return Some(self.press(found));
+        }
+        // A press counted ahead of its answer was counted on the ladder of the turn it found.
+        if let Some(turn) = found {
+            self.turn = Some(turn);
+            self.had_turn = true;
+        }
+        None
+    }
+
     /// Count a press whose stop found `found` running, or none.
-    pub fn press(&mut self, found: Option<uuid::Uuid>) -> Escalation {
+    fn press(&mut self, found: Option<uuid::Uuid>) -> Escalation {
         match found {
             Some(turn) => {
                 self.started(turn);
@@ -191,17 +236,111 @@ impl Ladder {
             None if std::mem::take(&mut self.had_turn) => self.presses = 0,
             None => {}
         }
+        self.climb()
+    }
+
+    /// Count a press on from where the count stands.
+    fn climb(&mut self) -> Escalation {
         self.presses += 1;
         escalation_for(self.presses)
     }
 }
 
-/// What a press or a signal asked of the runtime, and what it answered.
+/// What a host hears presses and signals with: the ladder, and the stops its presses sent whose
+/// answers are still to come, read as they come and never ahead of the next interruption or a
+/// bound.
+#[derive(Default)]
+pub struct Hearing {
+    ladder: Ladder,
+    /// The stops sent for presses and not answered yet, oldest first.
+    stops: std::collections::VecDeque<meka_runtime::handle::Pending<meka_runtime::handle::Stopped>>,
+}
+
+impl Hearing {
+    /// The turn `turn` started: a press from now on counts from its first rung.
+    pub fn started(&mut self, turn: uuid::Uuid) {
+        self.ladder.started(turn);
+    }
+
+    /// What `heard` asks of the runtime, sent now and never awaited, the same for every host on
+    /// it: a signal has the runtime stop for leaving
+    /// ([`meka_runtime::process::Runtime::stop_for_leaving`]), so no turn starts from then on and
+    /// the turn running is stopped as the shutdown's; a press stops it as the person's, its answer
+    /// read by [`Self::answered`]. Answers what was climbed now, oldest first: a press climbs here
+    /// only when the one before it still waits on its answer ([`Ladder`]). What each host says of
+    /// it, and how it leaves, is its own.
+    pub fn hear(
+        &mut self,
+        runtime: &meka_runtime::process::Runtime,
+        session: &meka_runtime::handle::SessionHandle,
+        heard: Interruption,
+    ) -> Vec<Heard> {
+        match heard {
+            Interruption::Signal => {
+                let stopping = runtime.stop_for_leaving();
+                tokio::spawn(async move {
+                    if let Err(error) = stopping.await {
+                        tracing::debug!("the stop for leaving was not answered: {error}");
+                    }
+                });
+                vec![Heard::Signal]
+            }
+            Interruption::Press => {
+                self.stops.push_back(session.stop(None));
+                self.pressed(runtime)
+            }
+        }
+    }
+
+    /// The next press counted on its stop's answer; never while no press waits on one. Safe to
+    /// race and drop: an answer not read yet stays to be read.
+    pub async fn answered(&mut self, runtime: &meka_runtime::process::Runtime) -> Heard {
+        loop {
+            let Some(stop) = self.stops.front_mut() else {
+                return std::future::pending().await;
+            };
+            let found = stopped(stop.await);
+            self.stops.pop_front();
+            if let Some(heard) = self.stopped(runtime, found) {
+                return heard;
+            }
+        }
+    }
+
+    /// A press whose stop the host sent and reads the answer to itself, handing it to
+    /// [`Self::stopped`] in the order the presses were made: what was climbed now, oldest first.
+    pub fn pressed(&mut self, runtime: &meka_runtime::process::Runtime) -> Vec<Heard> {
+        self.ladder
+            .pressed()
+            .into_iter()
+            .map(|escalation| Heard::Press {
+                found: None,
+                rung: climbed(runtime, escalation),
+            })
+            .collect()
+    }
+
+    /// What a press's stop found, `found`, climbs, unless that press was counted already.
+    pub fn stopped(
+        &mut self,
+        runtime: &meka_runtime::process::Runtime,
+        found: Option<uuid::Uuid>,
+    ) -> Option<Heard> {
+        let escalation = self.ladder.answered(found)?;
+        Some(Heard::Press {
+            found,
+            rung: climbed(runtime, escalation),
+        })
+    }
+}
+
+/// What a press or a signal asked of the runtime.
 pub enum Heard {
     /// A hangup or a termination: the process began leaving, and the turn running, if any, was
     /// asked to stop as the shutdown's.
     Signal,
-    /// Ctrl+C: the turn its stop found running, if any, and the rung that answer climbed to.
+    /// Ctrl+C: the turn its stop found running, none when it found none or was counted without
+    /// its answer, and the rung it climbed to.
     Press {
         found: Option<uuid::Uuid>,
         rung: Rung,
@@ -212,49 +351,20 @@ pub enum Heard {
 pub enum Rung {
     /// The first: the turn found, if any, was asked to stop.
     Turn,
-    /// The second: every background task was asked to stop too; how many were, or why they were
-    /// not.
-    Tasks(meka_base::error::Result<usize>),
+    /// The second: every background task was asked to stop too; answers how many were, or why
+    /// they were not, which the host reads off the path that hears the next press.
+    Tasks(meka_runtime::handle::Pending<usize>),
     /// Past the ladder: the host leaves.
     Leave,
 }
 
-/// What a press or a signal asks of the runtime, the same for every host on it: a signal has the
-/// runtime stop for leaving ([`meka_runtime::process::Runtime::stop_for_leaving`]), so no turn
-/// starts from then on and the turn running is stopped as the shutdown's; a press stops it as the
-/// person's and climbs `ladder` on the turn the stop found, which is the session's answer and not
-/// what the host last saw, and on the second rung stops every background task. What each host says
-/// of it, and how it leaves, is its own.
-pub async fn hear(
-    runtime: &meka_runtime::process::Runtime,
-    session: &meka_runtime::handle::SessionHandle,
-    ladder: &mut Ladder,
-    heard: Interruption,
-) -> Heard {
-    match heard {
-        Interruption::Signal => {
-            if let Err(error) = runtime.stop_for_leaving().await {
-                tracing::debug!("the stop for leaving was not answered: {error}");
-            }
-            Heard::Signal
-        }
-        Interruption::Press => {
-            let found = stop(session).await;
-            let rung = match ladder.press(found) {
-                Escalation::CancelTurn => Rung::Turn,
-                Escalation::CancelBackgroundTasks => {
-                    Rung::Tasks(runtime.stop_every_background_task().await)
-                }
-                Escalation::Leave => Rung::Leave,
-            };
-            Heard::Press { found, rung }
-        }
+/// The rung `escalation` names, asked of `runtime` now: the second stops every background task.
+fn climbed(runtime: &meka_runtime::process::Runtime, escalation: Escalation) -> Rung {
+    match escalation {
+        Escalation::CancelTurn => Rung::Turn,
+        Escalation::CancelBackgroundTasks => Rung::Tasks(runtime.stop_every_background_task()),
+        Escalation::Leave => Rung::Leave,
     }
-}
-
-/// Stop the turn `session` runs, if any, as the person's: the turn that ran.
-pub(crate) async fn stop(session: &meka_runtime::handle::SessionHandle) -> Option<uuid::Uuid> {
-    stopped(session.stop(None).await)
 }
 
 /// The turn a stop's answer found running, if any.

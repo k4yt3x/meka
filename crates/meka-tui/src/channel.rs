@@ -43,6 +43,8 @@ pub(crate) struct ApprovalRequest {
     pub(crate) subagent_id: Option<uuid::Uuid>,
     /// The session's prompt the answer goes to.
     pub(crate) prompt: PromptId,
+    /// The turn whose work asks; `None` for a background run's.
+    pub(crate) turn: Option<uuid::Uuid>,
 }
 
 /// One configured MCP server as the picker lists it.
