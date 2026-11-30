@@ -11256,10 +11256,10 @@ fn a_skill_in_a_read_only_root_is_refused_by_put_and_delete() {
     );
 }
 
-/// With skills switched off there is no store to write to: `PUT` and `DELETE` of a skill are 404,
-/// and the skill directory on disk is left as it was.
+/// `[skills] enabled = false` hides skills from the model alone: `PUT` and `DELETE` of a skill
+/// still write and remove its directory, as `meka skill add` and `remove` do.
 #[test]
-fn with_skills_off_a_skill_is_neither_written_nor_deleted() {
+fn with_skills_off_a_skill_is_still_written_and_deleted() {
     let harness = ServeTestHarness::spawn_with(
         "",
         "\n[skills]\nenabled = false\n",
@@ -11278,34 +11278,27 @@ fn with_skills_off_a_skill_is_neither_written_nor_deleted() {
 
     let written = harness
         .request(reqwest::Method::PUT, "/v1/skills/fresh")
-        .json(&serde_json::json!({"description": "never stored", "body": "NEW"}))
+        .json(&serde_json::json!({"description": "stored all the same", "body": "NEW"}))
         .send()
         .expect("send");
-    assert_eq!(written.status(), 404);
-    let problem: serde_json::Value = written.json().expect("parse");
-    assert_eq!(
-        problem["type"], "https://meka.bot/errors/not-found",
-        "{problem}"
+    assert_eq!(written.status(), 200);
+    assert!(
+        skills.join("fresh").join("SKILL.md").exists(),
+        "the skill was written"
     );
-    assert!(!skills.join("fresh").exists(), "nothing was written");
 
     let deleted = harness
         .request(reqwest::Method::DELETE, "/v1/skills/kept")
         .send()
         .expect("send");
-    assert_eq!(deleted.status(), 404);
-    let problem: serde_json::Value = deleted.json().expect("parse");
-    assert_eq!(
-        problem["type"], "https://meka.bot/errors/not-found",
-        "{problem}"
-    );
-    assert!(kept.join("SKILL.md").exists(), "nothing was deleted");
+    assert_eq!(deleted.status(), 204);
+    assert!(!kept.exists(), "the skill was deleted");
 }
 
-/// With skills switched off no skill is offered: the palette is empty and a skill on disk reads
-/// as absent, as it does to every session's agent.
+/// `[skills] enabled = false` hides skills from the model alone: the palette lists a skill on disk
+/// and its body reads, as `meka skill list` and `show` do.
 #[test]
-fn with_skills_off_no_skill_is_listed_or_read() {
+fn with_skills_off_a_skill_is_still_listed_and_read() {
     let harness = ServeTestHarness::spawn_with(
         "",
         "\n[skills]\nenabled = false\n",
@@ -11327,19 +11320,61 @@ fn with_skills_off_no_skill_is_listed_or_read() {
         .expect("send");
     assert_eq!(listed.status(), 200);
     let listed: serde_json::Value = listed.json().expect("parse");
-    assert_eq!(listed, serde_json::json!([]), "nothing is offered");
+    assert!(
+        listed
+            .as_array()
+            .is_some_and(|skills| skills.iter().any(|skill| skill["name"] == "kept")),
+        "the skill on disk is listed: {listed}"
+    );
 
     let read = harness
         .request(reqwest::Method::GET, "/v1/skills/kept")
         .send()
         .expect("send");
-    assert_eq!(read.status(), 404);
-    let problem: serde_json::Value = read.json().expect("parse");
-    assert_eq!(
-        problem["type"], "https://meka.bot/errors/not-found",
-        "{problem}"
+    assert_eq!(read.status(), 200);
+    let skill: serde_json::Value = read.json().expect("parse");
+    assert_eq!(skill["name"], "kept", "{skill}");
+}
+
+/// `[skills] enabled = false` hides skills from the model alone: a turn naming a skill in
+/// `options.skill` opens on it, as a run's `--skill` and the screen's `/skill` do.
+#[test]
+fn a_turn_naming_a_skill_runs_with_skills_off() {
+    let harness = ServeTestHarness::spawn_with(
+        "",
+        "\n[skills]\nenabled = false\n",
+        mock_simple_turn(),
+        "sk_test_token",
+        STORE_SCOPES,
     );
-    assert_eq!(problem["detail"], "no skill named 'kept'", "{problem}");
+    let demo = harness.root().join("meka").join("skills").join("demo");
+    std::fs::create_dir_all(&demo).expect("mkdir");
+    std::fs::write(
+        demo.join("SKILL.md"),
+        "---\nname: demo\ndescription: a demo\n---\nsay something brief\n",
+    )
+    .expect("seed");
+    let id = create_session_id(&harness);
+
+    let response = harness
+        .request(reqwest::Method::POST, &format!("/v1/sessions/{id}/turns"))
+        .json(&serde_json::json!({
+            "message": "",
+            "options": {"skill": "demo"},
+            "stream": false,
+        }))
+        .send()
+        .expect("send");
+    let status = response.status();
+    let body: serde_json::Value = response.json().expect("parse");
+    assert_eq!(status, 200, "{body}");
+    let opening = &body["messages"][0];
+    let invoked = opening["content"].as_array().is_some_and(|blocks| {
+        blocks
+            .iter()
+            .any(|block| block["type"] == "invocation" && block["name"] == "demo")
+    });
+    assert!(invoked, "the turn opens on the skill: {opening}");
 }
 
 /// `GET /v1/skills/{name}` must not report a `SKILL.md` that is present but unparseable as absent.
@@ -21561,10 +21596,11 @@ fn a_running_sub_agent_reads_as_in_flight() {
 }
 
 /// A sub-agent's record carries no `requests_pending` while its parent runs it, since only a
-/// session this server holds has prompts parked on it, and a `PATCH` of its title is refused as
-/// one of a session no client drives.
+/// session this server holds has prompts parked on it. A `PATCH` of its title labels its record as
+/// any session's, and one of its level is refused as a change of the terms its parent spawned it
+/// on.
 #[test]
-fn a_running_sub_agent_s_record_has_no_requests_pending_and_its_title_is_refused() {
+fn a_running_sub_agent_s_record_has_no_requests_pending_and_takes_a_title_but_no_level() {
     let script = serde_json::json!([
         [
             { "type": "tool_use_start", "id": "tu_1", "name": "agent_spawn" },
@@ -21629,11 +21665,20 @@ fn a_running_sub_agent_s_record_has_no_requests_pending_and_its_title_is_refused
     );
     let titled = harness
         .request(reqwest::Method::PATCH, &format!("/v1/sessions/{worker}"))
-        .json(&serde_json::json!({"title": "renamed"}))
+        .json(&serde_json::json!({"title": "renamed", "pinned": true}))
         .send()
         .expect("send");
-    assert_eq!(titled.status(), 422);
-    let problem: serde_json::Value = titled.json().expect("parse");
+    let status = titled.status();
+    let record: serde_json::Value = titled.json().expect("parse");
+    assert_eq!(status, 200, "{record}");
+    assert_eq!(record["title"], "renamed", "{record}");
+    let leveled = harness
+        .request(reqwest::Method::PATCH, &format!("/v1/sessions/{worker}"))
+        .json(&serde_json::json!({"title": "again", "permission": "read"}))
+        .send()
+        .expect("send");
+    assert_eq!(leveled.status(), 422);
+    let problem: serde_json::Value = leveled.json().expect("parse");
     assert_eq!(
         problem["type"], "https://meka.bot/errors/session-not-drivable",
         "{problem}"
@@ -21648,10 +21693,11 @@ fn a_running_sub_agent_s_record_has_no_requests_pending_and_its_title_is_refused
         .expect("send")
         .json()
         .expect("parse");
-    assert_ne!(
+    assert_eq!(
         record["title"], "renamed",
-        "the refused title was not written: {record}"
+        "the title stands and the refused change wrote nothing: {record}"
     );
+    assert!(record["pinned_at"].is_string(), "{record}");
 }
 
 /// Whether a profile accepts an image is a fact about that profile, so it is reported per entry
@@ -24527,6 +24573,66 @@ fn a_session_whose_client_returns_parks_a_prompt_nobody_attends() {
     );
     assert!(!path.exists(), "the gated write was refused");
     assert_eq!(record(&harness, &id)["requests_pending"], 0);
+}
+
+/// The client that comes back to a prompt parked for its return is handed it from the session's
+/// open prompts, not only from what the server keeps of the events for a reader that comes back:
+/// a server that keeps none still hands it over.
+#[test]
+fn a_returning_client_is_handed_its_parked_prompt_when_no_events_are_kept() {
+    let workspace = tempfile::tempdir().expect("tempdir");
+    let path = workspace.path().join("returned.txt");
+    let script = serde_json::json!([
+        [
+            { "type": "tool_use_start", "id": "tu_1", "name": "file_write" },
+            { "type": "tool_use_end", "input": {"path": path, "content": "hi"} },
+            { "type": "message_end", "stop_reason": "tool_use" }
+        ],
+        [
+            { "type": "text", "text": "written" },
+            { "type": "message_end", "stop_reason": "end_turn" }
+        ]
+    ]);
+    let harness = ServeTestHarness::spawn(
+        "stream_reattach_grace = \"0s\"\nstream_replay_events = 0\n",
+        script,
+    );
+    let create = harness
+        .request(reqwest::Method::POST, "/v1/sessions")
+        .json(&serde_json::json!({
+            "working_directory": workspace.path().to_string_lossy(),
+            "permission": "read",
+            "approvals": true,
+            "capabilities": {"answers_prompts_on_return": true},
+        }))
+        .send()
+        .expect("create");
+    assert_eq!(create.status(), 201);
+    let id = create.json::<serde_json::Value>().expect("parse")["id"]
+        .as_str()
+        .expect("id")
+        .to_string();
+    // The server feed is no reader of the session: it hears the prompt park with nobody there.
+    let server_feed = open_server_feed(&harness, None);
+    let accepted = harness
+        .request(reqwest::Method::POST, &format!("/v1/sessions/{id}/turns"))
+        .json(&serde_json::json!({"message": "write it", "detach": true}))
+        .send()
+        .expect("send");
+    assert_eq!(accepted.status(), 202);
+    let parked = read_feed_until(server_feed, |text| {
+        text.contains("event: approval.requested")
+    });
+    let parked = sse_event_data(&parked, "approval.requested").expect("the prompt parks");
+    let feed = open_feed_with(&harness, &id, "?attend=true", None, Duration::from_secs(10));
+    let (until_prompt, _feed) =
+        read_feed_until_open(feed, |text| text.contains("event: approval.requested"));
+    let handed = sse_event_data(&until_prompt, "approval.requested");
+    assert_eq!(
+        handed.as_ref().map(|prompt| &prompt["request_id"]),
+        Some(&parked["request_id"]),
+        "the parked prompt is handed to the client that came back: {until_prompt}"
+    );
 }
 
 /// `POST /cancel` on a detached turn records who stopped it.
@@ -29781,7 +29887,7 @@ fn an_image_for_a_profile_without_vision_is_refused_in_the_route_s_words() {
 }
 
 /// A detached request is answered at its admission with the turn's record and where to read it,
-/// and its key answers the same again rather than starting a second turn.
+/// and its key answers the same again, `Location` included, rather than starting a second turn.
 #[test]
 fn a_detached_request_is_answered_at_its_admission_and_its_key_answers_the_same() {
     let harness = ServeTestHarness::spawn("", mock_simple_turn());
@@ -29794,19 +29900,26 @@ fn a_detached_request_is_answered_at_its_admission_and_its_key_answers_the_same(
             .send()
             .expect("send")
     };
+    let location = |response: &reqwest::blocking::Response| {
+        response
+            .headers()
+            .get("location")
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_string)
+    };
     let first = post();
     assert_eq!(first.status(), 202);
-    let location = first
-        .headers()
-        .get("location")
-        .and_then(|value| value.to_str().ok())
-        .expect("a location")
-        .to_string();
+    let named = location(&first).expect("a location");
     let record: serde_json::Value = first.json().expect("parse");
     let turn = record["id"].as_str().expect("the turn's id");
-    assert_eq!(location, format!("/v1/sessions/{id}/turns/{turn}"));
+    assert_eq!(named, format!("/v1/sessions/{id}/turns/{turn}"));
     let again = post();
     assert_eq!(again.status(), 202);
+    assert_eq!(
+        location(&again).as_deref(),
+        Some(named.as_str()),
+        "the replay names the turn where the admission did"
+    );
     let replayed: serde_json::Value = again.json().expect("parse");
     assert_eq!(
         replayed, record,

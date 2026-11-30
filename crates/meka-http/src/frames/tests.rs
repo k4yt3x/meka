@@ -781,14 +781,23 @@ fn a_session_s_record_on_its_feed_names_the_turn_in_flight() {
 // A turn's terminal and its held answer.
 
 /// A held stream that fell behind, whose turn was stopped for it, ends with `turn.failed` whose
-/// `error` is the cataloged `sse-lag` problem counting what it lost.
+/// `error` is the cataloged `sse-lag` problem counting what it lost, carrying what every
+/// `turn.failed` of a turn that began carries: the position at its end and whether its message
+/// was taken back.
 #[test]
 fn a_lag_that_cancels_the_turn_ends_the_stream_with_the_cataloged_failure() {
     let mut reader = Reader::new(terms());
-    reader.translate(&Published::to_one(Event::Gap { missed: Some(7) }));
-    let out = reader.translate(&numbered(Event::Turn(TurnEvent::Ended(closing(
-        TurnEnding::canceled(TurnUsage::default(), CancelReason::SseLag),
-    )))));
+    reader.translate(&Published::to_one(Event::Gap {
+        missed: Some(7),
+        behind: true,
+    }));
+    let out = reader.translate(&numbered(Event::Turn(TurnEvent::Ended(TurnClosing {
+        prompt_withdrawn: true,
+        ..closing(TurnEnding::canceled(
+            TurnUsage::default(),
+            CancelReason::SseLag,
+        ))
+    }))));
     let [Out::Frame(frame)] = out.as_slice() else {
         panic!("one frame: {out:#?}");
     };
@@ -812,6 +821,8 @@ fn a_lag_that_cancels_the_turn_ends_the_stream_with_the_cataloged_failure() {
     );
     assert_eq!(data["turn_id"], TURN.to_string());
     assert_eq!(data["session_id"], SESSION.to_string());
+    assert_eq!(data["position"], 9, "{data}");
+    assert_eq!(data["message_withdrawn"], true, "{data}");
     // A reader that did not fall behind is told the turn was stopped.
     let frame = one(Event::Turn(TurnEvent::Ended(closing(
         TurnEnding::canceled(TurnUsage::default(), CancelReason::SseLag),
@@ -1471,7 +1482,8 @@ fn a_reader_resuming_from_another_process_s_id_is_told_the_gap_and_handed_the_ri
 }
 
 /// A prompt's opening replayed to a reader is sent only while the prompt is still open, an
-/// approval's and an elicitation's alike; one told live is always sent.
+/// approval's and an elicitation's alike, and once: a reader with no position is handed the
+/// prompts still open as it joins. One told live is always sent.
 #[test]
 fn replay_drops_prompts_that_are_no_longer_open() {
     let mut publisher = Publisher::new(
@@ -1524,8 +1536,8 @@ fn replay_drops_prompts_that_are_no_longer_open() {
         .map(|frame| frame.event_type.as_str())
         .collect();
     assert_eq!(kinds, [
-        "approval.resolved",
         "elicitation.requested",
+        "approval.resolved",
         "approval.requested",
         "elicitation.resolved"
     ]);
@@ -1534,12 +1546,18 @@ fn replay_drops_prompts_that_are_no_longer_open() {
 /// The kinds of the frames a reader attaching to `publisher` with no position is sent, `open` the
 /// prompts its snapshot names as open.
 fn replayed_to_a_joiner(publisher: &mut Publisher, open: Vec<Prompt>) -> Vec<&'static str> {
+    joining(publisher, ReadFrom::Held, open)
+}
+
+/// The kinds of the frames a reader attaching to `publisher` reading `from` is sent, `open` the
+/// prompts its snapshot names as open.
+fn joining(publisher: &mut Publisher, from: ReadFrom, open: Vec<Prompt>) -> Vec<&'static str> {
     let mut joined = snapshot(None, None);
     joined.prompts = open;
     joined.event = publisher.last_issued();
-    let mut queue = publisher.attach(ReadFrom::Held);
+    let mut queue = publisher.attach(from);
     let mut reader = Reader::new(ReaderTerms {
-        reads_from: ReadFrom::Held,
+        reads_from: from,
         ..terms()
     });
     let mut frames =
@@ -1551,6 +1569,39 @@ fn replayed_to_a_joiner(publisher: &mut Publisher, open: Vec<Prompt>) -> Vec<&'s
         .iter()
         .map(|frame| frame.event_type.as_str())
         .collect()
+}
+
+/// A prompt still open is handed to a reader that joins though the ring let its opening go: at
+/// once to one with no position, with the gap to one whose position the ring no longer reaches.
+/// One that resumes from the opening, or past it, had it.
+#[test]
+fn a_prompt_still_open_is_handed_to_a_reader_that_joins_once_the_ring_let_its_opening_go() {
+    let mut publisher = Publisher::new(
+        &meka_base::clock::Clock::system(),
+        &HighWaterMark::default(),
+        1,
+    );
+    let before = publisher.last_issued();
+    let parked = approval(0x60, json!({}));
+    let opening = publisher
+        .publish_in(Event::Prompt(PromptEvent::Opened(parked.clone())), None)
+        .id
+        .expect("numbered");
+    publisher.publish_in(Event::Checklist(Vec::new()), None);
+    assert_eq!(
+        joining(&mut publisher, ReadFrom::Held, vec![parked.clone()]),
+        ["approval.requested", "checklist.updated"]
+    );
+    assert_eq!(
+        joining(&mut publisher, ReadFrom::After(before), vec![
+            parked.clone()
+        ]),
+        ["approval.requested", "feed.gap", "checklist.updated"]
+    );
+    assert_eq!(
+        joining(&mut publisher, ReadFrom::After(opening), vec![parked]),
+        ["checklist.updated"]
+    );
 }
 
 /// An elicitation already answered is not replayed to a reader that attaches again, as an approval
@@ -1630,6 +1681,53 @@ fn a_reader_attached_again_on_the_turn_it_follows_is_not_told_it_started_again()
     let again =
         frames_of(reader.translate(&Published::to_one(Event::Attached(Box::new(snapshot)))));
     assert!(again.is_empty(), "{again:#?}");
+}
+
+/// A reader attached again after its last event, a turn it was not told of in flight, is
+/// replayed that turn's own start: it is told the turn started, as resumed, only when a gap says
+/// it lost what followed its last event.
+#[test]
+fn a_reader_attached_again_on_a_turn_it_was_not_told_of_is_told_it_started_only_with_a_gap() {
+    let events = session_events(16, false);
+    let joined =
+        |gap: bool| {
+            let mut reader = Reader::new(ReaderTerms {
+                reads_from: ReadFrom::Held,
+                ..terms()
+            });
+            reader.translate(&Published::to_one(Event::Attached(Box::new(snapshot(
+                None, None,
+            )))));
+            reader.reads_again(ReadFrom::After(events.first));
+            let mut told = frames_of(reader.translate(&Published::to_one(Event::Attached(
+                Box::new(events.snapshot()),
+            ))));
+            if gap {
+                told.extend(frames_of(reader.translate(&Published::to_one(
+                    Event::Gap {
+                        missed: Some(2),
+                        behind: false,
+                    },
+                ))));
+            }
+            told.extend(frames_of(reader.translate(&said_in(
+                Event::Part(PartEvent::Delta {
+                    part: part(1, 0),
+                    delta: PartDelta::Text("a".into()),
+                }),
+                Some(TURN),
+            ))));
+            told.iter()
+                .map(|frame| (frame.event_type.as_str(), frame.id.is_some()))
+                .collect::<Vec<_>>()
+        };
+    assert_eq!(joined(false), [("assistant_text.delta", true)]);
+    assert_eq!(joined(true), [
+        RESUMED,
+        OPENING_AGAIN,
+        GAP,
+        ("assistant_text.delta", true)
+    ]);
 }
 
 // What the rest of a session's events become.
@@ -2175,7 +2273,13 @@ fn the_server_feed_tells_records_and_a_root_s_turns_and_prompts() {
             Some(TURN),
         ),
         (ProcessEvent::SessionDeleted { id: worker }, None),
-        (ProcessEvent::Gap { missed: None }, None),
+        (
+            ProcessEvent::Gap {
+                missed: None,
+                behind: false,
+            },
+            None,
+        ),
     ] {
         out.extend(feed.translate(&shared_in(event, turn)));
     }
@@ -2584,7 +2688,10 @@ fn a_stream_that_closes_under_a_turn_it_holds_tells_it_detached() {
 
     let mut stopped = Reader::new(terms());
     attached(&mut stopped, events.snapshot());
-    stopped.translate(&Published::to_one(Event::Gap { missed: Some(4) }));
+    stopped.translate(&Published::to_one(Event::Gap {
+        missed: Some(4),
+        behind: true,
+    }));
     stopped.translate(&numbered(Event::Turn(TurnEvent::Ended(closing(
         TurnEnding::canceled(TurnUsage::default(), CancelReason::SseLag),
     )))));
@@ -2601,7 +2708,10 @@ fn a_stream_that_closes_under_a_turn_it_holds_tells_it_detached() {
     let later = Uuid::from_u128(0x21);
     let mut again = Reader::new(terms());
     attached(&mut again, events.snapshot());
-    again.translate(&Published::to_one(Event::Gap { missed: Some(300) }));
+    again.translate(&Published::to_one(Event::Gap {
+        missed: Some(300),
+        behind: true,
+    }));
     again.reads_again(ReadFrom::After(events.publisher.last_issued()));
     attached(
         &mut again,
@@ -2625,7 +2735,10 @@ fn a_stream_that_closes_under_a_turn_it_holds_tells_it_detached() {
 #[test]
 fn a_lag_between_turns_is_not_carried_into_the_next() {
     let mut reader = Reader::new(terms());
-    reader.translate(&Published::to_one(Event::Gap { missed: Some(3) }));
+    reader.translate(&Published::to_one(Event::Gap {
+        missed: Some(3),
+        behind: true,
+    }));
     reader.translate(&numbered(Event::Turn(TurnEvent::Started(opening(
         TurnSource::Client,
         OpenedOn::Nothing,
@@ -2839,7 +2952,10 @@ fn a_reader_keeps_the_last_numbered_event_it_was_handed() {
     assert_eq!(reader.last_event(), None);
     let checklist = numbered(Event::Checklist(Vec::new()));
     reader.translate(&checklist);
-    reader.translate(&Published::to_one(Event::Gap { missed: Some(1) }));
+    reader.translate(&Published::to_one(Event::Gap {
+        missed: Some(1),
+        behind: true,
+    }));
     assert_eq!(reader.last_event(), checklist.id);
 }
 
@@ -2891,7 +3007,10 @@ fn a_lagged_reader_is_told_a_stop_for_another_reason_as_a_stop() {
         ))),
         Some(TURN),
     ));
-    reader.translate(&Published::to_one(Event::Gap { missed: Some(2) }));
+    reader.translate(&Published::to_one(Event::Gap {
+        missed: Some(2),
+        behind: true,
+    }));
     let frames = frames_of(reader.translate(&said_in(
         Event::Turn(TurnEvent::Ended(closing(TurnEnding::canceled(
             TurnUsage::default(),

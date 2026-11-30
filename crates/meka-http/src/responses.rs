@@ -54,15 +54,17 @@ pub(crate) async fn respond(
 ) -> Result<StatusCode, ProblemDetail> {
     let body: ResponseBody = serde_json::from_slice(&raw_body)
         .map_err(|error| ProblemDetail::invalid_body("response", error))?;
-    let listed = state
-        .runtime
-        .catalog()
-        .show(session_id)
-        .await
-        .map_err(|error| agent_build_problem(session_id, "failed to read session", error))?;
+    let catalog = state.runtime.catalog();
+    let read_refused = |error| agent_build_problem(session_id, "failed to read session", error);
+    // Read first, so a session nobody has is not found as a session.
+    catalog.show(session_id).await.map_err(read_refused)?;
     // A sub-agent's questions are its root's, answered there.
-    if let Some(parent) = listed.record.row.as_ref().and_then(|row| row.parent_id) {
-        return Err(subagent_has_no_prompts(session_id, Some(parent)));
+    if let Some(terms) = catalog
+        .spawn_terms(session_id)
+        .await
+        .map_err(read_refused)?
+    {
+        return Err(subagent_has_no_prompts(session_id, terms.parent));
     }
     let not_found = || request_not_found(session_id, &request_id);
     // A prompt is open only on a session resident here, and nothing is opened to look for one.

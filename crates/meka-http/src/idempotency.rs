@@ -16,8 +16,11 @@ use std::{
     time::{Duration, Instant},
 };
 
+use axum::http::{HeaderMap, StatusCode};
 use sha2::{Digest, Sha256};
 use tokio::sync::RwLock;
+
+use crate::errors::{ErrorKind, ProblemDetail};
 
 /// How long a completed entry replays: Stripe's documented guarantee, which is the contract a
 /// retrying client was written against.
@@ -42,6 +45,9 @@ const MAX_BYTES_PER_TOKEN: usize = 64 * meka_base::text::MIB;
 pub(crate) struct CachedResponse {
     pub(crate) status: u16,
     pub(crate) body: Vec<u8>,
+    /// The `Location` the answer named its resource by, a detached turn's, which its replay names
+    /// again.
+    pub(crate) location: Option<String>,
     /// Hash of the original request body, for body-mismatch detection on replays.
     pub(crate) body_hash: [u8; 32],
     pub(crate) stored_at: Instant,
@@ -234,7 +240,14 @@ impl IdempotencyCache {
 
     /// Replace the `Pending` slot at `key` with a `Cached` envelope. Called by
     /// `IdempotencyTicket::commit`. Not public: callers acquire a ticket via `lookup_and_mark`.
-    async fn commit(&self, key: CacheKey, body_hash: [u8; 32], status: u16, body: Vec<u8>) {
+    async fn commit(
+        &self,
+        key: CacheKey,
+        body_hash: [u8; 32],
+        status: u16,
+        body: Vec<u8>,
+        location: Option<String>,
+    ) {
         let mut inner = self.inner.write().await;
         if body.len() > self.max_bytes_per_token {
             tracing::debug!(
@@ -282,6 +295,7 @@ impl IdempotencyCache {
             Slot::Cached(CachedResponse {
                 status,
                 body,
+                location,
                 body_hash,
                 stored_at: Instant::now(),
             }),
@@ -363,11 +377,12 @@ impl std::fmt::Debug for IdempotencyTicket {
 }
 
 impl IdempotencyTicket {
-    /// Replace the reserved `Pending` slot with a `Cached` envelope. Marks the ticket
-    /// committed so `Drop` skips the rollback.
-    pub(crate) async fn commit(mut self, status: u16, body: Vec<u8>) {
+    /// Replace the reserved `Pending` slot with a `Cached` envelope, the answer's `status`, `body`
+    /// and the `location` it named its resource by. Marks the ticket committed so `Drop` skips the
+    /// rollback.
+    pub(crate) async fn commit(mut self, status: u16, body: Vec<u8>, location: Option<String>) {
         self.cache
-            .commit(self.key.clone(), self.body_hash, status, body)
+            .commit(self.key.clone(), self.body_hash, status, body, location)
             .await;
         self.committed = true;
     }
@@ -404,6 +419,35 @@ pub(crate) enum LookupOutcome {
     /// the client as 429 `idempotency` (cache capacity) with a `Retry-After` hint; they should
     /// slow down the unique-key cadence.
     CapExceeded,
+}
+
+/// The request's `Idempotency-Key`, trimmed, or none when it sent no such header: the one rule
+/// every route that takes a key reads it by. A key that is not visible ASCII, is blank, or runs
+/// past 255 bytes is a 422 `invalid-body`, as a body that does not parse is.
+pub(crate) fn idempotency_key(headers: &HeaderMap) -> Result<Option<String>, ProblemDetail> {
+    let Some(value) = headers.get("idempotency-key") else {
+        return Ok(None);
+    };
+    let refused = |detail: &str| {
+        ProblemDetail::new(
+            ErrorKind::InvalidBody,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            detail,
+        )
+    };
+    let key = value
+        .to_str()
+        .map_err(|_| refused("Idempotency-Key header must be ASCII"))?
+        .trim();
+    if key.is_empty() {
+        return Err(refused("Idempotency-Key header must not be empty"));
+    }
+    if key.len() > 255 {
+        return Err(refused(
+            "Idempotency-Key header is too long (max 255 chars)",
+        ));
+    }
+    Ok(Some(key.to_string()))
 }
 
 /// Compute the body hash used as the cache's tamper-detection signal. SHA-256 over the raw

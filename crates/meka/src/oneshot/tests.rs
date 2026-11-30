@@ -860,9 +860,12 @@ async fn a_signal_bounds_the_way_out() {
 #[test]
 fn a_gap_in_the_turn_s_events_fails_the_run() {
     assert!(told(vec![text("whole")]).lost().is_ok());
-    let error = told(vec![text("part"), Event::Gap { missed: Some(3) }])
-        .lost()
-        .expect_err("refused");
+    let error = told(vec![text("part"), Event::Gap {
+        missed: Some(3),
+        behind: true,
+    }])
+    .lost()
+    .expect_err("refused");
     assert_eq!(
         error.to_string(),
         "the run fell behind its turn's events and lost part of its answer"

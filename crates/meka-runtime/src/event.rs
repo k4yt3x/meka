@@ -110,6 +110,9 @@ pub enum Event {
     /// counted. It reads its snapshot and history again.
     Gap {
         missed: Option<u64>,
+        /// Whether it fell behind, its own queue full, so the ring may still hold what it lost;
+        /// otherwise the ring no longer held what followed the position it attached after.
+        behind: bool,
     },
     /// Said to one observer, last: the session is no longer served here.
     Closed,
@@ -157,8 +160,9 @@ pub trait Vocabulary: std::fmt::Debug + Clone + Sized + Send + Sync + 'static {
     /// Whether the event is numbered and kept for a reader that comes back.
     fn is_numbered(&self) -> bool;
 
-    /// What a reader is told when events it was owed are lost to it, this many when counted.
-    fn gap(missed: Option<u64>) -> Self;
+    /// What a reader is told when events it was owed are lost to it, this many when counted:
+    /// `behind` when it fell behind, rather than attached after what the ring no longer holds.
+    fn gap(missed: Option<u64>, behind: bool) -> Self;
 
     /// What a reader is told last, once its subscription ends: none, and it ends with nothing
     /// said.
@@ -170,8 +174,8 @@ impl Vocabulary for Event {
         Event::is_numbered(self)
     }
 
-    fn gap(missed: Option<u64>) -> Self {
-        Event::Gap { missed }
+    fn gap(missed: Option<u64>, behind: bool) -> Self {
+        Event::Gap { missed, behind }
     }
 
     fn closed() -> Option<Self> {
@@ -963,6 +967,8 @@ struct Queue<E> {
     allowance: Option<usize>,
     /// A gap to be said at its next read, with the count when there is one.
     gap: Option<Option<u64>>,
+    /// Whether the gap holds what it dropped for falling behind, a gap of its attaching or not.
+    behind: bool,
     /// The subscription's last event is owed, said once everything ahead of it has been.
     closed: bool,
     /// Whether it has been said.
@@ -988,6 +994,7 @@ impl<E: Vocabulary> Queue<E> {
             let dropped = u64::try_from(dropped).unwrap_or(u64::MAX);
             if dropped > 0 {
                 behind = true;
+                self.behind = true;
                 self.gap = Some(match self.gap.take() {
                     Some(earlier) => earlier.map(|missed| missed.saturating_add(dropped)),
                     None => Some(dropped),
@@ -1001,7 +1008,8 @@ impl<E: Vocabulary> Queue<E> {
     /// The next event to hand over: the gap, then what is held, then the end.
     fn take(&mut self) -> Option<Published<E>> {
         if let Some(missed) = self.gap.take() {
-            return Some(Published::to_one(E::gap(missed)));
+            let behind = std::mem::take(&mut self.behind);
+            return Some(Published::to_one(E::gap(missed, behind)));
         }
         if let Some(published) = self.events.pop_front() {
             if let Some(allowance) = &mut self.allowance
@@ -1170,6 +1178,7 @@ impl<E: Vocabulary> Publisher<E> {
                 allowance: Some(OBSERVER_BUFFER_EVENTS.saturating_add(events.len())),
                 events,
                 gap,
+                behind: false,
                 closed: false,
                 ended: false,
             }),

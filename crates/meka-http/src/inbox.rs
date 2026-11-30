@@ -18,6 +18,7 @@ use uuid::Uuid;
 
 use crate::{
     errors::{ErrorKind, ProblemDetail},
+    idempotency::idempotency_key,
     scope,
     sessions::agent_build_problem,
     state::ServeState,
@@ -224,22 +225,6 @@ impl InboxResponse {
             failure: item.failure,
         }
     }
-}
-
-/// The `Idempotency-Key` header, validated the way `POST /turns` validates it.
-pub(crate) fn idempotency_key(headers: &HeaderMap) -> Result<Option<String>, ProblemDetail> {
-    let Some(value) = headers.get("idempotency-key") else {
-        return Ok(None);
-    };
-    let key = value.to_str().ok().map(str::trim).unwrap_or_default();
-    if key.is_empty() || key.len() > 255 || !key.is_ascii() {
-        return Err(ProblemDetail::new(
-            ErrorKind::InvalidBody,
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "Idempotency-Key must be non-empty ASCII of at most 255 characters",
-        ));
-    }
-    Ok(Some(key.to_string()))
 }
 
 /// The 404 for item `item_id`, which is not open on session `session_id`.

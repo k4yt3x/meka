@@ -15,7 +15,6 @@ use meka_base::{
     permission::Permission,
 };
 use meka_runtime::{
-    assembly::spawned_refusal,
     catalog::{Listed, Page, SessionCursor, SessionFilter},
     edits::Fork,
     handle::SettingChange,
@@ -249,7 +248,7 @@ pub(crate) async fn list(
         (status = 404, description = "Session not found", body = ProblemDetail),
         (status = 409, description = "A turn is in flight and the body names `working_directory`, `profile` or `project`; cancel first (`/errors/turn-in-flight`). Or another Meka process holds the session, so only that process may move it (`/errors/session-locked`)", body = ProblemDetail),
         (status = 413, description = "Request body exceeds `[serve] max_body_bytes`", body = ProblemDetail),
-        (status = 422, description = "Invalid body, or the id names a sub-agent's conversation, whose permission, cwd and profile come from the terms its parent spawned it with (`/errors/session-not-drivable`)", body = ProblemDetail),
+        (status = 422, description = "Invalid body, or the id names a sub-agent's conversation and the body names more than its `title` and `pinned`: its other settings come from the terms its parent spawned it with (`/errors/session-not-drivable`)", body = ProblemDetail),
         (status = 500, description = "Internal server error", body = ProblemDetail),
     ),
     security(("bearerAuth" = ["sessions:w"]))
@@ -262,19 +261,6 @@ pub(crate) async fn patch(
 ) -> Result<Json<SessionResponse>, ProblemDetail> {
     let body: PatchSessionRequest = serde_json::from_slice(&raw_body)
         .map_err(|error| ProblemDetail::invalid_body("session patch", error))?;
-    // Whatever the body names: a sub-agent's settings are the terms its parent spawned it on, and
-    // its labels are its parent's to give.
-    match state.runtime.catalog().spawn_terms(id).await {
-        Ok(Some(terms)) => {
-            return Err(agent_build_problem(
-                id,
-                "failed to read session",
-                spawned_refusal(terms, id),
-            ));
-        }
-        Ok(None) => {}
-        Err(error) => return Err(agent_build_problem(id, "failed to read session", error)),
-    }
     let level = match body.permission.as_deref() {
         Some(level) => Some(requested_level(
             Some(level),
@@ -717,7 +703,7 @@ pub(crate) struct SessionResponse {
     /// at `POST /v1/sessions/{id}/responses/{request_id}`. Reported for a session loaded here, on
     /// the listing too, since the count costs no query; it is what lets a session list say
     /// "waiting on a person" without a feed per row. The prompts themselves are on the feed, which
-    /// replays every one still parked.
+    /// hands every one still parked to a reader that joins.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) requests_pending: Option<u64>,
     /// The open checklist: every item the agent has committed to and not yet disposed of. Reported
@@ -924,10 +910,9 @@ pub(crate) struct PatchSessionRequest {
     /// Profile to move the session onto. Must name a profile in `config.toml`. Absent → keep
     /// current.
     ///
-    /// Switching mid-conversation is allowed and is the client's call. Thinking blocks are tagged
-    /// with the profile that produced them and are not replayed to a different one, so the
-    /// reasoning recorded so far stops being visible to the model from the next turn onward. A
-    /// profile with `vision = false` refuses the next turn while the session holds an image.
+    /// Switching mid-conversation is allowed and is the client's call: from the next turn each
+    /// request carries what the conversation holds that its protocol has a place for. A profile
+    /// with `vision = false` refuses the next turn while the session holds an image.
     #[serde(default)]
     pub(crate) profile: Option<String>,
     /// Project to move the session onto, which decides the memory tier its writes land in and the

@@ -40,7 +40,7 @@ fn said(published: &Published) -> String {
             delta: PartDelta::Output(text),
             ..
         }) => text.clone(),
-        Event::Gap { missed } => format!("gap {missed:?}"),
+        Event::Gap { missed, .. } => format!("gap {missed:?}"),
         Event::Closed => "closed".to_string(),
         other => panic!("not an event these tests publish: {other:?}"),
     }

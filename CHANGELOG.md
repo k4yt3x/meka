@@ -26,6 +26,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking:** A held turn whose client has left stops if the feed still reading it falls behind.
 - **Breaking:** Export answers 409 while the session is busy or another process holds it.
 - **Breaking:** Compacting at `max_concurrent_turns` is refused with 429.
+- **Breaking:** `[skills] enabled = false` hides skills from the model only, not from the HTTP API.
 - **Breaking:** An approval an editor answers `cancelled` stops the turn, as ACP defines it.
 - **Breaking:** Over ACP, a skill named after one of Meka's own commands is no longer offered.
 - Log targets name their crate (`meka_base::sandbox`, `meka_runtime::session`), not `meka::…`.
@@ -39,6 +40,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A turn refused before it starts sends nothing to the feeds or the webhooks.
 - A busy session answers 409 even when the server is at `max_concurrent_turns`.
 - A sub-agent's session can be forked; the copy is a sub-agent of the same parent.
+- `PATCH /v1/sessions/{id}` sets a sub-agent's title and pin; its other settings stay refused.
 - Deleting a loaded session answers once its background work and sub-agents have stopped.
 - `inbox.delivered` and `inbox.deferred` name one item each, on the feed and to the webhooks.
 - A turn posted while a `PATCH` changes the session's directory waits for it instead of 409.
@@ -130,6 +132,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A delete, fork, rewind or export of a sub-agent at work is refused as still running, not as held.
 - Turning a profile's `vision` on or off reaches the sessions already open on it.
 - Another process cannot take a fork's copy before the fork opens it or takes it back.
+- A client joining a session's feed is handed every prompt still parked, however old.
+- A `turn.failed` for a slow stream carries `position` and `message_withdrawn` like any other.
 
 ### Security
 

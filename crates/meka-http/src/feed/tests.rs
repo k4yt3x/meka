@@ -4,17 +4,17 @@
 
 use std::sync::Arc;
 
-use futures::StreamExt as _;
+use futures::{FutureExt as _, StreamExt as _};
 use meka_provider::mock::{MockEvent, MockProvider, MockStopReason};
 use meka_runtime::{
     event::{Event, ReadFrom, TurnEvent},
-    handle::NewTurn,
+    handle::{NewTurn, SettingChange},
     observer::Observer,
     process::Runtime,
 };
 use uuid::Uuid;
 
-use super::{Gap, Reading, Source, frames};
+use super::{Gap, Reading, Source, frames, server_frames};
 use crate::{
     auth::AuthRegistry,
     config::ResolvedServeConfig,
@@ -157,8 +157,210 @@ async fn a_feed_s_reader_that_fell_behind_is_caught_up_from_the_ring() {
     installation.shut_down().await;
 }
 
+/// A reader that resumed after the last id it was handed, with nothing to replay, and then fell
+/// behind before it read anything, is caught up from the ring as any reader that falls behind is:
+/// what its queue let go is still in the ring, so it is handed every delta and told of no gap.
+#[tokio::test]
+async fn a_resumed_feed_s_reader_that_fell_behind_at_once_is_caught_up_from_the_ring() {
+    let installation = Installation::open(chatty(false), Vec::new()).await;
+    let (session, id) = installation.session(false, false).await;
+    // The id the client last received: the latest the session issued, so nothing is replayed.
+    let mut probe = session.attach(Observer::default()).await.expect("attaches");
+    let latest = match probe.next().await.map(|published| published.event) {
+        Some(event) => match &*event {
+            Event::Attached(snapshot) => snapshot.event,
+            other => panic!("the first event is the snapshot: {other:?}"),
+        },
+        None => panic!("the probe was handed nothing"),
+    };
+    drop(probe);
+    let observer = Observer {
+        reads_from: ReadFrom::After(latest),
+        ..Observer::default()
+    };
+    let behind = session.attach(observer.clone()).await.expect("attaches");
+    let mut keeping_up = session
+        .attach(Observer {
+            misses_nothing: true,
+            ..Observer::default()
+        })
+        .await
+        .expect("attaches");
+    let turn = session
+        .start(NewTurn {
+            held: false,
+            ..turn_of("say it all")
+        })
+        .await
+        .expect("admitted")
+        .turn_id;
+    until_ended(&mut keeping_up, turn).await;
+    let reading = Reading {
+        source: Source::Handle(session.clone()),
+        observer,
+        reader: Reader::new(ReaderTerms {
+            reads_from: ReadFrom::After(latest),
+            ..terms(id)
+        }),
+        ends_with: None,
+        holds_the_turn: false,
+    };
+    let read = read_to_the_end(frames(state(&installation.runtime), reading, behind), turn).await;
+    assert!(
+        read.iter()
+            .all(|frame| frame.event_type != SseEventType::FeedGap),
+        "{read:#?}"
+    );
+    assert_eq!(deltas(&read), SAID, "{read:#?}");
+    installation.shut_down().await;
+}
+
+/// A reader of the server feed that resumed after the last id it was handed, and then fell behind
+/// before it read anything, is caught up from the ring as one that falls behind later is: it is
+/// handed every record the changes left, and told of no gap.
+#[tokio::test]
+async fn a_resumed_server_feed_reader_that_fell_behind_at_once_is_caught_up_from_the_ring() {
+    /// More changes than a reader is held unread.
+    const CHANGES: usize = 300;
+    let installation = Installation::open(chatty(false), Vec::new()).await;
+    let (_session, id) = installation.session(false, false).await;
+    let runtime = &installation.runtime;
+    // The id the client last received: the latest the stream issued, so nothing is replayed.
+    let mut probe = runtime.subscribe(ReadFrom::Held);
+    let mut latest = None;
+    while let Some(Some(published)) = probe.next().now_or_never() {
+        latest = published.id.or(latest);
+    }
+    drop(probe);
+    let latest = ReadFrom::After(latest.expect("the session's creation was told"));
+    let subscription = runtime.subscribe(latest);
+    for change in 0..CHANGES {
+        runtime
+            .catalog()
+            .set_all(id, vec![SettingChange::Title(Some(format!(
+                "title {change}"
+            )))])
+            .await
+            .expect("titled");
+    }
+    // The last thing told, which the reader reads up to.
+    let (_last, last) = installation.session(false, false).await;
+    let mut frames = Box::pin(server_frames(
+        state(&installation.runtime),
+        latest,
+        subscription,
+    ));
+    let mut read = Vec::new();
+    while let Some(frame) = frames.next().await {
+        let done = frame.event_type == SseEventType::SessionCreated
+            && frame.data["id"] == last.to_string();
+        read.push(frame);
+        if done {
+            break;
+        }
+    }
+    assert!(
+        read.iter()
+            .all(|frame| frame.event_type != SseEventType::FeedGap),
+        "{read:#?}"
+    );
+    let updated = read
+        .iter()
+        .filter(|frame| {
+            frame.event_type == SseEventType::SessionUpdated && frame.data["id"] == id.to_string()
+        })
+        .count();
+    assert!(
+        updated >= CHANGES,
+        "{updated} records for {CHANGES} changes"
+    );
+    installation.shut_down().await;
+}
+
+/// A feed's reader caught up from the ring across a turn's end, the next turn in flight as it
+/// attaches again, is handed what it missed as it was said and nothing more: no turn is announced
+/// to it as resumed ahead of the end of the turn it is still being replayed.
+#[tokio::test]
+async fn a_reader_caught_up_across_a_turn_s_end_is_told_the_next_turn_in_order() {
+    let mut first: Vec<MockEvent> = (0..SAID)
+        .map(|_| MockEvent::Text {
+            text: "x".to_string(),
+        })
+        .collect();
+    first.push(MockEvent::MessageEnd {
+        stop_reason: MockStopReason::EndTurn,
+    });
+    let second = vec![MockEvent::Sleep { ms: 60_000 }, MockEvent::MessageEnd {
+        stop_reason: MockStopReason::EndTurn,
+    }];
+    let provider = Arc::new(MockProvider::from_rounds(vec![first, second]));
+    let installation = Installation::open(provider, Vec::new()).await;
+    let (session, id) = installation.session(false, false).await;
+    let observer = Observer::default();
+    let behind = session.attach(observer.clone()).await.expect("attaches");
+    let mut keeping_up = session
+        .attach(Observer {
+            misses_nothing: true,
+            ..Observer::default()
+        })
+        .await
+        .expect("attaches");
+    let one = session
+        .start(NewTurn {
+            held: false,
+            ..turn_of("say it all")
+        })
+        .await
+        .expect("admitted")
+        .turn_id;
+    until_ended(&mut keeping_up, one).await;
+    let two = session
+        .start(NewTurn {
+            held: false,
+            ..turn_of("now wait")
+        })
+        .await
+        .expect("admitted")
+        .turn_id;
+    let reading = Reading {
+        source: Source::Handle(session.clone()),
+        observer,
+        reader: Reader::new(terms(id)),
+        ends_with: None,
+        holds_the_turn: false,
+    };
+    let mut frames = Box::pin(frames(state(&installation.runtime), reading, behind));
+    let mut read = Vec::new();
+    while let Some(frame) = frames.next().await {
+        let done = frame.event_type == SseEventType::TurnStarted
+            && frame.data["turn_id"] == two.to_string();
+        read.push(frame);
+        if done {
+            break;
+        }
+    }
+    let started: Vec<&serde_json::Value> = read
+        .iter()
+        .filter(|frame| frame.event_type == SseEventType::TurnStarted)
+        .map(|frame| &frame.data)
+        .collect();
+    assert_eq!(
+        started
+            .iter()
+            .map(|data| (data["turn_id"].clone(), data.get("resumed").is_some()))
+            .collect::<Vec<_>>(),
+        [
+            (serde_json::json!(one.to_string()), false),
+            (serde_json::json!(two.to_string()), false)
+        ],
+        "each turn's start once, in order: {started:#?}"
+    );
+    installation.shut_down().await;
+}
+
 /// A held turn's own stream, the turn's only reader, that falls behind has the turn stopped for
-/// it, and ends as the cataloged failure once the turn has unwound, caught up all the same.
+/// it, and ends as the cataloged failure once the turn has unwound, caught up all the same: a
+/// `turn.failed` carrying the position at the turn's end and whether its message was taken back.
 #[tokio::test]
 async fn a_held_turn_s_lone_stream_that_fell_behind_ends_as_the_lag_failure() {
     let installation = Installation::open(chatty(true), Vec::new()).await;
@@ -194,6 +396,8 @@ async fn a_held_turn_s_lone_stream_that_fell_behind_ends_as_the_lag_failure() {
         crate::errors::ErrorKind::SseLag.type_uri(),
         "{last:?}"
     );
+    assert!(last.data["position"].is_i64(), "{last:?}");
+    assert_eq!(last.data["message_withdrawn"], false, "{last:?}");
     installation.shut_down().await;
 }
 

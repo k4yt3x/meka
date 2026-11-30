@@ -104,7 +104,7 @@ fn said(event: &ProcessEvent) -> String {
         ),
         ProcessEvent::Task(task) => format!("task {} {:?}", task.id, task.status),
         ProcessEvent::Child { event } => format!("child {event:?}"),
-        ProcessEvent::Gap { missed } => format!("gap {missed:?}"),
+        ProcessEvent::Gap { missed, .. } => format!("gap {missed:?}"),
     }
 }
 

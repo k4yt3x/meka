@@ -13,7 +13,7 @@ use meka_base::{
 };
 use meka_provider::mock::{MockEvent, MockProvider, MockStopReason, text_round};
 use meka_runtime::{
-    event::{Answer, ApprovalAnswer, Event, PromptEvent, ReadFrom, TurnEvent},
+    event::{Answer, ApprovalAnswer, Event, PromptEvent, PromptId, ReadFrom, TurnEvent},
     handle::{NewInboxItem, NewTurn, SessionHandle, TurnInput, TurnOrigin},
     observer::{Observer, Subscription},
     process::{NewSession, Runtime, RuntimeSettings, RuntimeSetup, Serves, WriteRow},
@@ -1059,13 +1059,8 @@ fn serving(
     }
 }
 
-/// `POST /v1/sessions/{id}/turns` with `body`, from a caller the bearer layer admitted to write
-/// sessions.
-async fn submitted(
-    state: &super::state::ServeState,
-    id: Uuid,
-    body: &Value,
-) -> std::result::Result<axum::response::Response, ProblemDetail> {
+/// A caller the bearer layer admitted to write sessions.
+async fn writer() -> crate::scope::Scoped<crate::scope::SessionsWrite> {
     use axum::extract::FromRequestParts as _;
     let (mut parts, ()) = axum::http::Request::builder()
         .extension(crate::auth::Principal {
@@ -1075,17 +1070,133 @@ async fn submitted(
         .body(())
         .expect("a request")
         .into_parts();
-    let writer = crate::scope::Scoped::from_request_parts(&mut parts, &())
+    crate::scope::Scoped::from_request_parts(&mut parts, &())
         .await
-        .expect("admitted");
+        .expect("admitted")
+}
+
+/// `POST /v1/sessions/{id}/turns` with `body`, from a caller the bearer layer admitted to write
+/// sessions.
+async fn submitted(
+    state: &super::state::ServeState,
+    id: Uuid,
+    body: &Value,
+) -> std::result::Result<axum::response::Response, ProblemDetail> {
+    submitted_with(state, id, axum::http::HeaderMap::new(), body).await
+}
+
+/// [`submitted`], with `headers`.
+async fn submitted_with(
+    state: &super::state::ServeState,
+    id: Uuid,
+    headers: axum::http::HeaderMap,
+    body: &Value,
+) -> std::result::Result<axum::response::Response, ProblemDetail> {
     super::turn::submit(
         axum::extract::State(state.clone()),
-        writer,
+        writer().await,
         axum::extract::Path(id),
-        axum::http::HeaderMap::new(),
+        headers,
         axum::body::Bytes::from(body.to_string()),
     )
     .await
+}
+
+/// `POST /v1/sessions/{id}/inbox` with `body` and `headers`, from a caller the bearer layer
+/// admitted to write sessions.
+async fn enqueued_with(
+    state: &super::state::ServeState,
+    id: Uuid,
+    headers: axum::http::HeaderMap,
+    body: &Value,
+) -> std::result::Result<(), ProblemDetail> {
+    super::inbox::enqueue(
+        axum::extract::State(state.clone()),
+        writer().await,
+        axum::extract::Path(id),
+        headers,
+        axum::body::Bytes::from(body.to_string()),
+    )
+    .await
+    .map(drop)
+}
+
+/// A session the store records as spawned, though its parent is not in the store, as an import of
+/// a sub-agent alone leaves one, is a sub-agent's: an answer at its id is refused as one, as at
+/// every sub-agent's, rather than looked for among prompts it never has.
+#[tokio::test]
+async fn an_answer_at_a_sub_agent_whose_parent_is_not_in_the_store_is_refused_as_a_sub_agent_s() {
+    let installation =
+        Installation::open(Arc::new(MockProvider::from_rounds(Vec::new())), Vec::new()).await;
+    let (_session, id) = installation.session(false, false).await;
+    installation
+        .runtime
+        .store_for_test()
+        .run_sql_for_test(&format!(
+            "UPDATE sessions SET subagent_spec_json = '{{}}' WHERE id = '{id}'"
+        ))
+        .await;
+    let state = serving(
+        &installation.runtime,
+        crate::webhook::WebhookDispatcher::new(Vec::new()),
+    );
+    let refused = super::responses::respond(
+        axum::extract::State(state),
+        writer().await,
+        axum::extract::Path((id, super::frames::request_id(PromptId(Uuid::nil())))),
+        axum::body::Bytes::from(serde_json::json!({"outcome": "allow"}).to_string()),
+    )
+    .await
+    .expect_err("refused");
+    assert!(
+        refused.is(crate::errors::ErrorKind::SessionNotDrivable),
+        "{refused:?}"
+    );
+    installation.shut_down().await;
+}
+
+/// The two routes that take an `Idempotency-Key` read it by one rule: a key one refuses, the other
+/// refuses in the same words, whatever is wrong with it.
+#[tokio::test]
+async fn a_key_the_turn_route_refuses_the_inbox_refuses_alike() {
+    let installation =
+        Installation::open(Arc::new(MockProvider::from_rounds(Vec::new())), Vec::new()).await;
+    let (_session, id) = installation.session(false, false).await;
+    let state = serving(
+        &installation.runtime,
+        crate::webhook::WebhookDispatcher::new(Vec::new()),
+    );
+    let keys = [
+        axum::http::HeaderValue::from_static("   "),
+        axum::http::HeaderValue::from_bytes(b"caf\xc3\xa9").expect("a header value"),
+        axum::http::HeaderValue::from_str(&"k".repeat(256)).expect("a header value"),
+    ];
+    for key in keys {
+        let mut headers = axum::http::HeaderMap::new();
+        headers.insert("idempotency-key", key.clone());
+        let turn = submitted_with(
+            &state,
+            id,
+            headers.clone(),
+            &serde_json::json!({"message": "hi"}),
+        )
+        .await
+        .expect_err("the turn route refuses the key");
+        let inbox = enqueued_with(
+            &state,
+            id,
+            headers,
+            &serde_json::json!({"message": "hi", "class": "followup"}),
+        )
+        .await
+        .expect_err("the inbox route refuses the key");
+        assert_eq!(
+            serde_json::to_value(&turn).expect("JSON"),
+            serde_json::to_value(&inbox).expect("JSON"),
+            "{key:?}"
+        );
+    }
+    installation.shut_down().await;
 }
 
 /// A held JSON turn on a session that asks approvals, with nobody attending it: the call is

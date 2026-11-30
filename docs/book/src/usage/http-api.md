@@ -100,7 +100,7 @@ id: 1793001600000012
 data: {"turn_id":"...","session_id":"...","stop_reason":"end_turn","usage":{"input_tokens":12340,"output_tokens":567,...},"position":4127}
 ```
 
-Every payload carries `turn_id` and `session_id`; the later events above elide them. An `id` is an integer that rises by one per event across the session's turns. Each time a server loads the session, after an eviction or a restart, the sequence starts again above every id it issued before, at the microseconds since the epoch, so a `Last-Event-ID` from before always reads as behind it.
+Every payload carries `turn_id` and `session_id`; the later events above elide them. An `id` is an integer that rises from event to event across the session's turns, though not one by one: the session also numbers events a reader is sent no frame for, so the ids of consecutive frames can skip, and only a [`feed.gap`](#the-feed-itself) says that something was missed. Each time a server loads the session, after an eviction or a restart, the sequence starts again above every id it issued before, at the microseconds since the epoch, so a `Last-Event-ID` from before always reads as behind it.
 
 ### Detached turn
 
@@ -331,7 +331,7 @@ Set `answers_prompts_on_return: true` on a session a person drives through a cli
 goes, a browser tab say. A gated call in a turn no request holds, a detached turn, an inbox turn, one
 opened on a schedule's fire, then parks whether or not anyone is attending, survives the last attending reader
 leaving, and closes only on an answer, the turn's cancellation or its 30-minute expiry; the client
-that comes back is handed it with the feed's replay and answers it. The session is busy for as
+that comes back is handed it as it joins the feed, however long ago it was parked, and answers it. The session is busy for as
 long as the prompt waits. A held turn keeps the grace rule, since its request leaving stops the
 turn anyway. Leave it `false` for a script or a service with no interface to show a prompt on,
 where the default refusal is the right answer.
@@ -379,7 +379,8 @@ to finish, since nothing outside its parent's call can stop it. See
 readable through every endpoint on this page (`/history`, `/context`, `/context/messages`, `/turns`,
 `/export`) and drivable through none of them: `POST /v1/sessions/{id}/turns` answers `422` with
 `/errors/session-not-drivable`, as do `/compact`, `/responses/{request_id}`, a
-`POST /v1/schedules` naming one, and `PATCH /v1/sessions/{id}`. A sub-agent
+`POST /v1/schedules` naming one, and a `PATCH /v1/sessions/{id}` of anything but its `title`
+and `pinned`, which label the record and are set on a sub-agent's as on any other. A sub-agent
 runs under the tools, permission ceiling and profile its spawn call set, which live in its
 spawn record and which only its parent can reconstruct, so the conversation is continued with the
 `agent_followup` tool from the parent rather than over HTTP.
@@ -434,6 +435,7 @@ sweep; `{"pinned": false}` unpins it. Pinned sessions order among themselves by 
 newest first, and pinning an already pinned session keeps its time. Neither field moves
 `updated_at`, so a rename does not reorder the list, and a body naming only these two, or only
 `profile`, works on a session this server has not loaded and on one another process is running.
+These two alone are set on a sub-agent's session too, whose other settings are its parent's.
 
 `GET /v1/sessions?q=<words>` searches: it answers `{"sessions": [...]}` with the sessions whose
 conversations hold the words, best first, each the same record the listing carries plus an
@@ -496,7 +498,7 @@ The turn request body accepts six fields:
 | `images` | array | `[]` | Image attachments; see [Image attachments](#image-attachments) |
 | `stream` | bool | `false` | How the response is encoded: `false` → JSON; `true` → SSE stream |
 | `detach` | bool | `false` | Whether this request holds the turn; see [Holding a turn](#holding-a-turn) |
-| `options.skill` | string \| null | `null` | When set, activates the named [skill](./skills.md) for this turn (equivalent to `/skill <name>` on the screen). With an empty `message` the skill body runs alone, as `--skill` does; a turn with no text, no image and no skill is a `422`, as is a skill the session's [project](./projects.md) hides |
+| `options.skill` | string \| null | `null` | When set, activates the named [skill](./skills.md) for this turn (equivalent to `/skill <name>` on the screen). With an empty `message` the skill body runs alone, as `--skill` does; a turn with no text, no image and no skill is a `422`, as is a skill that is not installed or fails to load. `[skills] enabled = false` refuses none: it keeps skills from the model, not from you |
 | `options.unanswered_message` | string | `keep` | What becomes of `message` if the turn ends, failed or canceled, before anything from the model reached the conversation. `keep` leaves it in place, as the screen does with a typed prompt. `withdraw` takes it back, for a client that resends a failed turn; see [Resending a failed turn](#resending-a-failed-turn) |
 
 ### Holding a turn
@@ -1018,7 +1020,7 @@ curl -N -H "Authorization: Bearer $TOKEN" \
      "http://localhost:8080/v1/sessions/$SESSION/feed"
 ```
 
-Ids run across the whole session and the ring spans turns, so an id from an earlier turn is an ordinary position: everything after it replays, the later turns' terminals included. When a turn is in flight as you attach, the feed opens with a `turn.started` carrying `"resumed": true` and the `turn_id` you joined, which is how to tell "my stream resumed" from "a newer turn started while I was away"; that event is synthesized rather than replayed, so it carries no `id:` and no `started_at`, but it names the turn's `source` (with its `item_ids`, and its `schedule_ids` for a schedule's turn). The turn's `message.appended` follows it the same way, marked `"resumed": true` and without an `id:`, for a reader that has not had it: one joining, or one resuming from behind it after the ring let it go. A reader the replay hands it to, or one resuming from past it, is not handed it again. So a client joining mid-turn reads the reply under the message it answers; it is the opening as first announced, and what the turn appended since is read from `GET /history`. Everything after it is the real thing. With no turn in flight there is nothing to re-issue, and the most recent turn's terminal is handed over when the ring no longer holds it, so a client that reconnects late still learns the outcome.
+Ids run across the whole session and the ring spans turns, so an id from an earlier turn is an ordinary position: everything after it replays, the later turns' terminals included. When a turn is in flight as you attach, the feed opens with a `turn.started` carrying `"resumed": true` and the `turn_id` you joined, which is how to tell "my stream resumed" from "a newer turn started while I was away"; that event is synthesized rather than replayed, so it carries no `id:` and no `started_at`, but it names the turn's `source` (with its `item_ids`, and its `schedule_ids` for a schedule's turn). Every prompt still parked, turn or no turn, comes next as the `approval.requested` or `elicitation.requested` you answer it by, also without an `id:`, for a reader the replay may not hand it to: one joining with no `Last-Event-ID`, or one resuming from a position the ring no longer reaches; its opening is not handed again when the replay reaches it, and a reader resuming from a position the ring still holds was handed it already or is replayed it. The turn's `message.appended` follows them the same way, marked `"resumed": true` and without an `id:`, for a reader that has not had it: one joining, or one resuming from behind it after the ring let it go. A reader the replay hands it to, or one resuming from past it, is not handed it again. So a client joining mid-turn reads the reply under the message it answers; it is the opening as first announced, and what the turn appended since is read from `GET /history`. Everything after it is the real thing. With no turn in flight there is nothing to re-issue, and the most recent turn's terminal is handed over when the ring no longer holds it, so a client that reconnects late still learns the outcome.
 
 **The feed does not end with a turn.** A client that wants one turn's outcome stops reading at that turn's terminal, or holds `POST /turns` with `stream: true`, whose stream closes after its own turn.
 
@@ -1233,7 +1235,7 @@ Scopes are flat: `memory:r` does not imply `memory:w`, and neither implies the o
 
 An unrecognized scope logs a warning at startup and grants nothing, so a typo like `sessions:write` is visible rather than silently inert.
 
-> **Note:** `[skills] agent_managed` and `[memory] enabled` govern what the *model* may do on its own initiative. They do not gate these endpoints. A token is the operator acting remotely, equivalent to running `meka skill add` in a shell, so a `skills:w` token writes skills even when `agent_managed = false`.
+> **Note:** `[skills] enabled`, `[skills] agent_managed` and `[memory] enabled` govern what the *model* is offered and may do on its own initiative. They do not gate these endpoints, or a turn's `options.skill`. A token is the operator acting remotely, equivalent to running `meka skill add` in a shell, so a `skills:w` token writes skills even when `agent_managed = false`, and with `[skills] enabled = false` the skills are listed, read, written and invoked as ever.
 
 ### Token configuration
 
@@ -1346,7 +1348,7 @@ The `type` URI is the stable, machine-readable error code. Route error handling 
 >
 > A turn that failed or was canceled after it began carries `message_withdrawn`, whether the message it was sent is still in the conversation. It is `true` only for a turn that ended before anything from the model reached the conversation and whose opening was to be withdrawn then: one sent with `options.unanswered_message` set to `withdraw`, or on the feed an inbox turn, one opened on a schedule's fire included, whose openings are withdrawn the same way. A turn refused before it began, such as the `503` for a required MCP server, never added the message and carries no such member; see [Resending a failed turn](#resending-a-failed-turn).
 >
-> The `503` a turn gets when a required MCP server is down is not covered by that key and never relays: the server names travel, the connector's reason does not, since it is Meka's own subprocess text and has carried a command line and its path. The endpoints under `/v1/mcp` do relay their reason, since a caller naming one server and asking why it will not connect is asking *for* it.
+> The `503` a turn gets when a required MCP server is down is not covered by that key and never relays: the server names travel, the connector's reason does not, since it is Meka's own subprocess text and has carried a command line and its path. The endpoints under `/v1/mcp` withhold it too: their `502` names the server and says the reason is in the Meka log, for the same reason.
 >
 > **An installation fault is a `500`, not a `422`.** A `[web]` client Meka cannot build from its `proxy` or `ca_cert_file`, or a `base_url` shape a backend refuses, is the operator's to fix and names a path or an endpoint out of their `config.toml`; the body says only "internal server error; consult server logs" and the sentence goes to the log. The common case does not reach a request at all: the web client is built at startup, so a server with a bad `[web]` block fails to start rather than answering turns.
 
@@ -1358,7 +1360,7 @@ The `type` URI is the stable, machine-readable error code. Route error handling 
 | `/errors/auth-scope` | 403 | Token lacks the required scope |
 | `/errors/session-permission` | 403 | The token is fine; the *session* sits too low. Raise it with `PATCH /v1/sessions/{id}`; a better token will not help |
 | `/errors/session-not-found` | 404 | Unknown session id |
-| `/errors/not-found` | 404 | Unknown skill, memory, project, account, profile, pending login, MCP server, background task, schedule, image blob, inbox item, or turn; also a skill or memory store that is disabled, or a server with `[schedule] enabled = false`, since there is nowhere to write |
+| `/errors/not-found` | 404 | Unknown skill, memory, project, account, profile, pending login, MCP server, background task, schedule, image blob, inbox item, or turn; also a server with `[schedule] enabled = false`, since there is nowhere to write |
 | `/errors/session-not-loaded` | 409 | The session exists but is not in memory; submit a turn to load it. Do **not** retry `POST /cancel`: there is no turn to cancel |
 | `/errors/session-locked` | 409 | Another Meka process holds the session's lock (e.g. two `meka serve` instances sharing one store); wait or restart the other process |
 | `/errors/turn-in-flight` | 409 | A turn is already running on this session within *this* process; cancel it via `POST /cancel` first, or, for a sub-agent at work, which `detail` says, wait for it to finish |
@@ -1814,7 +1816,7 @@ A memory record carries `project`, the [tier](memory.md#tiers) it is in (`""` fo
 
 Descriptions and bodies are returned **exactly as stored**, not as they are rendered into a model's context: this endpoint is a backup and inspection door, like `meka memory export`, and stripping characters out of a note on the way through would make a restore lossy. JSON escaping keeps that safe in transit, but a client that decodes and prints the text to a terminal should neutralize it, as Meka does at its own render boundaries.
 
-These four endpoints are **not** gated by `[memory] enabled`. That switch decides whether an agent keeps memories; a token is the operator, so it reaches a store that already exists exactly as `meka memory list` does in a shell.
+These four endpoints are **not** gated by `[memory] enabled`, and the skill endpoints are not gated by `[skills] enabled`. Each switch decides what an agent is offered; a token is the operator, so it reaches a store that already exists exactly as `meka memory list` and `meka skill list` do in a shell.
 
 A schedule's optional `gate` is the sharpest grant on this API, and how sharp depends on what it checks. It requires `sessions:w` in addition to `schedule:w` either way.
 

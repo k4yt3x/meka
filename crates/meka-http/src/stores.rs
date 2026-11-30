@@ -43,13 +43,9 @@ pub(crate) async fn get_skill(
     _scoped: scope::Scoped<scope::SkillsRead>,
     Path(name): Path<String>,
 ) -> Result<Json<SkillDetail>, ProblemDetail> {
-    let skills = state.runtime.skills();
-    // The door reaches the store whatever `[skills].enabled` says; this API offers no skill while
-    // it is off, as no session's agent is offered one.
-    if !skills.is_enabled() {
-        return Err(not_found("skill", &name));
-    }
-    let sourced = skills
+    let sourced = state
+        .runtime
+        .skills()
         .source(&name)
         .await
         .map_err(refusal(&state, "failed to read skill body"))?;
@@ -67,7 +63,6 @@ pub(crate) async fn get_skill(
         (status = 200, description = "Skill written", body = SkillDetail),
         (status = 401, description = "Authorization missing or invalid", body = ProblemDetail),
         (status = 403, description = "Insufficient scope", body = ProblemDetail),
-        (status = 404, description = "The skill store is disabled", body = ProblemDetail),
         (status = 409, description = "The skill lives in a read-only root from `[skills] additional_directories`", body = ProblemDetail),
         (status = 413, description = "Request body exceeds `[serve] max_body_bytes`", body = ProblemDetail),
         (status = 422, description = "Invalid name, empty description, or an unwritable path", body = ProblemDetail),
@@ -83,11 +78,9 @@ pub(crate) async fn put_skill(
 ) -> Result<Json<SkillDetail>, ProblemDetail> {
     let body: WriteSkillRequest = serde_json::from_slice(&raw_body)
         .map_err(|error| ProblemDetail::invalid_body("skill", error))?;
-    let skills = state.runtime.skills();
-    if !skills.is_enabled() {
-        return Err(store_disabled("skills"));
-    }
-    let saved = skills
+    let saved = state
+        .runtime
+        .skills()
         .write(SkillWrite::Fields {
             name: name.clone(),
             description: Some(body.description),
@@ -125,11 +118,9 @@ pub(crate) async fn delete_skill(
     _scoped: scope::Scoped<scope::SkillsWrite>,
     Path(name): Path<String>,
 ) -> Result<StatusCode, ProblemDetail> {
-    let skills = state.runtime.skills();
-    if !skills.is_enabled() {
-        return Err(store_disabled("skills"));
-    }
-    skills
+    state
+        .runtime
+        .skills()
         .delete(&name)
         .await
         .map_err(|error| skill_refusal(&state, "delete", "failed to delete the skill", error))?;
@@ -554,27 +545,6 @@ pub(crate) fn store_error(message: String) -> ProblemDetail {
         ErrorKind::InvalidBody,
         StatusCode::UNPROCESSABLE_ENTITY,
         message,
-    )
-}
-
-pub(crate) fn not_found(noun: &str, name: &str) -> ProblemDetail {
-    ProblemDetail::new(
-        ErrorKind::NotFound,
-        StatusCode::NOT_FOUND,
-        meka_base::text::no_entry_named(noun, name),
-    )
-}
-
-/// The store is switched off, or Meka failed to resolve its config directory.
-///
-/// `not-found` rather than `invalid-body`: nothing is wrong with the request, there is simply
-/// nowhere to write. A client switching on `type` would read `invalid-body` as "fix your JSON" and
-/// retry forever against a store that does not exist.
-pub(crate) fn store_disabled(noun: &str) -> ProblemDetail {
-    ProblemDetail::new(
-        ErrorKind::NotFound,
-        StatusCode::NOT_FOUND,
-        format!("{noun} is disabled, or Meka failed to resolve its config directory"),
     )
 }
 

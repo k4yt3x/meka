@@ -181,9 +181,11 @@ enum Phase {
 
 /// One reader's translator, which it owns for as long as it reads: handed the `Attached` snapshot
 /// and then each event, it gives back the frames to send. It joins a reader to the turn in flight:
-/// told the turn has started, as resumed; then its opening message, or, with
-/// no turn in flight, the last turn's end, when the reader has not had it and what is replayed to
-/// it does not hold it; then a `feed.gap` when its position is lost; then the replay.
+/// told the turn has started, as resumed; then the prompts still open that it has not been
+/// handed; then its opening message, or, with no turn in flight, the last turn's end, when the
+/// reader has not had it and what is replayed to it does not hold it; then a `feed.gap` when its
+/// position is lost; then the replay. A reader attached again after the last event it was handed
+/// is replayed everything since, and told none of that unless a gap says it lost some of it.
 #[derive(Debug)]
 pub(crate) struct Reader {
     terms: ReaderTerms,
@@ -200,6 +202,16 @@ pub(crate) struct Reader {
     /// The prompts open as the reader attached: a prompt's opening replayed to it is sent only
     /// while the prompt is open.
     open_at_attach: HashSet<PromptId>,
+    /// The prompts whose opening it was handed and whose close it was not: an opening replayed
+    /// after it is not handed again.
+    told_prompts: HashSet<PromptId>,
+    /// The prompts open at its snapshot that it was not handed, which a reader whose position the
+    /// replay may not reach is handed: one with no position at once, one resuming with its gap.
+    prompts_owed: Vec<Prompt>,
+    /// The turn in flight's start, as resumed, owed to a reader attached again after its last
+    /// event while a turn it was not told of runs: its replay holds the turn's own start unless a
+    /// gap says it lost it.
+    start_owed: Option<SseEvent>,
     /// The last event its snapshot names: what came at or before it is replayed.
     replayed_through: Option<EventId>,
     phase: Phase,
@@ -232,6 +244,9 @@ impl Reader {
             said_in: None,
             calls: HashMap::new(),
             open_at_attach: HashSet::new(),
+            told_prompts: HashSet::new(),
+            prompts_owed: Vec::new(),
+            start_owed: None,
             replayed_through: None,
             phase: Phase::Live,
             owed: None,
@@ -274,7 +289,10 @@ impl Reader {
         }
         match event {
             Event::Attached(snapshot) => return frames(self.attached(snapshot)),
-            Event::Gap { missed } if self.phase == Phase::Attached => {
+            Event::Gap {
+                missed,
+                behind: false,
+            } if self.phase == Phase::Attached => {
                 return frames(self.gap_first(*missed));
             }
             _ => {}
@@ -306,6 +324,15 @@ impl Reader {
         self.turn = snapshot.turn.as_ref().map(|turn| turn.opening.clone());
         self.replayed_through = Some(snapshot.event);
         self.open_at_attach = snapshot.prompts.iter().map(|prompt| prompt.id).collect();
+        let open = &self.open_at_attach;
+        self.told_prompts.retain(|prompt| open.contains(prompt));
+        self.prompts_owed = snapshot
+            .prompts
+            .iter()
+            .filter(|prompt| !self.told_prompts.contains(&prompt.id))
+            .cloned()
+            .collect();
+        self.start_owed = None;
         if let Some(turn) = &snapshot.turn {
             for part in &turn.reply {
                 if let PartEvent::Started { part, kind } = part
@@ -323,17 +350,24 @@ impl Reader {
         }
         if self.terms.reads_from == ReadFrom::Now {
             self.phase = Phase::Live;
+            self.prompts_owed.clear();
             return Vec::new();
         }
         self.phase = Phase::Attached;
         let mut told = Vec::new();
         if let Some(turn) = &snapshot.turn {
             if !again || following != Some(turn.opening.turn_id) {
-                told.push(self.said(
+                let start = self.said(
                     SseEventType::TurnStarted,
                     turn_started(&turn.opening, true),
                     Some(turn.opening.turn_id),
-                ));
+                );
+                // Attached again after its last event, it is replayed what followed.
+                if again && matches!(self.terms.reads_from, ReadFrom::After(_)) {
+                    self.start_owed = Some(start);
+                } else {
+                    told.push(start);
+                }
             }
             if let Some(message) = &turn.message
                 && let Row::Message { body, .. } = &message.event.row
@@ -361,29 +395,47 @@ impl Reader {
                 opening: false,
             });
         }
-        if self.terms.ring_holds_nothing && self.terms.reads_from == ReadFrom::Held {
-            told.extend(self.settle(None));
+        // With no position, nothing says what it was handed.
+        if self.terms.reads_from == ReadFrom::Held {
+            told.extend(self.prompts_owed());
+            if self.terms.ring_holds_nothing {
+                told.extend(self.settle(None));
+            }
         }
         told
     }
 
-    /// The first event after the snapshot is a gap: the reader's position is lost. Counted, it
-    /// says where the replay begins, which settles what the snapshot owes; uncounted, the event
-    /// after it does, and a turn's opening owed goes ahead of the gap's frame, held until then.
+    /// The openings of the prompts its snapshot owes it, as it is handed them.
+    fn prompts_owed(&mut self) -> Vec<SseEvent> {
+        std::mem::take(&mut self.prompts_owed)
+            .iter()
+            .map(|prompt| self.opened(prompt))
+            .collect()
+    }
+
+    /// The first event after the snapshot is a gap: the reader's position is lost. What it may
+    /// have lost of the present, the turn's start and the prompts still open, goes first, since
+    /// nothing after it may say so. Counted, the gap says where the replay begins, which settles
+    /// what the snapshot owes; uncounted, the event after it does, and a turn's opening owed goes
+    /// ahead of the gap's frame, held until then.
     fn gap_first(&mut self, missed: Option<u64>) -> Vec<SseEvent> {
+        let mut told: Vec<SseEvent> = self.start_owed.take().into_iter().collect();
+        told.extend(self.prompts_owed());
         let gap = Gap { dropped: missed }.event(Some(self.terms.session));
         let (Some(missed), ReadFrom::After(after)) = (missed, self.terms.reads_from) else {
             // Nothing is replayed behind the gap, and on an idle session nothing may follow it.
             if self.terms.ring_holds_nothing {
                 self.phase = Phase::Live;
-                return around_the_gap(self.owed.take(), Some(gap));
+                told.extend(around_the_gap(self.owed.take(), Some(gap)));
+                return told;
             }
             self.phase = Phase::GapUncounted;
             if self.owed.as_ref().is_some_and(|owed| owed.opening) {
                 self.held_gap = Some(gap);
-                return Vec::new();
+            } else {
+                told.push(gap);
             }
-            return vec![gap];
+            return told;
         };
         self.phase = Phase::Live;
         let held_from = after.0.saturating_add(missed).saturating_add(1);
@@ -391,7 +443,8 @@ impl Reader {
             .owed
             .take()
             .filter(|owed| owed.id.0 > after.0 && owed.id.0 < held_from);
-        around_the_gap(lost, Some(gap))
+        told.extend(around_the_gap(lost, Some(gap)));
+        told
     }
 
     /// What the snapshot owes, settled by the first event after it, or after its uncounted gap,
@@ -400,6 +453,9 @@ impl Reader {
     /// event it replays, and nothing when what comes first was published after the snapshot.
     fn settle(&mut self, first: Option<EventId>) -> Vec<SseEvent> {
         let phase = std::mem::replace(&mut self.phase, Phase::Live);
+        // Still owed, these were lost to no gap: the replay holds them, or the reader had them.
+        self.start_owed = None;
+        self.prompts_owed.clear();
         let replayed = first.filter(|first| {
             self.replayed_through
                 .is_some_and(|through| *first <= through)
@@ -486,7 +542,7 @@ impl Reader {
                 json_of(notice_view(notice), "a notice"),
                 None,
             )]),
-            Event::Gap { missed } => {
+            Event::Gap { missed, .. } => {
                 self.lagged = Some(missed.unwrap_or(0));
                 self.lag_turn = self.turn.as_ref().map(|turn| turn.turn_id);
                 frames(vec![
@@ -672,26 +728,36 @@ impl Reader {
         }
     }
 
-    /// A prompt opening, sent when it is told live or replayed while it is still open, and
-    /// closing.
+    /// A prompt opening, sent when it is told live or replayed while it is still open and the
+    /// reader was not handed it, and closing.
     fn prompt(&mut self, id: Option<EventId>, prompt: &PromptEvent) -> Vec<SseEvent> {
-        let session = self.terms.session;
         match prompt {
             PromptEvent::Opened(opened) => {
                 let replayed =
                     id.is_some_and(|id| self.replayed_through.is_some_and(|through| id <= through));
-                if replayed && !self.open_at_attach.contains(&opened.id) {
+                if replayed
+                    && (!self.open_at_attach.contains(&opened.id)
+                        || self.told_prompts.contains(&opened.id))
+                {
                     return Vec::new();
                 }
-                let own = opened.turn_id.filter(|_| opened.asked_by == session);
-                let (event_type, data) = prompt_opened(opened, session, self.terms.sub_agent);
-                vec![self.said(event_type, data, own)]
+                vec![self.opened(opened)]
             }
             PromptEvent::Closed { id, outcome, asked } => {
+                self.told_prompts.remove(id);
                 let (event_type, data) = prompt_closed(*id, outcome, *asked);
                 vec![self.said(event_type, data, None)]
             }
         }
+    }
+
+    /// The opening of `prompt`, which the reader is handed once.
+    fn opened(&mut self, prompt: &Prompt) -> SseEvent {
+        self.told_prompts.insert(prompt.id);
+        let session = self.terms.session;
+        let own = prompt.turn_id.filter(|_| prompt.asked_by == session);
+        let (event_type, data) = prompt_opened(prompt, session, self.terms.sub_agent);
+        self.said(event_type, data, own)
     }
 
     /// A turn's end on this reader's wire: a sub-agent's in the shape its row records, a turn
@@ -704,7 +770,7 @@ impl Reader {
             closing.ending.status == TurnStatus::Canceled
                 && closing.ending.reason == Some(CancelReason::SseLag)
         }) {
-            lag_terminal_parts(skipped, closing.turn_id, session)
+            lag_terminal_parts(skipped, closing, session)
         } else {
             terminal_parts(closing, session, self.terms.relay_provider_errors)
         };
@@ -885,27 +951,44 @@ pub(crate) fn terminal_parts(
             turn_id,
             session,
         ),
-        TurnStatus::Failed => {
-            let problem = failure_problem(closing, relay_provider_errors)
-                .instance(format!("/v1/sessions/{session}/turns"));
-            let mut data = Map::from_iter([
-                ("turn_id".into(), json!(turn_id.to_string())),
-                ("session_id".into(), json!(session.to_string())),
-                ("error".into(), json_of(problem, "a turn's failure")),
-            ]);
-            if let Some(withdrawn) = message_withdrawn(closing) {
-                data.insert("message_withdrawn".into(), Value::Bool(withdrawn));
-            }
-            (SseEventType::TurnFailed, Value::Object(data))
-        }
+        TurnStatus::Failed => failed_parts(
+            failure_problem(closing, relay_provider_errors),
+            closing,
+            session,
+        ),
     };
+    at_its_end(closing, &mut data);
+    (event_type, data)
+}
+
+/// The `turn.failed` of the turn `closing` ended, failed on `problem`, before what
+/// [`at_its_end`] adds: with `message_withdrawn` when the turn began.
+fn failed_parts(
+    problem: ProblemDetail,
+    closing: &TurnClosing,
+    session: Uuid,
+) -> (SseEventType, Value) {
+    let problem = problem.instance(format!("/v1/sessions/{session}/turns"));
+    let mut data = Map::from_iter([
+        ("turn_id".into(), json!(closing.turn_id.to_string())),
+        ("session_id".into(), json!(session.to_string())),
+        ("error".into(), json_of(problem, "a turn's failure")),
+    ]);
+    if let Some(withdrawn) = message_withdrawn(closing) {
+        data.insert("message_withdrawn".into(), Value::Bool(withdrawn));
+    }
+    (SseEventType::TurnFailed, Value::Object(data))
+}
+
+/// What every terminal of a turn that began carries of how it ended: the conversation's position
+/// at its end, and the profile that served it when that was not the session's own.
+fn at_its_end(closing: &TurnClosing, data: &mut Value) {
     if let Some(fields) = data.as_object_mut() {
         fields.insert("position".into(), json!(closing.position.0));
-        if let Some(profile) = &ending.profile {
+        if let Some(profile) = &closing.ending.profile {
             fields.insert("profile".into(), json!(profile));
         }
     }
-    (event_type, data)
 }
 
 /// Whether a turn that ended took its message back: none for a compaction's, which had no message
@@ -1425,7 +1508,7 @@ impl ServerFeed {
                 stamp(&mut data, *session, published.turn);
                 frame(event_type, data)
             }
-            ProcessEvent::Gap { missed } => {
+            ProcessEvent::Gap { missed, .. } => {
                 vec![Out::Frame(Gap { dropped: *missed }.event(None))]
             }
             ProcessEvent::Turn { .. }
@@ -1703,32 +1786,27 @@ pub(crate) fn event_errors(
     (full, slim)
 }
 
-/// The terminal a stream ends with when its consumer fell behind and the turn was canceled for
-/// it, as `(event type, payload)`: a `turn.failed` whose `error` is the cataloged `sse-lag`
-/// problem, so a retry is the remedy it invites. A consumer that fell behind while someone else
-/// kept reading gets no terminal, since the turn goes on; it is caught up from the ring instead.
+/// The terminal a stream ends with when its consumer fell behind and the turn `closing` ended was
+/// canceled for it, as `(event type, payload)`: a `turn.failed` whose `error` is the cataloged
+/// `sse-lag` problem, so a retry is the remedy it invites, carrying what every `turn.failed` does.
+/// A consumer that fell behind while someone else kept reading gets no terminal, since the turn
+/// goes on; it is caught up from the ring instead.
 pub(crate) fn lag_terminal_parts(
     skipped: u64,
-    turn_id: Uuid,
+    closing: &TurnClosing,
     session_id: Uuid,
-) -> (crate::sse::SseEventType, serde_json::Value) {
-    let problem = crate::errors::ProblemDetail::new(
-        crate::errors::ErrorKind::SseLag,
+) -> (SseEventType, Value) {
+    let problem = ProblemDetail::new(
+        ErrorKind::SseLag,
         axum::http::StatusCode::INTERNAL_SERVER_ERROR,
         format!(
             "SSE consumer fell behind and {skipped} event(s) were dropped, so the turn was \
              canceled; retry it"
         ),
-    )
-    .instance(format!("/v1/sessions/{session_id}/turns"));
-    (
-        crate::sse::SseEventType::TurnFailed,
-        serde_json::json!({
-            "turn_id": turn_id.to_string(),
-            "session_id": session_id.to_string(),
-            "error": serde_json::to_value(problem).unwrap_or(serde_json::Value::Null),
-        }),
-    )
+    );
+    let (event_type, mut data) = failed_parts(problem, closing, session_id);
+    at_its_end(closing, &mut data);
+    (event_type, data)
 }
 
 /// What a stream that closed under the turn its reader followed, with no outcome recorded, says

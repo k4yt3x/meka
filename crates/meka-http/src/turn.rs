@@ -31,7 +31,7 @@ use crate::{
     errors::{ErrorKind, ProblemDetail},
     feed::{Reading, Source, capabilities, frames_of, sse_response},
     frames::{HeldAnswer, Reader, ReaderTerms},
-    idempotency::{IdempotencyTicket, LookupOutcome, hash_body},
+    idempotency::{IdempotencyTicket, LookupOutcome, hash_body, idempotency_key},
     scope,
     sessions::{agent_build_problem, turn_in_flight_conflict},
     state::ServeState,
@@ -70,7 +70,7 @@ pub(crate) async fn submit(
     headers: HeaderMap,
     raw_body: Bytes,
 ) -> Result<Response, ProblemDetail> {
-    let idempotency_key = idempotency_header(&headers)?;
+    let sent_key = idempotency_key(&headers)?;
     let body: TurnRequest = serde_json::from_slice(&raw_body)
         .map_err(|error| ProblemDetail::invalid_body("turn", error))?;
     // A held stream has no envelope to replay, so its key is not looked up; a detached request's
@@ -78,7 +78,7 @@ pub(crate) async fn submit(
     let cacheable_key = if body.stream && !body.detach {
         None
     } else {
-        idempotency_key
+        sent_key
     };
     let ticket = match cacheable_key.as_deref() {
         Some(key) => match look_up_key(
@@ -361,7 +361,7 @@ async fn answer_detached(
             let turn = admitted.turn_id;
             let record = state.runtime.catalog().turn(session_id, turn).await;
             match &record {
-                Ok(record) => commit_accepted(ticket, record).await,
+                Ok(record) => commit_accepted(ticket, session_id, record).await,
                 Err(_) => drop(ticket),
             }
             Ok(DetachedStart { turn, record })
@@ -473,21 +473,15 @@ async fn skill_invocation(
     name: &str,
     directive: String,
 ) -> Result<ContentBlock, ProblemDetail> {
+    // `[skills].enabled` hides skills from the model; a person names one whatever it says.
     let skills = state.runtime.skills();
-    let refused = |sentence: String| {
-        ProblemDetail::new(
-            ErrorKind::InvalidBody,
-            StatusCode::UNPROCESSABLE_ENTITY,
-            sentence,
-        )
-    };
-    // With skills off no session is offered one, and none is found.
-    if !skills.is_enabled() {
-        return Err(refused(meka_base::text::no_entry_named("skill", name)));
-    }
     let installed = skills.list().await;
     if installed.find(name).is_none() {
-        return Err(refused(installed.unavailable(name)));
+        return Err(ProblemDetail::new(
+            ErrorKind::InvalidBody,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            installed.unavailable(name),
+        ));
     }
     let body = skills.body(name).await.map_err(|error| {
         ProblemDetail::internal_sanitized(&format!("failed to load skill '{name}'"), error)
@@ -822,7 +816,7 @@ pub(crate) async fn commit_idempotency(
         ),
     };
     if let Ok(bytes) = bytes {
-        ticket.commit(status.as_u16(), bytes).await;
+        ticket.commit(status.as_u16(), bytes, None).await;
     }
     // If serialization failed (extraordinarily unlikely; TurnResponse / ProblemDetail are both
     // pure-data serde types), drop the ticket without commit so the Pending entry is removed and
@@ -924,44 +918,11 @@ pub(crate) fn stored_source(media_type: String, bytes: &[u8]) -> meka_base::imag
     }
 }
 
-/// Extract the `Idempotency-Key` header, validating that it isn't empty and stays within
-/// reasonable size bounds. Returns `Ok(None)` when the header is absent.
-///
-/// All validation failures map to 422 `invalid-body` so the status code is consistent with the
-/// body-parse error path and matches the spec's error-catalog table for `invalid-body`.
-pub(crate) fn idempotency_header(headers: &HeaderMap) -> Result<Option<String>, ProblemDetail> {
-    let Some(value) = headers.get("idempotency-key") else {
-        return Ok(None);
-    };
-    let value = value.to_str().map_err(|_| {
-        ProblemDetail::new(
-            ErrorKind::InvalidBody,
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "Idempotency-Key header must be ASCII",
-        )
-    })?;
-    let trimmed = value.trim();
-    if trimmed.is_empty() {
-        return Err(ProblemDetail::new(
-            ErrorKind::InvalidBody,
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "Idempotency-Key header must not be empty",
-        ));
-    }
-    if trimmed.len() > 255 {
-        return Err(ProblemDetail::new(
-            ErrorKind::InvalidBody,
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "Idempotency-Key header is too long (max 255 chars)",
-        ));
-    }
-    Ok(Some(trimmed.to_string()))
-}
-
 /// Re-build an `axum::Response` from a [`crate::idempotency::CachedResponse`]. Sets the
 /// same status code the original handler returned, and picks the content-type to match: a 2xx
 /// body is a serialized `TurnResponse` (`application/json`); a 4xx/5xx body is a serialized
-/// `ProblemDetail` (`application/problem+json` per RFC 9457).
+/// `ProblemDetail` (`application/problem+json` per RFC 9457). A `Location` the answer named its
+/// resource by is named again.
 pub(crate) fn cached_response_into_axum(entry: crate::idempotency::CachedResponse) -> Response {
     let status = StatusCode::from_u16(entry.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     let content_type = if status.is_success() {
@@ -969,7 +930,7 @@ pub(crate) fn cached_response_into_axum(entry: crate::idempotency::CachedRespons
     } else {
         "application/problem+json"
     };
-    (
+    let mut response = (
         status,
         [(
             axum::http::header::CONTENT_TYPE,
@@ -977,7 +938,22 @@ pub(crate) fn cached_response_into_axum(entry: crate::idempotency::CachedRespons
         )],
         axum::body::Body::from(entry.body),
     )
-        .into_response()
+        .into_response();
+    if let Some(location) = entry
+        .location
+        .and_then(|location| axum::http::HeaderValue::try_from(location).ok())
+    {
+        response
+            .headers_mut()
+            .insert(axum::http::header::LOCATION, location);
+    }
+    response
+}
+
+/// Where turn `turn_id` of session `session_id` is read: the `Location` a detached request's
+/// `202` names.
+fn turn_location(session_id: Uuid, turn_id: Uuid) -> String {
+    format!("/v1/sessions/{session_id}/turns/{turn_id}")
 }
 
 /// The `202 Accepted` a detached request is answered with: the turn as its record, and where to
@@ -986,10 +962,12 @@ pub(crate) fn accepted_response(
     session_id: Uuid,
     record: &meka_base::turn::TurnRecord,
 ) -> Response {
-    let location = format!("/v1/sessions/{session_id}/turns/{}", record.id);
     (
         StatusCode::ACCEPTED,
-        [(axum::http::header::LOCATION, location)],
+        [(
+            axum::http::header::LOCATION,
+            turn_location(session_id, record.id),
+        )],
         Json(meka_runtime::view::TurnView::new(
             record,
             crate::errors::api_wording,
@@ -999,11 +977,12 @@ pub(crate) fn accepted_response(
 }
 
 /// Record a detached request's admission against its `Idempotency-Key`, if it had one. The
-/// admission is the whole of what the request was answered, so a replay answers the same 202
-/// whatever became of the turn: the client chose not to wait, and the outcome is the turn
-/// resource's to report.
+/// admission is the whole of what the request was answered, so a replay answers the same 202,
+/// `Location` included, whatever became of the turn: the client chose not to wait, and the
+/// outcome is the turn resource's to report.
 pub(crate) async fn commit_accepted(
     ticket: Option<crate::idempotency::IdempotencyTicket>,
+    session_id: Uuid,
     record: &meka_base::turn::TurnRecord,
 ) {
     let Some(ticket) = ticket else {
@@ -1013,7 +992,15 @@ pub(crate) async fn commit_accepted(
         record,
         crate::errors::api_wording,
     )) {
-        Ok(bytes) => ticket.commit(StatusCode::ACCEPTED.as_u16(), bytes).await,
+        Ok(bytes) => {
+            ticket
+                .commit(
+                    StatusCode::ACCEPTED.as_u16(),
+                    bytes,
+                    Some(turn_location(session_id, record.id)),
+                )
+                .await;
+        }
         // Dropped uncommitted, so the `Pending` entry goes and a retry re-executes rather than
         // meeting a permanent 409.
         Err(error) => tracing::warn!("failed to serialize the turn record for the key: {error}"),

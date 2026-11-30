@@ -15,7 +15,9 @@ async fn the_same_key_against_two_sessions_does_not_cross_answer() {
         LookupOutcome::Miss(ticket) => ticket,
         other => panic!("expected a miss, got {other:?}"),
     };
-    ticket.commit(200, b"session-a transcript".to_vec()).await;
+    ticket
+        .commit(200, b"session-a transcript".to_vec(), None)
+        .await;
 
     // The other session must run its own turn, not be handed session A's answer.
     match cache
@@ -52,7 +54,7 @@ async fn a_token_cannot_hold_more_than_its_byte_budget() {
             LookupOutcome::Miss(ticket) => ticket,
             other => panic!("expected a miss, got {other:?}"),
         };
-        ticket.commit(200, vec![b'x'; 400]).await;
+        ticket.commit(200, vec![b'x'; 400], None).await;
     }
 
     let held: usize = cache
@@ -77,7 +79,7 @@ async fn hit_returns_cached_response_after_commit() {
         LookupOutcome::Miss(t) => t,
         other => panic!("expected Miss, got {other:?}"),
     };
-    ticket.commit(200, b"response".to_vec()).await;
+    ticket.commit(200, b"response".to_vec(), None).await;
     match cache.lookup_and_mark("token1", "", "key-a", &hash).await {
         LookupOutcome::Hit(entry) => {
             assert_eq!(entry.status, 200);
@@ -99,7 +101,7 @@ async fn body_mismatch_returns_conflict() {
         LookupOutcome::Miss(t) => t,
         _ => panic!("expected Miss"),
     };
-    ticket.commit(200, b"response".to_vec()).await;
+    ticket.commit(200, b"response".to_vec(), None).await;
     assert!(matches!(
         cache
             .lookup_and_mark("token1", "", "key-a", &different)
@@ -175,7 +177,7 @@ async fn per_token_namespacing() {
         LookupOutcome::Miss(t) => t,
         _ => panic!("expected Miss"),
     };
-    ticket.commit(200, b"a".to_vec()).await;
+    ticket.commit(200, b"a".to_vec(), None).await;
     // token2 sees no entry: distinct namespaces.
     assert!(matches!(
         cache.lookup_and_mark("token2", "", "key", &hash).await,
@@ -197,7 +199,7 @@ async fn per_token_cap_evicts_oldest_cached_entry() {
             _ => panic!("expected Miss for fresh key {i}"),
         };
         ticket
-            .commit(200, format!("response-{i}").into_bytes())
+            .commit(200, format!("response-{i}").into_bytes(), None)
             .await;
         // Spread `stored_at` so LRU order is unambiguous.
         tokio::time::sleep(Duration::from_millis(5)).await;
@@ -209,7 +211,7 @@ async fn per_token_cap_evicts_oldest_cached_entry() {
         LookupOutcome::Miss(t) => t,
         other => panic!("expected Miss after eviction, got {other:?}"),
     };
-    ticket.commit(200, b"response-3".to_vec()).await;
+    ticket.commit(200, b"response-3".to_vec(), None).await;
 
     // `k0` is gone; `k1`, `k2`, `k3` remain.
     let h0 = hash_body(b"body-0");
@@ -276,7 +278,7 @@ async fn expired_cached_entry_is_a_miss() {
         LookupOutcome::Miss(t) => t,
         _ => panic!("expected Miss"),
     };
-    ticket.commit(200, b"a".to_vec()).await;
+    ticket.commit(200, b"a".to_vec(), None).await;
     tokio::time::sleep(Duration::from_millis(50)).await;
     assert!(matches!(
         cache.lookup_and_mark("token1", "", "key", &hash).await,

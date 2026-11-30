@@ -95,14 +95,10 @@ pub(crate) async fn skills(
     State(state): State<ServeState>,
     _scoped: scope::Scoped<scope::AnyRead>,
 ) -> Json<Vec<SkillView>> {
-    let skills = state.runtime.skills();
-    // The door reaches the store whatever `[skills].enabled` says; the palette offers what the
-    // sessions' agents are offered, which is nothing while it is off.
-    if !skills.is_enabled() {
-        return Json(Vec::new());
-    }
     Json(
-        skills
+        state
+            .runtime
+            .skills()
             .list()
             .await
             .skills

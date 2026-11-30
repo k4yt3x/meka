@@ -1089,7 +1089,7 @@ Controls the skill store. See the [Skills](../usage/skills.md) guide.
 enabled = false
 ```
 
-Setting `enabled = false` keeps every skill tool's schema out of every request and renders no skills section. Files already in `~/.config/meka/skills/` are left untouched.
+Setting `enabled = false` keeps every skill tool's schema out of every request and renders no skills section. Files already in `~/.config/meka/skills/` are left untouched. It hides skills from the model alone: a skill you invoke yourself with `--skill`, `/skill` or a turn's `options.skill` still runs, and `meka skill` and the `/v1/skills` endpoints still manage the store.
 
 `agent_managed = true` lets the agent author its own skills. It is off by default because you normally curate that store yourself; it exists for a long-running agent that dispatches sub-agents, where a skill is the only artifact that both survives the session and can be handed to a sub-agent as its task. Sub-agents never receive the authoring tools whatever this is set to. See [Letting the agent manage skills](../usage/skills.md#letting-the-agent-manage-skills).
 

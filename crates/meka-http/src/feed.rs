@@ -21,7 +21,7 @@ use meka_runtime::{
     handle::SessionHandle,
     observer::{ElicitationKinds, Observer, Subscription},
     process::Runtime,
-    stream::ProcessEvent,
+    stream::{ProcessEvent, ProcessSubscription},
 };
 use serde::Deserialize;
 use uuid::Uuid;
@@ -87,9 +87,9 @@ pub(crate) fn frames_of(
 }
 
 /// `reading`'s frames from `subscription` on, as the reader translates its events, a session's
-/// record read as it is due. A gap the runtime tells the reader for falling behind, any but the one
-/// that follows the snapshot of a reader resuming after an id, attaches it again after the last
-/// event it was handed, as a reconnect would be.
+/// record read as it is due. A gap the runtime tells the reader for falling behind attaches it
+/// again after the last event it was handed, as a reconnect would be; the gap of a position the
+/// ring no longer reaches is the client's to be told.
 pub(crate) fn frames(
     state: ServeState,
     reading: Reading,
@@ -99,9 +99,6 @@ pub(crate) fn frames(
         let Reading { source, observer, mut reader, ends_with, holds_the_turn } = reading;
         // Where the reader stands before it is handed a numbered event: where it attached.
         let mut resume = observer.reads_from;
-        // A gap that follows the snapshot of a reader resuming after an id says where its
-        // position was lost, and is the client's to be told.
-        let mut resumed = matches!(resume, ReadFrom::After(_));
         loop {
             let published = tokio::select! {
                 biased;
@@ -111,28 +108,21 @@ pub(crate) fn frames(
             let Some(published) = published else {
                 break;
             };
-            let behind = match &*published.event {
-                Event::Attached(snapshot) => {
-                    if resume == ReadFrom::Now {
-                        resume = ReadFrom::After(snapshot.event);
-                    }
-                    false
-                }
-                Event::Gap { .. } => !std::mem::take(&mut resumed),
-                _ => {
-                    resumed = false;
-                    false
-                }
-            };
-            if let Event::Gap { missed } = &*published.event
-                && behind
+            if let Event::Attached(snapshot) = &*published.event
+                && resume == ReadFrom::Now
+            {
+                resume = ReadFrom::After(snapshot.event);
+            }
+            if let Event::Gap {
+                missed,
+                behind: true,
+            } = &*published.event
             {
                 resume = reader.last_event().map_or(resume, ReadFrom::After);
                 match ends_with.filter(|_| holds_the_turn) {
                     Some(turn) => reader.catches_up(resume, *missed, turn),
                     None => reader.reads_again(resume),
                 }
-                resumed = matches!(resume, ReadFrom::After(_));
                 let again = Observer {
                     reads_from: resume,
                     ..observer.clone()
@@ -275,17 +265,15 @@ pub(crate) async fn session_feed(
         scope::require(&scoped.principal, "sessions:w")?;
     }
     let reads_from = reads_from(last_event_id_of(&headers, query.last_event_id));
-    let listed = state
-        .runtime
-        .catalog()
-        .show(id)
-        .await
-        .map_err(|error| agent_build_problem(id, "failed to read session", error))?;
-    let parent = listed.record.row.as_ref().and_then(|row| row.parent_id);
+    let catalog = state.runtime.catalog();
+    let read_refused = |error| agent_build_problem(id, "failed to read session", error);
+    let listed = catalog.show(id).await.map_err(read_refused)?;
+    let spawned = catalog.spawn_terms(id).await.map_err(read_refused)?;
+    let parent = spawned.and_then(|terms| terms.parent);
     let capabilities = capabilities(&state, &listed).await;
     // A reader keeps the session loaded when its token could have loaded it; a sub-agent's
     // residency is its parent's.
-    let driver = scoped.principal.has_scope("sessions:w") && parent.is_none();
+    let driver = scoped.principal.has_scope("sessions:w") && spawned.is_none();
     let observer = Observer {
         reads_from,
         attends: query.attend.then_some(Some(APPROVAL_TIMEOUT)),
@@ -308,7 +296,7 @@ pub(crate) async fn session_feed(
     };
     let subscription = attached.map_err(|error| match error {
         // A sub-agent's that runs here may only be watched.
-        MekaError::SessionNotDrivable(_) if parent.is_some() => subagent_feed_attended(id),
+        MekaError::SessionNotDrivable(_) if spawned.is_some() => subagent_feed_attended(id, parent),
         // A sub-agent's that does not run here, its parent in the store or not: only its parent
         // opens it.
         MekaError::SessionNotDrivable(_) | MekaError::SubagentNotRunning(_) => {
@@ -322,7 +310,7 @@ pub(crate) async fn session_feed(
         reads_from,
         reasoning: capabilities.supports_reasoning_stream,
         relay_provider_errors: state.config.relay_provider_errors,
-        sub_agent: parent.is_some(),
+        sub_agent: spawned.is_some(),
         ring_holds_nothing: state.config.stream_replay_events == 0,
     });
     // An attending reader answers prompts and a reader that keeps the session loaded holds what
@@ -373,12 +361,25 @@ pub(crate) async fn server_feed(
 ) -> Result<Response, ProblemDetail> {
     let reads_from = reads_from(last_event_id_of(&headers, query.last_event_id));
     let revoked = state.auth.revoked(&scoped.principal, &["sessions:r"]);
-    let stream = async_stream::stream! {
-        yield Ok::<_, Infallible>(SseFrame::default().retry(std::time::Duration::from_secs(3)));
-        let mut subscription = state.runtime.subscribe(reads_from);
+    let subscription = state.runtime.subscribe(reads_from);
+    let hint = SseFrame::default().retry(std::time::Duration::from_secs(3));
+    let stream = futures::stream::once(async move { Ok(hint) })
+        .chain(server_frames(state, reads_from, subscription).map(|frame| Ok(frame.into_axum())));
+    Ok(sse_response(stream, revoked))
+}
+
+/// The server feed's frames from `subscription`, made reading `reads_from`, on, a session's
+/// record read as it is due. A reader that falls behind is subscribed again after the last event
+/// it was handed, as a reconnect would be; the gap of a position the ring no longer reaches is
+/// its client's to be told.
+pub(crate) fn server_frames(
+    state: ServeState,
+    reads_from: ReadFrom,
+    mut subscription: ProcessSubscription,
+) -> impl Stream<Item = SseEvent> + Send {
+    async_stream::stream! {
         let mut feed = ServerFeed::new(state.config.relay_provider_errors);
         let mut last = None;
-        let mut first = true;
         loop {
             let published = tokio::select! {
                 biased;
@@ -388,25 +389,20 @@ pub(crate) async fn server_feed(
             let Some(published) = published else {
                 break;
             };
-            // A gap past the first word is the reader falling behind: subscribed again after the
-            // last event it was handed, as a reconnect would be.
-            if matches!(&*published.event, ProcessEvent::Gap { .. }) && !first {
+            if matches!(&*published.event, ProcessEvent::Gap { behind: true, .. }) {
                 subscription = state
                     .runtime
                     .subscribe(last.map_or(reads_from, ReadFrom::After));
-                first = true;
                 continue;
             }
-            first = false;
             last = published.id.or(last);
             for out in feed.translate(&published) {
                 if let Some(frame) = framed(&state, out).await {
-                    yield Ok(frame.into_axum());
+                    yield frame;
                 }
             }
         }
-    };
-    Ok(sse_response(stream, revoked))
+    }
 }
 
 /// A hole in what a reader is handed: numbered events between its position and what the feed can
@@ -451,14 +447,14 @@ pub(crate) struct StreamQuery {
     pub(crate) attend: bool,
 }
 
-/// The 422 for `attend` on the feed of a sub-agent, `id`, which is read-only.
-pub(crate) fn subagent_feed_attended(id: Uuid) -> ProblemDetail {
+/// The 422 for `attend` on the feed of a sub-agent, `id`, spawned by `parent`, which is read-only.
+pub(crate) fn subagent_feed_attended(id: Uuid, parent: Option<Uuid>) -> ProblemDetail {
     ProblemDetail::new(
         ErrorKind::SessionNotDrivable,
         StatusCode::UNPROCESSABLE_ENTITY,
         format!(
-            "session '{id}' is a sub-agent, whose prompts are answered on its parent's feed; read \
-             this one without `attend`"
+            "{}, whose prompts are answered on its parent's feed; read this one without `attend`",
+            meka_runtime::catalog::SpawnTerms { parent }.describe(id)
         ),
     )
     .with("session_id", id.to_string())

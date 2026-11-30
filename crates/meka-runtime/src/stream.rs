@@ -74,6 +74,9 @@ pub enum ProcessEvent {
     /// counted.
     Gap {
         missed: Option<u64>,
+        /// Whether it fell behind, its own queue full, so the ring may still hold what it lost;
+        /// otherwise the ring no longer held what followed the position it subscribed after.
+        behind: bool,
     },
 }
 
@@ -82,8 +85,8 @@ impl Vocabulary for ProcessEvent {
         !matches!(self, Self::Gap { .. })
     }
 
-    fn gap(missed: Option<u64>) -> Self {
-        Self::Gap { missed }
+    fn gap(missed: Option<u64>, behind: bool) -> Self {
+        Self::Gap { missed, behind }
     }
 
     /// None: a subscription ends with nothing said, once what it holds is read.
