@@ -1,6 +1,6 @@
 use super::*;
 
-/// A sub-agent's refusal reaches the client as its own words, not as "consult server logs".
+/// A sub-agent's refusal reaches the client as its own words, not as an internal error.
 ///
 /// The refusal names the parent and `agent_followup`, and every sentence of that is Meka's
 /// own; sanitizing it would leave a `sessions:w` holder with a 500 and no way to learn that

@@ -292,6 +292,11 @@ impl Hearing {
         }
     }
 
+    /// Whether a press still waits on its stop's answer: one made that has not been counted yet.
+    pub fn is_awaiting_a_stop(&self) -> bool {
+        !self.stops.is_empty()
+    }
+
     /// The next press counted on its stop's answer; never while no press waits on one. Safe to
     /// race and drop: an answer not read yet stays to be read.
     pub async fn answered(&mut self, runtime: &meka_runtime::process::Runtime) -> Heard {

@@ -1124,3 +1124,50 @@ async fn a_press_while_the_session_opens_compacts_nothing() {
     let store = fixture.store().await;
     assert_eq!(store.count_compactions(id).await.expect("counted"), 0);
 }
+
+/// A press heard while the session opens, whose stop the session serves only after it has
+/// answered the opening's status, still stops the run before anything is compacted, as a press
+/// whose answer came first does.
+#[tokio::test(start_paused = true)]
+async fn a_press_while_the_session_opens_answered_after_it_compacts_nothing() {
+    let mut fixture = Fixture::compacting(vec![text_round("never asked")], "").await;
+    let id = fixture
+        .stored_exchange(false, ClientAnswers::default())
+        .await;
+    let runtime = fixture
+        .opened
+        .as_ref()
+        .expect("not run yet")
+        .runtime
+        .clone();
+    let (press, compacting) = fixture.compact(id, None);
+    let mut compacting = std::pin::pin!(compacting);
+    // Until the run has opened the session and asked for its status.
+    let handle = loop {
+        if let Some((handle, _)) = runtime.lookup(id) {
+            break handle;
+        }
+        tokio::select! {
+            left = &mut compacting => panic!("the run ended before it opened: {left:?}"),
+            () = tokio::task::yield_now() => {}
+        }
+    };
+    // The session answers the status, then is busy a moment before it serves the press's stop.
+    let go_on = handle.stall_for_test();
+    press.send(Interruption::Press).expect("the run listens");
+    let ended = tokio::select! {
+        left = &mut compacting => Some(left),
+        () = tokio::time::sleep(Duration::from_millis(50)) => None,
+    };
+    drop(go_on);
+    let left = match ended {
+        Some(left) => left,
+        None => within(compacting).await,
+    };
+    let asked = fixture.provider.streams().len() + fixture.provider.completions().len();
+    assert_eq!(
+        asked, 0,
+        "nothing was asked of the provider after the press: {left:?}"
+    );
+    assert!(interrupted(&left), "{left:?}");
+}

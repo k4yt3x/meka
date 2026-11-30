@@ -56,9 +56,8 @@ fn the_upstream_body_travels_only_when_the_operator_asked_for_it() {
         MekaError::ContextOverflow(leaky.to_string()),
     ] {
         let withheld = ProblemDetail::for_error(&error, false);
-        // Kept because a deleted arm falls to the catch-all, whose detail is "internal server
-        // error; consult server logs" -- it contains neither secret, so the redaction checks
-        // alone would pass it.
+        // Kept because a deleted arm falls to the catch-all, whose detail is the internal
+        // sentence: it contains neither secret, so the redaction checks alone would pass it.
         assert_eq!(withheld.status, 502, "{error}");
         let body = serde_json::to_string(&withheld).expect("serialize");
         assert!(

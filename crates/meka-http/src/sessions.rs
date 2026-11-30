@@ -567,7 +567,7 @@ impl From<ClientAnswers> for SessionCapabilities {
 /// sends no request, so no upstream has spoken.
 ///
 /// A `MekaError` of the [`ErrorKind::Internal`] kind, or an error that is no `MekaError`, is a
-/// server fault: it answers "internal server error; consult server logs", with `context` and the
+/// server fault: it answers "internal error; the reason is in the Meka log", with `context` and the
 /// error in the log. [`meka_base::error::MekaError::Installation`] is one, Meka's own sentence but
 /// naming the operator's `ca_cert_file`, proxy or `base_url`, which no caller can act on and none
 /// should read.

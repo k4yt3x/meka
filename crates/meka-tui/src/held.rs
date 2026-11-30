@@ -57,6 +57,10 @@ pub(crate) fn an_image_waits(waited_on: Option<&str>) -> String {
     }
 }
 
+/// What a start that cannot wait is told to wait for when a rewind, fork or export holds the
+/// session and no turn runs.
+const AN_EDIT: &str = "the rewind, fork or export under way";
+
 /// What the screen says of an answer to a prompt that had closed, whatever closed it: the turn's
 /// stop, the end of the run that asked, or the deadline of a form.
 const ANSWER_DISCARDED: &str = "The question had already closed";
@@ -394,15 +398,18 @@ impl Held {
                 Ok(admitted) => post(Posted::Admitted(admitted.turn_id)),
                 // The session opened a turn of its own an instant earlier, on what waited, or an
                 // edit of it runs: words go where words typed during a turn go.
-                Err(MekaError::TurnInFlight { .. } | MekaError::EditInFlight { .. }) => {
+                Err(busy @ (MekaError::TurnInFlight { .. } | MekaError::EditInFlight { .. })) => {
                     match if_busy {
                         IfBusy::Queue(words) => {
                             let queued = session.enqueue(item_typed(InboxClass::Followup, words));
                             say_queued(queued.await, &post);
                         }
                         IfBusy::Refuse(refused) => {
+                            // An edit is no turn, and the refusal names what to wait for.
+                            let waited_on =
+                                matches!(busy, MekaError::EditInFlight { .. }).then_some(AN_EDIT);
                             post(Posted::StartRefused);
-                            post(Posted::Reply(refused.sentence(None)));
+                            post(Posted::Reply(refused.sentence(waited_on)));
                         }
                     }
                 }

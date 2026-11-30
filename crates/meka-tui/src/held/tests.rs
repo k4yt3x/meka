@@ -1056,6 +1056,42 @@ async fn words_a_turn_the_session_opened_took_the_place_of_become_a_followup() {
     );
 }
 
+/// An image or an invocation the session refuses because a rewind, a fork or an export of it is
+/// under way is told to wait for that: no turn runs, and the refusal names none.
+#[tokio::test(start_paused = true)]
+async fn a_start_refused_for_an_edit_under_way_names_the_edit() {
+    let fixture = Fixture::new(Vec::new(), true).await;
+    let first = fixture.stored().await;
+    let (mut held, mut screen) = fixture.hold(Some(first)).await;
+    let (there, go_on) = held.session().hold_the_next_flight_for_test();
+    let exported = fixture.runtime.catalog().export(first);
+    within(there).await.expect("the export's task holds");
+
+    held.start(Typed::Images(sent("look")));
+    held.start(Typed::Invocation {
+        input: sent("a skill"),
+        line: "/skill demo".to_string(),
+    });
+    screen.saw_times("done", 2).await;
+
+    let image = format!("reply: {}", an_image_waits(Some(AN_EDIT)));
+    let invocation = format!(
+        "reply: {}",
+        SlashCommand::refusal_while("/skill demo", AN_EDIT)
+    );
+    assert_eq!(screen.seen, [
+        "start refused",
+        image.as_str(),
+        "done",
+        "start refused",
+        invocation.as_str(),
+        "done"
+    ]);
+    assert!(!image.contains("turn"), "{image}");
+    drop(go_on);
+    within(exported).await.expect("exported");
+}
+
 /// An image or an invocation is refused while a switch is under way, in a sentence naming the
 /// switch, and when a turn the session opened took its place, in one naming the turn, each said to
 /// be refused and then `Done`; a start the session refuses for another reason is an error row.

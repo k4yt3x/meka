@@ -235,8 +235,9 @@ impl Run {
             }
         }
         self.held = true;
-        // Nothing has begun: the press found no turn to stop, so it stops the run.
-        if self.pressed_idle || self.signal_bound.is_some() {
+        // Nothing has begun: a press so far found no turn to stop, whether or not its stop has
+        // been answered yet, so it stops the run.
+        if self.pressed_idle || self.hearing.is_awaiting_a_stop() || self.signal_bound.is_some() {
             tracing::warn!("interrupted");
             return Ok(self.let_go(Err(MekaError::Interrupted.into())).await);
         }

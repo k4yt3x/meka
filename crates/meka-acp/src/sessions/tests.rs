@@ -1419,3 +1419,103 @@ async fn an_image_for_a_session_still_opening_goes_to_the_engine() {
     })
     .await;
 }
+
+/// A reader that joins a session while a compaction of it runs is shown that compaction's card
+/// opened before it is told how it ended, as a reader that saw it start is.
+#[tokio::test(start_paused = true)]
+async fn a_session_loaded_while_it_compacts_is_shown_the_compaction_open_before_its_end() {
+    use agent_client_protocol::v1::schema::ToolCallStatus;
+    use meka_runtime::event::{CompactionEvent, TurnEvent};
+
+    let fixture = Fixture::new(Vec::new()).await;
+    let host = Host::new(fixture.runtime.clone(), serving());
+    let gate = tokio_util::sync::CancellationToken::new();
+    let session = fixture
+        .session(Permission::Read, vec![
+            text_round("one"),
+            vec![
+                MockEvent::Hold { gate: gate.clone() },
+                MockEvent::Text {
+                    text: "Nothing to keep.".to_string(),
+                },
+                MockEvent::MessageEnd {
+                    stop_reason: MockStopReason::EndTurn,
+                },
+            ],
+            text_round("a summary"),
+        ])
+        .await;
+    let id = session.id().expect("its row");
+    let mut watching = within(session.attach(meka_runtime::observer::Observer {
+        misses_nothing: true,
+        ..meka_runtime::observer::Observer::default()
+    }))
+    .await
+    .expect("attached");
+    within(session.start(super::super::tests::says("first")))
+        .await
+        .expect("admitted");
+    within(async {
+        while let Some(published) = watching.next().await {
+            if let Event::Turn(TurnEvent::Ended(_)) = &*published.event {
+                break;
+            }
+        }
+    })
+    .await;
+    let compacting = session.compact(meka_runtime::edits::Compact::default());
+    within(async {
+        while let Some(published) = watching.next().await {
+            if let Event::Compaction(CompactionEvent::Started { .. }) = &*published.event {
+                break;
+            }
+        }
+    })
+    .await;
+    with_editor(Arc::clone(&host), async |mut editor| {
+        within(
+            editor
+                .connection
+                .send_request(LoadSessionRequest::new(
+                    SessionId::new(id.to_string()),
+                    fixture.work(),
+                ))
+                .block_task(),
+        )
+        .await
+        .expect("loaded");
+        gate.cancel();
+        within(compacting).await.expect("compacted");
+        let mut seen = Vec::new();
+        within(async {
+            loop {
+                let notification = editor.updates.recv().await.expect("the editor is told");
+                match notification.update {
+                    SessionUpdate::ToolCall(call) => {
+                        seen.push(format!("open {} {:?}", call.tool_call_id.0, call.status));
+                    }
+                    SessionUpdate::ToolCallUpdate(update) => {
+                        let ended = update.fields.status == Some(ToolCallStatus::Completed);
+                        seen.push(format!(
+                            "update {} {:?}",
+                            update.tool_call_id.0, update.fields.status
+                        ));
+                        if ended {
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        })
+        .await;
+        let ended = seen.last().expect("an end").clone();
+        let card = ended.split(' ').nth(1).expect("an id").to_string();
+        assert!(
+            seen.iter()
+                .any(|line| line.starts_with(&format!("open {card} "))),
+            "the compaction's card is opened before its end: {seen:?}"
+        );
+    })
+    .await;
+}

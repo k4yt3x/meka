@@ -89,6 +89,15 @@ server is now asked to stop only once no session holds one, and a session that h
 refused. A skill or a prompt that had one session unsubscribe for all unsubscribes in each session
 that subscribed.
 
+**A `before` that names no turn is a `404`.** `GET /v1/sessions/{id}/turns` with a `before` that
+names no turn of the session, one the turn sweep deleted between two pages say, is answered `404`
+`/errors/not-found`, where it was an empty page that read as the end of the turns. Page again from
+the newest turn.
+
+**A blank `name` on a profile `PATCH` is refused.** `PATCH /v1/profiles/{name}` with `"name": ""`
+is a `422`, as a blank name is on an account, where it was read as no rename. Leave `name` out to
+change the profile's other settings.
+
 ## 0.95 to 0.96
 
 **A working directory whose path is not valid Unicode is refused.** That is a path holding bytes that are not UTF-8, or on Windows an unpaired surrogate; any other name, in any script, is unaffected. Meka used to run there and record a different directory, with the unreadable part replaced, which it then told the model and every client. Now the screen and a one-shot run do not start in such a directory or beneath one, `/cd`, an editor's `cwd` and the HTTP API's `working_directory` refuse one, and a `meka serve` started there refuses a session that names no directory. Rename the directory, or start Meka from one outside it. A session recorded there earlier names a directory that does not exist, and a resume opens it where Meka is launched, with the warning a removed directory gets.

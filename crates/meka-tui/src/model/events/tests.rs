@@ -2215,7 +2215,7 @@ async fn a_prompt_whose_opening_never_lands_takes_its_level_at_the_first_part_th
     assert_eq!(said_lines(&screen.new), [
         "prompt \"work\" None delivered=true Level(Read)",
         "text \"Half\"",
-        "error internal server error; consult server logs\ndatabase error: failed to save message: refused",
+        "error internal error; the reason is in the Meka log\ndatabase error: failed to save message: refused",
         "turn end Failed",
     ]);
     screen.done().await;

@@ -1203,9 +1203,10 @@ impl ErrorKind {
     }
 }
 
-/// The sentence for every failure that reaches a caller as a 500: the fault is the operator's to
-/// read about, so the sentence names the log and nothing else.
-pub const INTERNAL_SENTENCE: &str = "internal server error; consult server logs";
+/// The sentence for every failure that is Meka's own fault, which reaches an HTTP caller as a 500:
+/// the fault is the operator's to read about, so the sentence names the log and nothing else, in
+/// words that hold on a terminal and in an editor as they do over HTTP.
+pub const INTERNAL_SENTENCE: &str = "internal error; the reason is in the Meka log";
 
 /// The sentence for a transient upstream failure, the same whether or not the failure carried a
 /// `Retry-After` to relay. Named rather than written twice because a caller matching on `type`

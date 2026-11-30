@@ -221,6 +221,9 @@ pub(crate) struct Updates {
     interrupted: bool,
     /// The echo of a row whose notice the engine tells after it, until the next event.
     held_echo: Option<(Vec<Said>, NoticeKind)>,
+    /// The compactions whose start this reader was told, by id, until their end: one that ends
+    /// with its start untold, for a reader that joined while it ran, has its card opened first.
+    compactions_opened: HashSet<String>,
     /// What the snapshot holds live, the turn in flight's parts so far and the open prompts,
     /// until [`Updates::in_flight`] says it.
     unsaid: Option<(Vec<PartEvent>, Vec<Prompt>)>,
@@ -263,6 +266,7 @@ impl Updates {
             taken: Vec::new(),
             interrupted: false,
             held_echo: None,
+            compactions_opened: HashSet::new(),
             unsaid: Some((
                 snapshot
                     .turn
@@ -326,6 +330,7 @@ impl Updates {
             Event::Part(part) => self.part(part, &mut said),
             Event::Recorded(recorded) => self.recorded(recorded, &mut said),
             Event::Compaction(CompactionEvent::Started { id, trigger }) => {
+                self.compactions_opened.insert(id.clone());
                 self.say(
                     compaction_started_update(&self.client, id.clone(), *trigger),
                     &mut said,
@@ -346,6 +351,7 @@ impl Updates {
                 } else {
                     error.sentence(MekaError::sentence)
                 };
+                self.open_unless_opened(id, *trigger, &mut said);
                 let update = compaction_failed_update(
                     &self.client,
                     id.clone(),
@@ -507,6 +513,20 @@ impl Updates {
     }
 
     // Saying.
+
+    /// Open the card of the compaction `id` as it ends, unless its start opened it: a reader that
+    /// joined while it ran was told no start, and an end for a card it never had says nothing.
+    fn open_unless_opened(
+        &mut self,
+        id: &str,
+        trigger: meka_base::conversation::CompactionTrigger,
+        said: &mut Vec<Said>,
+    ) {
+        if !self.compactions_opened.remove(id) {
+            let update = compaction_started_update(&self.client, id.to_string(), trigger);
+            self.say(update, said);
+        }
+    }
 
     fn say(&mut self, update: SessionUpdate, said: &mut Vec<Said>) {
         self.after_thought = matches!(update, SessionUpdate::AgentThoughtChunk(_));
@@ -904,6 +924,7 @@ impl Updates {
             }
             Row::Compaction { record, generation } => match (&recorded.preview, drawn) {
                 (Some(Preview::Compaction(id)), Drawn::Live) => {
+                    self.open_unless_opened(id, record.trigger, said);
                     let update =
                         compacted_update(&self.client, id.clone(), record, *generation, true);
                     self.say(update, said);
@@ -930,7 +951,10 @@ impl Updates {
                     .map(|error| error.sentence(MekaError::sentence))
                     .unwrap_or_default();
                 let id = match (&recorded.preview, drawn) {
-                    (Some(Preview::Compaction(id)), Drawn::Live) => id.clone(),
+                    (Some(Preview::Compaction(id)), Drawn::Live) => {
+                        self.open_unless_opened(id, failure.trigger, said);
+                        id.clone()
+                    }
                     // Opened and closed as the live run opened and closed it, with the calls its
                     // checkpoint made on the way.
                     _ => {

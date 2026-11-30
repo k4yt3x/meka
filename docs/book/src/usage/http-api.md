@@ -1350,7 +1350,7 @@ The `type` URI is the stable, machine-readable error code. Route error handling 
 >
 > The `503` a turn gets when a required MCP server is down is not covered by that key and never relays: the server names travel, the connector's reason does not, since it is Meka's own subprocess text and has carried a command line and its path. The endpoints under `/v1/mcp` withhold it too: their `502` names the server and says the reason is in the Meka log, for the same reason.
 >
-> **An installation fault is a `500`, not a `422`.** A `[web]` client Meka cannot build from its `proxy` or `ca_cert_file`, or a `base_url` shape a backend refuses, is the operator's to fix and names a path or an endpoint out of their `config.toml`; the body says only "internal server error; consult server logs" and the sentence goes to the log. The common case does not reach a request at all: the web client is built at startup, so a server with a bad `[web]` block fails to start rather than answering turns.
+> **An installation fault is a `500`, not a `422`.** A `[web]` client Meka cannot build from its `proxy` or `ca_cert_file`, or a `base_url` shape a backend refuses, is the operator's to fix and names a path or an endpoint out of their `config.toml`; the body says only "internal error; the reason is in the Meka log" and the sentence goes to the log. The common case does not reach a request at all: the web client is built at startup, so a server with a bad `[web]` block fails to start rather than answering turns.
 
 ### Error types
 

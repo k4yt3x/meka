@@ -96,7 +96,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A failed tool call reads `Tool error: …`, where it read `Error: …`, another label or none.
 - The refusal of an image on a profile without vision names the command or route that turns it on.
 - A workspace directory a symlink has since replaced is left out with a warning until named again.
-- The screen's row for a failed turn says what its record keeps, the provider's text under it.
+- The screen's row for a failed turn says what its record keeps, the error's own text under it.
+- A failure that is Meka's own reads `internal error; the reason is in the Meka log` everywhere.
 
 ### Removed
 
@@ -157,15 +158,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - An editor's approval prompt shows the call without control characters or bidi overrides.
 - Ctrl+C on the screen no longer denies an approval a background task asked and nobody saw.
 - The `/mcp` server list no longer replaces an open approval on the screen, which hung the turn.
-- A screen prompt, skill or MCP prompt with images that cannot start gives them and its line back.
+- A screen prompt, skill or MCP prompt with images that cannot start gives its images back.
 - A resumed or reloaded screen shows a failed turn's error and `! Interrupted`, as live.
-- Screen refusals while it waits on its own command name that command, not a running turn.
+- Screen refusals while it waits on work of its own name that work, not a running turn.
 - An approval answered after its question closed leaves no `Allowed` row on the screen.
 - The screen takes the terminal before it starts `--prompt`'s turn, and fails if it cannot.
 - `[session].retention` and `[serve].delete_on_idle` keep a session with an undelivered inbox item.
 - An import refuses an archive whose event carries inline bytes labeled as a non-image type.
 - A compaction during the turn sweep no longer deletes a turn whose messages still stand.
-- `GET /v1/sessions/{id}/turns` answers `404` for a `before` that names no turn of the session.
+- **Breaking:** `GET /v1/sessions/{id}/turns` answers `404` for a `before` that names no turn.
 - A resume refused after reading the session no longer writes to it or moves it ahead for `-c`.
 - One damaged turn record no longer fails every session listing.
 - An MCP server's question during a call no longer reaches another session after a restart.
@@ -181,14 +182,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A cleared MCP OAuth grant is revoked even when serving or writing `config.toml` then fails.
 - A failed MCP server edit takes back the bearer token or client secret it had already stored.
 - `config_changed` reads true for an outside edit that lands while Meka writes a device id.
-- `PATCH /v1/profiles/{name}` with a blank `name` is a `422`, as it is on an account.
+- **Breaking:** `PATCH /v1/profiles/{name}` with a blank `name` is a `422`, as on an account.
 - An export no longer changes the directory it is written into to mode `0700`.
 - At `unrestricted`, `file_read` reads a process's `/proc` entries.
 - `/proc/mounts` and `/proc/net/*` stay readable below `unrestricted`, as documented.
 - A feed client reconnecting after a restart or an eviction is handed the last turn's terminal.
 - A follow-up holds a sub-agent to a `[subagents].max_depth` lowered since its spawn.
 - Opening or editing a stored session no longer fails as locked when a server checks its lock.
-- A session whose profile a shell renamed is refused its next turn naming the reload to make.
+- A session whose profile a shell renamed is refused its next turn, naming the reload or restart.
 
 ### Security
 

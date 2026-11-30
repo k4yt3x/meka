@@ -563,8 +563,8 @@ pub(crate) struct WriteSkillRequest {
     /// a description does not have to resend a body it never wanted to touch.
     #[serde(default)]
     pub(crate) body: Option<String>,
-    /// Attribution. Recorded on creation only; an existing skill keeps whatever author it already
-    /// had, so editing a hand-written skill never reassigns it.
+    /// Attribution. Recorded only on a skill that claims none; a skill keeps whatever author it
+    /// already has, so editing a hand-written skill never reassigns it.
     #[serde(default)]
     pub(crate) author: Option<String>,
 }
