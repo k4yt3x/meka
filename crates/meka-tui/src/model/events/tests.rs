@@ -1177,18 +1177,24 @@ async fn a_call_a_retried_stream_left_behind_goes_through_the_runtime() {
         "text \"Fine after all.\"",
         "turn end Finished",
     ]);
-    // Nothing is told as the attempt fails: no part of it is dropped ahead of the retry's words.
+    // The call the failed attempt left composing is dropped once, as the retry starts and ahead of
+    // its words, so a retry that announces a call under the same id announces a new one.
     let at = |found: &dyn Fn(&Event) -> bool| screen.seen.iter().position(|event| found(event));
     let retried = at(&|event| streams(event, "Fine after all.")).expect("the retry's words");
+    let dropped: Vec<usize> = screen
+        .seen
+        .iter()
+        .enumerate()
+        .filter(|(_, event)| matches!(&***event, Event::Part(PartEvent::Dropped { .. })))
+        .map(|(at, _)| at)
+        .collect();
     assert!(
-        !screen.seen[..retried]
-            .iter()
-            .any(|event| matches!(&**event, Event::Part(PartEvent::Dropped { .. }))),
+        matches!(dropped.as_slice(), [at] if *at < retried),
         "{:#?}",
         screen.seen
     );
-    // The runtime tells nothing of an attempt it retries, so the working row names the call until
-    // the retry's first words.
+    // A dropped call does not move the working row, which names the call until the retry's first
+    // words.
     assert_eq!(screen.activity, [
         Activity::Working,
         Activity::UsingTool,

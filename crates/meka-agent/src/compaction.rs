@@ -180,12 +180,13 @@ fn remove_claude_thinking(messages: &mut [Message]) -> bool {
     removed
 }
 
-/// The section of a summary message that quotes the request a running turn is answering. One
-/// definition, so the writer and [`carries_the_request`] cannot disagree about its shape.
+/// The section of a summary message that quotes the request a running turn is answering, every
+/// line quoted as a received message's are, so a line of the request shaped like one of the
+/// summary's headings cannot be read as one.
 fn request_section(words: &str) -> String {
     format!(
         "\n\n[The request this turn is answering, as the user wrote it]\n\n{}",
-        quote_request(words)
+        quote_lines(&quote_request(words))
     )
 }
 
@@ -819,8 +820,7 @@ impl Agent {
             // A retention compaction exists so the sweep after it can take the turns the summary
             // stands in for. A tail kept verbatim is re-appended under this turn's id and dated
             // today, which would carry the oldest rounds past the window for one more cycle, so
-            // none is kept, whatever the checkpoint answered; the split still quotes an
-            // unanswered prompt.
+            // none is kept, whatever the checkpoint answered, an unanswered prompt included.
             _ if request.trigger == CompactionTrigger::Retention => Kept::Nothing,
             _ if keep_recent || unanswered => Kept::Recent,
             _ => Kept::Nothing,

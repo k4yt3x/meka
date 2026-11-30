@@ -172,6 +172,11 @@ pub struct Agent {
     /// before each request, so a report from a compaction's own requests never lands on a view it
     /// does not address.
     pending_redactions: Arc<std::sync::Mutex<Vec<meka_base::image::RedactedImage>>>,
+    /// Images a request budget redacted that the user has been told of and the conversation has
+    /// not recorded yet. A round that fails after its report is sent again and reports them
+    /// again, which is neither counted nor shown twice. Emptied when the redaction is recorded and
+    /// when a turn starts.
+    redactions_told: Arc<std::sync::Mutex<Vec<meka_base::image::RedactedImage>>>,
     /// Ceiling on this session's concurrent background tasks, from `[background] max_tasks`. Zero
     /// when the feature is off, which is also what refuses a call that somehow arrives anyway.
     background_max_tasks: usize,
@@ -333,6 +338,7 @@ impl Agent {
                 std::collections::HashSet::new(),
             )),
             pending_redactions: Arc::new(std::sync::Mutex::new(Vec::new())),
+            redactions_told: Arc::new(std::sync::Mutex::new(Vec::new())),
             background_max_tasks,
             session_stats: Arc::clone(&materials.session_stats),
             // Fresh per agent: it describes one conversation, and a worker's requests are not its
@@ -389,11 +395,7 @@ impl Agent {
             None => self.recorded_server().await?,
         };
         (last.differs_from(&self.own_server())
-            && self
-                .providers
-                .catalog()
-                .profiles
-                .contains_key(&last.profile))
+            && self.providers.require_profile(&last.profile).is_ok())
         .then_some(last.profile)
     }
 
@@ -772,8 +774,8 @@ impl Agent {
     }
 
     /// [`Self::match_the_store`] when a write of the conversation failed since memory last
-    /// matched the store, and nothing otherwise: the doors that would otherwise read the store on
-    /// every pass, a turn's start, a compaction and the background poller.
+    /// matched the store, and nothing otherwise: for the doors that would otherwise read the store
+    /// on every pass, a turn's start and a compaction.
     pub(crate) async fn match_the_store_after_a_failed_save(
         &self,
         session_id: Uuid,
@@ -886,6 +888,19 @@ impl Agent {
         meka_base::sync::lock(&self.schema_advisories_sent).clear();
         self.record_context_tokens(self.cells.estimate_context_tokens(messages))
             .await;
+    }
+
+    /// Keep the accepted-prefix marker within a view of `len` messages whose tail was taken back,
+    /// as a withdrawn prompt is. Left past the end, it reads the next turn's own additions as
+    /// accepted, and a rejection of them degrades nothing.
+    pub(crate) fn keep_accepted_within(&self, len: usize) {
+        let accepted = self
+            .last_accepted_len
+            .load(std::sync::atomic::Ordering::Relaxed);
+        if accepted != LAST_ACCEPTED_UNKNOWN && accepted > len {
+            self.last_accepted_len
+                .store(len, std::sync::atomic::Ordering::Relaxed);
+        }
     }
 
     /// Replace the checklist cell with what `conversation` records, and announce the list when

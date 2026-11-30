@@ -134,6 +134,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Another process cannot take a fork's copy before the fork opens it or takes it back.
 - A client joining a session's feed is handed every prompt still parked, however old.
 - A `turn.failed` for a slow stream carries `position` and `message_withdrawn` like any other.
+- Turn retention deletes an expired turn even when the session is also past the compaction ceiling.
+- A rejected attachment is degraded after the previous turn was stopped and its prompt withdrawn.
+- A message interrupting a session whose compaction kept nothing no longer empties its checklist.
+- A reply cut by an interrupt that joined the prompt is no longer missing from the history.
+- A call a retried reply repeats under the same id is no longer shown dropped and started twice.
+- A tool that panics during a compaction's checkpoint fails its call instead of ending the turn.
+- A compaction summary quotes the request in flight line by line, as it quotes received messages.
+- A request over `max_request_bytes` after a switch or under a fallback fails, not degrades.
+- Meka's own refusal of a request over `max_request_bytes` is no longer worded as the provider's.
+- A stop while a turn waits for MCP servers to connect ends it at once and records nothing.
+- A stopped background task no longer leaves scratchpad entries its outcome would have written.
+- An image redaction is counted and announced once when the round that reported it is retried.
+- A degrade undone because its retry failed says the content is back in the session.
+- A background call's start notice shows its label sanitized and shortened, as task listings do.
 
 ### Security
 

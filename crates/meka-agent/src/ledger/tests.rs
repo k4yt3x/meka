@@ -979,6 +979,8 @@ enum DiesIn {
     FirstSave,
     /// The write of the turn's ending, which the store has not seen.
     Close,
+    /// The first write of several rows at once, which the store has taken.
+    RowsSave,
 }
 
 /// A journal whose caller dies inside one write: it says the write was reached and never answers
@@ -1089,9 +1091,14 @@ impl Journal for Dying {
         marking: &[Uuid],
         turn: Option<Uuid>,
     ) -> Result<Vec<i64>> {
-        self.journal
+        let saved = self
+            .journal
             .save_events(session_id, events, marking, turn)
-            .await
+            .await;
+        if self.dies(DiesIn::RowsSave) {
+            return self.never().await;
+        }
+        saved
     }
 
     async fn save_compaction(
@@ -1673,4 +1680,105 @@ async fn a_compaction_whose_task_dies_after_its_close_settles_to_the_ending_it_r
         counted,
         "the counters are as the close left them"
     );
+}
+
+/// An interrupt that cuts a request before the provider answered joins the turn's prompt, in one
+/// write that takes the prompt back, appends it joined and stamps the interrupt's item. A turn
+/// whose task dies inside that write, once the store has taken it, loses no item: whatever the
+/// settle does with the prompt, an item whose words it takes out of the conversation is offered
+/// again, and none is stamped delivered by a request that never carried it.
+#[tokio::test]
+async fn a_turn_whose_task_dies_inside_an_interrupts_join_loses_no_item() {
+    let gate = CancellationToken::new();
+    let (agent, provider, store, session_id, _recorder) = agent_with_session(vec![
+        vec![MockEvent::Hold { gate: gate.clone() }],
+        text_round("on the conversation read again"),
+    ])
+    .await;
+    let dying = Dying::on(&store, DiesIn::RowsSave);
+    let agent = agent.with_journal_for_test(dying.clone());
+    let ledger = TurnLedger::default();
+    let (input, steer) = an_inbox_turn(&store, session_id, &ledger).await;
+    // Waiting before the turn's first request, and not one of the items handed in: the opening
+    // leaves it, and the watch of the first request finds it at once.
+    let interrupt = store
+        .inbox_store()
+        .enqueue(
+            NewInboxItem::from_parts(
+                session_id,
+                InboxClass::Interrupt,
+                Some("test".to_string()),
+                "stop and read this",
+            )
+            .expect("item"),
+        )
+        .await
+        .expect("enqueue")
+        .id;
+    let mut conversation = Conversation::new();
+    kill_inside(
+        agent.run_turn(&mut conversation, input, TurnCancellation::new()),
+        &dying,
+    )
+    .await;
+    let state = |item: Uuid| {
+        let store = store.clone();
+        async move {
+            store
+                .inbox_store()
+                .get(item)
+                .await
+                .expect("get")
+                .expect("row")
+                .state()
+        }
+    };
+    assert_eq!(
+        state(interrupt).await,
+        InboxState::Appended,
+        "precondition: the store took the join, which stamped the interrupt's item"
+    );
+    assert!(
+        ledger
+            .prompt()
+            .is_some_and(|prompt| prompt.inbox_ids == [steer]),
+        "precondition: the ledger never saw the join"
+    );
+
+    agent
+        .settle_dead_turn(&ledger, &died(), None)
+        .await
+        .expect("an announced turn is settled");
+    let withdrawn = ends_on_a_withdrawal(&store, session_id).await;
+    let mut conversation = read_again(&agent, &store, session_id).await;
+    let in_the_log = serde_json::to_string(conversation.as_slice())
+        .expect("json")
+        .contains("stop and read this");
+    assert_eq!(
+        withdrawn, !in_the_log,
+        "the join's words go with the prompt"
+    );
+    let after_the_settle = (state(steer).await, state(interrupt).await);
+    agent
+        .run_turn(&mut conversation, prompt("go on"), TurnCancellation::new())
+        .await
+        .expect("the next turn runs on the conversation read again");
+    let carried = provider.streams().iter().any(|request| {
+        serde_json::to_string(&request.messages)
+            .expect("json")
+            .contains("stop and read this")
+    });
+    let after_the_next_turn = state(interrupt).await;
+    assert!(
+        carried || after_the_next_turn != InboxState::Delivered,
+        "an item no request carried is not stamped delivered: withdrawn={withdrawn}, after the \
+         settle (steer, interrupt)={after_the_settle:?}, after the next turn={after_the_next_turn:?}"
+    );
+    if withdrawn {
+        assert_eq!(
+            after_the_settle,
+            (InboxState::Pending, InboxState::Pending),
+            "the interrupt's words left the conversation, so its item is offered again"
+        );
+    }
 }

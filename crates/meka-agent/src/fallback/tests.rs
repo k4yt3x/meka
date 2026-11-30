@@ -363,7 +363,10 @@ async fn a_fallback_serving_after_a_switch_leaves_the_switch_ahead() {
     .expect_err("rejected");
     assert_eq!(family.main.streams().len(), 2, "no degraded retry");
     assert!(
-        notices(&family).contains(&crate::recovery::switch_rejected_notice("backup")),
+        notices(&family).contains(&crate::recovery::switch_rejected_notice(
+            "backup",
+            crate::recovery::Refuser::Provider
+        )),
         "{:?}",
         notices(&family)
     );

@@ -1549,6 +1549,58 @@ async fn a_detached_call_names_the_sub_agent_its_start_step_drives() {
     );
 }
 
+/// A detached call's answer names its task by the label every listing shows: the model's own
+/// command line, sanitized and cut, never as written.
+#[tokio::test]
+async fn a_detached_call_s_answer_shows_its_label_as_the_listings_do() {
+    use meka_provider::mock::MockProvider;
+
+    let registry = meka_tools::ToolRegistry::for_test(vec![Arc::new(
+        meka_tools::DetachableForTest(Arc::new(crate::testing::SlowFixture)),
+    )]);
+    let (mut agent, store) =
+        agent_with_registry_for_test(Arc::new(MockProvider::from_rounds(vec![])), registry).await;
+    agent.enable_background_for_test(1);
+    let session_id = store
+        .create_session(None, "test-profile".to_string())
+        .await
+        .expect("a session");
+    agent.cells.session_id.set(session_id);
+    let long = "x".repeat(200);
+    let command = format!("printf '\u{1b}[2J'; echo {long}");
+
+    let output = agent
+        .resolve_and_execute_tool(
+            ResolvedCall {
+                tool_call_id: "call-1",
+                name: "shell_execute",
+                input: &serde_json::json!({"command": command, "background": true}),
+                unparsed: None,
+            },
+            &[],
+            &meka_provider::Attribution::default(),
+            CancellationToken::new(),
+        )
+        .await;
+
+    let body = output.text_content();
+    assert!(!output.is_error, "{body}");
+    let rows = store
+        .background_store()
+        .list_background_tasks(session_id)
+        .await
+        .expect("tasks");
+    let task = rows.first().expect("the task");
+    assert!(
+        body.contains(&format!("({})", meka_tools::background::shown_label(task))),
+        "{body}"
+    );
+    assert!(
+        !body.contains('\u{1b}') && !body.contains(&long),
+        "neither a control character nor the whole line: {body}"
+    );
+}
+
 /// A call its start step refuses, by an error or by an answer, reads as an inline call's
 /// refusal would and leaves no task: its row is withdrawn and its slot freed, so the next call
 /// can take the one slot there is.
@@ -1595,32 +1647,30 @@ async fn a_call_its_start_step_refuses_leaves_no_task() {
     }
 }
 
-/// A start step that panics takes its row and its slot with it, and the panic goes on to the
-/// batch that words it, as an inline tool's does.
+/// A start step that panics takes its row and its slot with it, and the panic goes on to be
+/// worded as an inline tool's is: the call fails.
 #[tokio::test]
 async fn a_start_step_that_panics_leaves_no_task() {
-    use futures::FutureExt;
-
     let (agent, store, session_id) = agent_with_start(StartAs::Panics).await;
     let input = serde_json::json!({"background": true});
     let attribution = meka_provider::Attribution::default();
-    let call = agent.resolve_and_execute_tool(
-        ResolvedCall {
-            tool_call_id: "call-1",
-            name: "start_fixture",
-            input: &input,
-            unparsed: None,
-        },
-        &[],
-        &attribution,
-        CancellationToken::new(),
-    );
+    let output = agent
+        .resolve_and_execute_tool(
+            ResolvedCall {
+                tool_call_id: "call-1",
+                name: "start_fixture",
+                input: &input,
+                unparsed: None,
+            },
+            &[],
+            &attribution,
+            CancellationToken::new(),
+        )
+        .await;
     assert!(
-        std::panic::AssertUnwindSafe(call)
-            .catch_unwind()
-            .await
-            .is_err(),
-        "the panic reaches the batch"
+        output.is_error && output.text_content().contains("panicked"),
+        "{}",
+        output.text_content()
     );
     assert!(
         store
@@ -1753,6 +1803,7 @@ async fn a_call_stopped_while_it_starts_is_interrupted_and_leaves_no_task() {
 /// in, rather than becoming `[Image]`; a text over the report's bound spills under the name the
 /// tool hinted, one the tool sized to the context included; and an entry a parent lent
 /// read-only is refused rather than shadowed, the refusal following the head of a long output.
+/// Each entry is the record's to write, with the row.
 #[tokio::test]
 async fn a_background_outcome_takes_the_doors_a_result_takes() {
     use meka_base::conversation::ToolResultContent;
@@ -1778,7 +1829,12 @@ async fn a_background_outcome_takes_the_doors_a_result_takes() {
     };
     let task = "7f3a1c22-0000-4000-8000-000000000000";
 
-    let (outcome, spilled, named) = background_outcome(
+    let saved = |name: &str, content: &str| meka_store::background::SavedOutput {
+        session_id,
+        name: name.to_string(),
+        content: content.to_string(),
+    };
+    let recorded = background_outcome(
         &store,
         session_id,
         task,
@@ -1794,19 +1850,18 @@ async fn a_background_outcome_takes_the_doors_a_result_takes() {
     )
     .await;
     assert_eq!(
-        outcome,
+        recorded.report,
         "a shot: [Image in scratchpad entry 'mcp_kv_shot_image_1']"
     );
-    assert!(spilled.is_none() && named.is_none());
-    let saved = store
-        .load_scratchpad_entry(session_id, "mcp_kv_shot_image_1")
-        .await
-        .expect("read")
-        .expect("the image's entry");
-    assert_eq!(saved, "iVBORw0KGgo=", "its base64 bytes");
+    assert!(recorded.spilled.is_none());
+    assert_eq!(
+        recorded.entries,
+        [saved("mcp_kv_shot_image_1", "iVBORw0KGgo=")],
+        "its base64 bytes"
+    );
 
     let long = "x".repeat(meka_tools::background::OUTCOME_INLINE_BYTES_FOR_TEST + 10);
-    let (outcome, spilled, _) = background_outcome(
+    let recorded = background_outcome(
         &store,
         session_id,
         task,
@@ -1820,11 +1875,12 @@ async fn a_background_outcome_takes_the_doors_a_result_takes() {
     )
     .await;
     assert_eq!(
-        outcome.len(),
+        recorded.report.len(),
         meka_tools::background::OUTCOME_INLINE_BYTES_FOR_TEST
     );
-    assert_eq!(spilled.as_deref(), Some("mcp_kv_fetch"));
-    let (outcome, spilled, _) = background_outcome(
+    assert_eq!(recorded.spilled.as_deref(), Some("mcp_kv_fetch"));
+    assert_eq!(recorded.entries, [saved("mcp_kv_fetch", &long)]);
+    let recorded = background_outcome(
         &store,
         session_id,
         task,
@@ -1838,13 +1894,13 @@ async fn a_background_outcome_takes_the_doors_a_result_takes() {
     )
     .await;
     assert_eq!(
-        outcome.len(),
+        recorded.report.len(),
         meka_tools::background::OUTCOME_INLINE_BYTES_FOR_TEST,
         "the report's bound, below what the tool sized to"
     );
-    assert!(spilled.is_some());
+    assert!(recorded.spilled.is_some());
 
-    let (outcome, spilled, named) = background_outcome(
+    let recorded = background_outcome(
         &store,
         session_id,
         task,
@@ -1854,15 +1910,22 @@ async fn a_background_outcome_takes_the_doors_a_result_takes() {
         &["parent-notes".to_string()],
     )
     .await;
-    assert!(named.is_none(), "nothing written under the lent name");
-    assert!(spilled.is_some_and(|name| name != "parent-notes"));
+    assert!(
+        recorded
+            .entries
+            .iter()
+            .all(|entry| entry.name != "parent-notes"),
+        "nothing written under the lent name"
+    );
+    assert!(recorded.spilled.is_some_and(|name| name != "parent-notes"));
+    let outcome = &recorded.report;
     assert!(
         outcome.starts_with('x')
             && outcome.trim_end().ends_with(']')
             && outcome.contains("[Not saved to the scratchpad:"),
         "{outcome}"
     );
-    let (outcome, _, named) = background_outcome(
+    let recorded = background_outcome(
         &store,
         session_id,
         task,
@@ -1872,10 +1935,154 @@ async fn a_background_outcome_takes_the_doors_a_result_takes() {
         &[],
     )
     .await;
-    let named = named.expect("the entry the call named");
-    assert_eq!(
-        (named.name.as_str(), named.content.as_str()),
-        ("build-log", "built")
+    assert_eq!(recorded.entries, [saved("build-log", "built")]);
+    assert!(
+        recorded.report.contains("'build-log'"),
+        "{}",
+        recorded.report
     );
-    assert!(outcome.contains("'build-log'"), "{outcome}");
+}
+
+/// An outcome whose row a stop recorded first writes no scratchpad entry: its images and the
+/// spill of its long output go with the row's write, which the stop's record refuses, so no entry
+/// is left that no row names.
+#[tokio::test]
+async fn an_outcome_a_stop_recorded_first_writes_no_entry() {
+    use meka_base::{conversation::ToolResultContent, task::TaskStatus};
+
+    let store = meka_store::Store::for_test().await;
+    let session_id = store
+        .create_session(None, "test-profile".to_string())
+        .await
+        .expect("a session");
+    let task = meka_store::background::testing::task_fixture(&store, session_id, "build").await;
+    let stopped = store
+        .background_store()
+        .stop_background_tasks(vec![task.id.clone()], TaskStatus::Canceled)
+        .await
+        .expect("stop");
+    assert_eq!(
+        stopped,
+        std::slice::from_ref(&task.id),
+        "precondition: the stop moved the row"
+    );
+    let output = meka_tools::ToolOutput {
+        content: vec![
+            ToolResultContent::Text {
+                text: "x".repeat(meka_tools::background::OUTCOME_INLINE_BYTES_FOR_TEST + 10),
+            },
+            ToolResultContent::Image {
+                source: meka_base::image::ImageSource::Base64 {
+                    media_type: "image/png".to_string(),
+                    data: "iVBORw0KGgo=".to_string(),
+                },
+            },
+        ],
+        is_output: true,
+        ..Default::default()
+    };
+
+    let recorded = background_outcome(
+        &store,
+        session_id,
+        &task.id,
+        "shell_execute",
+        output,
+        None,
+        &[],
+    )
+    .await;
+    assert_eq!(
+        recorded.entries.len(),
+        2,
+        "precondition: an image and a spill to write"
+    );
+    record_background_outcome(&store, &task.id, TaskStatus::Completed, recorded).await;
+
+    let entries = store
+        .list_scratchpad_entries(session_id)
+        .await
+        .expect("entries");
+    assert!(entries.is_empty(), "{entries:?}");
+    let row = store
+        .background_store()
+        .background_task_by_id(&task.id)
+        .await
+        .expect("read")
+        .expect("the row");
+    assert_eq!(
+        (row.status, row.scratchpad_entry),
+        (TaskStatus::Canceled, None),
+        "the stop's record stands"
+    );
+}
+
+/// A tool that says whether it ran.
+struct SaysItRan(Arc<std::sync::atomic::AtomicBool>);
+
+#[async_trait::async_trait]
+impl meka_tools::Tool for SaysItRan {
+    fn definition(&self) -> ToolDefinition {
+        ToolDefinition {
+            name: "says_it_ran".to_string(),
+            description: "test".to_string(),
+            parameters: serde_json::json!({"type": "object", "properties": {}}),
+            ..Default::default()
+        }
+    }
+
+    fn required_permission(&self) -> meka_base::permission::Permission {
+        meka_base::permission::Permission::Read
+    }
+
+    async fn execute(
+        &self,
+        _input: serde_json::Value,
+        _context: meka_tools::ToolContext,
+    ) -> Result<meka_tools::ToolOutput> {
+        self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+        Ok(meka_tools::ToolOutput::text("ran".to_string(), false))
+    }
+}
+
+/// A call clears the level the operator's override sets for its name, asked of the tool it
+/// resolved to: one the registry no longer lists under that name is held to the override, not
+/// to its own lower level.
+#[tokio::test]
+async fn a_call_clears_its_override_once_the_registry_no_longer_lists_its_tool() {
+    use meka_provider::mock::MockProvider;
+
+    let registry = meka_tools::ToolRegistry::for_test_with_overrides(
+        Vec::new(),
+        std::collections::HashMap::from([(
+            "says_it_ran".to_string(),
+            meka_base::permission::Permission::Unrestricted,
+        )]),
+    );
+    let (agent, _store) =
+        agent_with_registry_for_test(Arc::new(MockProvider::from_rounds(vec![])), registry).await;
+    let ran = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let tool: Arc<dyn meka_tools::Tool> = Arc::new(SaysItRan(Arc::clone(&ran)));
+
+    let output = agent
+        .run_admitted_call(
+            &tool,
+            ResolvedCall {
+                tool_call_id: "call-1",
+                name: "says_it_ran",
+                input: &serde_json::json!({}),
+                unparsed: None,
+            },
+            &[],
+            &meka_provider::Attribution::default(),
+            CancellationToken::new(),
+            CallDoor::Dispatch,
+        )
+        .await;
+
+    assert!(output.is_error, "{}", output.text_content());
+    assert!(
+        !ran.load(std::sync::atomic::Ordering::SeqCst),
+        "a call above the session's level did not run"
+    );
 }

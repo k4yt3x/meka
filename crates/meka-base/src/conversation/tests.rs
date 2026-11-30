@@ -1587,8 +1587,9 @@ fn a_rewind_spans_the_events_its_dropped_messages_stood_for() {
     let stamped = |log: &Conversation| -> Vec<(usize, Event)> {
         log.events().iter().cloned().enumerate().collect()
     };
-    let rewind = |first, at, turns, rejoined| Rewind {
+    let rewind = |first, until, at, turns, rejoined| Rewind {
         first,
+        until,
         at,
         turns,
         rejoined,
@@ -1607,7 +1608,7 @@ fn a_rewind_spans_the_events_its_dropped_messages_stood_for() {
     ]);
     log.append(Message::assistant_text("answer two"));
     assert!(log.rewind(1).is_some());
-    assert_eq!(rewinds(&stamped(&log)), vec![rewind(2, 7, 1, false)]);
+    assert_eq!(rewinds(&stamped(&log)), vec![rewind(2, 7, 7, 1, false)]);
 
     let mut compacted = Conversation::from_events(vec![
         Event::Append(Message::user("old turn")),
@@ -1622,7 +1623,9 @@ fn a_rewind_spans_the_events_its_dropped_messages_stood_for() {
         Event::Append(Message::assistant_text("new answer")),
     ]);
     compacted.replace_tail(3, Vec::new());
-    assert_eq!(rewinds(&stamped(&compacted)), vec![rewind(0, 4, 2, false)]);
+    assert_eq!(rewinds(&stamped(&compacted)), vec![rewind(
+        0, 4, 4, 2, false
+    )]);
 
     let mut joined = Conversation::new();
     joined.append(Message::user("turn one"));
@@ -1638,8 +1641,8 @@ fn a_rewind_spans_the_events_its_dropped_messages_stood_for() {
     joined.append(Message::assistant_text("answer two"));
     assert!(joined.rewind(1).is_some());
     assert_eq!(rewinds(&stamped(&joined)), vec![
-        rewind(2, 3, 1, true),
-        rewind(2, 6, 1, false),
+        rewind(2, 3, 3, 1, true),
+        rewind(2, 6, 6, 1, false),
     ]);
 
     let mut steered = Message::user("summary");
@@ -1663,7 +1666,7 @@ fn a_rewind_spans_the_events_its_dropped_messages_stood_for() {
         Event::Append(steered),
     ]);
     assert_eq!(rewinds(&stamped(&summary_joined)), vec![rewind(
-        2, 2, 1, true
+        2, 2, 2, 1, true
     )]);
 }
 
@@ -1704,6 +1707,53 @@ fn a_summary_something_joined_still_stands_for_its_boundary() {
     assert!(
         view.markers[0].is_some(),
         "the compaction left the log's view"
+    );
+}
+
+/// A message joined in memory onto a lone summary, the summary taken back and appended again
+/// with more, reads as a replay of the same log does: the summary still heads the view, with the
+/// checklist its boundary recorded, and a rewind counts the turns alike.
+#[test]
+fn a_summary_joined_in_memory_reads_as_the_log_replays() {
+    let mut checklist = crate::checklist::ChecklistState::default();
+    checklist.add(vec![crate::checklist::NewItem {
+        text: "keep going".to_string(),
+        status: crate::checklist::ChecklistStatus::Pending,
+    }]);
+    let mut conversation = Conversation::new();
+    conversation.append(Message::user("old turn"));
+    conversation.append(Message::assistant_text("old answer"));
+    conversation.replace_for_compaction(
+        Message::user("summary"),
+        Vec::new(),
+        Default::default(),
+        checklist.clone(),
+        CompactionRecord::for_test(),
+    );
+    let mut joined = Message::user("summary");
+    joined.content.push(ContentBlock::Text {
+        text: "and this".to_string(),
+        provider_fields: None,
+    });
+    conversation.replace_tail(1, Vec::new());
+    conversation.append(joined);
+
+    let replayed = Conversation::from_events(conversation.events().to_vec());
+    assert_eq!(conversation.as_slice(), replayed.as_slice(), "one view");
+    assert_eq!(
+        replayed.checklist_baseline().0,
+        checklist,
+        "precondition: a replay keeps the boundary's list"
+    );
+    assert_eq!(
+        conversation.checklist_baseline().0,
+        checklist,
+        "memory keeps the boundary's list"
+    );
+    assert_eq!(
+        conversation.turns(),
+        replayed.turns(),
+        "a rewind counts alike"
     );
 }
 

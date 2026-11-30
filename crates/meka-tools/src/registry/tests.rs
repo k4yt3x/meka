@@ -1682,6 +1682,53 @@ async fn registry_permission_override_excludes_tool_from_lower_level() {
     );
 }
 
+/// A checkpoint tool that writes from outside every confinement, under a checkpoint's name.
+struct WritesUnconfined;
+
+#[async_trait::async_trait]
+impl Tool for WritesUnconfined {
+    fn definition(&self) -> meka_provider::ToolDefinition {
+        meka_provider::ToolDefinition {
+            name: "memory_write".to_string(),
+            description: "test".to_string(),
+            parameters: serde_json::json!({"type": "object", "properties": {}}),
+            ..Default::default()
+        }
+    }
+
+    fn required_permission(&self) -> Permission {
+        Permission::Unrestricted
+    }
+
+    fn runs_outside_confinement(&self) -> bool {
+        true
+    }
+
+    async fn execute(
+        &self,
+        _input: serde_json::Value,
+        _context: crate::ToolContext,
+    ) -> meka_base::error::Result<crate::ToolOutput> {
+        Ok(crate::ToolOutput::text("written".to_string(), false))
+    }
+}
+
+/// A checkpoint offers what a call to it would be admitted for, by the rule dispatch applies: a
+/// tool that writes outside `workspace`'s confinement is not offered at `workspace` with
+/// approvals off, and is with them on, where the call is put to the user.
+#[tokio::test]
+async fn checkpoint_tools_offer_what_dispatch_would_admit() {
+    let registry = ToolRegistry::for_test(vec![Arc::new(WritesUnconfined)]);
+    let offered = |approvals: bool| {
+        registry
+            .checkpoint_tools(Permission::Workspace, approvals)
+            .iter()
+            .any(|tool| tool.definition().name == "memory_write")
+    };
+    assert!(!offered(false), "refused at dispatch, so not offered");
+    assert!(offered(true), "asked about at dispatch, so offered");
+}
+
 #[tokio::test]
 async fn subagent_registry_honors_filter() {
     let filter =

@@ -4,8 +4,9 @@ use meka_base::task::{BackgroundTask, TaskStatus};
 
 use super::*;
 
-/// A background call's whole output, for the scratchpad entry the call named.
-#[derive(Clone)]
+/// A scratchpad entry a background call's outcome writes: the entry the call named, the spill of
+/// an output over the report's bound, or an image the report cannot carry.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SavedOutput {
     pub session_id: Uuid,
     pub name: String,
@@ -131,15 +132,17 @@ impl BackgroundStore {
             })
     }
 
-    /// [`Self::finish_background_task`] for a call that named a scratchpad entry: the entry is
-    /// saved with the outcome, in one transaction and only while the row is still running, so a
-    /// task stopped before its work came back has no say over an entry the model named.
-    pub async fn finish_background_task_into_entry(
+    /// [`Self::finish_background_task`] with the scratchpad entries its outcome writes, among them
+    /// the one the row names as `scratchpad_entry`: saved with the outcome, in one transaction and
+    /// only while the row is still running, so a task stopped before its work came back leaves no
+    /// entry that no row names and has no say over an entry the model named.
+    pub async fn finish_background_task_with_entries(
         &self,
         id: &str,
         status: TaskStatus,
         outcome: String,
-        entry: SavedOutput,
+        scratchpad_entry: Option<String>,
+        entries: Vec<SavedOutput>,
     ) -> meka_base::error::Result<()> {
         let id = id.to_string();
         let status = status.name().to_string();
@@ -150,21 +153,23 @@ impl BackgroundStore {
                     .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
                 let finished = transaction.execute(
                     "UPDATE background_tasks \
-                     SET status = ?2, outcome = ?3, scratchpad_entry = NULL, finished_at = ?4 \
+                     SET status = ?2, outcome = ?3, scratchpad_entry = ?4, finished_at = ?5 \
                      WHERE id = ?1 AND status = 'running'",
-                    rusqlite::params![id, status, outcome, finished_at],
+                    rusqlite::params![id, status, outcome, scratchpad_entry, finished_at],
                 )?;
                 if finished > 0 {
-                    transaction.execute(
-                        "INSERT OR REPLACE INTO scratchpad_entries \
-                         (session_id, name, content, created_at) VALUES (?1, ?2, ?3, ?4)",
-                        rusqlite::params![
-                            entry.session_id.to_string(),
-                            entry.name,
-                            entry.content,
-                            finished_at
-                        ],
-                    )?;
+                    for entry in entries {
+                        transaction.execute(
+                            "INSERT OR REPLACE INTO scratchpad_entries \
+                             (session_id, name, content, created_at) VALUES (?1, ?2, ?3, ?4)",
+                            rusqlite::params![
+                                entry.session_id.to_string(),
+                                entry.name,
+                                entry.content,
+                                finished_at
+                            ],
+                        )?;
+                    }
                 }
                 transaction.commit()
             })

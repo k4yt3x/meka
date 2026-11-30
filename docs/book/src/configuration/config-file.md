@@ -335,7 +335,10 @@ max_output_tokens = 16000
 ### `max_request_bytes`
 
 Largest request body, in bytes, before the oldest tool-result images are redacted to fit; a body
-that still does not fit is refused, and the turn retries without its newest attachments. Unset, the
+that still does not fit is refused, and the turn retries without its newest attachments, unless it
+is the first request after a switch or a fallback serves it, when the turn fails as it does on a
+provider's rejection (see
+[What a profile switch carries](../usage/sessions.md#what-a-profile-switch-carries)). Unset, the
 Anthropic backends use **31457280** (30 MiB), which is Anthropic's 32 MiB cap less headroom, and the
 OpenAI backends apply no ceiling until one is stated: their endpoints' caps are the endpoints' own
 facts. An account reaches whatever its `base_url` names, so a profile on an endpoint with a smaller

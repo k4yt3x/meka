@@ -41,8 +41,8 @@ pub const ELICITATION_TIMEOUT: std::time::Duration = std::time::Duration::from_s
 pub trait Events: Send + Sync {
     /// Tell `event`. An implementation tolerates any order, but may rely on a turn's
     /// [`EngineEvent::TurnStarted`] coming ahead of everything the turn does and its
-    /// [`EngineEvent::TurnEnded`] after it. The engine waits on the call, so an implementation that
-    /// holds it back holds the turn.
+    /// [`EngineEvent::TurnEnded`], where it has one, after it. The engine waits on the call, so an
+    /// implementation that holds it back holds the turn.
     async fn emit(&self, event: EngineEvent);
 
     /// Whether a provider attempt that has streamed reasoning and nothing else may be retried
@@ -380,8 +380,9 @@ pub enum EngineEvent {
         permission: crate::permission::Permission,
     },
     /// The turn ended, however it ended, with what its row records. Emitted for every turn that
-    /// began, after `TurnFinished` on a turn that succeeded; a host that renders a turn's terminal
-    /// reads it here rather than inferring one.
+    /// began but one whose opening found nothing to open on, which its driver closes from the
+    /// turn's ledger; after `TurnFinished` on a turn that succeeded, and after everything else the
+    /// turn says. A host that renders a turn's terminal reads it here rather than inferring one.
     TurnEnded {
         turn_id: Uuid,
         ending: crate::turn::TurnEnding,

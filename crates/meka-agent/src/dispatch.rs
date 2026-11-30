@@ -137,32 +137,20 @@ impl Agent {
         let futures = planned.iter().map(|&(id, name, input, unparsed)| {
             let cancellation = cancellation.clone();
             async move {
-                use futures::FutureExt;
                 let started = std::time::Instant::now();
-                // Caught as the background path catches it. The assistant's `tool_use` is already
-                // in memory when the tools run, so a panic that takes the turn down leaves the
-                // conversation ending on a call with no result, and every later request is
-                // rejected until the session is evicted.
-                let run = self.resolve_and_execute_tool(
-                    ResolvedCall {
-                        tool_call_id: id,
-                        name,
-                        input,
-                        unparsed,
-                    },
-                    loaded,
-                    attribution,
-                    cancellation,
-                );
-                let output = match std::panic::AssertUnwindSafe(run).catch_unwind().await {
-                    Ok(output) => output,
-                    Err(_) => {
-                        tracing::error!("tool '{name}' panicked");
-                        meka_tools::ToolOutput::failed(format!(
-                            "the tool '{name}' panicked while running."
-                        ))
-                    }
-                };
+                let output = self
+                    .resolve_and_execute_tool(
+                        ResolvedCall {
+                            tool_call_id: id,
+                            name,
+                            input,
+                            unparsed,
+                        },
+                        loaded,
+                        attribution,
+                        cancellation,
+                    )
+                    .await;
                 (output, started.elapsed())
             }
         });
@@ -326,7 +314,33 @@ impl Agent {
     /// tools, and `execute_tool_calls` polls a message's calls in source order, which is what lets
     /// `SharedChecklist::in_turn_order` queue them in that order; an await added to this prelude
     /// would have to keep it.
+    ///
+    /// A tool that panics fails its call, as a background run's panic fails its outcome. The
+    /// caller's `tool_use` is already in memory, so a panic that took the turn's or the
+    /// compaction's task down would leave the conversation ending on a call with no result.
     pub(super) async fn run_admitted_call(
+        &self,
+        tool: &Arc<dyn meka_tools::Tool>,
+        call: ResolvedCall<'_>,
+        loaded: &[String],
+        attribution: &meka_provider::Attribution,
+        cancellation: CancellationToken,
+        door: CallDoor,
+    ) -> meka_tools::ToolOutput {
+        use futures::FutureExt;
+        let name = call.name;
+        let run = self.admit_and_run(tool, call, loaded, attribution, cancellation, door);
+        match std::panic::AssertUnwindSafe(run).catch_unwind().await {
+            Ok(output) => output,
+            Err(_) => {
+                tracing::error!("tool '{name}' panicked");
+                meka_tools::ToolOutput::failed(format!("the tool '{name}' panicked while running."))
+            }
+        }
+    }
+
+    /// [`Self::run_admitted_call`] without the catch.
+    async fn admit_and_run(
         &self,
         tool: &Arc<dyn meka_tools::Tool>,
         call: ResolvedCall<'_>,
@@ -350,10 +364,7 @@ impl Agent {
         }
         // Read at the enforcement site, so a level cycled or a switch toggled during dispatch
         // means the next call rather than a snapshot captured earlier in the loop.
-        let required = self
-            .tool_registry
-            .required_permission_for(name)
-            .unwrap_or_else(|| tool.required_permission());
+        let required = self.tool_registry.required_permission_of(name, &**tool);
         let permission = self.cells.permission.get();
         let admission = match door {
             CallDoor::Dispatch | CallDoor::Checkpoint => meka_tools::admit_tool_call(
@@ -684,8 +695,8 @@ impl Agent {
                 Err(error) => ControlFlow::Break(Err(error)),
             }
         };
-        // A panic is caught here only to take the row and the slot with it, and carried on to the
-        // batch, which words it as it words any tool's.
+        // A panic is caught here only to take the row and the slot with it, and carried on to
+        // `run_admitted_call`, which words it as it words any tool's.
         use futures::FutureExt;
         let running = match std::panic::AssertUnwindSafe(begun).catch_unwind().await {
             Ok(std::ops::ControlFlow::Continue(running)) => running,
@@ -733,7 +744,10 @@ impl Agent {
             })
             .await;
 
-        let mut notice = meka_tools::background::started_notice(task.short_id(), &task.label);
+        let mut notice = meka_tools::background::started_notice(
+            task.short_id(),
+            &meka_tools::background::shown_label(&task),
+        );
         if let Some(subagent) = subagent {
             notice.push_str(&format!(" It runs sub-agent {subagent}."));
             if self.tool_registry.get("agent_steer").is_some() {
@@ -837,13 +851,26 @@ fn background_limit_refusal(max_tasks: usize) -> meka_tools::ToolOutput {
     ))
 }
 
+/// What a background run's output is recorded as, written with its row.
+pub(super) struct RecordedOutcome {
+    /// The text its report carries.
+    pub(super) report: String,
+    /// The entry a spill writes, which the row names.
+    pub(super) spilled: Option<String>,
+    /// Every scratchpad entry the outcome writes: its images', a spill's, and the one the call
+    /// named.
+    pub(super) entries: Vec<meka_store::background::SavedOutput>,
+}
+
 /// What a background run's `output` is recorded as: the text its report carries, the entry a spill
-/// wrote, and the entry the call named with what goes in it, through the doors a round's result
+/// writes, and the entry the call named with what goes in it, through the doors a round's result
 /// takes. Its images go to scratchpad entries first, since a report carries text alone. Then the
 /// entry the call named takes the output, as a round's result's does, and otherwise a text over
 /// the report's bound spills whole, the report keeping its head, under the name the tool hinted.
 /// The bound is the report's own, below any a tool sizes its result to, so it cuts a result the
 /// tool sized to the context too; the note on a refused entry follows the head, not the tail.
+/// Nothing is written here: every entry goes with the row, through
+/// [`record_background_outcome`].
 pub(super) async fn background_outcome(
     store: &meka_store::Store,
     session_id: Uuid,
@@ -852,22 +879,32 @@ pub(super) async fn background_outcome(
     mut output: meka_tools::ToolOutput,
     requested_entry: Option<&str>,
     inherited_names: &[String],
-) -> (
-    String,
-    Option<String>,
-    Option<meka_store::background::SavedOutput>,
-) {
-    use meka_tools::scratchpad::{Redirect, notes_of, redirect, save_images, spill};
+) -> RecordedOutcome {
+    use meka_tools::scratchpad::{
+        Redirect, free_scratchpad_name, image_entries, notes_of, redirect,
+    };
+    let saved = |name: String, content: String| meka_store::background::SavedOutput {
+        session_id,
+        name,
+        content,
+    };
     let wanted = output
         .spill_hint
         .name
         .clone()
         .unwrap_or_else(|| meka_tools::background::spill_entry_name(task_id, tool_name));
-    if let Err(error) = save_images(store, session_id, &mut output.content, &wanted).await {
-        tracing::warn!(
-            "background task {task_id}: failed to save an image to the scratchpad: {error}"
-        );
-    }
+    let mut entries = match image_entries(store, session_id, &mut output.content, &wanted).await {
+        Ok(images) => images
+            .into_iter()
+            .map(|(name, content)| saved(name, content))
+            .collect(),
+        Err(error) => {
+            tracing::warn!(
+                "background task {task_id}: failed to save an image to the scratchpad: {error}"
+            );
+            Vec::new()
+        }
+    };
     let mut note = String::new();
     if let Some(name) = requested_entry.filter(|_| output.is_output) {
         match redirect(inherited_names, name, &output.content) {
@@ -876,11 +913,7 @@ pub(super) async fn background_outcome(
                 text,
                 reference,
             }) => {
-                let entry = meka_store::background::SavedOutput {
-                    session_id,
-                    name,
-                    content: text,
-                };
+                entries.push(saved(name, text));
                 let notes = meka_base::conversation::ContentBlock::tool_result_text_content(
                     &notes_of(&output.content),
                 );
@@ -889,18 +922,25 @@ pub(super) async fn background_outcome(
                 } else {
                     format!("{reference}\n\n{notes}")
                 };
-                return (report, None, Some(entry));
+                return RecordedOutcome {
+                    report,
+                    spilled: None,
+                    entries,
+                };
             }
             Some(Redirect::Refused(refusal)) => note = refusal,
             None => {}
         }
     }
     let text = meka_base::conversation::ContentBlock::tool_result_text_content(&output.content);
-    let (inline, spilled) = meka_tools::background::split_outcome(&text);
-    let entry = match spilled {
+    let (inline, whole) = meka_tools::background::split_outcome(&text);
+    let spilled = match whole {
         None => None,
-        Some(full) => match spill(store, session_id, &full, wanted).await {
-            Ok(name) => Some(name),
+        Some(full) => match free_scratchpad_name(store, session_id, wanted).await {
+            Ok(name) => {
+                entries.push(saved(name.clone(), full));
+                Some(name)
+            }
             // Not fatal: the head still reaches the model, and losing the tail is far better
             // than losing the whole report.
             Err(error) => {
@@ -911,7 +951,11 @@ pub(super) async fn background_outcome(
             }
         },
     };
-    (inline + &note, entry, None)
+    RecordedOutcome {
+        report: inline + &note,
+        spilled,
+        entries,
+    }
 }
 
 /// How long a failed outcome write waits before its one retry: enough for the `SQLITE_BUSY` a
@@ -928,35 +972,42 @@ pub(super) async fn record_background_outcome(
     store: &meka_store::Store,
     task_id: &str,
     status: meka_base::task::TaskStatus,
-    outcome: String,
-    scratchpad_entry: Option<String>,
-    named_entry: Option<meka_store::background::SavedOutput>,
+    outcome: RecordedOutcome,
 ) {
     let background = store.background_store();
-    let finish = |outcome: String, named_entry: Option<meka_store::background::SavedOutput>| {
+    // The entries go in the write that is guarded on the row still running, so an outcome a stop
+    // recorded first leaves none behind.
+    let finish = || {
         let background = background.clone();
-        let scratchpad_entry = scratchpad_entry.clone();
+        let RecordedOutcome {
+            report,
+            spilled,
+            entries,
+        } = &outcome;
         async move {
-            match named_entry {
-                Some(entry) => {
-                    background
-                        .finish_background_task_into_entry(task_id, status, outcome, entry)
-                        .await
-                }
-                None => {
-                    background
-                        .finish_background_task(task_id, status, Some(outcome), scratchpad_entry)
-                        .await
-                }
+            if entries.is_empty() {
+                background
+                    .finish_background_task(task_id, status, Some(report.clone()), spilled.clone())
+                    .await
+            } else {
+                background
+                    .finish_background_task_with_entries(
+                        task_id,
+                        status,
+                        report.clone(),
+                        spilled.clone(),
+                        entries.clone(),
+                    )
+                    .await
             }
         }
     };
-    let Err(error) = finish(outcome.clone(), named_entry.clone()).await else {
+    let Err(error) = finish().await else {
         return;
     };
     tracing::warn!("background task {task_id} finished but failed to record it; retrying: {error}");
     tokio::time::sleep(OUTCOME_RETRY_DELAY).await;
-    let Err(error) = finish(outcome, named_entry).await else {
+    let Err(error) = finish().await else {
         return;
     };
     tracing::warn!(

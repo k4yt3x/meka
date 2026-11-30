@@ -1648,6 +1648,76 @@ async fn a_listing_staged_while_a_turn_waits_out_the_grace_is_in_its_opening() {
     );
 }
 
+/// An agent on a manager holding one optional server that nothing connects, so a turn's
+/// admission waits `grace` for it: the agent, the provider it asks, what it tells and the manager,
+/// which the agent holds only weakly.
+async fn agent_waiting_on_a_server(
+    grace: std::time::Duration,
+) -> (
+    Agent,
+    Arc<MockProvider>,
+    Arc<meka_base::ports::testing::Recorder>,
+    Arc<meka_mcp::McpClientManager>,
+) {
+    let provider = Arc::new(MockProvider::from_rounds(vec![text_round("done")]));
+    let manager = meka_mcp::McpClientManager::prepare(
+        &[meka_base::config::McpServerConfig::for_test("srv")],
+        None,
+        None,
+        meka_mcp::McpClientContext::new(),
+        meka_base::config::DEFAULT_MCP_TOOL_TIMEOUT,
+    )
+    .await
+    .expect("prepare");
+    let store = Store::for_test().await;
+    let recorder = Arc::new(meka_base::ports::testing::Recorder::new());
+    let mut agent = crate::testing::build_test_agent_on(
+        meka_tools::session::SessionMaterials {
+            mcp_manager: Some(Arc::downgrade(&manager)),
+            ..meka_tools::session::SessionMaterials::for_test(store)
+        },
+        meka_provider::ResolvedProfile {
+            provider: Arc::clone(&provider) as Arc<dyn Provider>,
+            profile: "test-profile".to_string(),
+            context_window: 200_000,
+            vision: true,
+            max_output_tokens: None,
+        },
+        recorder.clone(),
+        recorder.clone(),
+        meka_tools::ToolRegistry::for_test(Vec::new()),
+    );
+    agent.options.mcp_grace = grace;
+    (agent, provider, recorder, manager)
+}
+
+/// A stop while a turn waits out the MCP grace is heard at once, and refuses the turn before
+/// anything is written for it: no session row, no event, no request.
+#[tokio::test(start_paused = true)]
+async fn a_stop_during_the_grace_refuses_the_turn_before_anything_is_written() {
+    const GRACE: std::time::Duration = std::time::Duration::from_secs(10);
+    let (agent, provider, recorder, _manager) = agent_waiting_on_a_server(GRACE).await;
+    let cancellation = crate::TurnCancellation::new();
+    let started = tokio::time::Instant::now();
+    let mut messages = Conversation::new();
+    let (turn, ()) = tokio::join!(
+        agent.run_turn(
+            &mut messages,
+            crate::TurnInput::from_parts("go".into(), Vec::new()).expect("a prompt"),
+            cancellation.clone(),
+        ),
+        async {
+            tokio::time::sleep(GRACE / 2).await;
+            cancellation.cancel(CancelReason::Client);
+        },
+    );
+    assert!(matches!(turn, Err(MekaError::Interrupted)), "{turn:?}");
+    assert_eq!(started.elapsed(), GRACE / 2, "the stop ended the wait");
+    assert_eq!(agent.session_id(), None, "no session row was written");
+    assert!(recorder.events().is_empty(), "{:?}", recorder.events());
+    assert!(provider.streams().is_empty(), "nothing was asked");
+}
+
 /// The replies of a turn's rows, in order, with what was recorded about each.
 async fn recorded_replies(
     store: &Store,
@@ -3054,6 +3124,91 @@ async fn an_interrupt_before_the_provider_answers_joins_the_prompt_it_cut() {
     );
 }
 
+/// Events that enqueue an interrupt for their session the moment the event a test waits for
+/// is told, as a message that arrives while a reply streams.
+struct InterruptsAt {
+    store: Store,
+    session_id: Uuid,
+    awaited: fn(&EngineEvent) -> bool,
+    body: &'static str,
+}
+
+#[async_trait::async_trait]
+impl meka_base::ports::Events for InterruptsAt {
+    async fn emit(&self, event: EngineEvent) {
+        if (self.awaited)(&event) {
+            self.store
+                .inbox_store()
+                .enqueue(
+                    NewInboxItem::from_parts(
+                        self.session_id,
+                        InboxClass::Interrupt,
+                        Some("test".to_string()),
+                        self.body,
+                    )
+                    .expect("item"),
+                )
+                .await
+                .expect("enqueue");
+        }
+    }
+
+    fn may_retry_silently(&self) -> bool {
+        true
+    }
+}
+
+/// A reply an interrupt cut before it held words is recorded and left out of the context, and
+/// the message joins the prompt. The history still shows the reply where it was said, as it
+/// shows one a stop or a failed stream cut: the joined prompt takes the place of the prompt's
+/// own row alone.
+#[tokio::test(start_paused = true)]
+async fn a_reply_cut_by_an_interrupt_that_joined_the_prompt_stays_in_the_history() {
+    let gate = CancellationToken::new();
+    let (mut agent, _provider, store, session_id, _recorder) = agent_with_session(vec![
+        a_reply_with_a_call_then(MockEvent::Hold { gate: gate.clone() }),
+        text_round("carrying on with your message"),
+    ])
+    .await;
+    agent.cells.events = Arc::new(InterruptsAt {
+        store: store.clone(),
+        session_id,
+        awaited: |event| matches!(event, EngineEvent::ThinkingDelta(_)),
+        body: "stop, do this instead",
+    });
+    let mut messages = Conversation::new();
+    agent
+        .run_turn(
+            &mut messages,
+            crate::TurnInput::from_parts("work".to_string(), Vec::new()).expect("a prompt"),
+            crate::TurnCancellation::new(),
+        )
+        .await
+        .expect("the turn runs on");
+    let replies = recorded_replies(&store, session_id).await;
+    let (cut, record) = replies.first().expect("the cut reply is recorded");
+    assert_eq!(
+        record.as_ref().and_then(|record| record.cut),
+        Some(meka_base::conversation::ReplyCut::Interrupted),
+        "precondition: the first reply on record is the one the interrupt cut"
+    );
+    let history = store
+        .history_messages(session_id)
+        .await
+        .expect("the history");
+    let texts: Vec<Vec<&str>> = history.iter().map(text_blocks).collect();
+    assert_eq!(
+        history.iter().filter(|message| *message == cut).count(),
+        1,
+        "the history holds the reply the interrupt cut: {texts:?}"
+    );
+    assert_eq!(
+        history.len(),
+        3,
+        "the cut reply, the joined prompt and the answer: {texts:?}"
+    );
+}
+
 /// An interrupt whose prompt cannot be saved puts back the outcomes it claimed with the
 /// interrupt: no message carries them, so a later turn reads them, where otherwise nothing
 /// would.
@@ -3596,6 +3751,39 @@ async fn a_turn_whose_items_were_all_withdrawn_while_it_started_sends_nothing() 
             .await
             .expect("events")
             .is_empty()
+    );
+}
+
+/// A turn is told ended last, after everything it says, the withdrawal of a prompt it took back
+/// included.
+#[tokio::test]
+async fn a_turn_is_told_ended_after_everything_it_says() {
+    let (agent, _provider, _store, _session_id, recorder) =
+        agent_with_session(vec![vec![MockEvent::Fail {
+            message: "the gateway broke".to_string(),
+        }]])
+        .await;
+    let mut messages = Conversation::new();
+    agent
+        .run_turn(
+            &mut messages,
+            crate::TurnInput::from_parts("go".to_string(), Vec::new())
+                .expect("a prompt")
+                .retaining(PromptRetention::Withdraw),
+            crate::TurnCancellation::new(),
+        )
+        .await
+        .expect_err("the provider failed");
+    let events = recorder.events();
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, EngineEvent::PromptWithdrawn)),
+        "precondition: the prompt was taken back: {events:?}"
+    );
+    assert!(
+        matches!(events.last(), Some(EngineEvent::TurnEnded { .. })),
+        "{events:?}"
     );
 }
 
@@ -5910,11 +6098,17 @@ async fn a_single_message_conversation_is_never_auto_compacted() {
     );
 }
 
-/// `[session].turn_retention`, end to end: a turn in the model's view that ended before the
-/// window is compacted at the next turn's start with no tail kept, the sweep that follows
-/// takes it whole, and the context block the model then reads dates the record.
-#[tokio::test]
-async fn a_turn_past_the_retention_window_is_summarized_and_then_deleted() {
+/// An agent that compacts and keeps turns for thirty days, over a session whose one turn, four
+/// long exchanges, ended a hundred days ago: the provider that answers the summary and then the
+/// turn, the session, that turn's id and the conversation as a resume reads it.
+async fn an_agent_over_a_turn_a_hundred_days_old() -> (
+    Agent,
+    Store,
+    Arc<meka_provider::mock::MockProvider>,
+    Uuid,
+    Uuid,
+    Conversation,
+) {
     use meka_base::{
         conversation::Event,
         turn::{TurnEnding, TurnUsage},
@@ -5977,8 +6171,20 @@ async fn a_turn_past_the_retention_window_is_summarized_and_then_deleted() {
             "UPDATE turns SET ended_at = '{a_hundred_days_ago}' WHERE id = '{old}'"
         ))
         .await;
-    let mut messages =
+    let messages =
         Conversation::from_events(store.load_view_events(session_id).await.expect("view"));
+    (agent, store, provider, session_id, old, messages)
+}
+
+/// `[session].turn_retention`, end to end: a turn in the model's view that ended before the
+/// window is compacted at the next turn's start with no tail kept, the sweep that follows
+/// takes it whole, and the context block the model then reads dates the record.
+#[tokio::test]
+async fn a_turn_past_the_retention_window_is_summarized_and_then_deleted() {
+    use meka_base::conversation::Event;
+
+    let (agent, store, provider, session_id, old, mut messages) =
+        an_agent_over_a_turn_a_hundred_days_old().await;
 
     agent
         .run_turn(
@@ -6020,6 +6226,52 @@ async fn a_turn_past_the_retention_window_is_summarized_and_then_deleted() {
     assert!(
         turns.iter().all(|turn| turn.id != old),
         "the record went with the rows: {turns:?}"
+    );
+}
+
+/// A session that is past the compaction ceiling as well, as one is after a long last round,
+/// still has its expired turn compacted with nothing kept or quoted and then deleted: the one
+/// compaction a turn's start runs is the retention one, which answers the ceiling too.
+#[tokio::test]
+async fn a_turn_past_the_retention_window_is_deleted_when_the_session_is_also_past_the_ceiling() {
+    use meka_base::conversation::{CompactionTrigger, Event};
+
+    let (agent, store, provider, session_id, _old, mut messages) =
+        an_agent_over_a_turn_a_hundred_days_old().await;
+    // Past the ceiling of 160 thousand on the 200 thousand window.
+    agent.cells().record_context_tokens(170_000);
+
+    agent
+        .run_turn(
+            &mut messages,
+            crate::TurnInput::from_parts("go".to_string(), Vec::new()).expect("a prompt"),
+            crate::TurnCancellation::new(),
+        )
+        .await
+        .expect("the turn runs");
+
+    assert_eq!(provider.completions().len(), 1, "one compaction ran");
+    let stored = store.load_events(session_id).await.expect("load");
+    let rendered = format!("{stored:?}");
+    let left: Vec<&str> = ["xylophone", "marmalade", "quince", "damson"]
+        .into_iter()
+        .filter(|word| rendered.contains(word))
+        .collect();
+    let compactions: Vec<_> = stored
+        .iter()
+        .filter_map(|event| match event {
+            Event::CompactBoundary { record, .. } => Some((record.trigger, record.kept_recent)),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        left.is_empty(),
+        "the expired turn is gone: still holds {left:?}"
+    );
+    assert_eq!(
+        compactions,
+        [(CompactionTrigger::Retention, false)],
+        "the compaction that ran is the retention one"
     );
 }
 
@@ -6763,6 +7015,86 @@ async fn a_call_a_retried_stream_did_not_bring_again_is_dropped_as_composing() {
     );
 }
 
+/// A provider that numbers its calls brings, on the retry of a stream that failed while a call
+/// was composing, a call under the same id. What is dropped is the call the failed attempt left
+/// composing, before the retry announces its own; the call the retry brought is started once and
+/// runs.
+#[tokio::test(start_paused = true)]
+async fn a_retried_stream_that_brings_the_same_call_id_again_drops_only_the_composing_call() {
+    use meka_provider::mock::{MockEvent, MockProvider, MockStopReason};
+
+    let provider = Arc::new(MockProvider::from_rounds(vec![
+        vec![
+            MockEvent::ToolUseStart {
+                id: "call_0".to_string(),
+                name: "checklist_read".to_string(),
+            },
+            MockEvent::FailRetryable {
+                message: "overloaded".to_string(),
+                retry_after_secs: Some(0),
+            },
+        ],
+        vec![
+            MockEvent::ToolUseStart {
+                id: "call_0".to_string(),
+                name: "checklist_read".to_string(),
+            },
+            MockEvent::ToolUseEnd {
+                input: serde_json::json!({}),
+            },
+            MockEvent::MessageEnd {
+                stop_reason: MockStopReason::ToolUse,
+            },
+        ],
+        vec![
+            MockEvent::Text {
+                text: "done".to_string(),
+            },
+            MockEvent::MessageEnd {
+                stop_reason: MockStopReason::EndTurn,
+            },
+        ],
+    ]));
+    let (agent, recorder) =
+        agent_recording_for_test(Arc::clone(&provider) as Arc<dyn Provider>).await;
+
+    let mut messages = Conversation::new();
+    agent
+        .run_turn(
+            &mut messages,
+            crate::TurnInput::from_parts("go".to_string(), Vec::new()).expect("a prompt"),
+            crate::TurnCancellation::new(),
+        )
+        .await
+        .expect("the retry carries the turn");
+
+    let told: Vec<String> = recorder
+        .events()
+        .into_iter()
+        .filter_map(|event| match event {
+            EngineEvent::ToolCallComposing { id, .. } => Some(format!("composing {id}")),
+            EngineEvent::ToolCallStarted { id, .. } => Some(format!("started {id}")),
+            EngineEvent::ToolCallDropped { id, started } => {
+                Some(format!("dropped {id} started={started}"))
+            }
+            EngineEvent::ToolCallCompleted { id, .. } => Some(format!("completed {id}")),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        told,
+        [
+            "composing call_0",
+            "dropped call_0 started=false",
+            "composing call_0",
+            "started call_0",
+            "completed call_0",
+        ],
+        "the composing call is dropped before the retry announces its own, which is started once \
+         and runs"
+    );
+}
+
 /// A retried attempt rebuilds the body and reports the same redaction again; the session
 /// counts it once and the user reads it once.
 #[tokio::test]
@@ -6817,6 +7149,92 @@ async fn a_retried_attempt_reporting_the_same_redaction_is_counted_and_shown_onc
         .filter(|event| matches!(event, EngineEvent::Notice(notice) if notice.redaction.is_some()))
         .count();
     assert_eq!(shown, 1, "the same redaction is announced once");
+}
+
+/// A round that a provider rejects after its request's budget reported a redaction is sent
+/// again, degraded, and reports the same redaction: the session counts it once and the user
+/// reads it once, as for a retried attempt.
+#[tokio::test]
+async fn a_degraded_round_reporting_the_same_redaction_is_counted_and_shown_once() {
+    use meka_base::conversation::RedactedImage;
+    use meka_provider::mock::MockStopReason;
+
+    let redaction = || MockEvent::Redaction {
+        images: 1,
+        bytes: 4,
+        positions: vec![RedactedImage {
+            from_end: 1,
+            block: 1,
+            item: None,
+        }],
+    };
+    let (agent, _provider, _store, _session_id, recorder) = agent_with_session(vec![
+        vec![redaction(), MockEvent::FailInvalidRequest {
+            message: REJECTION.to_string(),
+        }],
+        vec![
+            redaction(),
+            MockEvent::Text {
+                text: "done".to_string(),
+            },
+            MockEvent::MessageEnd {
+                stop_reason: MockStopReason::EndTurn,
+            },
+        ],
+    ])
+    .await;
+    let mut messages = Conversation::new();
+    ask(&agent, &mut messages, "look", vec![image_source()])
+        .await
+        .expect("the degraded retry carries the turn");
+
+    let snapshot = agent.session_stats_snapshot();
+    assert_eq!(snapshot.redactions, 1);
+    assert_eq!(snapshot.redacted_images, 1);
+    let shown = recorder
+        .events()
+        .iter()
+        .filter(|event| matches!(event, EngineEvent::Notice(notice) if notice.redaction.is_some()))
+        .count();
+    assert_eq!(shown, 1, "the same redaction is announced once");
+}
+
+/// A degrade whose retry then fails for a reason that is no verdict on the content puts the
+/// content back and says so, as a degrade with no tier left after it does.
+#[tokio::test]
+async fn a_degrade_whose_retry_fails_otherwise_says_the_content_is_back() {
+    let (agent, _provider, _store, _session_id, recorder) = agent_with_session(vec![
+        vec![MockEvent::FailInvalidRequest {
+            message: REJECTION.to_string(),
+        }],
+        vec![MockEvent::Fail {
+            message: "the gateway broke".to_string(),
+        }],
+    ])
+    .await;
+    let mut messages = Conversation::new();
+    ask(&agent, &mut messages, "look", vec![image_source()])
+        .await
+        .expect_err("the retry failed");
+    assert!(
+        messages
+            .as_slice()
+            .iter()
+            .flat_map(|message| &message.content)
+            .any(|block| matches!(block, ContentBlock::Image { .. })),
+        "precondition: the image is back in the conversation"
+    );
+    let said = notices(&recorder);
+    let degraded = said
+        .iter()
+        .position(|notice| notice.contains("retrying without some of it"));
+    let back = said
+        .iter()
+        .position(|notice| notice.contains("is back in the session"));
+    assert!(
+        degraded.is_some() && back > degraded,
+        "the degrade and then its undo are said: {said:?}"
+    );
 }
 
 /// A redaction is counted against the session the request belonged to, from the notice the
@@ -7560,7 +7978,7 @@ async fn ask(
 
 /// Whether `recorder` was told how to go on after a switch from `previous`.
 fn told_to_switch_back(recorder: &meka_base::ports::testing::Recorder, previous: &str) -> bool {
-    notices(recorder).contains(&switch_rejected_notice(previous))
+    notices(recorder).contains(&switch_rejected_notice(previous, Refuser::Provider))
 }
 
 /// The first request after a switch carries a conversation another profile produced, so its
@@ -7604,6 +8022,111 @@ async fn a_rejection_right_after_a_switch_is_not_degraded_and_says_how_to_go_on(
             switched,
             "{:?}",
             notices(&recorder)
+        );
+    }
+}
+
+/// A provider that answers as `inner` does but for its stream numbered `refused`, which Meka
+/// refuses before anything is sent, as it refuses a request over the profile's
+/// `max_request_bytes`.
+struct RefusesOneForSize {
+    inner: Arc<MockProvider>,
+    refused: usize,
+    streams: std::sync::atomic::AtomicUsize,
+}
+
+#[async_trait::async_trait]
+impl Provider for RefusesOneForSize {
+    async fn complete(
+        &self,
+        request: meka_provider::CompletionRequest<'_>,
+        cancellation: CancellationToken,
+    ) -> Result<meka_provider::Completion> {
+        self.inner.complete(request, cancellation).await
+    }
+
+    async fn stream(
+        &self,
+        request: meka_provider::CompletionRequest<'_>,
+        event_sender: tokio::sync::mpsc::Sender<meka_provider::StreamEvent>,
+        cancellation: CancellationToken,
+    ) -> Result<()> {
+        let stream = self
+            .streams
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if stream == self.refused {
+            return Err(MekaError::RequestTooLarge(
+                "request body is 9 MiB, over this profile's `max_request_bytes` of 8 MiB; run \
+                 `/compact`"
+                    .to_string(),
+            ));
+        }
+        self.inner.stream(request, event_sender, cancellation).await
+    }
+}
+
+/// Meka's own refusal of a request over the profile's size limit is a verdict on the body as a
+/// provider's rejection is: right after a switch it is the switcher's to handle, nothing of the
+/// turn is degraded and the warning says how to go on, and without one the turn's attachment is
+/// degraded. Either way nothing says a provider judged a request none was sent.
+#[tokio::test]
+async fn a_refusal_for_size_right_after_a_switch_is_not_degraded_and_is_said_as_meka_s() {
+    for switched in [true, false] {
+        let inner = Arc::new(MockProvider::from_rounds(vec![
+            text_round("first answer"),
+            text_round("without the image"),
+        ]));
+        let refusing = Arc::new(RefusesOneForSize {
+            inner: Arc::clone(&inner),
+            refused: 1,
+            streams: std::sync::atomic::AtomicUsize::new(0),
+        });
+        let (agent, _provider, _store, _session_id, recorder) =
+            agent_with_session(Vec::new()).await;
+        let serving = |profile: &str| meka_provider::ResolvedProfile {
+            provider: refusing.clone(),
+            profile: profile.to_string(),
+            context_window: 200_000,
+            vision: true,
+            max_output_tokens: None,
+        };
+        agent.set_provider(serving("test-profile"));
+        let mut messages = Conversation::new();
+        ask(&agent, &mut messages, "first", Vec::new())
+            .await
+            .expect("the first turn");
+        if switched {
+            agent.set_provider(serving("other"));
+        }
+        let outcome = ask(&agent, &mut messages, "look", vec![image_source()]).await;
+        assert_eq!(
+            outcome.is_ok(),
+            !switched,
+            "switched {switched}: {outcome:?}"
+        );
+        assert_eq!(
+            inner.streams().len(),
+            if switched { 1 } else { 2 },
+            "switched {switched}: a degraded retry only without the switch"
+        );
+        assert_eq!(
+            notices(&recorder).contains(&switch_rejected_notice("test-profile", Refuser::Meka)),
+            switched,
+            "{:?}",
+            notices(&recorder)
+        );
+        let notes = messages
+            .as_slice()
+            .iter()
+            .flat_map(|message| &message.content)
+            .filter_map(|block| match block {
+                ContentBlock::HarnessNote { note } => Some(note.clone()),
+                _ => None,
+            });
+        let said: Vec<String> = notices(&recorder).into_iter().chain(notes).collect();
+        assert!(
+            !said.iter().any(|text| text.contains("provider")),
+            "switched {switched}: {said:?}"
         );
     }
 }
@@ -12475,7 +12998,7 @@ async fn a_prompt_carrying_an_image_on_a_profile_that_reads_none_is_refused_befo
     let input = crate::TurnInput::from_parts("look at this".to_string(), vec![image_source()])
         .expect("a prompt");
     let asked = agent
-        .admit_turn(&Conversation::new(), &input)
+        .admit_turn(&Conversation::new(), &input, &CancellationToken::new())
         .await
         .expect_err("the admission refuses the prompt's own image");
     assert!(refused_as(&asked), "{asked}");
@@ -12545,4 +13068,84 @@ async fn an_image_sent_among_a_prompts_parts_is_refused_on_a_profile_that_reads_
     );
     assert!(recorder.events().is_empty(), "{:?}", recorder.events());
     assert!(provider.streams().is_empty(), "nothing was asked");
+}
+
+/// Events that stop a turn the moment the event a test waits for is told.
+struct StopsAt {
+    awaited: fn(&EngineEvent) -> bool,
+    cancellation: crate::TurnCancellation,
+}
+
+#[async_trait::async_trait]
+impl meka_base::ports::Events for StopsAt {
+    async fn emit(&self, event: EngineEvent) {
+        if (self.awaited)(&event) {
+            self.cancellation.cancel(CancelReason::Client);
+        }
+    }
+
+    fn may_retry_silently(&self) -> bool {
+        true
+    }
+}
+
+/// A turn stopped while its accepted request's reply held nothing the context keeps leaves the
+/// next turn's own attachment within reach of a rejection, whether the stopped turn's prompt
+/// was kept or taken back: the attachment is degraded and the turn goes on.
+#[tokio::test]
+async fn a_rejection_after_a_prompt_withdrawn_past_an_accepted_request_is_still_degraded() {
+    for retention in [PromptRetention::Keep, PromptRetention::Withdraw] {
+        let gate = CancellationToken::new();
+        let (mut agent, _provider, _store, _session_id, _recorder) = agent_with_session(vec![
+            vec![
+                MockEvent::ThinkingDelta {
+                    text: "pondering".to_string(),
+                },
+                MockEvent::Hold { gate: gate.clone() },
+            ],
+            vec![MockEvent::FailInvalidRequest {
+                message: REJECTION.to_string(),
+            }],
+            text_round("without the image"),
+        ])
+        .await;
+        let cancellation = crate::TurnCancellation::new();
+        agent.cells.events = Arc::new(StopsAt {
+            awaited: |event| matches!(event, EngineEvent::ThinkingDelta(_)),
+            cancellation: cancellation.clone(),
+        });
+        let mut messages = Conversation::new();
+        let stopped = agent
+            .run_turn(
+                &mut messages,
+                crate::TurnInput::from_parts("go".to_string(), Vec::new())
+                    .expect("a prompt")
+                    .retaining(retention),
+                cancellation,
+            )
+            .await;
+        assert!(
+            matches!(stopped, Err(MekaError::Interrupted)),
+            "{stopped:?}"
+        );
+        assert_eq!(
+            messages.len(),
+            usize::from(retention == PromptRetention::Keep),
+            "precondition: the stopped turn's prompt is kept or taken back, and its reply left \
+             out: {messages:?}"
+        );
+        let outcome = agent
+            .run_turn(
+                &mut messages,
+                crate::TurnInput::from_parts("look at this".to_string(), vec![image_source()])
+                    .expect("a prompt"),
+                crate::TurnCancellation::new(),
+            )
+            .await;
+        assert!(
+            outcome.is_ok(),
+            "after a stopped turn whose prompt was {retention}, the next turn's rejected image \
+             is degraded and the turn goes on: {outcome:?}"
+        );
+    }
 }

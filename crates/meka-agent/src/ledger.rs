@@ -74,6 +74,11 @@ pub(crate) struct LedgerPrompt {
     /// The ids of the claimed outcomes the message carries, which its save delivers.
     outcomes: Vec<String>,
     pub(crate) inbox_ids: Vec<Uuid>,
+    /// Items a join is writing onto the prompt, from just before its write until the engine sees
+    /// it return: the stored prompt carries them once the store has taken the write, which a task
+    /// that died inside it leaves unknown, so a withdrawal of the stored prompt offers them again
+    /// as well.
+    joining: Vec<Uuid>,
     pub(crate) retention: PromptRetention,
     /// Whether the engine has seen the prompt's save return: written an await after the save, so
     /// a task that died inside it leaves the store ahead of this.
@@ -206,6 +211,7 @@ impl TurnLedger {
             message,
             outcomes: outcomes.iter().map(|outcome| outcome.id.clone()).collect(),
             inbox_ids,
+            joining: Vec::new(),
             retention,
             saved: false,
             view_len,
@@ -224,6 +230,14 @@ impl TurnLedger {
         entries.claimed.retain(|held| !carried.contains(&held.id));
     }
 
+    /// Items an interrupt brought are about to join the prompt, in a write that stamps
+    /// `inbox_ids`.
+    pub(crate) fn prompt_joining(&self, inbox_ids: Vec<Uuid>) {
+        if let Some(prompt) = self.entries().prompt.as_mut() {
+            prompt.joining = inbox_ids;
+        }
+    }
+
     /// Items an interrupt brought joined the prompt, saved with it: the prompt now reads
     /// `message` and carries `inbox_ids` besides its own. `retention` is what becomes of it now,
     /// whichever message they joined.
@@ -236,6 +250,7 @@ impl TurnLedger {
             if let Some((message, inbox_ids)) = joined {
                 prompt.message = message;
                 prompt.inbox_ids.extend(inbox_ids);
+                prompt.joining.clear();
             }
             prompt.retention = retention;
         }
@@ -496,8 +511,8 @@ impl Agent {
     /// disk, a prompt to be withdrawn has only its items to offer again, and a kept one is saved,
     /// as a stopped turn's is; one that cannot be leaves its outcomes claimed, for the caller to
     /// put back. On disk, the outcomes it carries are delivered with it, and a prompt to be
-    /// withdrawn is taken back, its items offered again, only when no request of the turn was
-    /// accepted and the stored log still ends on a turn's opening
+    /// withdrawn is taken back, its items and those a join was writing onto it offered again, only
+    /// when no request of the turn was accepted and the stored log still ends on a turn's opening
     /// ([`Conversation::ends_on_a_turn_opening`], which the stopped turn asks of the log in
     /// memory); otherwise it stays, answered or not, and a kept one stays too.
     ///
@@ -574,12 +589,20 @@ impl Agent {
             return false;
         }
         let withdrawal = stored.replace_tail(1, Vec::new());
+        // What a join was writing goes back with the prompt too: an item the store never stamped
+        // is offered again as it already was.
+        let offered: Vec<Uuid> = prompt
+            .inbox_ids
+            .iter()
+            .chain(&prompt.joining)
+            .copied()
+            .collect();
         match self
             .journal
             .save_event_resetting_inbox(
                 session_id,
                 &withdrawal,
-                &prompt.inbox_ids,
+                &offered,
                 not_before,
                 Some(turn_id),
             )

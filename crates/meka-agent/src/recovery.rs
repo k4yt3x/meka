@@ -60,13 +60,48 @@ pub(super) enum DegradeTier {
 pub(super) const THINKING_RETRY_NOTICE: &str =
     "Claude rejected a thinking signature; retrying without the conversation's thinking.";
 /// What the user is told when the first request since the session switched from `previous` is
-/// rejected. It names no command, since every surface compacts its own way and a one-shot run has
-/// none.
-pub(super) fn switch_rejected_notice(previous: &str) -> String {
+/// rejected, or refused by Meka as `refuser` says. It names no command, since every surface
+/// compacts its own way and a one-shot run has none.
+pub(super) fn switch_rejected_notice(previous: &str, refuser: Refuser) -> String {
+    let verdict = match refuser {
+        Refuser::Provider => "rejected",
+        Refuser::Meka => "refused",
+    };
     format!(
-        "The first request since switching from profile '{previous}' was rejected; switch back, \
+        "The first request since switching from profile '{previous}' was {verdict}; switch back, \
          compact the session, then switch again."
     )
+}
+/// Who would not take a request whose failure is a verdict on its body: the provider, which read
+/// it and rejected it, or Meka, which refused to send it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Refuser {
+    Provider,
+    Meka,
+}
+impl Refuser {
+    /// Who passed the verdict `error` is, `None` when it is none: an outage says nothing about
+    /// the body.
+    pub(super) fn of(error: &MekaError) -> Option<Self> {
+        match error {
+            MekaError::InvalidRequest(_) => Some(Self::Provider),
+            MekaError::RequestTooLarge(_) => Some(Self::Meka),
+            _ => None,
+        }
+    }
+}
+/// Tell the user a degrade the turn announced was put back and no other follows: the content is
+/// in the session again, and every later request carries it.
+pub(super) async fn say_the_content_is_back(agent: &Agent) {
+    agent
+        .cells
+        .events
+        .emit(EngineEvent::Notice(meka_base::ports::Notice::warn(
+            "The content this turn added is back in the session; if the next turn fails the same \
+             way, rewind the session."
+                .to_string(),
+        )))
+        .await;
 }
 /// Sentinel for [`Agent::last_accepted_len`] before any request has come back 2xx, and after a
 /// compaction rewrites the conversation and makes earlier lengths incomparable.
@@ -303,6 +338,8 @@ impl TurnRecovery {
         cancellation: &CancellationToken,
     ) -> Result<()> {
         let reason = rejection.to_string();
+        // A spent 5xx's verdict, the one other failure that reaches here, is the provider's.
+        let refuser = Refuser::of(&rejection).unwrap_or(Refuser::Provider);
         let suspect_start = match agent
             .last_accepted_len
             .load(std::sync::atomic::Ordering::Relaxed)
@@ -322,7 +359,7 @@ impl TurnRecovery {
             .enumerate()
             .skip(self.tiers_tried)
             .find_map(|(index, tier)| {
-                degrade_rejected_content(suspect, &reason, *tier)
+                degrade_rejected_content(suspect, &reason, *tier, refuser)
                     .map(|degraded| (index, *tier, degraded))
             })
         else {
@@ -333,15 +370,7 @@ impl TurnRecovery {
             // ceiling, an unknown header), and pointing at a rewind would send the user to delete
             // a turn that is not the problem.
             if self.tiers_tried > 0 {
-                agent
-                    .cells
-                    .events
-                    .emit(EngineEvent::Notice(meka_base::ports::Notice::warn(
-                        "The content this turn added is back in the session; if the next turn \
-                         fails the same way, rewind the session."
-                            .to_string(),
-                    )))
-                    .await;
+                say_the_content_is_back(agent).await;
             }
             return Err(rejection);
         };
@@ -361,9 +390,13 @@ impl TurnRecovery {
         self.tiers_tried = tier_index + 1;
         let replaced_count = messages.len() - suspect_start;
         tracing::warn!(
-            "provider rejected the request; degrading {replaced_count} message(s) appended since the last \
-             accepted one ({tier:?}) and retrying ({reason})"
+            "{refuser:?} would not take the request; degrading {replaced_count} message(s) \
+             appended since the last accepted one ({tier:?}) and retrying ({reason})"
         );
+        let would_not_take = match refuser {
+            Refuser::Provider => "The provider would not take this turn's content",
+            Refuser::Meka => "Meka refused to send this turn's content",
+        };
         agent
             .cells
             .events
@@ -379,9 +412,10 @@ impl TurnRecovery {
                 // `--format json`, not the default: the markdown writer drops
                 // `ContentBlock::Image` outright, which is precisely the content
                 // `DegradeTier::Attachments` takes.
-                "The provider would not take this turn's content; retrying without some of it \
-                 (`meka session export --format json` keeps the original)."
-                    .to_string(),
+                format!(
+                    "{would_not_take}; retrying without some of it (`meka session export --format \
+                     json` keeps the original)."
+                ),
             )))
             .await;
         self.pending_repair = Some(messages.replace_tail(replaced_count, degraded));
@@ -466,11 +500,33 @@ impl TurnRecovery {
     /// A repair the turn then dies on was never vindicated, and leaving it applied in memory while
     /// [`Self::persist_vindicated_repair`] never runs would leave that session's conversation
     /// disagreeing with its own store until the process ends.
-    pub(super) fn undo_rejected_repair(&mut self, messages: &mut Conversation) {
+    ///
+    /// Returns whether what it put back was a degrade, which the user was told of: a way out of
+    /// the turn says it is back ([`Self::undo_rejected_repair_leaving`]), and a next tier tells of
+    /// its own.
+    pub(super) fn undo_rejected_repair(&mut self, messages: &mut Conversation) -> bool {
+        let degrade = matches!(
+            self.pending_repair,
+            Some(meka_base::conversation::Event::Repair { .. })
+        );
         if self.pending_repair.take().is_some() && messages.pop_repair() {
             tracing::warn!(
                 "the repaired request did not satisfy the provider; restored it unchanged"
             );
+            return degrade;
+        }
+        false
+    }
+
+    /// [`Self::undo_rejected_repair`] on a way out of the turn, which says a degrade it put back,
+    /// as the notice that announced the degrade said the turn was retrying without it.
+    pub(super) async fn undo_rejected_repair_leaving(
+        &mut self,
+        agent: &Agent,
+        messages: &mut Conversation,
+    ) {
+        if self.undo_rejected_repair(messages) {
+            say_the_content_is_back(agent).await;
         }
     }
 
@@ -755,23 +811,24 @@ pub(super) fn degrade_rejected_content(
     messages: &[Message],
     reason: &str,
     tier: DegradeTier,
+    refuser: Refuser,
 ) -> Option<Vec<Message>> {
     let reason = meka_base::text::cut_chars(
         &meka_base::conversation::scrub_for_harness_note(reason),
         REJECTION_REASON_CHARS,
     );
     match tier {
-        DegradeTier::Attachments => strip_non_text_content(messages, &reason),
+        DegradeTier::Attachments => strip_non_text_content(messages, &reason, refuser),
         DegradeTier::ToolExchanges => {
             // Declines unless there is an exchange to empty, which is the only thing this tier
             // adds. Falling back to what the tier before it does would re-send the body that tier
             // just had rejected, spending the turn's last attempt to change nothing.
-            let emptied = neutralize_tool_exchanges(messages, &reason)?;
+            let emptied = neutralize_tool_exchanges(messages, &reason, refuser)?;
             // And having fired, it subsumes: a turn only reaches here by having `Attachments`
             // undone, so anything that tier had removed is back in `messages` and must go again.
             // Second, over the emptied messages, since a tool result whose content this tier has
             // already replaced has nothing left to strip.
-            Some(strip_non_text_content(&emptied, &reason).unwrap_or(emptied))
+            Some(strip_non_text_content(&emptied, &reason, refuser).unwrap_or(emptied))
         }
     }
 }
@@ -794,7 +851,21 @@ fn is_attachment(item: &ToolResultContent) -> bool {
 /// it again. Instead the `tool_result` keeps its `tool_use_id` and is marked `is_error`, which is
 /// exactly the shape Meka already uses for a tool that failed outright, so the model needs no new
 /// concept to understand it and no host needs new rendering.
-pub(super) fn strip_non_text_content(messages: &[Message], reason: &str) -> Option<Vec<Message>> {
+pub(super) fn strip_non_text_content(
+    messages: &[Message],
+    reason: &str,
+    refuser: Refuser,
+) -> Option<Vec<Message>> {
+    let (result_refused, image_refused) = match refuser {
+        Refuser::Provider => (
+            "The provider rejected this tool result",
+            "the provider rejected it",
+        ),
+        Refuser::Meka => (
+            "Meka refused to send the request carrying this tool result",
+            "Meka refused to send the request carrying it",
+        ),
+    };
     let mut changed = false;
     let degraded: Vec<Message> = messages
         .iter()
@@ -817,9 +888,9 @@ pub(super) fn strip_non_text_content(messages: &[Message], reason: &str) -> Opti
                             .collect();
                         kept.push(ToolResultContent::HarnessNote {
                             note: format!(
-                                "The provider rejected this tool result, so its non-text content \
-                                 was removed to keep the conversation usable: {reason}. Do not \
-                                 repeat this call unchanged."
+                                "{result_refused}, so its non-text content was removed to keep \
+                                 the conversation usable: {reason}. Do not repeat this call \
+                                 unchanged."
                             ),
                         });
                         ContentBlock::ToolResult {
@@ -843,8 +914,8 @@ pub(super) fn strip_non_text_content(messages: &[Message], reason: &str) -> Opti
                         changed = true;
                         ContentBlock::HarnessNote {
                             note: format!(
-                                "An image attached to this message was removed because the \
-                                 provider rejected it: {reason}."
+                                "An image attached to this message was removed because \
+                                 {image_refused}: {reason}."
                             ),
                         }
                     }
@@ -882,7 +953,18 @@ pub(super) fn strip_non_text_content(messages: &[Message], reason: &str) -> Opti
 pub(super) fn neutralize_tool_exchanges(
     messages: &[Message],
     reason: &str,
+    refuser: Refuser,
 ) -> Option<Vec<Message>> {
+    let (refused, said) = match refuser {
+        Refuser::Provider => (
+            "The provider rejected the request carrying this call",
+            "The provider said",
+        ),
+        Refuser::Meka => (
+            "Meka refused to send the request carrying this call",
+            "The refusal",
+        ),
+    };
     // Quoted here rather than looked up per result, because a result reports a call that appears
     // earlier in the window and the rewrite below visits blocks in order.
     //
@@ -944,10 +1026,9 @@ pub(super) fn neutralize_tool_exchanges(
                             tool_use_id: tool_use_id.clone(),
                             content: vec![ToolResultContent::HarnessNote {
                                 note: format!(
-                                    "The provider rejected the request carrying this call, so its \
-                                     arguments and result were removed to keep the conversation \
-                                     usable.{call} The provider said: {reason}. Do not repeat this \
-                                     call unchanged."
+                                    "{refused}, so its arguments and result were removed to keep \
+                                     the conversation usable.{call} {said}: {reason}. Do not \
+                                     repeat this call unchanged."
                                 ),
                             }],
                             is_error: true,
@@ -987,12 +1068,11 @@ pub(super) fn rejection_may_blame_content(error: &MekaError, content_started: bo
         return false;
     }
     match error {
-        MekaError::InvalidRequest(_) | MekaError::RequestTooLarge(_) => true,
         MekaError::RetryableProvider {
             server_error_on_completion,
             ..
         } => *server_error_on_completion,
-        _ => false,
+        error => Refuser::of(error).is_some(),
     }
 }
 impl Agent {

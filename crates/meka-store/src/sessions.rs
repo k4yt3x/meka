@@ -4090,7 +4090,7 @@ impl Store {
                 if !taken.rejoined && taken.at.turn_id.is_some() {
                     return None;
                 }
-                let rows = taken_rows(&order, &copies, taken.first.id..taken.at.id);
+                let rows = taken_rows(&order, &copies, taken.first.id..taken.until.id);
                 let turns: std::collections::HashSet<Uuid> = rows
                     .iter()
                     .filter_map(|id| turn_of.get(id).copied().flatten())

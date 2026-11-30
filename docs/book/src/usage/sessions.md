@@ -113,11 +113,13 @@ changed under the same profile is no switch, and a request the new model rejects
 
 A provider that rejects something the conversation carries fails the turn with its own error, and
 when that is the first request after a switch, Meka adds how to go on: switch back, compact the
-session, then switch again. An outage is not a rejection: a request that outlives its retries on a
-`5xx` takes the [repair path](#rewinding-a-session) whether or not you switched. A sub-agent adds
-nothing, since its failure reaches its parent. To switch without it, compact the session on the
-profile you are leaving (the screen's `/compact`, or `POST /v1/sessions/{id}/compact`), then
-switch: a compaction you ask for keeps no turn verbatim, so the new provider receives the summary
+session, then switch again. A first request over the new profile's `max_request_bytes`, which Meka
+refuses before sending it, fails and is answered the same way. An outage is not a rejection: a
+request that outlives its retries on a `5xx` takes the [repair path](#rewinding-a-session) whether
+or not you switched. A sub-agent adds nothing, since its failure reaches its parent. To switch
+without it, compact the session on the profile you are leaving (the screen's `/compact`, or
+`POST /v1/sessions/{id}/compact`), then switch: a compaction you ask for keeps no turn verbatim,
+so the new provider receives the summary
 and nothing the old one returned. Compacting after the switch sends the same history to the new
 provider and fails the same way; [rewinding](#rewinding-a-session) past it or starting a new
 session also works. What served the session last is read from the latest reply its context holds,
@@ -132,8 +134,9 @@ reasoning.
 
 A fallback switches profile mid-turn, with no chance to compact, so a chain is yours to test: put
 profiles in one only when a session survives moving between them, such as one model served by two
-providers. A request a fallback serves is not degraded when its provider rejects it, and nobody is
-told to switch back; the session's own profile taking over again after a fallback is not a switch.
+providers. A request a fallback serves is not degraded when its provider rejects it or Meka refuses
+it as over `max_request_bytes`, and nobody is told to switch back; the session's own profile taking
+over again after a fallback is not a switch.
 
 Meka repairs what nobody chose, says so, and keeps the history whole: a tool's result or attachment
 a provider will not take is degraded and retried (not on the first request after a switch, nor

@@ -795,6 +795,13 @@ impl Conversation {
     /// The only canonical mutation. Push a fully-formed message onto the log as a new
     /// `Event::Append`.
     pub fn append(&mut self, message: Message) {
+        // A message appended onto a view a repair emptied may be a summary's rejoin, which the
+        // replay places as its boundary's, with the boundary's checklist; only a rebuild says so.
+        if self.materialized.is_empty() && !self.events.is_empty() {
+            self.events.push(Event::Append(message));
+            self.rebuild_materialized();
+            return;
+        }
         self.materialized.push(message.clone());
         self.events.push(Event::Append(message));
         // Pushed straight onto the view rather than going through `rebuild_materialized`, so the
@@ -1232,9 +1239,10 @@ struct Placed {
 }
 
 /// What a repair that put nothing back took off the view, by the stamps of the events it spans:
-/// every event from `first`, the earliest a dropped message stood for, up to `at`, the repair's
-/// own. A message a repair rewrote or a summary replaced stands for the events it took the place
-/// of, so none of those is left in the view either.
+/// every event from `first` up to `until`. For a repair that dropped what it took, that is from
+/// the earliest event a dropped message stood for up to `at`, the repair's own. A message a repair
+/// rewrote or a summary replaced stands for the events it took the place of, so none of those is
+/// left in the view either.
 ///
 /// A rewind is one such repair. A turn writes others: taking its prompt back to join a message
 /// that arrived behind it, and withdrawing a prompt the provider rejected so its items can be
@@ -1242,12 +1250,17 @@ struct Placed {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Rewind<Stamp> {
     pub first: Stamp,
+    /// Where the span ends, the event itself not in it.
+    pub until: Stamp,
     pub at: Stamp,
     /// The turns it dropped, counted as [`Conversation::rewind`] counts them.
     pub turns: usize,
     /// Whether the one message it took came straight back with more joined to it, as a prompt
-    /// does when a message arrives behind it before the model has answered. A summary taken back
-    /// so spans the repair alone, since the summary's row stays the compaction it was.
+    /// does when a message arrives behind it before the model has answered. Such a rejoin spans
+    /// the message's own event alone: what was written between it and the repair, a reply the
+    /// message's arrival cut and the repair that left it out of the view, stays where it was
+    /// said. A summary taken back so spans nothing, since the summary's row stays the compaction
+    /// it was.
     pub rejoined: bool,
 }
 
@@ -1320,11 +1333,13 @@ fn replay<'a>(events: impl Iterator<Item = &'a Event>) -> Replayed {
                     && let Some(rewind) = rewinds.last_mut()
                 {
                     rewind.rejoined = true;
-                    // A summary stands for the turns before it, which the message it joined does
-                    // not show again: only the row that took it back goes.
-                    if matches!(taken.source, Source::Boundary(_)) {
-                        rewind.first = rewind.at;
-                    }
+                    // The message it took is shown again, joined, where its own event stood. A
+                    // summary stands for the turns before it, which the message it joined does
+                    // not show again: nothing goes.
+                    (rewind.first, rewind.until) = match taken.source {
+                        Source::Append(own) | Source::Repair(own) => (own, own + 1),
+                        Source::Boundary(_) => (rewind.at, rewind.at),
+                    };
                 }
                 // A summary something joined, as an interrupt joins the items that arrived onto
                 // a lone summary, still stands for its boundary: the list the boundary recorded
@@ -1383,6 +1398,7 @@ fn replay<'a>(events: impl Iterator<Item = &'a Event>) -> Replayed {
                 {
                     rewinds.push(Rewind {
                         first: first.origin,
+                        until: index,
                         at: index,
                         turns: removed
                             .iter()
@@ -1554,6 +1570,7 @@ pub fn rewinds<Stamp: Clone>(events: &[(Stamp, Event)]) -> Vec<Rewind<Stamp>> {
         .filter_map(|rewind| {
             Some(Rewind {
                 first: events.get(rewind.first)?.0.clone(),
+                until: events.get(rewind.until)?.0.clone(),
                 at: events.get(rewind.at)?.0.clone(),
                 turns: rewind.turns,
                 rejoined: rewind.rejoined,

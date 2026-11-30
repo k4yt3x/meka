@@ -123,7 +123,7 @@ impl Run {
         };
 
         let status = status(output.is_error).await;
-        let (outcome, scratchpad_entry, named_entry) = background_outcome(
+        let outcome = background_outcome(
             &store,
             session_id,
             &task_id,
@@ -133,15 +133,7 @@ impl Run {
             &inherited_names,
         )
         .await;
-        record_background_outcome(
-            &store,
-            &task_id,
-            status,
-            outcome,
-            scratchpad_entry,
-            named_entry,
-        )
-        .await;
+        record_background_outcome(&store, &task_id, status, outcome).await;
     }
 }
 

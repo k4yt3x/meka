@@ -213,18 +213,23 @@ pub async fn spill(store: &Store, session_id: Uuid, text: &str, wanted: String) 
     Ok(name)
 }
 
-/// Save each image in `content` as a scratchpad entry of its base64 bytes, which `image_render`
-/// reads, named after `wanted`, and say in its place where it went. For a background run's
-/// report, which carries text alone: an image dropped from it is an answer the model asked for
-/// and never got.
-pub async fn save_images(
+/// Take each image in `content` out for a scratchpad entry of its base64 bytes, which
+/// `image_render` reads, under a name after `wanted` that the session holds no entry under, and say
+/// in its place where it goes; answers each entry's name and content, for the caller to write. For
+/// a background run's report, which carries text alone: an image dropped from it is an answer the
+/// model asked for and never got.
+pub async fn image_entries(
     store: &Store,
     session_id: Uuid,
     content: &mut [ToolResultContent],
     wanted: &str,
-) -> Result<()> {
+) -> Result<Vec<(String, String)>> {
+    let mut entries = Vec::new();
+    let mut placed = Vec::new();
     let mut count = 0;
-    for item in content.iter_mut() {
+    // Named first and replaced after, so a read that fails leaves every image as it was rather
+    // than some pointing at entries nobody writes.
+    for (index, item) in content.iter().enumerate() {
         let ToolResultContent::Image { source } = item else {
             continue;
         };
@@ -243,12 +248,19 @@ pub async fn save_images(
             }
         };
         count += 1;
-        let name = spill(store, session_id, &data, format!("{wanted}_image_{count}")).await?;
-        *item = ToolResultContent::Text {
-            text: format!("[Image in scratchpad entry '{name}']"),
-        };
+        let name =
+            free_scratchpad_name(store, session_id, format!("{wanted}_image_{count}")).await?;
+        placed.push((index, name.clone()));
+        entries.push((name, data));
     }
-    Ok(())
+    for (index, name) in placed {
+        if let Some(item) = content.get_mut(index) {
+            *item = ToolResultContent::Text {
+                text: format!("[Image in scratchpad entry '{name}']"),
+            };
+        }
+    }
+    Ok(entries)
 }
 
 /// The entry a call asked its result to be saved under: its `scratchpad` argument, unless blank.
@@ -319,7 +331,7 @@ pub async fn persist_oversized_results(
 }
 
 /// `wanted`, or the first `wanted_<n>` the session holds no entry under.
-async fn free_scratchpad_name(
+pub async fn free_scratchpad_name(
     store: &Store,
     session_id: Uuid,
     wanted: String,

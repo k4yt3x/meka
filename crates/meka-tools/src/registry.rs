@@ -25,6 +25,16 @@ impl ToolRegistry {
         registry
     }
 
+    /// [`Self::for_test`] under the `[tools.tool_permissions]` overrides `overrides`.
+    pub fn for_test_with_overrides(
+        tools: Vec<Arc<dyn Tool>>,
+        overrides: HashMap<String, Permission>,
+    ) -> Self {
+        let mut registry = Self::for_test(tools);
+        registry.permission_overrides = Arc::new(overrides);
+        registry
+    }
+
     /// [`Self::register`], for a test above adding a tool to a registry something else built.
     pub fn register_for_test(&self, tool: Arc<dyn Tool>) -> Result<()> {
         self.register(tool)
@@ -1112,13 +1122,15 @@ impl ToolRegistry {
     /// for a name that is not registered, an override or not, so an override cannot admit a
     /// probe that matches nothing.
     pub fn required_permission_for(&self, name: &str) -> Option<Permission> {
-        self.get(name).map(|tool| {
-            crate::effective_permission(
-                &self.permission_overrides,
-                name,
-                tool.required_permission(),
-            )
-        })
+        self.get(name)
+            .map(|tool| self.required_permission_of(name, &*tool))
+    }
+
+    /// The level a call to `name` must clear once it resolved to `tool`, by
+    /// [`crate::effective_permission`]: asked of the tool in hand, so no later lookup can find
+    /// the name gone and fall back to the tool's own level past the operator's override.
+    pub fn required_permission_of(&self, name: &str, tool: &dyn Tool) -> Permission {
+        crate::effective_permission(&self.permission_overrides, name, tool.required_permission())
     }
 
     /// Slice-based convenience wrapper for tests: composes [`extract_loaded_tool_names`] with
@@ -1668,12 +1680,17 @@ impl ToolRegistry {
             .filter_map(|name| self.get(name))
             .filter(|tool| {
                 let definition = tool.definition();
-                let required = crate::effective_permission(
-                    &self.permission_overrides,
-                    &definition.name,
-                    tool.required_permission(),
-                );
-                approvals || permission.allows(required)
+                let required = self.required_permission_of(&definition.name, &**tool);
+                !matches!(
+                    crate::admit_tool_call(
+                        &definition.name,
+                        required,
+                        permission,
+                        approvals,
+                        tool.runs_outside_confinement(),
+                    ),
+                    crate::Admission::Refuse(_)
+                )
             })
             .collect();
         // Outside the permission filter above. `context_replace` has no effect outside this

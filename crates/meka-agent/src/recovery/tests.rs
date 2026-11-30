@@ -545,6 +545,7 @@ fn the_second_tier_also_removes_what_the_attachment_tier_would_have() {
         ],
         "refused",
         DegradeTier::ToolExchanges,
+        Refuser::Provider,
     )
     .expect("there is an exchange to empty");
     assert!(
@@ -566,13 +567,20 @@ fn the_second_tier_declines_rather_than_repeating_the_attachment_tier() {
         degrade_rejected_content(
             std::slice::from_ref(&attached),
             "refused",
-            DegradeTier::Attachments
+            DegradeTier::Attachments,
+            Refuser::Provider
         )
         .is_some(),
         "the first tier answers an attachment"
     );
     assert!(
-        degrade_rejected_content(&[attached], "refused", DegradeTier::ToolExchanges).is_none(),
+        degrade_rejected_content(
+            &[attached],
+            "refused",
+            DegradeTier::ToolExchanges,
+            Refuser::Provider
+        )
+        .is_none(),
         "and the second must not answer it a second time"
     );
 }
@@ -594,6 +602,7 @@ fn degrade_rejected_content_replaces_the_image_and_keeps_the_pairing() {
         &[assistant, tool_result_with_image("call_1")],
         "the image appears to be a image/jpeg image",
         DegradeTier::Attachments,
+        Refuser::Provider,
     )
     .expect("there was non-text content to degrade");
 
@@ -678,6 +687,7 @@ fn the_first_tier_takes_attachments_and_keeps_what_meka_wrote() {
             large_output.clone(),
         ])],
         "too big",
+        Refuser::Provider,
     )
     .expect("an image to take");
     let ContentBlock::ToolResult { content, .. } = &degraded[0].content[0] else {
@@ -692,7 +702,12 @@ fn the_first_tier_takes_attachments_and_keeps_what_meka_wrote() {
         matches!(&content[3], ToolResultContent::HarnessNote { note } if note.contains("too big"))
     );
     assert!(
-        strip_non_text_content(&[result(vec![note, large_output])], "too big").is_none(),
+        strip_non_text_content(
+            &[result(vec![note, large_output])],
+            "too big",
+            Refuser::Provider
+        )
+        .is_none(),
         "nothing to take, so the next tier"
     );
 }
@@ -704,8 +719,13 @@ fn degrade_rejected_content_replaces_a_user_input_image() {
             media_type: "image/png".to_string(),
             data: "QUJD".to_string(),
         }]);
-    let degraded = degrade_rejected_content(&[attached], "refused", DegradeTier::Attachments)
-        .expect("degraded");
+    let degraded = degrade_rejected_content(
+        &[attached],
+        "refused",
+        DegradeTier::Attachments,
+        Refuser::Provider,
+    )
+    .expect("degraded");
     assert!(matches!(degraded[0].content.as_slice(), [
         ContentBlock::Text { .. },
         ContentBlock::HarnessNote { .. }
@@ -727,10 +747,10 @@ fn degrade_rejected_content_reports_nothing_to_do_for_text_only() {
     ];
     for tier in DEGRADE_TIERS {
         assert!(
-            degrade_rejected_content(&messages, "refused", tier).is_none(),
+            degrade_rejected_content(&messages, "refused", tier, Refuser::Provider).is_none(),
             "{tier:?} must find nothing in a text-only conversation"
         );
-        assert!(degrade_rejected_content(&[], "refused", tier).is_none());
+        assert!(degrade_rejected_content(&[], "refused", tier, Refuser::Provider).is_none());
     }
 }
 
@@ -749,12 +769,23 @@ fn a_text_only_tool_exchange_is_beyond_the_first_tier_and_reached_by_the_second(
     ];
 
     assert!(
-        degrade_rejected_content(&messages, "refused", DegradeTier::Attachments).is_none(),
+        degrade_rejected_content(
+            &messages,
+            "refused",
+            DegradeTier::Attachments,
+            Refuser::Provider
+        )
+        .is_none(),
         "there is no non-text content, so the cheap tier must pass rather than claim a fix"
     );
 
-    let degraded = degrade_rejected_content(&messages, "refused", DegradeTier::ToolExchanges)
-        .expect("the second tier reaches it");
+    let degraded = degrade_rejected_content(
+        &messages,
+        "refused",
+        DegradeTier::ToolExchanges,
+        Refuser::Provider,
+    )
+    .expect("the second tier reaches it");
     assert_eq!(degraded.len(), 2, "the message count must not change");
 
     // The shape is untouched: still a call, still its result, still paired.
@@ -819,6 +850,7 @@ fn neutralizing_leaves_the_reasoning_that_describes_the_call() {
         &[call, tool_result_text("call_1", "body")],
         "refused",
         DegradeTier::ToolExchanges,
+        Refuser::Provider,
     )
     .expect("degraded");
 
@@ -835,8 +867,13 @@ fn neutralizing_leaves_the_reasoning_that_describes_the_call() {
 #[test]
 fn a_result_whose_call_is_outside_the_window_is_emptied_without_quoting_it() {
     let messages = [tool_result_text("call_from_before", "the refused body")];
-    let degraded = degrade_rejected_content(&messages, "refused", DegradeTier::ToolExchanges)
-        .expect("the body still has to go");
+    let degraded = degrade_rejected_content(
+        &messages,
+        "refused",
+        DegradeTier::ToolExchanges,
+        Refuser::Provider,
+    )
+    .expect("the body still has to go");
 
     match &degraded[0].content[0] {
         ContentBlock::ToolResult {
@@ -869,8 +906,13 @@ fn no_tier_rewrites_the_prompt_that_opened_the_turn() {
         tool_call("call_1", "file_read", serde_json::json!({})),
         tool_result_text("call_1", "body"),
     ];
-    let degraded = degrade_rejected_content(&messages, "refused", DegradeTier::ToolExchanges)
-        .expect("degraded");
+    let degraded = degrade_rejected_content(
+        &messages,
+        "refused",
+        DegradeTier::ToolExchanges,
+        Refuser::Provider,
+    )
+    .expect("degraded");
     assert_eq!(
         degraded[0].text_content(),
         "summarize the notes for me",
@@ -969,8 +1011,13 @@ fn a_degraded_load_tool_stays_loaded_in_the_events() {
         "precondition: the undegraded exchange records the load"
     );
 
-    let degraded = degrade_rejected_content(&messages, "refused", DegradeTier::ToolExchanges)
-        .expect("there is an exchange to empty");
+    let degraded = degrade_rejected_content(
+        &messages,
+        "refused",
+        DegradeTier::ToolExchanges,
+        Refuser::Provider,
+    )
+    .expect("there is an exchange to empty");
     assert!(
         !meka_tools::extract_loaded_tool_names(&degraded).contains("web_fetch"),
         "the slice scan cannot see through the emptied call, which is why nothing production \
@@ -1009,6 +1056,7 @@ fn quoted_arguments_are_capped() {
         ],
         "refused",
         DegradeTier::ToolExchanges,
+        Refuser::Provider,
     )
     .expect("degraded");
     let quoted = ContentBlock::tool_result_text_content(match &degraded[1].content[0] {
@@ -1118,8 +1166,13 @@ fn a_degrade_note_caps_a_provider_echoing_the_request_body() {
             data: "QUJD".to_string(),
         }]);
     let echoed = "x".repeat(REJECTION_REASON_CHARS * 2);
-    let degraded =
-        degrade_rejected_content(&[attached], &echoed, DegradeTier::Attachments).expect("degraded");
+    let degraded = degrade_rejected_content(
+        &[attached],
+        &echoed,
+        DegradeTier::Attachments,
+        Refuser::Provider,
+    )
+    .expect("degraded");
     let note = degraded[0]
         .content
         .iter()

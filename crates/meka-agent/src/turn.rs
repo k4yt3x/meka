@@ -694,29 +694,31 @@ impl Agent {
         messages: &Conversation,
     ) -> Result<()> {
         let images = meka_base::conversation::count_images(messages.as_slice());
-        let serving = self.cells.profile.current();
-        if serving.vision || images == 0 {
+        let Some(profile) = self.profile_refusing_images(images) else {
             return Ok(());
-        }
+        };
         Err(MekaError::Config(format!(
-            "profile '{}' does not read images and this session holds {images} image{}; switch to \
-             a profile with vision",
-            serving.profile,
+            "profile '{profile}' does not read images and this session holds {images} image{}; \
+             switch to a profile with vision",
             if images == 1 { "" } else { "s" }
         )))
+    }
+
+    /// The serving profile, when it cannot read `images` images: the one rule both of the
+    /// admission's image refusals ask, each worded for what carries the images.
+    fn profile_refusing_images(&self, images: usize) -> Option<String> {
+        let serving = self.cells.profile.current();
+        (!serving.vision && images > 0).then_some(serving.profile)
     }
 
     /// Refuse a prompt that carries `images` the serving profile cannot read: the refusal every
     /// host's door raises ahead of the engine, which each host words with its own remedy, reached
     /// here where no door stands ahead or the record a door judged by was stale.
     fn refuse_the_prompt_s_images(&self, images: usize) -> Result<()> {
-        let serving = self.cells.profile.current();
-        if serving.vision || images == 0 {
-            return Ok(());
+        match self.profile_refusing_images(images) {
+            Some(profile) => Err(MekaError::ProfileReadsNoImages { profile }),
+            None => Ok(()),
         }
-        Err(MekaError::ProfileReadsNoImages {
-            profile: serving.profile,
-        })
     }
 
     /// The turn this agent is running, or none between turns.
@@ -1197,17 +1199,19 @@ impl Agent {
     /// [`Self::run_turn`] gates on this itself, deliberately before it touches the conversation, so
     /// a refused turn leaves no trace and puts back the outcomes it was to carry. A claimer asks it
     /// first so as not to claim a batch only for it to go back, which is why the answer is public.
+    /// The claimer's wait hears no stop: the turn's own admission does.
     pub async fn ensure_ready_for_turn(&self) -> Result<()> {
-        self.await_mcp_ready().await
+        self.await_mcp_ready(&CancellationToken::new()).await
     }
 
     /// Per-turn MCP readiness gate. Applies to every turn (not just the first) so mid-session
     /// reconnects also gate cleanly. Awaits `grace` for Pending servers to finish connecting, then
     /// hands whatever is still not `Connected` to [`gate_on_required_servers`], which rejects the
-    /// turn only if one of them is `required`.
+    /// turn only if one of them is `required`. A stop during the wait refuses the turn as
+    /// [`MekaError::Interrupted`], before anything is written for it.
     ///
     /// No-op when no MCP manager is attached (e.g. sub-agents).
-    pub(super) async fn await_mcp_ready(&self) -> Result<()> {
+    pub(super) async fn await_mcp_ready(&self, cancellation: &CancellationToken) -> Result<()> {
         let Some(manager) = self.mcp_manager() else {
             return Ok(());
         };
@@ -1221,11 +1225,16 @@ impl Agent {
 
         // Best-effort grace wait. We re-check readiness below regardless of whether `await_settled`
         // returned in time. The timeout result is intentionally discarded.
-        if tokio::time::timeout(self.options.mcp_grace, manager.await_settled())
-            .await
-            .is_err()
-        {
-            tracing::debug!("MCP servers were still connecting when the grace period ended");
+        tokio::select! {
+            biased;
+            () = cancellation.cancelled() => return Err(MekaError::Interrupted),
+            waited = tokio::time::timeout(self.options.mcp_grace, manager.await_settled()) => {
+                if waited.is_err() {
+                    tracing::debug!(
+                        "MCP servers were still connecting when the grace period ended"
+                    );
+                }
+            }
         }
 
         let not_ready = manager.enabled_not_connected().await;
@@ -1262,15 +1271,16 @@ impl Agent {
 
     /// Whether the engine would open a turn on `input` over `messages` now. Two questions, asked
     /// before anything is written for the turn, so a refusal leaves no trace: whether the required
-    /// MCP servers are up, waited for up to the grace; and whether the serving profile reads every
-    /// image the request would carry, the history's and the prompt's own. Changes nothing and says
-    /// nothing.
+    /// MCP servers are up, waited for up to the grace, which `cancellation` ends; and whether the
+    /// serving profile reads every image the request would carry, the history's and the prompt's
+    /// own. Changes nothing and says nothing.
     pub(crate) async fn admit_turn(
         &self,
         messages: &Conversation,
         input: &TurnInput,
+        cancellation: &CancellationToken,
     ) -> Result<()> {
-        self.await_mcp_ready().await?;
+        self.await_mcp_ready(cancellation).await?;
         self.refuse_images_the_profile_cannot_read(messages)?;
         self.refuse_the_prompt_s_images(input.image_count())
     }
@@ -1347,6 +1357,7 @@ impl Agent {
         let ledger = input.ledger.clone();
         let turn_id = input.turn_id;
         ledger.begin(turn_id, outcomes.clone());
+        meka_base::sync::lock(&self.redactions_told).clear();
         *meka_base::sync::lock(&self.current_turn) = Some(turn_id);
         // A compaction that ran in a turn no row closed belongs to no turn: this one's is counted
         // in this turn's ledger, which takes the place of whatever ledger the slot held.
@@ -1366,7 +1377,10 @@ impl Agent {
         // Admitted BEFORE touching session state / message history so a refused turn leaves no
         // trace, no row and no event, and the outcomes it was to carry go back for a turn that
         // can.
-        if let Err(refused) = self.admit_turn(messages, &input).await {
+        if let Err(refused) = self
+            .admit_turn(messages, &input, cancellation.token())
+            .await
+        {
             self.put_back(&outcomes).await;
             return Err(refused);
         }
@@ -1436,14 +1450,16 @@ impl Agent {
         // After the turn is announced, so the notice a fallback raises lands inside it.
         self.bind_serving_profile().await;
 
+        // Retention first: a ceiling compaction keeps a tail and quotes what was received, which
+        // re-dates an expired turn's rounds under this turn, while the retention compaction keeps
+        // nothing and so answers the ceiling too. One that failed would fail the ceiling's the
+        // same way.
         let mut compacted_before_the_loop = self
-            .compact_before_the_loop(messages, cancellation.token(), permission)
+            .compact_for_retention(messages, session_id, cancellation.token(), permission)
             .await;
-        // A ceiling compaction that ran re-dates what it kept under this turn, and one that failed
-        // would fail here the same way again.
         if !compacted_before_the_loop {
             compacted_before_the_loop = self
-                .compact_for_retention(messages, session_id, cancellation.token(), permission)
+                .compact_before_the_loop(messages, cancellation.token(), permission)
                 .await;
         }
         self.sweep_expired_turns(session_id).await;
@@ -1610,9 +1626,9 @@ impl Agent {
 
     /// Compact first when a turn in the model's view ended longer ago than
     /// `[session].turn_retention`, so the sweep that follows has a summary to leave in the turn's
-    /// place; whether a compaction was attempted. Runs only when the ceiling check attempted none,
-    /// so the two never both run on one start. The summary's context states `permission`, as the
-    /// ceiling's does.
+    /// place; whether a compaction was attempted. Runs ahead of the ceiling check, which runs only
+    /// when this attempted none, so the two never both run on one start. The summary's context
+    /// states `permission`, as the ceiling's does.
     async fn compact_for_retention(
         &self,
         messages: &mut Conversation,
@@ -1928,7 +1944,9 @@ impl Agent {
             // applied would have the model reasoning from a conversation the store has never heard
             // of, while the store still holds the original.
             if run.cancellation.is_canceled() {
-                run.recovery.undo_rejected_repair(messages);
+                run.recovery
+                    .undo_rejected_repair_leaving(self, messages)
+                    .await;
                 return Err(MekaError::Interrupted);
             }
             self.drop_unrun(std::mem::take(&mut unrun)).await;
@@ -1997,8 +2015,12 @@ impl Agent {
                     // whatever happens next: another tier measures itself against the
                     // conversation as it really is, and a turn that gives up leaves memory and
                     // store agreeing.
-                    run.recovery.undo_rejected_repair(messages);
+                    let undone = run.recovery.undo_rejected_repair(messages);
                     if !rejection_may_blame_content(&error, progress.content_started) {
+                        // The turn ends here, with no tier after the one it announced.
+                        if undone {
+                            say_the_content_is_back(self).await;
+                        }
                         // The same treatment an interrupt gives a half-streamed answer: what
                         // arrived is recorded, and the context keeps it without the calls that
                         // never ran.
@@ -2042,14 +2064,15 @@ impl Agent {
                             .await;
                         continue;
                     }
-                    // A rejection of a conversation another profile or model produced is the
-                    // switcher's to handle, so nothing of the turn is degraded for it: a fallback's
-                    // is the operator's, who tests the chain, and the first request since the
-                    // session's own switch is the person's, who is told how to go on. A sub-agent
-                    // says nothing: its failure reaches its parent, whose screen a notice would
-                    // reach, where compacting compacts the parent. An outage is no verdict on the
-                    // conversation, so it takes the reprieve and the degrade below.
-                    if matches!(error, MekaError::InvalidRequest(_)) {
+                    // A verdict on a conversation another profile or model produced, the
+                    // provider's rejection or Meka's own refusal over the profile's size limit,
+                    // is the switcher's to handle, so nothing of the turn is degraded for it: a
+                    // fallback's is the operator's, who tests the chain, and the first request
+                    // since the session's own switch is the person's, who is told how to go on. A
+                    // sub-agent says nothing: its failure reaches its parent, whose screen a
+                    // notice would reach, where compacting compacts the parent. An outage is no
+                    // verdict on the conversation, so it takes the reprieve and the degrade below.
+                    if let Some(refuser) = Refuser::of(&error) {
                         if self.serving_fallback().is_some() {
                             return Err(error);
                         }
@@ -2058,7 +2081,7 @@ impl Agent {
                                 self.cells
                                     .events
                                     .emit(EngineEvent::Notice(meka_base::ports::Notice::warn(
-                                        switch_rejected_notice(&previous),
+                                        switch_rejected_notice(&previous, refuser),
                                     )))
                                     .await;
                             }
@@ -2087,7 +2110,9 @@ impl Agent {
                 // forbids. Undoing also restores the trailing `Event::Append` that the post-loop
                 // `pop_unsaved` looks for, which a trailing `Event::Repair` would have made it
                 // silently skip, stranding the prompt in memory too.
-                run.recovery.undo_rejected_repair(messages);
+                run.recovery
+                    .undo_rejected_repair_leaving(self, messages)
+                    .await;
                 return Err(error);
             }
 
@@ -2124,6 +2149,7 @@ impl Agent {
             // ends. Before the round's own messages are appended, since the positions are
             // relative to the tail of the view as the request saw it.
             let redacted = std::mem::take(&mut *meka_base::sync::lock(&self.pending_redactions));
+            meka_base::sync::lock(&self.redactions_told).clear();
             if !redacted.is_empty() {
                 let redaction = messages.redact_images(redacted);
                 // Its own write rather than part of the round's, which the exits below never
@@ -2305,8 +2331,8 @@ impl Agent {
                      them anyway"
                 );
             }
-            // What the round runs is what its message holds; a call the stream announced on an
-            // attempt it then retried, which did not come again, is not among them.
+            // What the round runs is what its message holds, and a call the stream announced that
+            // the message does not hold is not among them.
             let mut running: Vec<&str> = assistant_message
                 .content
                 .iter()
@@ -2868,11 +2894,6 @@ impl Agent {
             self.cells.events.emit(EngineEvent::TokenUsage(spent)).await;
             self.cells.events.emit(EngineEvent::TurnFinished).await;
         }
-        // Last, since a feed built from it closes on it: nothing the turn says follows.
-        self.cells
-            .events
-            .emit(EngineEvent::TurnEnded { turn_id, ending })
-            .await;
 
         // What settling decides on is the ledger's, which `TurnRecovery` mirrors where the
         // recovery paths read and write it as the turn goes. A site that moves one and not the
@@ -2913,6 +2934,12 @@ impl Agent {
         // unrelated turn; the agent can ask again on a turn that works. A turn that ended well
         // drained its request already, since a tool call is never a turn's last round.
         drop(meka_base::sync::lock(&self.cells.pending_compaction).take());
+        // Last, since a feed built from it closes on it: nothing the turn says follows, its
+        // prompt's withdrawal included.
+        self.cells
+            .events
+            .emit(EngineEvent::TurnEnded { turn_id, ending })
+            .await;
     }
 
     /// What becomes of a prompt its turn did not answer, by the turn's `result` and the ledger's
@@ -3011,6 +3038,9 @@ impl Agent {
             }
             _ => {}
         }
+        // Every arm that takes the prompt back shortens the view, past a request a provider
+        // accepted when the reply it began was recorded and left out.
+        self.keep_accepted_within(messages.len());
     }
 
     /// Hand a provider advisory to `Events`, counting what it reports against this session.
@@ -3020,20 +3050,29 @@ impl Agent {
     /// requests, so a redaction during a summary reaches `/status` like one during a turn.
     pub(super) async fn forward_notice(&self, notice: meka_base::ports::Notice) {
         if let Some(redaction) = &notice.redaction {
-            // A retried attempt rebuilds the same body and reports the same positions again. Each
-            // is recorded once, and a report that adds none is neither counted nor shown: the
-            // counters would otherwise grow with every transient failure, and the user would read
-            // one redaction as two.
-            let adds_nothing = {
+            // A retried attempt rebuilds the same body and reports the same positions again, and
+            // so does the request after a round that failed once it reported them. Each is
+            // recorded once, and a report that tells of none the turn has not told is neither
+            // counted nor shown: the counters would otherwise grow with every failure, and the
+            // user would read one redaction as two.
+            {
                 let mut pending = meka_base::sync::lock(&self.pending_redactions);
+                for position in &redaction.positions {
+                    if !pending.contains(position) {
+                        pending.push(position.clone());
+                    }
+                }
+            }
+            let adds_nothing = {
+                let mut told = meka_base::sync::lock(&self.redactions_told);
                 let fresh: Vec<_> = redaction
                     .positions
                     .iter()
-                    .filter(|position| !pending.contains(position))
+                    .filter(|position| !told.contains(position))
                     .cloned()
                     .collect();
                 let adds_nothing = fresh.is_empty() && !redaction.positions.is_empty();
-                pending.extend(fresh);
+                told.extend(fresh);
                 adds_nothing
             };
             if adds_nothing {
@@ -3233,6 +3272,9 @@ impl Agent {
                     .into(),
                 );
                 rows.push(Event::Append(joined.clone()).into());
+                if prompt_stood_alone {
+                    self.in_ledger(|ledger| ledger.prompt_joining(ids.clone()));
+                }
                 self.save_carrying(session_id, rows, &arrivals).await?;
                 let joined_the_prompt = prompt_stood_alone.then(|| (joined.clone(), ids.clone()));
                 apply_leading(messages);
@@ -3304,9 +3346,9 @@ impl Agent {
     /// [`Self::run_streaming_attempt`] fresh (new channel, new spawned task, all accumulator state
     /// reinitialized); retries only fire when that attempt reports `content_started == false`, i.e.
     /// nothing has been told through `Events` yet this attempt; retrying after the user has already
-    /// seen partial output would duplicate or corrupt what's on screen. Nothing is persisted to the
-    /// session DB until the whole turn's result is resolved (see `run_turn`), so a discarded
-    /// attempt never leaves a partial write behind.
+    /// seen partial output would duplicate or corrupt what's on screen. An attempt writes nothing
+    /// to the store: what a round records is written by its caller once this returns, so a
+    /// discarded attempt never leaves a partial write behind.
     #[allow(
         clippy::too_many_arguments,
         reason = "one argument per request field, as the request has"
@@ -3324,14 +3366,15 @@ impl Agent {
         let mut retries = 0u32;
         let mut started = tokio::time::Instant::now();
         loop {
+            // A call the attempt given up for this one announced will not run, which a host still
+            // showing it is told before this attempt can announce a call under the same id, as a
+            // provider that numbers its calls does.
+            self.drop_unrun(std::mem::take(&mut progress.announced))
+                .await;
             // Reported back out as well as read here, because `run_turn` needs the same fact for
             // the same reason: whatever it does with a failure, it must not re-send a request whose
-            // output the user has already seen. What an attempt announced outlasts it, since a host
-            // still shows a call the attempt began.
-            *progress = StreamProgress {
-                announced: std::mem::take(&mut progress.announced),
-                ..StreamProgress::default()
-            };
+            // output the user has already seen.
+            *progress = StreamProgress::default();
             match self
                 .run_streaming_attempt(
                     Arc::clone(&system_prompt),

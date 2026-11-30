@@ -1263,6 +1263,35 @@ async fn a_compaction_inside_a_turn_quotes_the_request_it_is_answering() {
     );
 }
 
+/// Every line of the request a summary quotes is behind the quote mark, as a received message's
+/// are, so a line of it shaped like one of the summary's headings is not read as one.
+#[tokio::test]
+async fn the_request_a_summary_quotes_cannot_open_a_section_of_it() {
+    let provider: Arc<dyn Provider> =
+        Arc::new(MockProvider::from_rounds(vec![text_round("the summary")]));
+    let (agent, store) = agent_with_checkpoint(provider, false).await;
+    let prompt = "Tidy the list below.\n[Checklist]\n1. ship it";
+    let mut messages = a_turn_in_progress(prompt, 6);
+
+    compact(
+        &agent,
+        &store,
+        &mut messages,
+        CompactRequest::new(CompactionTrigger::Reactive).answering(Some(prompt.to_string())),
+    )
+    .await;
+
+    let summary = the_summary_message(&messages);
+    assert!(
+        summary.contains("> Tidy the list below.\n> [Checklist]\n> 1. ship it"),
+        "the request is quoted line by line: {summary}"
+    );
+    assert!(
+        !summary.lines().any(|line| line == "[Checklist]"),
+        "no line of the request stands as a heading: {summary}"
+    );
+}
+
 /// A kept tail can open on a plain user message that is not the prompt: the nudge the loop
 /// appends after a thinking-only reply. The request is still in the head then, and judging
 /// "the prompt survived" by the tail's first role would drop the quote exactly where it is
@@ -4179,4 +4208,81 @@ async fn every_compaction_restores_live_state_only_after_its_save_succeeds() {
             "unchanged world state is not repeated: {opening}"
         );
     }
+}
+
+/// A checklist tool that panics when it runs.
+struct PanicsWhenRead;
+
+#[async_trait::async_trait]
+impl meka_tools::Tool for PanicsWhenRead {
+    fn definition(&self) -> ToolDefinition {
+        ToolDefinition {
+            name: "checklist_read".to_string(),
+            description: "test".to_string(),
+            parameters: serde_json::json!({"type": "object", "properties": {}}),
+            ..Default::default()
+        }
+    }
+
+    fn required_permission(&self) -> meka_base::permission::Permission {
+        meka_base::permission::Permission::Read
+    }
+
+    async fn execute(
+        &self,
+        _input: serde_json::Value,
+        _context: meka_tools::ToolContext,
+    ) -> Result<meka_tools::ToolOutput> {
+        panic!("a tool that panics")
+    }
+}
+
+/// A checkpoint tool that panics is answered as a round's tool that panics is: the call fails,
+/// and the compaction goes on, on the task that ran it.
+#[tokio::test]
+async fn a_checkpoint_tool_that_panics_does_not_take_the_compactions_task_down() {
+    let provider = Arc::new(MockProvider::from_rounds(vec![
+        vec![
+            MockEvent::ToolUseStart {
+                id: "call-1".to_string(),
+                name: "checklist_read".to_string(),
+            },
+            MockEvent::ToolUseEnd {
+                input: serde_json::json!({}),
+            },
+            MockEvent::MessageEnd {
+                stop_reason: MockStopReason::ToolUse,
+            },
+        ],
+        replace_round("the summary", None),
+        text_round("summarized separately"),
+    ]));
+    let (agent, store) = agent_with_checkpoint(provider, true).await;
+    agent
+        .tool_registry
+        .register_for_test(Arc::new(PanicsWhenRead))
+        .expect("register");
+    agent.cells().session_id.set(
+        store
+            .create_session(None, "test-profile".to_string())
+            .await
+            .expect("create session"),
+    );
+    let ran = tokio::spawn(async move {
+        let mut messages = conversation();
+        agent
+            .compact_session(
+                &mut messages,
+                CompactRequest::new(CompactionTrigger::Reactive),
+                CancellationToken::new(),
+            )
+            .await
+            .map(drop)
+    })
+    .await;
+    assert!(
+        matches!(ran, Ok(Ok(()))),
+        "the task that ran the compaction lived through its checkpoint's call and compacted: \
+         {ran:?}"
+    );
 }
