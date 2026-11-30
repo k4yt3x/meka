@@ -836,8 +836,8 @@ fn a_refused_default_is_deferred_only_where_the_profile_comes_later() {
              = \"a\"\nmodel = \"m\"\n",
     );
     assert!(
-        config.provider_error.is_some(),
-        "a default naming no profile is held as the error"
+        config.catalog.default_profile.is_err(),
+        "a default naming no profile is held as the refusal"
     );
     assert!(config.validate_default_profile().is_err());
     config.request.profile_named_per_session = true;
@@ -1588,7 +1588,10 @@ fn validate_rejects_an_unparseable_config() {
     assert!(error.to_string().contains("not_a_key"), "{error}");
     // Ahead of the provider check: this fixture has no profiles either, and "no provider
     // configured" would send the user chasing the wrong problem.
-    assert!(resolved.provider_error.is_some(), "fixture has no profiles");
+    assert!(
+        resolved.catalog.default_profile.is_err(),
+        "fixture has no profiles"
+    );
 }
 
 #[test]

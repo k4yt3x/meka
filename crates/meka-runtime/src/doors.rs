@@ -240,8 +240,6 @@ pub struct Skills {
     /// The installation whose roots a cache of the door's own walks.
     directories: meka_base::paths::Directories,
     additional_directories: Vec<PathBuf>,
-    /// `[skills].enabled`, read at startup alone.
-    enabled: bool,
 }
 
 /// One skill and its body as stored, frontmatter stripped and nothing added.
@@ -266,7 +264,6 @@ impl Skills {
             cache: Arc::new(cache),
             directories: assembly.config.directories.clone(),
             additional_directories: assembly.config.skills_additional_directories.clone(),
-            enabled: assembly.config.skills_enabled,
         }
     }
 
@@ -276,12 +273,6 @@ impl Skills {
         self.cache.get_or_init(|| {
             SkillCache::discover(&self.directories, self.additional_directories.clone())
         })
-    }
-
-    /// Whether `[skills].enabled` is on: whether the sessions' agents are offered skills. The
-    /// door reaches the skills either way.
-    pub fn is_enabled(&self) -> bool {
-        self.enabled
     }
 
     /// Every skill the roots hold, and the directories that failed to load with why.

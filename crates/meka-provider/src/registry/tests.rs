@@ -1,20 +1,3 @@
-/// The regression the whole feature exists for, at the one door every turn-running site goes
-/// through: a session that named a profile keeps it, whatever the process default now is.
-#[tokio::test]
-async fn a_recorded_binding_beats_the_process_default() {
-    let manager = meka_store::Store::for_test().await;
-    let id = manager
-        .create_session(None, "openaiprof".to_string())
-        .await
-        .expect("create");
-
-    let resolved = crate::resolve_session_profile(&manager, Ok("claudeprof"), Some(id))
-        .await
-        .expect("resolves");
-
-    assert_eq!(resolved, "openaiprof");
-}
-
 /// A fallback carries the session without resizing it: the window a session gauges against
 /// stays its own profile's while a fallback serves, and follows a repin.
 #[test]
@@ -56,58 +39,6 @@ fn a_rename_reaches_every_name_a_cell_holds_and_keeps_its_provider() {
     assert_eq!(cell.named().profile, "prime");
     assert_eq!(cell.current().profile, "reserve");
     assert!(std::sync::Arc::ptr_eq(&cell.named().provider, &provider));
-}
-
-/// A session that does not exist yet is the only case the configured default answers.
-#[tokio::test]
-async fn a_session_that_does_not_exist_yet_takes_the_default() {
-    let manager = meka_store::Store::for_test().await;
-
-    let resolved = crate::resolve_session_profile(&manager, Ok("claudeprof"), None)
-        .await
-        .expect("resolves");
-
-    assert_eq!(resolved, "claudeprof");
-}
-
-/// With nothing configured there is no profile to fall back to, and inventing one would be the
-/// silent redirection this door exists to prevent.
-#[tokio::test]
-async fn no_configured_profile_is_an_error_rather_than_an_empty_one() {
-    let manager = meka_store::Store::for_test().await;
-
-    let error = crate::resolve_session_profile(
-        &manager,
-        Err("no profiles configured. Run `meka profile add <name>`."),
-        None,
-    )
-    .await
-    .expect_err("nothing to resolve to");
-
-    assert!(
-        error.to_string().contains("meka profile add"),
-        "the refusal should say how to fix it: {error}"
-    );
-}
-
-/// The reason travels: `validate()` raises no ambiguous default for a resume, so a resume that
-/// *does* fall through to needing one has to carry the message that says what to do rather
-/// than a generic "nothing configured".
-#[tokio::test]
-async fn a_resume_that_needs_a_default_reports_why_there_is_none() {
-    let manager = meka_store::Store::for_test().await;
-    let ambiguous = "multiple profiles configured (personal, side); run \
-                         `meka profile use <name>` to pick a default, or pass `--profile <name>`.";
-
-    // `None` session id: `-c` on a store with nothing to resume lands here.
-    let error = crate::resolve_session_profile(&manager, Err(ambiguous), None)
-        .await
-        .expect_err("no default to fall back to");
-
-    let meka_base::error::MekaError::Config(message) = error else {
-        panic!("a missing default is a configuration error: {error}");
-    };
-    assert_eq!(message, ambiguous);
 }
 
 /// The account views ask the account's own provider, built with no profile and no model: an

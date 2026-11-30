@@ -923,59 +923,6 @@ pub struct ResolvedProfile {
     /// and the backend sends its own default or nothing.
     pub max_output_tokens: Option<u64>,
 }
-/// The profile a session runs on.
-///
-/// One door, so every place that runs a turn answers the question the same way. A session that
-/// exists names its profile on its row and that is what it gets; anything else would move the
-/// conversation to a provider it was not having, drop the reasoning it recorded (a thinking block
-/// is not replayed across providers) and bill a different account.
-///
-/// `None` is a session that does not exist yet, which takes the configured default and records it
-/// the moment its row is written.
-///
-/// Takes the value it decides between rather than the whole [`ResolvedConfig`], so the decision can
-/// be exercised on its own. Which of a recorded profile and the process default wins is the entire
-/// question here, and a door that could only be reached through a fully resolved config could not
-/// be asked it directly.
-pub(crate) async fn resolve_session_profile(
-    store: &Store,
-    // The process default, or the reason there is not one. A reason rather than a bare absence
-    // because it is the only useful thing to say when this falls through: "no profile could be
-    // picked" is not actionable, while "multiple profiles configured (work, side); run
-    // `meka profile use <name>`" is. `validate()` does not raise it for a resume, so this is where
-    // it surfaces.
-    default_profile: std::result::Result<&str, &str>,
-    session_id: Option<Uuid>,
-) -> Result<String> {
-    if let Some(session_id) = session_id
-        && let Some(recorded) = store.recorded_profile(session_id).await?
-    {
-        return Ok(recorded);
-    }
-    Ok(default_profile
-        .map_err(|reason| MekaError::Config(reason.to_string()))?
-        .to_string())
-}
-/// [`resolve_session_profile`] for a caller that has a whole [`ResolvedConfig`] to hand.
-pub async fn profile_for_config(
-    store: &Store,
-    config: &ResolvedConfig,
-    session_id: Option<Uuid>,
-) -> Result<String> {
-    resolve_session_profile(
-        store,
-        // Exactly one of the two is set; see `select_profile`. The fallback text is for a
-        // shape that pairing rules out rather than for a case anyone expects to hit.
-        config.default_profile.as_deref().ok_or_else(|| {
-            config
-                .provider_error
-                .as_deref()
-                .unwrap_or("no profile is configured; run `meka profile add`")
-        }),
-        session_id,
-    )
-    .await
-}
 /// Turn a session's profile into the provider it names and the per-profile facts that come with it.
 ///
 /// The one producer of [`ResolvedProfile`], so building a session and moving one mid-conversation

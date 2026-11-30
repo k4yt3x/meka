@@ -2216,14 +2216,9 @@ async fn the_standing_instructions_are_read_as_served_with_where_a_write_lands()
     assert_eq!(served.written_to, Some(target));
 }
 
-/// The skills door says whether skills are on, and the levels whether approvals start on, each as
-/// the installation configures it.
+/// The levels say whether approvals start on, as the installation configures it.
 #[tokio::test(start_paused = true)]
-async fn the_doors_say_whether_skills_are_enabled_and_whether_approvals_start_on() {
-    for enabled in [true, false] {
-        let installation = Installation::with_skills(enabled).await;
-        assert_eq!(installation.skills().is_enabled(), enabled);
-    }
+async fn the_levels_say_whether_approvals_start_on() {
     for approvals in [true, false] {
         let installation =
             Installation::with(true, &format!("[permissions]\napprovals = {approvals}\n")).await;

@@ -2237,9 +2237,6 @@ pub struct ResolvedConfig {
     /// picks one name at startup, but a session names its own, and resolving that one needs the
     /// profile still to be here.
     pub profiles: std::collections::BTreeMap<String, ProfileConfig>,
-    /// Set when profile selection failed (no profiles, ambiguous, an unknown name, or a profile
-    /// whose account is missing); surfaced by [`Self::validate`] with guidance.
-    pub provider_error: Option<String>,
     /// `config.toml` failed to read or parse, or the file, the environment or a flag asks for
     /// something no run can start under: a `MEKA_PERMISSION` or `MEKA_SANDBOX_BACKEND` that names
     /// no level or backend, a start level outside `[permissions].enabled`. Raised by
@@ -3218,10 +3215,7 @@ impl ResolvedConfig {
             &config_file,
             overrides.profile.as_deref(),
         ));
-        let (default_profile, mut provider_error) = match &catalog.default_profile {
-            Ok(name) => (Some(name.clone()), None),
-            Err(error) => (None, Some(error.to_string())),
-        };
+        let default_profile = catalog.default_profile.as_ref().ok().cloned();
         let accounts = config_file.accounts;
         let profiles = config_file.profiles;
         let active = default_profile.as_ref().and_then(|name| profiles.get(name));
@@ -3352,13 +3346,10 @@ impl ResolvedConfig {
             )
         }) {
             Some(Ok(settings)) => Some(settings),
-            // Reported where a selection failure is, and only when a run needs a provider: a
-            // subcommand that never builds one must not fail over a typo in an unrelated field.
-            Some(Err(error)) => {
-                provider_error.get_or_insert(error);
-                None
-            }
-            None => None,
+            // Refused by `validate`, which asks `refuse_unrunnable_profiles` of every profile, and
+            // only when a run needs a provider: a subcommand that never builds one must not fail
+            // over a typo in an unrelated field.
+            Some(Err(_)) | None => None,
         };
 
         let file_permissions = config_file.permissions.unwrap_or_default();
@@ -3431,7 +3422,6 @@ impl ResolvedConfig {
             catalog,
             accounts,
             profiles,
-            provider_error,
             config_error,
             permission,
             enabled_permissions,
@@ -3724,9 +3714,9 @@ impl ResolvedConfig {
     /// would refuse resuming a session whose profile is configured, because two or more profiles
     /// remain and none is the default, though its row holds the answer.
     ///
-    /// Deferred, not dropped: a resume that finds no session, or a row with no recorded profile,
-    /// still needs a default, and `resolve_session_profile` carries [`Self::provider_error`] into
-    /// that path so the same guidance appears there, as `POST /v1/sessions` does for a body that
+    /// Deferred, not dropped: a resume that finds no session still needs a default, and the door
+    /// that creates the session refuses with the same
+    /// [`crate::error::MekaError::ProfileUnselected`], as `POST /v1/sessions` does for a body that
     /// names no profile.
     pub fn validate_default_profile(&self) -> crate::error::Result<()> {
         if self.request.session_resume.is_some()

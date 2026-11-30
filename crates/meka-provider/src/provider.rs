@@ -42,11 +42,8 @@ use std::{sync::Arc, time::Duration};
 
 pub(crate) use anthropic::{AnthropicMessagesProvider, ClaudeSubscriptionProvider};
 use async_trait::async_trait;
-use meka_base::{
-    config::ResolvedConfig,
-    error::{MekaError, Result},
-};
-use meka_store::{Store, TokenStore};
+use meka_base::error::{MekaError, Result};
+use meka_store::TokenStore;
 pub(crate) use openai::{
     ChatGptSubscriptionProvider, OpenAiChatCompletionsProvider, OpenAiResponsesProvider,
 };
