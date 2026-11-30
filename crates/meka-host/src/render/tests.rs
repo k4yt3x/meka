@@ -1039,3 +1039,39 @@ fn a_terminal_gets_stdout_s_text_without_its_escapes_and_a_pipe_gets_the_bytes()
     );
     assert_eq!(text_for_stdout(text, false), text);
 }
+
+/// An export written into a directory that is the user's own (a session's working directory, as
+/// ACP's `/export` names it) leaves that directory's mode as it is, and the file owner-only.
+#[cfg(unix)]
+#[test]
+fn an_export_leaves_the_mode_of_the_directory_it_is_written_into() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let project = tempfile::tempdir().expect("the project directory");
+    std::fs::set_permissions(project.path(), std::fs::Permissions::from_mode(0o755))
+        .expect("the project directory's mode");
+    let id = uuid::Uuid::nil();
+    let path = project.path().join(format!("session-{id}.md"));
+
+    export::write_session_export(
+        id,
+        Some(path.to_str().expect("a Unicode path")),
+        export::SessionExportFormat::Markdown,
+        "# transcript\n",
+    )
+    .expect("the export is written");
+
+    let mode_of = |path: &std::path::Path| {
+        let mode = std::fs::metadata(path)
+            .expect("it is there")
+            .permissions()
+            .mode();
+        format!("{:o}", mode & 0o777)
+    };
+    assert_eq!(
+        mode_of(project.path()),
+        "755",
+        "the export re-moded the directory it was written into"
+    );
+    assert_eq!(mode_of(&path), "600", "the export is owner-only");
+}

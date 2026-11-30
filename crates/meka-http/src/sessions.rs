@@ -783,11 +783,11 @@ pub(crate) struct ListedSession {
     pub(crate) excerpt_position: Option<i64>,
 }
 
-/// The directory a session works in when nothing names one: the server process's own, refused when
-/// its path is not valid Unicode as any working directory's is. One definition, so what `GET
-/// /v1/info` states is what a creation takes.
+/// The directory a session works in when nothing names one: the server process's own, in the
+/// canonical spelling a session holds one in, refused when its path is not valid Unicode as any
+/// working directory's is. One definition, so what `GET /v1/info` states is what a creation takes.
 pub(crate) fn default_working_directory() -> std::io::Result<std::path::PathBuf> {
-    let directory = std::env::current_dir()?;
+    let directory = meka_base::workspace::process_directory()?;
     if !meka_base::workspace::is_unicode(&directory) {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidData,

@@ -142,6 +142,11 @@ fn retain_broadest(paths: impl IntoIterator<Item = PathBuf>) -> Vec<PathBuf> {
 /// prefix test. It also states the boundary in the filesystem's own terms, which is what the kernel
 /// backends match on.
 ///
+/// Roots are **pinned**: each is held in the canonical spelling it was accepted in, and a root
+/// whose spelling no longer resolves to itself is dropped with a warning ([`pinned_root`]), never
+/// followed. A root can lie inside another, where a confined command may write, so a link made at
+/// it or above it would otherwise move the boundary to wherever the link leads.
+///
 /// A root that does not resolve is **dropped**, not passed through. A path that cannot be
 /// canonicalized does not exist yet, and a boundary naming a directory that is not there should
 /// permit nothing rather than permit a name that something could later be created at.
@@ -162,10 +167,11 @@ pub(crate) fn writable_roots(
 /// The boundary [`writable_roots`] would compute from an already-taken snapshot of the same paths.
 ///
 /// Exists so the `[Environment context]` block can name the roots that will actually hold, rather
-/// than the roots the session was *asked* for. The two differ: a root that no longer resolves, one
-/// that is a file, one that is a masked system directory, and one already contained by another are
-/// each dropped here. Listing the request told the model it could write to paths where the very
-/// next write would be refused, and hid the merge when two roots collapsed into one.
+/// than the roots the session was *asked* for. The two differ: a root that no longer resolves or
+/// resolves elsewhere than it was named, one that is a file, one that is a masked system
+/// directory, and one already contained by another are each dropped here. Listing the request told
+/// the model it could write to paths where the very next write would be refused, and hid the merge
+/// when two roots collapsed into one.
 pub(crate) fn usable_roots(
     paths: impl IntoIterator<Item = PathBuf>,
     directories: &Directories,
@@ -173,9 +179,49 @@ pub(crate) fn usable_roots(
     retain_broadest(
         paths
             .into_iter()
-            .filter_map(|path| std::fs::canonicalize(&path).ok().map(strip_verbatim))
+            .filter_map(|path| pinned_root(&path))
             .filter(|path| is_usable_root(path, directories)),
     )
+}
+
+/// The directory a root held as `held` stands for: `held` itself while it is there and still
+/// resolves to itself, and nothing otherwise. Every door holds a root in the spelling it was
+/// accepted in, canonical ([`accept_cwd`], [`accept_root`], [`accept_worker_scope`],
+/// [`pin_root`]), so one that resolves elsewhere now has a link at it or above it, which is
+/// refused with a warning rather than followed. One that does not resolve is not there (yet),
+/// and drops out silently.
+fn pinned_root(held: &Path) -> Option<PathBuf> {
+    let canonical = std::fs::canonicalize(held).ok().map(strip_verbatim)?;
+    let held = strip_verbatim(held.to_path_buf());
+    if canonical != held {
+        tracing::warn!(
+            "workspace directory '{held}' resolves to '{canonical}' since it was named; ignoring \
+             it until it is named again",
+            held = held.display(),
+            canonical = canonical.display()
+        );
+        return None;
+    }
+    Some(canonical)
+}
+
+/// A directory named before it is accepted anywhere else (an `--additional-workspace-directory`
+/// or an `--additional-readable-directory`), pinned as it is named: against the process's
+/// directory where it is relative, with every component that exists resolved and the rest as
+/// spelled ([`resolve_existing_prefix`]). One that does not exist yet joins the workspace when a
+/// directory is made at exactly that path, and never through a link made there ([`pinned_root`]).
+/// Kept as given when the process's directory cannot be read, which nothing then resolves to.
+pub fn pin_root(path: &Path) -> PathBuf {
+    match std::path::absolute(path) {
+        Ok(absolute) => resolve_existing_prefix(&absolute),
+        Err(error) => {
+            tracing::warn!(
+                "failed to resolve '{path}' against the process directory: {error}",
+                path = path.display()
+            );
+            path.to_path_buf()
+        }
+    }
 }
 
 /// Whether a canonical path can serve as a workspace root at all.
@@ -256,14 +302,16 @@ fn private_directories_among(candidates: impl IntoIterator<Item = PathBuf>) -> V
     let mut directories: Vec<PathBuf> = Vec::new();
     for directory in candidates {
         // Only a directory that exists: bubblewrap mounts its mask over a path in the bound root,
-        // and there is nothing to hide where nothing is. And never one the system masks already
-        // cover, which an override pointed at `/tmp` itself would produce: taking `/tmp` as
+        // and there is nothing to hide where nothing is. And never one that is a system mask or
+        // holds one, which an override pointed at `/tmp` itself would produce: taking `/tmp` as
         // private would make every working directory under it read as masked, and a `read`-level
-        // session there would lose sight of its own files.
+        // session there would lose sight of its own files. One merely under a mask, as an
+        // ephemeral install's under the runtime directory is, stays private: the masks hide it
+        // from the shell alone, and the in-process readers know it by this list.
         let Ok(directory) = std::fs::canonicalize(&directory).map(strip_verbatim) else {
             continue;
         };
-        if !directory.is_dir() || is_masked_root(&directory, &[]) {
+        if !directory.is_dir() || is_or_holds_a_mask(&directory) {
             continue;
         }
         // With every other path to it: a sandbox's mask and a policy's rule name a path, so one
@@ -531,11 +579,6 @@ impl PrivateDirectories {
         }
     }
 
-    /// Whether there is no private directory at all, as at `unrestricted`.
-    fn is_empty(&self) -> bool {
-        self.paths.is_empty()
-    }
-
     /// The private directory `path` is or lies in, or none. `path` is judged as its caller
     /// resolved it; a tail of it that does not exist is judged by the directories that do.
     fn holding(&self, path: &Path) -> Option<&Path> {
@@ -605,10 +648,8 @@ fn private_read_refusal_with(
     private: &[PathBuf],
     readable: &[PathBuf],
 ) -> Option<String> {
-    if permission == crate::permission::Permission::Unrestricted {
-        return None;
-    }
     ReadFence {
+        level: permission,
         private: PrivateDirectories::among(private.to_vec()),
         readable: readable.to_vec(),
         confined: None,
@@ -620,13 +661,14 @@ fn private_read_refusal_with(
 /// Whether `target` lies under a process's own directory in `/proc`: `/proc/<pid>`, or `self` and
 /// `thread-self`, which canonicalization has usually already turned into a pid.
 ///
-/// The system-wide files (`meminfo`, `cpuinfo`, `mounts`, `net/*`) stay readable: they carry no
-/// secret, and at `read` the shell is closed, so `file_read` is the only door to them. Every entry
-/// that does carry one is per process: `environ` holds what a process was given, which for an MCP
-/// server Meka spawned is its credential and for Meka itself every `${VAR}` `config.toml` names;
-/// `cmdline`, `fd`, `maps` and `mem` (readable for a child under the default ptrace scope) hold
-/// the rest. The sandboxed shell already sees no other process; this is the same line for the
-/// in-process readers.
+/// The system-wide files stay readable, since they carry no secret: `meminfo` and `cpuinfo`, and
+/// `mounts` and `net/*`, which are links to the reading process's own `mounts` and `net`, so those
+/// two are let through in this process's directory and in no other. Every entry that does carry
+/// one is per process: `environ` holds what a process was given, which for an MCP server Meka
+/// spawned is its credential and for Meka itself every `${VAR}` `config.toml` names; `cmdline`,
+/// `fd`, `maps` and `mem` (readable for a child under the default ptrace scope) hold the rest. The
+/// sandboxed shell already sees no other process; this is the same line for the in-process
+/// readers.
 fn is_process_proc_entry(target: &Path) -> bool {
     use std::path::Component;
     let mut components = target.components();
@@ -639,19 +681,30 @@ fn is_process_proc_entry(target: &Path) -> bool {
     let Some(Component::Normal(process)) = components.next() else {
         return false;
     };
-    process.to_str().is_some_and(|name| {
-        name == "self" || name == "thread-self" || name.bytes().all(|byte| byte.is_ascii_digit())
-    })
+    let Some(name) = process.to_str() else {
+        return false;
+    };
+    let is_own = name == "self" || name == std::process::id().to_string();
+    if !is_own && name != "thread-self" && !name.bytes().all(|byte| byte.is_ascii_digit()) {
+        return false;
+    }
+    let entry = match components.next() {
+        Some(Component::Normal(entry)) => entry.to_str(),
+        _ => None,
+    };
+    !(is_own && matches!(entry, Some("mounts" | "net")))
 }
 
 /// What a read below `unrestricted` may not reach: Meka's own directories, less the part of them
-/// that stays readable, and, when reads are confined, anything outside the readable directories.
-/// None
-/// of it at `unrestricted`, so a walk there resolves nothing.
+/// that stays readable, a process's own `/proc` entries, and, when reads are confined, anything
+/// outside the readable directories. None of it at `unrestricted`, so a walk there resolves
+/// nothing.
 ///
 /// Built once per tool call by [`ReadScope::fence`] and asked once per path, so the roots are
 /// resolved once rather than per directory entry.
 pub struct ReadFence {
+    /// The level the fence was built at; at `unrestricted` it refuses nothing.
+    level: crate::permission::Permission,
     private: PrivateDirectories,
     readable: Vec<PathBuf>,
     /// The roots a read must stay under, or `None` when reads reach everywhere.
@@ -662,10 +715,12 @@ pub struct ReadFence {
 }
 
 impl ReadFence {
-    /// The fence at `permission` with reads unconfined: Meka's own directories alone.
+    /// The fence at `permission` with reads unconfined: Meka's own directories and the processes'
+    /// `/proc` entries alone.
     pub fn at(permission: crate::permission::Permission, directories: &Directories) -> Self {
         if permission == crate::permission::Permission::Unrestricted {
             return Self {
+                level: permission,
                 private: PrivateDirectories::default(),
                 readable: Vec::new(),
                 confined: None,
@@ -673,6 +728,7 @@ impl ReadFence {
             };
         }
         Self {
+            level: permission,
             private: PrivateDirectories::among(private_directories(directories)),
             readable: readable_within_private(directories),
             confined: None,
@@ -692,10 +748,10 @@ impl ReadFence {
     /// resolved and the rest as spelled ([`resolve_existing_prefix`]), so one outside the roots is
     /// refused the same way whether or not it exists, and the refusal names the path as spelled
     /// rather than where a link leads: the boundary keeps names as well as contents. A path that
-    /// does not exist inside the roots is admitted, and the read of it fails on its own. An empty
-    /// fence costs no resolution at all.
+    /// does not exist inside the roots is admitted, and the read of it fails on its own. The fence
+    /// at `unrestricted` refuses nothing and costs no resolution at all.
     pub fn refusal(&self, path: &Path) -> Option<String> {
-        if self.private.is_empty() && self.confined.is_none() {
+        if self.level == crate::permission::Permission::Unrestricted {
             return None;
         }
         self.refusal_shown(path, &resolve_existing_prefix(path))
@@ -704,6 +760,9 @@ impl ReadFence {
     /// [`Self::refusal`] for a path the caller has already resolved to `judged`, worded with
     /// `shown`, the spelling the caller used.
     pub fn refusal_shown(&self, shown: &Path, judged: &Path) -> Option<String> {
+        if self.level == crate::permission::Permission::Unrestricted {
+            return None;
+        }
         if self.readable.iter().any(|directory| {
             judged.starts_with(directory) && !is_dot_entry_under(directory, judged)
         }) {
@@ -1021,10 +1080,10 @@ pub(crate) fn additional_workspace_directories(
         std::iter::once(cwd.to_path_buf()).chain(roots.iter().cloned()),
         directories,
     );
-    let cwd = std::fs::canonicalize(cwd).ok().map(strip_verbatim);
+    let cwd = strip_verbatim(cwd.to_path_buf());
     workspace
         .into_iter()
-        .filter(|directory| cwd.as_ref() != Some(directory))
+        .filter(|directory| *directory != cwd)
         .collect()
 }
 
@@ -1374,6 +1433,31 @@ pub fn is_masked_root(path: &Path, private: &[PathBuf]) -> bool {
     {
         return true;
     }
+    if is_or_holds_a_mask(path) {
+        return true;
+    }
+    // The session's socket trees, refused as *subtrees* because everything in them is the kind of
+    // socket the masks exist to hide; [`is_or_holds_a_mask`] refuses their ancestors.
+    #[cfg(unix)]
+    if path.starts_with("/run/user")
+        || runtime_directory().is_some_and(|runtime| path.starts_with(runtime))
+    {
+        return true;
+    }
+    false
+}
+
+/// The session's runtime directory, `$XDG_RUNTIME_DIR` canonical, where it is set and resolves.
+#[cfg(unix)]
+fn runtime_directory() -> Option<PathBuf> {
+    let runtime = std::env::var_os("XDG_RUNTIME_DIR").filter(|runtime| !runtime.is_empty())?;
+    std::fs::canonicalize(runtime).ok()
+}
+
+/// Whether `path` is a directory the sandbox masks, or an ancestor of one: what [`is_masked_root`]
+/// refuses beyond Meka's own directories and a path under the two socket trees. A directory under
+/// a mask is no mask, so [`private_directories`] leaves a directory to the masks by this rule.
+fn is_or_holds_a_mask(path: &Path) -> bool {
     if path.parent().is_none() {
         // The filesystem root itself, and on Windows a bare drive prefix.
         return true;
@@ -1420,20 +1504,15 @@ pub fn is_masked_root(path: &Path, private: &[PathBuf]) -> bool {
         {
             return true;
         }
-        // The session's socket tree, refused as a *subtree* because everything in it is the kind of
-        // socket the masks exist to hide. Checked by path as well as by variable so an unset or
-        // stale `XDG_RUNTIME_DIR` does not open it.
-        if path.starts_with("/run/user") || Path::new("/run/user").starts_with(path) {
+        // The session's socket tree, whose subtree [`is_masked_root`] refuses too. Checked by path
+        // as well as by variable so an unset or stale `XDG_RUNTIME_DIR` does not open it.
+        if Path::new("/run/user").starts_with(path) {
             return true;
         }
-        if let Some(runtime) = std::env::var_os("XDG_RUNTIME_DIR")
-            && !runtime.is_empty()
-            && let Ok(runtime) = std::fs::canonicalize(&runtime)
-            // Both directions, and the ancestor half is the one that matters: this directory is
-            // often under `$HOME`, so a root at `$HOME` (or the far more ordinary `cd ~`) would
-            // put the session bus back within reach of a confined shell.
-            && (path.starts_with(&runtime) || runtime.starts_with(path))
-        {
+        // The ancestor half is the one that matters: this directory is often under `$HOME`, so a
+        // root at `$HOME` (or the far more ordinary `cd ~`) would put the session bus back within
+        // reach of a confined shell.
+        if runtime_directory().is_some_and(|runtime| runtime.starts_with(path)) {
             return true;
         }
     }
@@ -1560,12 +1639,22 @@ fn refuse_masked_root(canonical: &Path, directories: &Directories) -> Result<(),
     Ok(())
 }
 
+/// The process's own directory, in its canonical spelling where it resolves, which is how a
+/// session holds its working directory ([`pinned_root`]): what a door that names no directory
+/// records, so the row it writes is one a later use still takes.
+pub fn process_directory() -> std::io::Result<PathBuf> {
+    let directory = std::env::current_dir()?;
+    Ok(std::fs::canonicalize(&directory)
+        .map(strip_verbatim)
+        .unwrap_or(directory))
+}
+
 /// Where Meka was launched, which a new session of the screen or of a one-shot run opens in and a
-/// bare `/cd` returns to: the process directory as the shell gave it, `.` with a warning when it
+/// bare `/cd` returns to: the process directory ([`process_directory`]); `.` with a warning when it
 /// cannot be read. Refused when its path is not valid Unicode, as [`judge_directory`] refuses a
 /// directory named from outside.
 pub fn launch_directory() -> crate::error::Result<PathBuf> {
-    let directory = std::env::current_dir().unwrap_or_else(|error| {
+    let directory = process_directory().unwrap_or_else(|error| {
         tracing::warn!("failed to read the process working directory at startup: {error}");
         PathBuf::from(".")
     });

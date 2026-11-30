@@ -2080,7 +2080,10 @@ pub struct CliOverrides {
     pub instructions: Option<String>,
     pub permission: Option<Permission>,
     pub sandbox_backend: Option<SandboxBackend>,
+    /// `--additional-workspace-directory`, each pinned where the command line named it
+    /// (`workspace::pin_root`), so a link made at it later is refused rather than followed.
     pub additional_workspace_directories: Vec<std::path::PathBuf>,
+    /// `--additional-readable-directory`, pinned as the workspace's are.
     pub additional_readable_directories: Vec<std::path::PathBuf>,
     pub no_stream: bool,
     pub resume: Option<Option<String>>,
@@ -2167,17 +2170,17 @@ pub struct RunRequest {
     /// session opens on, what `-c` and a bare `-r` select among, and where `-r <id>` moves the
     /// session it names.
     pub requested_project: Option<String>,
-    /// The workspace beyond the working directory, from `--additional-workspace-directory`:
-    /// joined with the cwd (and, under ACP, the client's folders) to form the write boundary at
-    /// `workspace` and the search scope at every level.
+    /// The workspace beyond the working directory, from `--additional-workspace-directory`, each
+    /// pinned where the command line named it: joined with the cwd (and, under ACP, the client's
+    /// folders) to form the write boundary at `workspace` and the search scope at every level.
     ///
     /// CLI-only by design. Which directories a run works in is a per-run scope like the working
     /// directory, not a preference worth persisting, so there is deliberately no `config.toml`
     /// key and no env tier for it.
     pub additional_workspace_directories: Vec<std::path::PathBuf>,
-    /// What this run reads beyond its workspace, from `--additional-readable-directory`: the
-    /// session's own read-only directories, held where a sub-agent's are, so a bare spawn
-    /// inherits them and a shaped one does not. The per-run form of
+    /// What this run reads beyond its workspace, from `--additional-readable-directory`, pinned
+    /// as the workspace's are: the session's own read-only directories, held where a sub-agent's
+    /// are, so a bare spawn inherits them and a shaped one does not. The per-run form of
     /// `[shell].additional_readable_directories`, and CLI-only for the reason above.
     pub additional_readable_directories: Vec<std::path::PathBuf>,
     /// CLI-flag override for `[serve].bind` (`meka serve --bind ...`). Wins over the config file
@@ -2766,26 +2769,17 @@ impl ConfigRead {
         }
     }
 
-    /// Why the text does not parse, for a caller that is not at the operator's terminal: the line
-    /// and the parser's message, without the excerpt of the file a terminal error quotes, since a
-    /// line can hold a header's or an environment variable's value, which no listing shows.
-    /// `None` when it parses.
+    /// Why the text does not parse, for a caller that is not at the operator's terminal: the line,
+    /// and for text that is TOML the key the parse stopped at. Never the parser's message nor the
+    /// excerpt of the file a terminal error quotes, since either can carry a header's or an
+    /// environment variable's value, which no listing shows (`invalid type: string "..."`). `None`
+    /// when it parses.
     pub fn parse_refusal(&self) -> Option<String> {
         match &self.text {
             Ok(None) => None,
             Ok(Some(contents)) => {
                 let error = toml::from_str::<ConfigFile>(contents).err()?;
-                Some(match error.span() {
-                    Some(span) => format!(
-                        "line {}: {}",
-                        contents[..span.start.min(contents.len())]
-                            .matches('\n')
-                            .count()
-                            + 1,
-                        error.message()
-                    ),
-                    None => error.message().to_string(),
-                })
+                Some(where_parsing_stopped(contents, error.span()))
             }
             Err(error) => Some(error.clone()),
         }
@@ -2812,6 +2806,58 @@ impl ConfigRead {
             Err(_) => None,
         }
     }
+}
+
+/// Where the parse of `contents` as `config.toml` stopped, at the byte range `span` the error
+/// names, worded from that and the document alone: text that is not TOML by its line, and TOML
+/// that does not fit `config.toml` by its line and the key whose name or value the range falls in.
+fn where_parsing_stopped(contents: &str, span: Option<std::ops::Range<usize>>) -> String {
+    let line = span.as_ref().map(|span| {
+        contents
+            .bytes()
+            .take(span.start)
+            .filter(|byte| *byte == b'\n')
+            .count()
+            + 1
+    });
+    let Ok(document) = toml_edit::Document::parse(contents) else {
+        return match line {
+            Some(line) => format!("line {line} is not valid TOML"),
+            None => "it is not valid TOML".to_string(),
+        };
+    };
+    let key = span.and_then(|span| key_path_at(document.as_table(), span.start));
+    let place = match (key, line) {
+        (Some(key), Some(line)) => format!("`{}` on line {line}", key.join(".")),
+        (_, Some(line)) => format!("line {line}"),
+        (_, None) => "a key or value".to_string(),
+    };
+    format!("{place} is not what `config.toml` takes")
+}
+
+/// The path of the deepest key in `table` whose name or value spans byte `at` of the text it was
+/// parsed from, an array of tables standing for whichever of its tables holds it.
+fn key_path_at(table: &dyn toml_edit::TableLike, at: usize) -> Option<Vec<String>> {
+    let spans_it =
+        |span: Option<std::ops::Range<usize>>| span.is_some_and(|span| span.contains(&at));
+    for (name, item) in table.iter() {
+        let below = match item {
+            toml_edit::Item::Table(inner) => key_path_at(inner, at),
+            toml_edit::Item::ArrayOfTables(array) => array.iter().find_map(|inner| {
+                key_path_at(inner, at).or_else(|| spans_it(inner.span()).then(Vec::new))
+            }),
+            toml_edit::Item::Value(toml_edit::Value::InlineTable(inner)) => key_path_at(inner, at),
+            _ => None,
+        };
+        if let Some(mut path) = below {
+            path.insert(0, name.to_string());
+            return Some(path);
+        }
+        if spans_it(table.key(name).and_then(toml_edit::Key::span)) || spans_it(item.span()) {
+            return Some(vec![name.to_string()]);
+        }
+    }
+    None
 }
 
 /// The sections of `config.toml` a long-lived host reads at startup alone, in the file's order:
@@ -3357,8 +3403,8 @@ impl ResolvedConfig {
         // A directory that does not resolve contributes nothing to either boundary, because
         // `usable_roots` drops what it cannot canonicalize. Silently, until an access is refused
         // with a boundary the user believed included this path. The path is kept regardless of the
-        // warning: a build directory that does not exist yet is a legitimate directory, and the
-        // boundary is recomputed on every access rather than frozen here.
+        // warning: a build directory that does not exist yet is a legitimate directory, and joins
+        // the boundary once a directory is made at the path it was pinned to.
         for (flag, directories) in [
             (
                 "--additional-workspace-directory",

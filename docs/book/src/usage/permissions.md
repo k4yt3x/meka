@@ -30,10 +30,16 @@ A sub-agent's are what its spawn call stated, or its parent's when it stated not
 [`agent_spawn`](../tools/overview.md#agent_spawn).
 
 Directories are resolved to their canonical form, so a symlink inside the workspace that points out
-of it resolves to where it actually lands and is refused. A directory that does not exist is
-dropped rather than trusted; if none resolve, nothing is writable. An
-`--additional-workspace-directory` that does not resolve at startup is reported as a warning, and
-kept: a build directory that does not exist yet joins the workspace the moment it does.
+of it resolves to where it actually lands and is refused. Each is pinned to that form when it is
+named: a symlink made later at a workspace directory's own path, or at a directory above it, does
+not move it there. One that no longer resolves to the place it was named at is left out with a
+warning until it is named again (`/cd` names the working directory again), so a command in one
+workspace directory cannot widen the workspace by replacing another directory inside it with a
+link. A directory that does not exist is dropped rather than trusted; if none resolve, nothing is
+writable. An `--additional-workspace-directory` that does not resolve at startup is reported as a
+warning, and kept, pinned to the path it names with every directory on the way that exists
+resolved: a build directory that does not exist yet joins the workspace the moment a directory is
+made there, and never through a link made there.
 
 **The boundary follows the working directory.** It is recomputed on every write rather than fixed
 when the session starts, so `/cd /etc` at `workspace` makes `/etc` writable from that point on. This
@@ -185,14 +191,16 @@ of it in the mount table (a bind mount, a filesystem mounted twice, a Btrfs top 
 beside the subvolume that holds it), on macOS its path on the data volume. The in-process
 `file_write` and `file_edit` refuse a target under them whatever directories the session holds. The
 in-process read tools (`file_read`, `file_search`, `file_find`, `scratchpad_load_file`) refuse
-them below `unrestricted` too, and a search from a directory above them steps around them. The
+them below `unrestricted` too, under the runtime directory as anywhere else, and a search from a
+directory above them steps around them. The
 in-process tools know these directories by what the filesystem says they are, not by how a path
 to them is spelled, so another path to the same directory (a second mount of it, or
 `/System/Volumes/Data/...` on macOS) is refused the same way. The one exception is Meka's own skills store, `skills/` under the config directory, which those readers reach at every level: a skill's bundled files are what its body tells the agent to read, and nothing secret lives there; a dot-entry at the store's top level (`.git` and the like, which discovery skips too) stays hidden with the rest. The same
 readers refuse a process's own `/proc` directory (`/proc/<pid>`, `/proc/self`,
 `/proc/thread-self`), whose `environ`, `cmdline`, `fd` and `mem` carry what the process was given,
-Meka's own environment and an MCP server's credential included; the system-wide files beside them
-(`/proc/meminfo`, `/proc/cpuinfo`, `/proc/mounts`) stay readable. Landlock
+Meka's own environment and an MCP server's credential included, whether or not any of Meka's
+directories exists; the system-wide files beside them (`/proc/meminfo`, `/proc/cpuinfo`,
+`/proc/mounts`, `/proc/net/*`) stay readable. Landlock
 rules only add access, so Meka hides them there by never covering them: reading files is granted
 per sibling along the path to each, which keeps their names and sizes visible and their bytes
 not, and a workspace directory above them is split the same way, at the cost that a new file under
@@ -540,7 +548,7 @@ The agent will explain that it cannot write files at `read` and suggest switchin
 
 Of those, only the skill tools reach the filesystem at all; memory is a table in the store. Note what that makes `skill_write` at `read`: a persistence primitive. A skill it writes is read back into every later session's prompt, so a prompt-injected instruction can outlive the turn that carried it. That is the reason `[skills] agent_managed` is off by default and the tool is never given to a sub-agent. That boundary is enforced in two places: a skill name must be one path component matching the Agent Skills spec's own rule (lowercase letters, digits and hyphens), so it cannot contain `..` or a path separator, and a symlink sitting at that name is refused rather than followed, so an existing link cannot redirect a write out of the skills directory. Memory names are governed by a different and wider rule (`[A-Za-z0-9_-]`), which is safe for a different reason: a memory name is a primary key in a table, never a path. `file_write`, `file_edit` and `scratchpad_save_file` are the only built-ins that touch your tree, and all three require `workspace` or above, and are fenced to the workspace roots at that level.
 
-A directory you asked for is not always one you get. `--additional-workspace-directory` drops a path three ways, each with a warning: one that is not a directory, one naming a system directory the sandbox masks (`/`, `/proc`, `/dev`, `/sys`, `/run`, `/tmp`, `/var/tmp`, `$XDG_RUNTIME_DIR`), and one that does not resolve at startup; the last is kept rather than refused, so a build directory joins the workspace the moment it exists. See [CLI options](../configuration/cli-options.md#--additional-workspace-directory-dir).
+A directory you asked for is not always one you get. `--additional-workspace-directory` drops a path three ways, each with a warning: one that is not a directory, one naming a system directory the sandbox masks (`/`, `/proc`, `/dev`, `/sys`, `/run`, `/tmp`, `/var/tmp`, `$XDG_RUNTIME_DIR`), and one that does not resolve at startup; the last is kept rather than refused, so a build directory joins the workspace the moment a directory is made there, never through a link. See [CLI options](../configuration/cli-options.md#--additional-workspace-directory-dir).
 
 #### MCP tools are the exception
 

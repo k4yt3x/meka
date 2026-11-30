@@ -873,6 +873,28 @@ async fn an_edit_is_refused_unwritten_while_startup_would_refuse_the_file_unchan
     assert_eq!(file_of(&install), before, "nothing of the edit is written");
 }
 
+/// A `config.toml` that fails to parse is refused by where it fails, never by a value the file
+/// holds: a header's value written where a table belongs stays out of the refusal a caller of the
+/// API reads.
+#[tokio::test(start_paused = true)]
+async fn a_file_that_fails_to_parse_is_refused_without_a_value_it_holds() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let broken = format!(
+        "{}\n[[mcp.servers]]\nname = \"docs\"\ntransport = \"http\"\nurl = \
+         \"https://docs.example/mcp\"\nheaders = \"Bearer sk-hand-written-secret\"\n",
+        file_of(&install)
+    );
+    std::fs::write(install.config_file(), &broken).expect("broken");
+    let refusal = refused(&runtime, InstallationEdit::Reload)
+        .await
+        .to_string();
+    assert!(refusal.contains("fails to parse"), "{refusal}");
+    assert!(refusal.contains("`mcp.servers.headers`"), "{refusal}");
+    assert!(!refusal.contains("sk-hand-written-secret"), "{refusal}");
+}
+
 /// An edit whose file turns unservable between its write and its serving, as an edit from outside
 /// leaves it, is answered as written and not served, and the file holds it.
 #[tokio::test(start_paused = true)]

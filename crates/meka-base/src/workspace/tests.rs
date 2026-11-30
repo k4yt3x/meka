@@ -669,9 +669,7 @@ fn the_skills_store_is_readable_inside_the_private_config_directory() {
 }
 
 /// A process's own `/proc` directory is refused below `unrestricted` by the same rule that
-/// refuses Meka's directories, whether named by pid, `self` or `thread-self`; the system-wide
-/// files beside them are not, since they carry no secret and are the one way to read them at
-/// `read`.
+/// refuses Meka's directories, whether named by pid, `self` or `thread-self`.
 #[test]
 fn a_process_s_proc_entries_are_not_readable_below_unrestricted() {
     use crate::permission::Permission;
@@ -692,19 +690,95 @@ fn a_process_s_proc_entries_are_not_readable_below_unrestricted() {
             "unrestricted reads {entry}"
         );
     }
-    for system_wide in [
-        "/proc/meminfo",
-        "/proc/cpuinfo",
-        "/proc/net/tcp",
-        "/proc/mounts",
+    assert!(!is_process_proc_entry(Path::new("/procfs/1234/environ")));
+}
+
+/// The system-wide `/proc` files stay readable below `unrestricted` as a read tool judges them,
+/// resolved: `/proc/mounts` and `/proc/net` are links into the reading process's own directory,
+/// and what they lead to carries no secret.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_system_wide_proc_files_stay_readable_as_a_read_tool_asks() {
+    use crate::permission::Permission;
+    let config = tempfile::tempdir().expect("a config directory");
+    let fence = ReadFence::at(
+        Permission::Read,
+        &Directories::new(Some(config.path().to_path_buf()), None),
+    );
+    let refused: Vec<String> = ["/proc/meminfo", "/proc/mounts", "/proc/net/tcp"]
+        .into_iter()
+        .filter_map(|path| fence.refusal(Path::new(path)))
+        .collect();
+    assert!(refused.is_empty(), "{}", refused.join("\n"));
+    for other in [
+        "/proc/self/environ",
+        "/proc/self/mountinfo",
+        "/proc/1/mounts",
     ] {
         assert!(
-            private_read_refusal_with(Permission::Read, Path::new(system_wide), &private, &[])
-                .is_none(),
-            "{system_wide} carries no secret and stays readable"
+            fence.refusal(Path::new(other)).is_some(),
+            "{other} stays refused"
         );
     }
-    assert!(!is_process_proc_entry(Path::new("/procfs/1234/environ")));
+}
+
+/// A process's own `/proc` entries are refused below `unrestricted` whether or not any of Meka's
+/// directories resolves, and read at `unrestricted` by either of the fence's two judgments.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_process_s_proc_entries_follow_the_level_alone() {
+    use crate::permission::Permission;
+    let environ = Path::new("/proc/self/environ");
+    let fence = ReadFence::at(Permission::Read, &Directories::new(None, None));
+    assert!(
+        fence.refusal(environ).is_some(),
+        "`/proc/self/environ` is readable at `read` when no private directory resolves"
+    );
+    let resolved = canonical_for_test(environ);
+    let fence = ReadFence::at(Permission::Unrestricted, &Directories::new(None, None));
+    assert_eq!(fence.refusal(environ), None);
+    assert_eq!(fence.refusal_shown(environ, &resolved), None);
+}
+
+/// Meka's own directories stay private where they lie under the runtime directory, as an
+/// ephemeral install puts them: only a directory the sandbox masks, or one above it, is left to
+/// the masks.
+#[test]
+#[cfg(unix)]
+fn meka_s_directories_under_the_runtime_directory_stay_private() {
+    use crate::permission::Permission;
+    let temp = tempfile::tempdir().expect("tempdir");
+    let runtime = canonical_for_test(temp.path()).join("runtime");
+    let config = runtime.join("meka");
+    std::fs::create_dir_all(&config).expect("dirs");
+    let file = config.join("config.toml");
+    std::fs::write(&file, "").expect("config");
+
+    let _guard = crate::sync::lock(&RUNTIME_DIR_ENV_LOCK);
+    let previous = std::env::var_os("XDG_RUNTIME_DIR");
+    // SAFETY: `XDG_RUNTIME_DIR` is process-global; `RUNTIME_DIR_ENV_LOCK` serializes every test
+    // that touches it and the guard is held across the whole set/read/restore cycle.
+    unsafe { std::env::set_var("XDG_RUNTIME_DIR", &runtime) };
+
+    let under = ReadFence::at(
+        Permission::Read,
+        &Directories::new(Some(config.clone()), None),
+    )
+    .refusal(&file);
+    let at = private_directories(&Directories::new(Some(runtime.clone()), None));
+
+    // Restored before asserting: a panic here must not leak the variable into every test that
+    // runs after it.
+    match previous {
+        Some(value) => unsafe { std::env::set_var("XDG_RUNTIME_DIR", value) },
+        None => unsafe { std::env::remove_var("XDG_RUNTIME_DIR") },
+    }
+
+    assert!(
+        under.is_some(),
+        "`config.toml` under the runtime directory is readable at `read`"
+    );
+    assert!(at.is_empty(), "the runtime directory itself is the masks'");
 }
 
 /// The in-process write door refuses Meka's own directories even when a workspace root
@@ -1453,6 +1527,50 @@ fn an_unresolvable_root_is_dropped_rather_than_passed_through() {
     assert!(
         !is_within_roots(&missing.join("f.txt"), &roots),
         "a path under an unresolvable root is inside nothing, even when other roots exist"
+    );
+}
+
+/// A root keeps the place it was named at. One named before it exists joins once a directory is
+/// made there, never through a link made there; a working directory inside another root, its
+/// directory swapped for a link, is left out while the root around it holds.
+#[test]
+#[cfg(unix)]
+fn a_root_a_link_now_leads_elsewhere_from_is_left_out() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let base = crate::workspace::canonical_for_test(temp.path());
+    let (work, outside, later) = (base.join("work"), base.join("outside"), base.join("later"));
+    std::fs::create_dir_all(work.join("sub")).expect("work");
+    std::fs::create_dir(&outside).expect("outside");
+    let directories = Directories::new(None, None);
+    let named = SharedRoots::new(vec![later.clone()]);
+
+    assert_eq!(writable_roots(&shared(&work), &named, &directories), vec![
+        work.clone()
+    ]);
+    std::os::unix::fs::symlink(&outside, &later).expect("a link at the root");
+    assert_eq!(
+        writable_roots(&shared(&work), &named, &directories),
+        vec![work.clone()],
+        "a link at a root named before it existed moved the boundary"
+    );
+    std::fs::remove_file(&later).expect("the link");
+    std::fs::create_dir(&later).expect("the directory");
+    assert_eq!(writable_roots(&shared(&work), &named, &directories), [
+        work.clone(),
+        later
+    ]);
+
+    let sub = work.join("sub");
+    std::fs::rename(&sub, work.join("sub.moved")).expect("moved");
+    std::os::unix::fs::symlink(&outside, &sub).expect("a link at the working directory");
+    assert_eq!(
+        writable_roots(
+            &shared(&sub),
+            &SharedRoots::new(vec![work.clone()]),
+            &directories
+        ),
+        [work],
+        "a link at a working directory inside another root moved the boundary"
     );
 }
 

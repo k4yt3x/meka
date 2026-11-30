@@ -1342,8 +1342,16 @@ impl Cli {
         Ok(())
     }
 
-    /// The root flags as the value `config` resolves from. One place knows both names.
+    /// The root flags as the value `config` resolves from. One place knows both names. The
+    /// directories are pinned here, where they are named, so a link made at one later moves
+    /// nothing.
     pub(crate) fn overrides(&self) -> meka_base::config::CliOverrides {
+        let pinned = |directories: &[std::path::PathBuf]| -> Vec<std::path::PathBuf> {
+            directories
+                .iter()
+                .map(|directory| meka_base::workspace::pin_root(directory))
+                .collect()
+        };
         meka_base::config::CliOverrides {
             profile: self.profile.clone(),
             project: self.project.clone(),
@@ -1351,8 +1359,8 @@ impl Cli {
             instructions: self.instructions.clone(),
             permission: self.permission,
             sandbox_backend: self.sandbox_backend,
-            additional_workspace_directories: self.additional_workspace_directory.clone(),
-            additional_readable_directories: self.additional_readable_directory.clone(),
+            additional_workspace_directories: pinned(&self.additional_workspace_directory),
+            additional_readable_directories: pinned(&self.additional_readable_directory),
             no_stream: self.no_stream,
             resume: self.resume.clone(),
             continue_last: self.continue_last,

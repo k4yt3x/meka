@@ -2581,6 +2581,7 @@ dependencies = [
  "ratatui",
  "serde_json",
  "syntect",
+ "tempfile",
  "tokio",
  "tracing",
  "tracing-log",

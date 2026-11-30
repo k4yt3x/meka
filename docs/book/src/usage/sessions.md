@@ -679,6 +679,9 @@ or a file gets it as recorded.
 In an editor over ACP, `/export` writes the Markdown export to `session-<id>.md` in the session's
 directory, the one the editor opened it in, and says the file's whole path.
 
+An export written to a file is readable by you alone (mode `0600` on Unix), since a transcript
+carries whatever the session read; the directory it lands in keeps its mode.
+
 ### JSON (structured, round-trippable)
 
 Pass `--format json` for a structured export instead of rendered Markdown:

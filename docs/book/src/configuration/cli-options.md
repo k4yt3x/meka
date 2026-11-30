@@ -387,8 +387,10 @@ meka --permission workspace --additional-workspace-directory ../shared-assets --
 Deliberately a flag rather than a config key: which directories this run works in is a per-run
 scope, like the working directory itself, not a preference to persist.
 
-A path that does not resolve at startup is reported as a warning and kept, so a build directory that
-does not exist yet joins the workspace the moment it does. A path that is not a directory, or a
+The path is pinned at startup, as it resolves then: a symlink made at it later does not move it.
+A path that does not resolve at startup is reported as a warning and kept, pinned with every
+directory on the way that exists resolved, so a build directory that does not exist yet joins the
+workspace the moment a directory is made there. A path that is not a directory, or a
 system directory the sandbox masks, is refused with a warning: neither can be expressed as a boundary
 by every backend.
 
@@ -424,7 +426,8 @@ inherits it and one given a scope of its own does not.
 meka --permission read --additional-readable-directory ~/reference
 ```
 
-A path that does not resolve is reported as a warning and kept, as the workspace flag's is. The
+The path is pinned at startup, and one that does not resolve is reported as a warning and kept,
+as the workspace flag's is. The
 flag reaches the same hosts the workspace flag does, and is likewise never recorded on the session.
 
 ### `--sandbox-backend <BACKEND>`

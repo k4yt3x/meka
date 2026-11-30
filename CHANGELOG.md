@@ -95,6 +95,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Subscribing to a resource another session already holds no longer asks the MCP server again.
 - A failed tool call reads `Tool error: …`, where it read `Error: …`, another label or none.
 - The refusal of an image on a profile without vision names the command or route that turns it on.
+- A workspace directory a symlink has since replaced is left out with a warning until named again.
 
 ### Removed
 
@@ -181,12 +182,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A failed MCP server edit takes back the bearer token or client secret it had already stored.
 - `config_changed` reads true for an outside edit that lands while Meka writes a device id.
 - `PATCH /v1/profiles/{name}` with a blank `name` is a `422`, as it is on an account.
+- An export no longer changes the directory it is written into to mode `0700`.
+- At `unrestricted`, `file_read` reads a process's `/proc` entries.
+- `/proc/mounts` and `/proc/net/*` stay readable below `unrestricted`, as documented.
 
 ### Security
 
 - RUSTSEC-2026-0594: nonce reuse in encrypted cookies (`cookie` 0.18.3); Meka uses none.
 - Meka's own directories are refused by any path, macOS's `/System/Volumes/Data/...` included.
 - A confined command could read Meka's own directories through a second mount of them on Linux.
+- A confined command could move the workspace boundary with a symlink at a workspace directory.
+- The read tools could read Meka's own directories under `$XDG_RUNTIME_DIR` below `unrestricted`.
+- A process's `/proc` entries were readable below `unrestricted` with no Meka directory present.
+- Over HTTP, a `config.toml` that fails to parse is named by line and key, never by a value.
 
 ## [0.96.2] - 2026-11-22
 

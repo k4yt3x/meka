@@ -1619,6 +1619,36 @@ fn the_resume_selector_follows_the_continue_and_resume_flags() {
     );
 }
 
+/// A directory the command line names is pinned where it was named, through every directory of
+/// it that exists then, one not there yet included: the run holds what a link led to then, not
+/// what a link made there later leads to.
+#[cfg(unix)]
+#[test]
+fn a_directory_the_command_line_names_is_pinned_where_it_was_named() {
+    use clap::Parser as _;
+
+    let temp = tempfile::tempdir().expect("tempdir");
+    let base = meka_base::workspace::canonical_for_test(temp.path());
+    let (real, link) = (base.join("real"), base.join("link"));
+    std::fs::create_dir(&real).expect("real");
+    std::os::unix::fs::symlink(&real, &link).expect("link");
+    let named = |path: &std::path::Path| path.to_str().expect("a Unicode path").to_string();
+
+    let overrides = crate::cli::Cli::parse_from([
+        "meka".to_string(),
+        "--additional-workspace-directory".to_string(),
+        named(&link.join("build")),
+        "--additional-readable-directory".to_string(),
+        named(&link),
+    ])
+    .overrides();
+
+    assert_eq!(overrides.additional_workspace_directories, [
+        real.join("build")
+    ]);
+    assert_eq!(overrides.additional_readable_directories, [real]);
+}
+
 /// The variable is read once, into the resolved config, and the default stands when it is
 /// unset.
 #[test]

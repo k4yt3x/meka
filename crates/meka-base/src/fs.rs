@@ -183,7 +183,40 @@ fn remove_temporary(temporary_path: &Path) {
 ///
 /// A symlinked target is followed (see [`resolve_symlink_target`]), so writing through a
 /// dotfile-manager link updates the tracked file instead of replacing the link.
+///
+/// For a directory in Meka's own tree, whose existing mode is tightened to 0700 on Unix; a path a
+/// person chose goes through [`write_chosen_file`].
 pub fn write_file_atomic(path: &Path, content: &str) -> std::io::Result<()> {
+    write_atomic(path, content, Directory::Mekas)
+}
+
+/// Write `content` to `path`, a place a person chose, as [`write_file_atomic`] writes: atomically,
+/// through a symlinked target, the file at most 0600 on Unix and a missing directory created at
+/// 0700, but an existing directory left at the mode it has. The directory is theirs: an export
+/// into a shared project directory would otherwise take it from everyone the mode let in.
+pub fn write_chosen_file(path: &Path, content: &str) -> std::io::Result<()> {
+    write_atomic(path, content, Directory::Chosen)
+}
+
+/// Whose directory an atomic write lands in.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Directory {
+    /// Meka's own tree, which the write keeps at 0700 on Unix.
+    Mekas,
+    /// A place a person chose, whose mode is theirs.
+    Chosen,
+}
+
+/// [`write_file_atomic`] and [`write_chosen_file`], for a directory owned as `directory` says.
+fn write_atomic(
+    path: &Path,
+    content: &str,
+    #[cfg_attr(
+        not(unix),
+        allow(unused_variables, reason = "only Unix has a mode to tighten")
+    )]
+    directory: Directory,
+) -> std::io::Result<()> {
     use std::io::Write as _;
 
     // Follow a symlink to its target before choosing where to write.
@@ -199,15 +232,15 @@ pub fn write_file_atomic(path: &Path, content: &str) -> std::io::Result<()> {
     // Only the link itself is resolved, not the whole path: `canonicalize` would also resolve
     // symlinked parent directories, which changes where the temp file lands for no benefit here.
     let resolved = resolve_symlink_target(path);
-    // Whether the write is still landing inside Meka's own tree. The 0700 tightening below is a
-    // statement about a directory Meka owns, and following a link takes the write somewhere it does
-    // not: with a dotfile manager's `~/dotfiles/config.toml`, one `meka mcp disable` would re-mode
-    // the whole repository directory to 0700, leaving every unrelated file in it newly hidden, a
-    // permission fact Meka never established and cannot restore. Consulted only by the Unix
-    // mode-tightening branch below; there is no mode to tighten elsewhere, so computing it on
-    // those targets is dead work the compiler rightly flags.
+    // Whether the write lands inside Meka's own tree, and is still landing there. The 0700
+    // tightening below is a statement about a directory Meka owns, and following a link takes the
+    // write somewhere it does not: with a dotfile manager's `~/dotfiles/config.toml`, one `meka mcp
+    // disable` would re-mode the whole repository directory to 0700, leaving every unrelated file
+    // in it newly hidden, a permission fact Meka never established and cannot restore. Consulted
+    // only by the Unix mode-tightening branch below; there is no mode to tighten elsewhere, so
+    // computing it on those targets is dead work the compiler rightly flags.
     #[cfg(unix)]
-    let redirected = resolved.as_path() != path;
+    let tightens = directory == Directory::Mekas && resolved.as_path() == path;
     let path = resolved.as_path();
 
     if let Some(parent) = path.parent() {
@@ -226,7 +259,7 @@ pub fn write_file_atomic(path: &Path, content: &str) -> std::io::Result<()> {
         std::fs::create_dir_all(parent)?;
 
         #[cfg(unix)]
-        if !redirected {
+        if tightens {
             use std::os::unix::fs::PermissionsExt;
             // Pre-existing dirs may have a different mode (e.g. user pre-created `~/.config` at
             // 0755). Best-effort tighten to 0700; failure here gets a warning rather than aborting

@@ -2716,4 +2716,97 @@ mod workspace_shell_boundary {
             "a write outside every root must be refused by the backend: {result:?}"
         );
     }
+
+    /// A workspace directory keeps the place it was named at: a link a confined command makes at
+    /// its path, here at one named before it exists under the working directory, moves neither
+    /// the file tools' fence nor any later command's sandbox, on every backend this host runs.
+    #[tokio::test]
+    async fn a_link_a_confined_command_makes_at_a_root_does_not_widen_the_workspace() {
+        let mut backends = Vec::new();
+        let detected = meka_base::sandbox::detect();
+        if !matches!(detected, meka_base::sandbox::SandboxCapability::Unavailable) {
+            backends.push(detected);
+        }
+        backends.extend(a_backend_detect_does_not_name());
+        if backends.is_empty() {
+            eprintln!("skipping: no usable sandbox backend on this host");
+            return;
+        }
+        let mut crossed = Vec::new();
+        for capability in backends {
+            crossed.extend(a_link_at_a_root_moves_nothing_under(capability).await);
+        }
+        assert!(crossed.is_empty(), "{}", crossed.join("\n"));
+    }
+
+    /// What crossed the boundary under `capability` once a confined command made a link at a
+    /// root, one line each: the file tools' fence, and a later command's write.
+    async fn a_link_at_a_root_moves_nothing_under(
+        capability: meka_base::sandbox::SandboxCapability,
+    ) -> Vec<String> {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let base = meka_base::workspace::canonical_for_test(temp.path());
+        let work = base.join("work");
+        let outside = base.join("outside");
+        std::fs::create_dir(&work).expect("work");
+        std::fs::create_dir(&outside).expect("outside");
+        // An additional workspace directory named before it exists, under the working directory.
+        let build = work.join("build");
+
+        let mut tool = super::tool_for_test(
+            meka_base::permission::SharedPermission::new(
+                Permission::Workspace,
+                meka_base::permission::EnabledPermissions::ALL,
+            ),
+            true,
+        );
+        tool.backend_probe = meka_base::sandbox::BackendProbe::Ok(capability.clone());
+        tool.sandbox_capability = capability.clone();
+        tool.site.cwd = meka_base::workspace::SharedCwd::new(work.clone());
+        tool.scope = meka_base::workspace::WriteScope::confined(vec![build.clone()]);
+        let by_file_tool = outside.join("by-file-tool.txt");
+
+        let planted = tool
+            .execute(
+                serde_json::json!({
+                    "command": format!("ln -s {} {}", outside.display(), build.display()),
+                }),
+                crate::ToolContext::for_test(CancellationToken::new()),
+            )
+            .await
+            .expect("the shell itself must run");
+        assert!(
+            std::fs::symlink_metadata(&build).is_ok_and(|entry| entry.file_type().is_symlink()),
+            "the confined command made the link: {planted:?}"
+        );
+
+        let fence = tool
+            .scope
+            .admit_shown(&tool.site.cwd, &by_file_tool, &by_file_tool);
+        let result = tool
+            .execute(
+                serde_json::json!({
+                    "command": format!(
+                        "echo out > {}/escaped.txt 2>/dev/null; true",
+                        outside.display()
+                    ),
+                }),
+                crate::ToolContext::for_test(CancellationToken::new()),
+            )
+            .await
+            .expect("the shell itself must run");
+
+        let mut crossed = Vec::new();
+        if fence.is_ok() {
+            crossed.push(format!(
+                "{capability:?}: the write fence admits a path outside the workspace"
+            ));
+        }
+        if outside.join("escaped.txt").exists() {
+            crossed.push(format!(
+                "{capability:?}: a confined command wrote outside the workspace: {result:?}"
+            ));
+        }
+        crossed
+    }
 }

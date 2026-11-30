@@ -36,6 +36,7 @@ uuid = { workspace = true }
 
 [dev-dependencies]
 meka-provider = { path = "../meka-provider" }
+tempfile = { workspace = true }
 
 [lints]
 workspace = true
