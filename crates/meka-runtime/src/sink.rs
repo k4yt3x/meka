@@ -33,7 +33,7 @@ use meka_base::{
     task::BackgroundTask,
     turn::{TurnEnding, TurnSource},
 };
-use meka_store::{RecordedEvent, Store, TurnSweep, inbox::ChangedItem};
+use meka_store::{CompactionRows, RecordedEvent, Store, TurnSweep, inbox::ChangedItem};
 use tokio::sync::{mpsc, oneshot};
 use uuid::Uuid;
 
@@ -410,23 +410,43 @@ impl Journal for Sink {
         boundary: &LogEvent,
         kept: &[Message],
         turn: Option<Uuid>,
-    ) -> Result<Vec<i64>> {
-        let positions = self
+    ) -> Result<CompactionRows> {
+        let written = self
             .journal
             .save_compaction(session_id, boundary, kept, turn)
             .await?;
+        // Told against the wrong rows, a copy would stand under another's preview; left
+        // unreported, the next write's report reads it back.
+        if written.copies.len() != kept.len() {
+            tracing::error!(
+                "failed to pair a compaction's rows with what it kept: {copies} position(s) for \
+                 {count} message(s)",
+                copies = written.copies.len(),
+                count = kept.len()
+            );
+            return Ok(written);
+        }
         let copies: Vec<LogEvent> = kept
             .iter()
             .map(|message| LogEvent::Append(message.clone()))
             .collect();
+        let repair = written.repair.map(|_| LogEvent::Repair {
+            replaced_count: kept.len(),
+            messages: kept.to_vec(),
+        });
+        let positions: Vec<i64> = std::iter::once(written.boundary)
+            .chain(written.copies.iter().copied())
+            .chain(written.repair)
+            .collect();
         self.send(|drafts| {
             let rows: Vec<(&LogEvent, bool)> = std::iter::once((boundary, false))
                 .chain(copies.iter().map(|copy| (copy, true)))
+                .chain(repair.iter().map(|repair| (repair, false)))
                 .collect();
             vec![drafts.wrote(session_id, &rows, &positions, Vec::new())]
         })
         .await;
-        Ok(positions)
+        Ok(written)
     }
 
     async fn save_rewind(&self, session_id: Uuid, event: &LogEvent) -> Result<i64> {

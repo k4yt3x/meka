@@ -12,7 +12,7 @@ use meka_base::{
     permission::Permission,
     turn::{TurnEnding, TurnSource},
 };
-use meka_store::{RecordedEvent, Store, TurnSweep};
+use meka_store::{CompactionRows, RecordedEvent, Store, TurnSweep};
 use uuid::Uuid;
 
 /// The session row the engine writes at its first turn: what the session opens with.
@@ -82,14 +82,15 @@ pub trait Journal: Send + Sync {
         turn: Option<Uuid>,
     ) -> Result<Vec<i64>>;
 
-    /// A compaction's boundary and the copies of what it kept, in one write.
+    /// A compaction's boundary and the copies of what it kept, in one write, with the repair the
+    /// store writes after them when the view had rewritten one: each row's position by what it is.
     async fn save_compaction(
         &self,
         session_id: Uuid,
         boundary: &Event,
         kept: &[Message],
         turn: Option<Uuid>,
-    ) -> Result<Vec<i64>>;
+    ) -> Result<CompactionRows>;
 
     /// A rewind, written between turns.
     async fn save_rewind(&self, session_id: Uuid, event: &Event) -> Result<i64>;
@@ -218,7 +219,7 @@ impl Journal for StoreJournal {
         boundary: &Event,
         kept: &[Message],
         turn: Option<Uuid>,
-    ) -> Result<Vec<i64>> {
+    ) -> Result<CompactionRows> {
         self.store
             .save_compaction(session_id, boundary, kept, turn)
             .await

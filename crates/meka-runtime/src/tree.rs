@@ -1233,7 +1233,7 @@ impl ChildSessions for SessionChildren {
         )
         .await?;
         let running = parent.materials.core.running_subagents.run(child);
-        let conversation = worker_conversation(parent, child).await?;
+        let conversation = worker_conversation(&agent, child).await?;
         record_follow_up(parent, child, &agent, terms.permission).await?;
         let built = Built {
             child,

@@ -1193,7 +1193,7 @@ Delete sessions not updated for longer than this, at startup and then hourly for
 
 The screen's recall entries, the lines Up and Ctrl+R bring back, are swept with it: an entry older than this window, or than [`turn_retention`](#sessionturn_retention) when that is the shorter, is deleted, since what a person typed must not outlive the conversation it went into.
 
-Three kinds of session are spared whatever their timestamp says. A session another Meka process has open is skipped, and the sweep reports how many: `updated_at` moves when the conversation changes, not when a session is opened, so an interactive session left open past the window looks expired while somebody is in front of it. A [pinned](../usage/sessions.md#pinning-a-session) session is never expired, nor is any parent of one: a pin is you saying keep this. And a session with a schedule still ahead of it is never expired, nor is any parent of one: a gated watcher that evaluates every tick and rarely fires looks untouched for exactly as long as it is working, and deleting it would take the schedule with it.
+Four kinds of session are spared whatever their timestamp says. A session another Meka process has open is skipped, and the sweep reports how many: `updated_at` moves when the conversation changes, not when a session is opened, so an interactive session left open past the window looks expired while somebody is in front of it. A [pinned](../usage/sessions.md#pinning-a-session) session is never expired, nor is any parent of one: a pin is you saying keep this. And a session with a schedule still ahead of it is never expired, nor is any parent of one: a gated watcher that evaluates every tick and rarely fires looks untouched for exactly as long as it is working, and deleting it would take the schedule with it. Nor is a session with an [inbox](../usage/http-api.md#the-inbox) item not yet delivered or withdrawn, nor any parent of one: the item was accepted, and waiting for a turn, for a retry or for a turn slot does not move `updated_at`.
 
 **Default: unset, meaning nothing is deleted.** `"0s"` is refused at startup, since it would delete everything on every launch. Conversation history isn't reproducible, so Meka keeps it until told otherwise. Use `meka session remove --older-than-days <DAYS>` to prune manually instead.
 
@@ -1753,7 +1753,7 @@ Eviction drops the in-memory runtime but **preserves the SQLite row**; a later r
 
 ### `serve.delete_on_idle`
 
-When `true`, idle-evicted sessions also have their SQLite row deleted, unless a pin or a schedule anywhere in the session's tree keeps it, as `[session].retention` spares one. When `false` (default), only the in-memory state is dropped and the session can be re-attached later.
+When `true`, idle-evicted sessions also have their SQLite row deleted, unless a pin, a schedule or an inbox item not yet delivered or withdrawn anywhere in the session's tree keeps it, as `[session].retention` spares one. When `false` (default), only the in-memory state is dropped and the session can be re-attached later.
 
 | Type | Default |
 |------|---------|

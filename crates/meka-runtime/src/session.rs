@@ -210,7 +210,8 @@ pub(crate) struct SessionParts {
     /// How long after its last activity the session is let go, while nothing holds it: none,
     /// never for idleness.
     pub(crate) idle_release: Option<Duration>,
-    /// A session let go for idleness is deleted, when nothing in its tree is pinned or scheduled.
+    /// A session let go for idleness is deleted, when nothing in its tree is pinned, scheduled or
+    /// waiting in its inbox.
     pub(crate) delete_when_idle: bool,
     /// How long a closing session waits for its background runs to end once it has told them to
     /// stop, when its release names no grace of its own.
@@ -1699,7 +1700,7 @@ impl Session {
         self.begin_edit(Owing::Rewind(owed), move |conversation| async move {
             let mut conversation = match conversation {
                 Some(conversation) => conversation,
-                None => match read_again(&agent, &store).await {
+                None => match read_again(&agent).await {
                     Ok(conversation) => conversation,
                     Err(error) => return (None, Box::new(Done::Rewound(Err(error)))),
                 },
@@ -3444,14 +3445,12 @@ impl Session {
     fn settle(&mut self, died: &JoinError, given_up: bool) {
         tracing::warn!("the turn's task died: {died}; the turn is settled from its ledger");
         let agent = Arc::clone(&self.agent);
-        let store = self.store.clone();
         let Some(flight) = self.turn_flight() else {
             return;
         };
         let stopped_for = flight.turn.cancellation.reason().filter(|_| given_up);
         let task = tokio::spawn(settle_dead(
             agent,
-            store,
             flight.turn.ledger.clone(),
             task_died(),
             stopped_for,
@@ -3976,8 +3975,8 @@ async fn put_off(
     changes
 }
 
-/// Delete the session `id` let go for idleness, when nothing in its tree is pinned or scheduled,
-/// told on `tee` row by row.
+/// Delete the session `id` let go for idleness, when nothing in its tree is pinned, scheduled or
+/// waiting in its inbox, told on `tee` row by row.
 async fn delete_if_expirable(store: &Store, id: Uuid, tee: &Tee) {
     let removed = tree_ids(store, id).await;
     match store.delete_session_if_expirable(id).await {
@@ -4315,7 +4314,7 @@ async fn run_turn(
 ) -> Ran {
     let mut conversation = match conversation {
         Some(conversation) => conversation,
-        None => match read_again(&agent, &store).await {
+        None => match read_again(&agent).await {
             Ok(conversation) => conversation,
             Err(error) => return (None, Err(error)),
         },
@@ -4417,13 +4416,12 @@ async fn claim_outcomes(agent: &Agent, arrivals: &SessionArrivals) -> Vec<Backgr
 /// Settle a turn whose task died, then read the conversation again, which died with the task.
 async fn settle_dead(
     agent: Arc<Agent>,
-    store: Store,
     ledger: TurnLedger,
     failure: MekaError,
     stopped_for: Option<CancelReason>,
 ) -> Settled {
     let settlement = agent.settle_dead_turn(&ledger, &failure, stopped_for).await;
-    let conversation = read_again(&agent, &store).await;
+    let conversation = read_again(&agent).await;
     Settled {
         settlement,
         conversation,
@@ -4432,9 +4430,9 @@ async fn settle_dead(
 
 /// The conversation as the store holds it, with what the agent keeps against it reset: the two
 /// calls [`Agent::settle_dead_turn`] names, in its order.
-async fn read_again(agent: &Agent, store: &Store) -> Result<Conversation> {
+async fn read_again(agent: &Agent) -> Result<Conversation> {
     let conversation = match agent.session_id() {
-        Some(session) => store.load_conversation(session).await?,
+        Some(session) => agent.load_conversation(session).await?,
         None => Conversation::new(),
     };
     agent.reset_conversation_markers(&conversation).await;

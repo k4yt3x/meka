@@ -8317,7 +8317,8 @@ async fn a_worker_is_nudged_on_its_own_list_and_its_parent_sees_none_of_it() {
     let conversation = store
         .load_conversation(child)
         .await
-        .expect("its conversation");
+        .expect("its conversation")
+        .conversation;
     let nudges = conversation
         .as_slice()
         .iter()
@@ -8338,7 +8339,11 @@ async fn a_worker_is_nudged_on_its_own_list_and_its_parent_sees_none_of_it() {
         leaked.is_empty(),
         "the sub-agent's list is its own: {leaked:?}"
     );
-    let root_conversation = store.load_conversation(root_id).await.expect("the root's");
+    let root_conversation = store
+        .load_conversation(root_id)
+        .await
+        .expect("the root's")
+        .conversation;
     assert!(
         !root_conversation
             .as_slice()

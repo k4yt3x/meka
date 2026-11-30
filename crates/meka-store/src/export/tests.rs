@@ -529,6 +529,48 @@ fn an_archive_blob_labeled_as_anything_but_an_image_is_refused() {
     assert!(message.contains("'text/html'"), "{message}");
 }
 
+/// An image an archive's event carries inline becomes a blob served back under the label the
+/// event gives it, so an event whose image claims to be a page is refused as a blob that does is,
+/// and nothing of the archive is written.
+#[tokio::test]
+async fn an_inline_image_in_an_archive_event_labeled_as_anything_but_an_image_is_refused() {
+    use base64::Engine;
+    let profiles = configured(&["work"]);
+    let bytes = b"<script>alert(1)</script>";
+    let mut archive = archive_on("work");
+    archive.sessions[0].events = serde_json::from_value(serde_json::json!([{
+        "at": "2020-01-01T00:00:00Z",
+        "event": {"Append": {"role": "user", "content": [
+            {"type": "text", "text": "look"},
+            {"type": "image", "source": {
+                "type": "base64",
+                "media_type": "text/html",
+                "data": base64::engine::general_purpose::STANDARD.encode(bytes),
+            }},
+        ]}},
+        "turn_id": null,
+        "copy_of": null,
+    }]))
+    .expect("well-formed events");
+    let plan = plan_import(archive, ImportInstallation {
+        selected: None,
+        default: Some("work"),
+        configured: Some(&profiles),
+        projects: Vec::new(),
+        ..ImportInstallation::for_test()
+    })
+    .expect("the planner takes the archive");
+    let store = crate::Store::for_test().await;
+    let root = plan.root_new_id;
+    let outcome = store.import_sessions(plan.records, plan.blobs).await;
+    let Err(meka_base::error::MekaError::Usage(message)) = outcome else {
+        panic!("an inline image labeled as a page is imported: {outcome:?}");
+    };
+    assert!(message.contains("'text/html'"), "{message}");
+    assert!(!store.session_exists(root).await.expect("exists"));
+    assert_eq!(store.blob_count().await.expect("count"), 0);
+}
+
 /// A current archive states every field its turns and boundaries record, so one that leaves a
 /// turn's level, a boundary's checkpoint or its written summary out is refused by the name of
 /// what it lacks, never read with a default in its place.

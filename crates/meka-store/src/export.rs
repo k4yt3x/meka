@@ -734,13 +734,18 @@ pub fn plan_import(
             // Refused rather than written: a row naming a profile this installation lacks is a
             // session every resume refuses by name, and a state no other door can produce.
             (None, false, _) => {
-                if let Some(configured) = installation.configured
-                    && !configured.contains_key(&session.profile)
-                {
-                    return Err(meka_base::error::MekaError::ImportNamesUnknownProfile {
-                        name: session.profile,
-                        known: configured.keys().cloned().collect(),
-                    });
+                if let Some(configured) = installation.configured {
+                    meka_base::config::require_profile(&session.profile, configured).map_err(
+                        |refusal| match refusal {
+                            meka_base::error::MekaError::ProfileNotConfigured { name, known } => {
+                                meka_base::error::MekaError::ImportNamesUnknownProfile {
+                                    name,
+                                    known,
+                                }
+                            }
+                            other => other,
+                        },
+                    )?;
                 }
                 session.profile
             }

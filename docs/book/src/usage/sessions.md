@@ -602,10 +602,11 @@ marks the title with `*`.
 
 A pin is also a keep: the `[session].retention` sweep and `meka session remove --older-than-days`
 leave a pinned session alone whatever its age. A session expires as a tree, by the age of its
-root: a pin or a schedule anywhere in the tree keeps the root and every sub-agent under it,
-and a root that expires takes its sub-agents with it. `meka session remove <id>` and `--all` still
-do what they say. Like a title, a pin does not move `updated_at` and does not change which session `meka
--c` continues. A fork is a new session and starts unpinned; an export carries the pin.
+root: a pin, a schedule or an inbox item not yet delivered or withdrawn anywhere in the tree
+keeps the root and every sub-agent under it, and a root that expires takes its sub-agents with
+it. `meka session remove <id>` and `--all` still do what they say. Like a title, a pin does not
+move `updated_at` and does not change which session `meka -c` continues. A fork is a new session
+and starts unpinned; an export carries the pin.
 
 ## Searching sessions
 
@@ -686,7 +687,7 @@ Pass `--format json` for a structured export instead of rendered Markdown:
 meka session export 550e8400-e29b-41d4-a716-446655440000 --format json
 ```
 
-This writes `session-<id>.json`, a lossless dump of the session's event log (including input images and compaction boundaries), its cumulative stats, its profile and project, and scratchpad entries. The archive carries `format_version: 29`, and an import refuses any other version rather than guessing at its shape, except an archive written by 0.59 or later (`format_version` 3 to 28), which is brought forward as it is read. A reply's event carries its record as `reply`. An event that is a copy a compaction kept names the position of the event it copies (`copy_of`). Unlike Markdown, a JSON export also includes any **sub-agent child sessions** spawned during the conversation, and it can be re-imported with `meka session import`. It deliberately contains **no credentials**: API keys and OAuth tokens live in separate tables and are never part of an export.
+This writes `session-<id>.json`, a lossless dump of the session's event log (including input images and compaction boundaries), its cumulative stats, its profile and project, and scratchpad entries. The archive carries the `format_version` of the build that wrote it, and an import refuses any version but its own build's rather than guessing at its shape, except one an earlier release from 0.59 on wrote, which is brought forward as it is read; a release that moves the version says so in the [upgrade guide](../getting-started/upgrading.md). A reply's event carries its record as `reply`. An event that is a copy a compaction kept names the position of the event it copies (`copy_of`). Unlike Markdown, a JSON export also includes any **sub-agent child sessions** spawned during the conversation, and it can be re-imported with `meka session import`. It deliberately contains **no credentials**: API keys and OAuth tokens live in separate tables and are never part of an export.
 
 ## Importing a session
 

@@ -225,6 +225,108 @@ async fn a_turn_is_a_row_its_messages_name() {
     );
 }
 
+/// A page of turns asked from before a turn the session does not have (one swept since the last
+/// page, another session's, or none at all) is refused by that turn's id, never answered as the
+/// end of the turns.
+#[tokio::test]
+async fn a_page_of_turns_before_a_turn_the_session_does_not_have_is_refused() {
+    let store = Store::for_test().await;
+    let id = plain_session(&store, "pages").await;
+    let other = plain_session(&store, "another session").await;
+    let mut started = Vec::new();
+    for (session, hour) in [(id, 10), (id, 11), (id, 12), (other, 13)] {
+        let turn = Uuid::new_v4();
+        store
+            .turn_store()
+            .open_turn(
+                session,
+                turn,
+                meka_base::turn::TurnSource::Client,
+                meka_base::permission::Permission::Read,
+                &format!("2026-10-06T{hour}:00:00+00:00"),
+            )
+            .await
+            .expect("open");
+        started.push(turn);
+    }
+    let (_, next) = store
+        .turn_store()
+        .list_turns(id, 2, None)
+        .await
+        .expect("list");
+    assert_eq!(next, Some(started[1]));
+
+    for cursor in [Uuid::new_v4(), started[3]] {
+        let outcome = store.turn_store().list_turns(id, 2, Some(cursor)).await;
+        assert!(
+            matches!(outcome, Err(MekaError::TurnNotFound { turn }) if turn == cursor),
+            "{outcome:?}"
+        );
+    }
+}
+
+/// A turn whose `source` or `permission` this build cannot read costs its session the latest turn
+/// a listing shows, and nothing more: the listing, the session's record and its opening read on,
+/// while the turn asked for by its id is refused.
+#[tokio::test]
+async fn a_turn_row_this_build_cannot_read_costs_the_listing_only_its_latest_turn() {
+    let store = Store::for_test().await;
+    let damaged = plain_session(&store, "damaged").await;
+    let whole = plain_session(&store, "whole").await;
+    let mut turns = Vec::new();
+    for session in [damaged, whole] {
+        let turn = Uuid::new_v4();
+        store
+            .turn_store()
+            .open_turn(
+                session,
+                turn,
+                meka_base::turn::TurnSource::Client,
+                meka_base::permission::Permission::Read,
+                "2026-10-06T10:00:00+00:00",
+            )
+            .await
+            .expect("open");
+        turns.push(turn);
+    }
+    for column in ["source", "permission"] {
+        store
+            .run_sql_for_test(&format!(
+                "UPDATE turns SET source = 'client', permission = 'read'; \
+                 UPDATE turns SET {column} = 'hand-edited' WHERE id = '{}'",
+                turns[0]
+            ))
+            .await;
+
+        let (listed, _) = store
+            .list_sessions(10, None, &SessionFilter::default())
+            .await
+            .expect("the listing reads");
+        let last_turn = |id: Uuid| {
+            listed
+                .iter()
+                .find(|session| session.id == id)
+                .map(|session| session.last_turn.as_ref().map(|turn| turn.id))
+        };
+        assert_eq!(last_turn(damaged), Some(None), "{column}");
+        assert_eq!(last_turn(whole), Some(Some(turns[1])), "{column}");
+        let record = store
+            .session_info(damaged)
+            .await
+            .expect("the record reads")
+            .expect("the session");
+        assert!(record.last_turn.is_none(), "{column}");
+        assert!(
+            store
+                .turn_store()
+                .get_turn(damaged, turns[0])
+                .await
+                .is_err(),
+            "{column}"
+        );
+    }
+}
+
 /// A fork keeps the turns its copied messages name, under ids of its own, and a row that
 /// named no turn still names none in the copy, even with the source's turn left open.
 /// A canceled turn's row says why, the lookup by id answers it for its own session alone, and
@@ -932,11 +1034,12 @@ async fn the_retention_sweep_spares_a_pinned_session_and_the_parents_of_one() {
     assert!(!store.session_exists(child).await.expect("exists"));
 }
 
-/// A resume that drops a call a crash left unanswered saves the drop, so the store replays the
-/// view memory holds, each message still the row and turn it was said in; the history keeps the
-/// call where it was said, and a second resume finds nothing to drop.
+/// A read that drops a call a crash left unanswered writes nothing and answers the drop for its
+/// caller to write; written, the store replays the view memory holds, each message still the row
+/// and turn it was said in, the history keeps the call where it was said, and a second read finds
+/// nothing to drop.
 #[tokio::test]
-async fn a_resume_saves_the_drop_of_a_call_a_crash_left_unanswered() {
+async fn a_read_answers_the_drop_of_a_call_a_crash_left_unanswered_for_its_caller_to_write() {
     use meka_base::conversation::{ContentBlock, Event, Message, Role};
     let store = Store::for_test().await;
     let id = plain_session(&store, "seed").await;
@@ -963,13 +1066,25 @@ async fn a_resume_saves_the_drop_of_a_call_a_crash_left_unanswered() {
             .await
             .expect("save");
     }
-    let resumed = store.load_conversation(id).await.expect("resume");
+    let rows = store.load_events(id).await.expect("rows").len();
+    let loaded = store.load_conversation(id).await.expect("resume");
+    let resumed = loaded.conversation;
     let texts = |messages: &[Message]| -> Vec<String> {
         messages.iter().map(Message::text_content).collect()
     };
     assert_eq!(texts(resumed.as_slice()), [
         "seed", "run it", "again", "Done."
     ]);
+    assert_eq!(
+        store.load_events(id).await.expect("rows").len(),
+        rows,
+        "the read writes nothing"
+    );
+    let repair = loaded.repair.expect("the drop, for the caller to write");
+    store
+        .save_event(id, &repair, None)
+        .await
+        .expect("the caller writes it");
 
     let stored = meka_base::conversation::materialize_annotated(
         &store
@@ -985,11 +1100,13 @@ async fn a_resume_saves_the_drop_of_a_call_a_crash_left_unanswered() {
     let turns: Vec<Option<Uuid>> = stored.stamps.iter().map(|stamp| stamp.turn_id).collect();
     assert_eq!(turns, [None, Some(crashed), Some(next), Some(next)]);
 
-    let rows = store.load_events(id).await.expect("rows").len();
-    store.load_conversation(id).await.expect("a second resume");
-    assert_eq!(
-        store.load_events(id).await.expect("rows").len(),
-        rows,
+    assert!(
+        store
+            .load_conversation(id)
+            .await
+            .expect("a second resume")
+            .repair
+            .is_none(),
         "nothing more to drop"
     );
     let history = store
@@ -3943,7 +4060,11 @@ async fn a_loaded_conversation_inlines_the_views_images_and_drops_orphans() {
     }
     assert_eq!(store.blob_count().await.expect("count"), 1);
 
-    let conversation = store.load_conversation(sid).await.expect("load");
+    let conversation = store
+        .load_conversation(sid)
+        .await
+        .expect("load")
+        .conversation;
     let view = conversation.as_slice();
     assert_eq!(
         view.len(),
@@ -5212,6 +5333,96 @@ async fn retention_spares_a_session_that_still_has_a_schedule() {
         1,
         "the schedule must survive with its session"
     );
+}
+
+/// An inbox item still open keeps its session's tree from the retention sweep, whatever the
+/// root's age: it was accepted, and its producer is owed its end. Once it is closed (withdrawn
+/// here) the root expires as any other.
+#[tokio::test]
+async fn the_retention_sweep_spares_a_root_with_an_item_waiting_in_its_inbox() {
+    let store = Store::for_test().await;
+    let root = plain_session(&store, "an old root something was just left for").await;
+    let old = (chrono::Utc::now() - chrono::TimeDelta::days(100)).to_rfc3339();
+    store
+        .set_session_updated_at_for_test(root, &old)
+        .await
+        .expect("backdate");
+    let left = store
+        .inbox_store()
+        .enqueue(
+            crate::inbox::NewInboxItem::from_parts(
+                root,
+                meka_base::conversation::InboxClass::Steer,
+                Some("a producer".to_string()),
+                "accepted, and waiting for its turn",
+            )
+            .expect("a non-blank body"),
+        )
+        .await
+        .expect("enqueue");
+    let retention = std::time::Duration::from_secs(30 * 86_400);
+
+    let sweep = store
+        .delete_expired_sessions(retention)
+        .await
+        .expect("sweep");
+    assert_eq!(
+        sweep.deleted, 0,
+        "the root went with the item it had accepted"
+    );
+    assert!(store.session_exists(root).await.expect("exists"));
+    assert!(
+        store
+            .inbox_store()
+            .get(left.id)
+            .await
+            .expect("read the item")
+            .is_some()
+    );
+
+    store
+        .inbox_store()
+        .withdraw(left.id, None, None)
+        .await
+        .expect("withdraw");
+    let sweep = store
+        .delete_expired_sessions(retention)
+        .await
+        .expect("sweep");
+    assert_eq!(sweep.deleted, 1, "a closed item keeps nothing");
+    assert!(!store.session_exists(root).await.expect("exists"));
+}
+
+/// An idle server's delete spares a root while an item waits in the inbox of a sub-agent under
+/// it, since the cascade would take the item with the root.
+#[tokio::test]
+async fn an_idle_delete_spares_a_root_whose_sub_agent_has_an_item_waiting() {
+    let store = Store::for_test().await;
+    let root = plain_session(&store, "a root").await;
+    let child = plain_session(&store, "its sub-agent").await;
+    store.mark_spawned_for_test(child, root).await;
+    store
+        .inbox_store()
+        .enqueue(
+            crate::inbox::NewInboxItem::from_parts(
+                child,
+                meka_base::conversation::InboxClass::Followup,
+                Some("your parent agent".to_string()),
+                "waiting for the parent's next call",
+            )
+            .expect("a non-blank body"),
+        )
+        .await
+        .expect("enqueue");
+
+    assert!(
+        !store
+            .delete_session_if_expirable(root)
+            .await
+            .expect("delete")
+    );
+    assert!(store.session_exists(root).await.expect("exists"));
+    assert!(store.session_exists(child).await.expect("exists"));
 }
 
 /// The retention sweep's line says its window in the largest unit that divides it.
@@ -6871,6 +7082,37 @@ async fn an_expired_turn_before_the_latest_boundary_goes_whole() {
     );
 }
 
+/// A turn's record goes only with the last row that names it, whichever side of the latest
+/// boundary that row lies: an expired turn whose rows the sweep did not choose keeps its record
+/// while they stand, as rows a compaction landing mid-sweep puts below its boundary do.
+#[tokio::test]
+async fn an_expired_turn_keeps_its_record_while_rows_the_sweep_did_not_choose_name_it() {
+    use meka_base::conversation::{Event, Message};
+    let store = Store::for_test().await;
+    let session = bare_session(&store).await;
+    // Dated now, the session's oldest row below the boundary is inside the window, so the sweep
+    // chooses none of the rows under it.
+    store
+        .save_event(session, &Event::Append(Message::user("a note")), None)
+        .await
+        .expect("save");
+    let (old, old_rows) = closed_turn(&store, session, "old", days_ago(100)).await;
+    boundary(&store, session).await;
+
+    let sweep = store
+        .delete_expired_turns(thirty_days_ago(), None)
+        .await
+        .expect("sweep");
+
+    assert_eq!(sweep, TurnSweep { turns: 0, rows: 0 });
+    let remaining = row_ids(&store, session).await;
+    assert!(old_rows.iter().all(|id| remaining.contains(id)));
+    assert!(
+        turn_ids(&store, session).await.contains(&old),
+        "a turn's record went while its rows stand"
+    );
+}
+
 /// A turn a compaction kept a copy of stays in history once the sweep takes its expired rows:
 /// the copy, which history hid while those rows stood, is what it shows from then on, and the
 /// search index takes its words. An expired turn the compaction summarized goes as before.
@@ -7827,4 +8069,67 @@ async fn token_of(store: &Store, id: Uuid) -> Option<String> {
             })
         })
         .await
+}
+
+/// A compaction answers each row's position by what the row is: its boundary, a copy for each
+/// message it was handed, and apart from them the repair it writes after the copies when the view
+/// had rewritten a kept message in place.
+#[tokio::test]
+async fn a_compaction_answers_each_row_s_position_by_what_it_is() {
+    use meka_base::conversation::{CompactionRecord, Event, Message};
+    let store = Store::for_test().await;
+    let id = plain_session(&store, "hello").await;
+    // The view rewrites the prompt in place, as a degrade or a redaction does.
+    let rewritten = Message::user("hello, as the view rewrote it");
+    store
+        .save_event(
+            id,
+            &Event::Repair {
+                replaced_count: 1,
+                messages: vec![rewritten.clone()],
+            },
+            None,
+        )
+        .await
+        .expect("the repair");
+    let boundary = Event::CompactBoundary {
+        summary: Message::user("the summary"),
+        replaced_count: 1,
+        loaded_tools_snapshot: Default::default(),
+        checklist_snapshot: Default::default(),
+        record: CompactionRecord::for_test(),
+    };
+    let kept = vec![rewritten];
+
+    let rows = store
+        .save_compaction(id, &boundary, &kept, None)
+        .await
+        .expect("the compaction");
+
+    assert_eq!(rows.copies.len(), kept.len(), "{rows:?}");
+    let log = store
+        .load_view_events_with_stamps(id)
+        .await
+        .expect("the view's rows");
+    let kind_at = |position: i64| {
+        log.iter()
+            .find(|(stamp, _)| stamp.id == position)
+            .map(|(stamp, event)| match event {
+                Event::CompactBoundary { .. } => "boundary",
+                Event::Append(_) if stamp.copy_of.is_some() => "copy",
+                Event::Repair { .. } => "repair",
+                _ => "other",
+            })
+    };
+    assert_eq!(kind_at(rows.boundary), Some("boundary"));
+    assert_eq!(kind_at(rows.copies[0]), Some("copy"));
+    let repair = rows
+        .repair
+        .expect("the view had rewritten the kept message");
+    assert_eq!(kind_at(repair), Some("repair"));
+    assert_eq!(
+        log.last().map(|(stamp, _)| stamp.id),
+        Some(repair),
+        "the log ends on it"
+    );
 }

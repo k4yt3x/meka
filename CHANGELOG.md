@@ -161,6 +161,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Screen refusals while it waits on its own command name that command, not a running turn.
 - An approval answered after its question closed leaves no `Allowed` row on the screen.
 - The screen takes the terminal before it starts `--prompt`'s turn, and fails if it cannot.
+- `[session].retention` and `[serve].delete_on_idle` keep a session with an undelivered inbox item.
+- An import refuses an archive whose event carries inline bytes labeled as a non-image type.
+- A compaction during the turn sweep no longer deletes a turn whose messages still stand.
+- `GET /v1/sessions/{id}/turns` answers `404` for a `before` that names no turn of the session.
+- A resume refused after reading the session no longer writes to it or moves it ahead for `-c`.
+- One damaged turn record no longer fails every session listing.
 
 ### Security
 

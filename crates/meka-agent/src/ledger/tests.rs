@@ -220,8 +220,8 @@ async fn kill(turn: tokio::task::JoinHandle<Result<TurnOutcome>>) {
 
 /// The conversation read again from the store, with the markers reset, as the doc comment of
 /// [`Agent::settle_dead_turn`] says its caller does.
-async fn read_again(agent: &Agent, store: &Store, session_id: Uuid) -> Conversation {
-    let conversation = store
+async fn read_again(agent: &Agent, session_id: Uuid) -> Conversation {
+    let conversation = agent
         .load_conversation(session_id)
         .await
         .expect("the conversation");
@@ -439,7 +439,7 @@ async fn a_turn_whose_task_dies_mid_request_is_closed_as_failed_with_what_its_fi
     );
     assert!(row.ended_at.is_some());
 
-    let mut conversation = read_again(&agent, &store, session_id).await;
+    let mut conversation = read_again(&agent, session_id).await;
     assert_eq!(
         conversation.len(),
         3,
@@ -609,7 +609,7 @@ async fn a_turn_whose_task_dies_mid_tool_round_keeps_the_prompt_its_accepted_req
         "the accepted request delivered the item"
     );
 
-    let mut conversation = read_again(&agent, &store, session_id).await;
+    let mut conversation = read_again(&agent, session_id).await;
     let messages = conversation.as_slice();
     assert!(
         matches!(messages, [only] if serde_json::to_string(only)
@@ -670,7 +670,7 @@ async fn a_turn_whose_task_dies_before_its_request_is_answered_offers_its_items_
         "the item is offered again"
     );
 
-    let mut conversation = read_again(&agent, &store, session_id).await;
+    let mut conversation = read_again(&agent, session_id).await;
     assert!(conversation.is_empty(), "{:?}", conversation.as_slice());
     agent
         .run_turn(&mut conversation, prompt("go on"), TurnCancellation::new())
@@ -727,7 +727,7 @@ async fn a_turn_whose_task_dies_with_its_prompt_unsaved_puts_back_the_outcomes_r
         "the outcome is offered again"
     );
 
-    let mut conversation = read_again(&agent, &store, session_id).await;
+    let mut conversation = read_again(&agent, session_id).await;
     assert!(conversation.is_empty(), "the prompt never reached the disk");
     agent
         .run_turn(&mut conversation, prompt("go on"), TurnCancellation::new())
@@ -807,7 +807,7 @@ async fn a_turn_whose_task_dies_on_its_way_in_puts_back_the_outcomes_it_was_to_c
         "the outcome is offered again"
     );
 
-    let mut conversation = read_again(&agent, &store, session_id).await;
+    let mut conversation = read_again(&agent, session_id).await;
     assert_eq!(
         conversation.len(),
         2,
@@ -955,7 +955,7 @@ async fn a_turn_whose_task_dies_after_an_interrupt_appended_its_items_takes_noth
         "the interrupt's item stands in the log, for the next request to deliver"
     );
 
-    let mut conversation = read_again(&agent, &store, session_id).await;
+    let mut conversation = read_again(&agent, session_id).await;
     let last = conversation.as_slice().last().expect("a message");
     assert!(
         serde_json::to_string(last)
@@ -1107,7 +1107,7 @@ impl Journal for Dying {
         boundary: &Event,
         kept: &[Message],
         turn: Option<Uuid>,
-    ) -> Result<Vec<i64>> {
+    ) -> Result<meka_store::CompactionRows> {
         self.journal
             .save_compaction(session_id, boundary, kept, turn)
             .await
@@ -1253,7 +1253,7 @@ async fn a_turn_whose_task_dies_inside_its_prompts_save_takes_back_the_prompt_th
         InboxState::Pending,
         "and its item is offered again"
     );
-    assert!(read_again(&agent, &store, session_id).await.is_empty());
+    assert!(read_again(&agent, session_id).await.is_empty());
 }
 
 /// A turn whose task dies inside its own close has its ending in the ledger already, and its
@@ -1750,7 +1750,7 @@ async fn a_turn_whose_task_dies_inside_an_interrupts_join_loses_no_item() {
         .await
         .expect("an announced turn is settled");
     let withdrawn = ends_on_a_withdrawal(&store, session_id).await;
-    let mut conversation = read_again(&agent, &store, session_id).await;
+    let mut conversation = read_again(&agent, session_id).await;
     let in_the_log = serde_json::to_string(conversation.as_slice())
         .expect("json")
         .contains("stop and read this");

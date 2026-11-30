@@ -84,7 +84,17 @@ async fn a_dropped_call_right_after_a_summary_moves_no_message() {
         .save_event_marking_inbox(session, &Event::Append(cut), &[], None)
         .await
         .expect("save");
-    store.load_conversation(session).await.expect("resume");
+    // A resume drops the call, and the reader's journal writes the drop.
+    let repair = store
+        .load_conversation(session)
+        .await
+        .expect("resume")
+        .repair
+        .expect("the drop");
+    store
+        .save_event_marking_inbox(session, &repair, &[], None)
+        .await
+        .expect("save");
 
     let read = ConversationReadTool {
         store: store.clone(),

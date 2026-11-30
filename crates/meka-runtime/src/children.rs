@@ -210,18 +210,14 @@ pub(super) fn still_running(child: Uuid) -> MekaError {
     }
 }
 
-/// The followed-up worker's recorded conversation.
-pub(super) async fn worker_conversation(
-    parent: &ToolBuilderParams,
-    child: Uuid,
-) -> Result<Conversation> {
+/// The followed-up worker's recorded conversation, read by `worker`, the agent built to run it,
+/// which writes the read's repair through its own journal.
+pub(super) async fn worker_conversation(worker: &Agent, child: Uuid) -> Result<Conversation> {
     // Rehydrate the worker's own conversation through the door every resume uses.
     // `from_events` arms the resume notice, and it is left armed deliberately: every
     // follow-up really is a fresh registry and a fresh read tracker, so the
     // worker is being told something true each time rather than a stale banner.
-    parent
-        .materials
-        .store
+    worker
         .load_conversation(child)
         .await
         .map_err(|error| MekaError::ToolExecution {

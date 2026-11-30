@@ -477,7 +477,7 @@ ended, `last_turn` on the record says how.
 
 ### Turns
 
-A turn is one round-trip: you send a user message, the agent processes it (potentially calling tools in a loop), and returns a result. Every turn that began is a row: `GET /v1/sessions/{id}/turns` lists them, newest first, each with its `id`, `source`, when it began and ended, how it ended and what it spent, in the shape `last_turn` on the session record shows for the latest one. `limit` is how many at most (default 50, clamped to 1..200), and when more remain the response carries `next_before`, the id to pass back as `before` for the page of turns older than it. A [history](#history) item names the turn that said it in `turn_id`, which is also the id that turn's `turn.started` announced.
+A turn is one round-trip: you send a user message, the agent processes it (potentially calling tools in a loop), and returns a result. Every turn that began is a row: `GET /v1/sessions/{id}/turns` lists them, newest first, each with its `id`, `source`, when it began and ended, how it ended and what it spent, in the shape `last_turn` on the session record shows for the latest one. `limit` is how many at most (default 50, clamped to 1..200), and when more remain the response carries `next_before`, the id to pass back as `before` for the page of turns older than it. A `before` that names no turn of the session is refused with `404` `/errors/not-found`, never answered as the end of the turns: the [turn sweep](../configuration/config-file.md#sessionturn_retention) can take a turn between two pages. A [history](#history) item names the turn that said it in `turn_id`, which is also the id that turn's `turn.started` announced.
 
 ```
 POST   /v1/sessions/{id}/turns             Submit a turn

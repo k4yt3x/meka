@@ -691,7 +691,11 @@ async fn what_a_runtime_dropped_without_shutting_down_left_open_is_retired_by_th
         .expect("the tasks read")
         .expect("the task's row");
     assert_eq!(task.status, TaskStatus::Interrupted);
-    let conversation = store.load_conversation(id).await.expect("the conversation");
+    let conversation = store
+        .load_conversation(id)
+        .await
+        .expect("the conversation")
+        .conversation;
     assert!(
         conversation.iter().any(|message| {
             message.role == Role::User
@@ -826,7 +830,11 @@ async fn two_sessions_scripts_do_not_mix() {
     assert_eq!(first_provider.streams().len(), 1);
     assert_eq!(second_provider.streams().len(), 1);
     for (id, answer) in [(first, "from the first"), (second, "from the second")] {
-        let conversation = store.load_conversation(id).await.expect("the conversation");
+        let conversation = store
+            .load_conversation(id)
+            .await
+            .expect("the conversation")
+            .conversation;
         assert_eq!(conversation.last_assistant_text().as_deref(), Some(answer));
     }
 }
@@ -2940,6 +2948,75 @@ async fn a_start_on_a_project_the_store_lost_is_refused() {
     );
 }
 
+/// An opening refused after it read the conversation leaves the session's rows as they were: the
+/// repair of a call a crash left unanswered, which the read makes, is written only once nothing
+/// can refuse the opening, and an opening that succeeds writes it.
+#[tokio::test(start_paused = true)]
+async fn an_opening_writes_the_repair_its_read_made_only_once_nothing_can_refuse_it() {
+    use meka_base::conversation::{ContentBlock, Event as LogEvent, Message};
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let store = runtime.store_for_test();
+    let id = stored(&install, &runtime).await;
+    let unanswered = Message {
+        role: Role::Assistant,
+        content: vec![ContentBlock::ToolUse {
+            id: "call-1".to_string(),
+            name: "shell_execute".to_string(),
+            input: serde_json::json!({"command": "true"}),
+            unparsed: None,
+            provider_fields: None,
+        }],
+        provider_fields: None,
+    };
+    for message in [Message::user("run it"), unanswered] {
+        store
+            .save_event_marking_inbox(id, &LogEvent::Append(message), &[], None)
+            .await
+            .expect("seeded");
+    }
+    let profile = store
+        .session_info(id)
+        .await
+        .expect("read")
+        .expect("a row")
+        .profile;
+    // Its profile is refused at the repin, which follows the read.
+    lose_its_profile(&store, id).await;
+    let rows = store.load_events(id).await.expect("rows").len();
+
+    let refused = within(runtime.session(id).status()).await;
+    assert!(
+        matches!(&refused, Err(MekaError::ProfileNotConfigured { .. })),
+        "{refused:?}"
+    );
+    assert_eq!(
+        store.load_events(id).await.expect("rows").len(),
+        rows,
+        "a refused opening wrote a row"
+    );
+
+    store
+        .update_session(id, SessionPatch {
+            profile: Some(profile),
+            ..SessionPatch::default()
+        })
+        .await
+        .expect("moved back");
+    within(runtime.session(id).status()).await.expect("opens");
+    assert_eq!(store.load_events(id).await.expect("rows").len(), rows + 1);
+    assert!(
+        store
+            .load_conversation(id)
+            .await
+            .expect("read")
+            .repair
+            .is_none(),
+        "the opening wrote its repair"
+    );
+}
+
 /// A session's own turn refused for its profile puts the items it was offered off by the longest
 /// wait, counting the attempt, each change told.
 #[tokio::test(start_paused = true)]
@@ -3444,6 +3521,56 @@ async fn a_session_let_go_for_idleness_is_deleted_when_the_process_says_so() {
         "closed"
     );
     assert!(!store.session_exists(id).await.expect("reads"), "deleted");
+}
+
+/// A session let go for idleness while an item it accepted waits out its retry is not deleted:
+/// the session and the item stay for the retry.
+#[tokio::test(start_paused = true)]
+async fn a_session_with_an_item_waiting_out_its_retry_is_not_deleted_for_idleness() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install
+        .runtime_with(&scripts, RuntimeSettings {
+            delete_when_idle: true,
+            inbox_retry_ceiling: Duration::from_secs(60 * 60),
+            ..idle_after_a_minute()
+        })
+        .await;
+    let store = runtime.store_for_test();
+    let handle = within(runtime.create(install.session()))
+        .await
+        .expect("created");
+    let id = handle.id().expect("its row is written");
+    // Its row names a profile the configuration lost, so the turn its item opens is refused at
+    // admission and the item is put off, to be tried again within the ceiling.
+    lose_its_profile(&store, id).await;
+    let left = within(handle.enqueue(item("later")))
+        .await
+        .expect("left")
+        .item;
+    wait(1).await;
+    let waiting = store
+        .inbox_store()
+        .get(left.id)
+        .await
+        .expect("reads")
+        .expect("the item");
+    assert_eq!(waiting.attempts, 1, "put off: {waiting:?}");
+    assert_eq!(waiting.state(), meka_base::inbox::InboxState::Pending);
+
+    wait(61).await;
+    assert!(
+        store.session_exists(id).await.expect("reads"),
+        "deleted for idleness with an item still waiting out its retry"
+    );
+    assert!(
+        store
+            .inbox_store()
+            .get(left.id)
+            .await
+            .expect("reads")
+            .is_some()
+    );
 }
 
 /// A pinned session let go for idleness stays, and is closed.

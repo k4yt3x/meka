@@ -9,6 +9,7 @@ use meka_base::{
     error::{MekaError, Result},
     turn::{CancelReason, TurnEnding, TurnError, TurnRecord, TurnSource, TurnStatus, TurnUsage},
 };
+use rusqlite::OptionalExtension;
 use uuid::Uuid;
 
 /// The turns table, on a store's connection.
@@ -32,11 +33,59 @@ pub(super) const LATEST_TURN_JOIN: &str = "LEFT JOIN turns t ON t.id = (SELECT i
 
 /// One turn from the [`TURN_COLUMNS`] starting at column `offset`, or `None` when the join
 /// found no turn. A status word Meka cannot read is a row nothing here wrote, and is warned
-/// about rather than invented.
+/// about rather than invented; a `source` or `permission` it cannot read, which a record cannot
+/// stand without, fails the read.
 pub(super) fn turn_from_row(
     row: &rusqlite::Row<'_>,
     offset: usize,
 ) -> rusqlite::Result<Option<TurnRecord>> {
+    match read_turn(row, offset)? {
+        None => Ok(None),
+        Some(Ok(turn)) => Ok(Some(turn)),
+        Some(Err(unreadable)) => Err(rusqlite::Error::FromSqlConversionFailure(
+            unreadable.column,
+            rusqlite::types::Type::Text,
+            unreadable.error.into(),
+        )),
+    }
+}
+
+/// [`turn_from_row`] for the latest turn a listing joins beside a session's row
+/// ([`LATEST_TURN_JOIN`]): one whose `source` or `permission` this build cannot read is none,
+/// warned about, so a damaged turn costs its session the latest turn the listing shows rather
+/// than failing every listing that reaches the session.
+pub(super) fn latest_turn_from_row(
+    row: &rusqlite::Row<'_>,
+    offset: usize,
+) -> rusqlite::Result<Option<TurnRecord>> {
+    match read_turn(row, offset)? {
+        None => Ok(None),
+        Some(Ok(turn)) => Ok(Some(turn)),
+        Some(Err(unreadable)) => {
+            tracing::warn!(
+                "turn {id} records a {what} Meka cannot read: {error}",
+                id = unreadable.id,
+                what = unreadable.what,
+                error = unreadable.error
+            );
+            Ok(None)
+        }
+    }
+}
+
+/// A column of a turn's row a record cannot stand without, which this build cannot read.
+struct UnreadableTurn {
+    id: Uuid,
+    column: usize,
+    what: &'static str,
+    error: String,
+}
+
+/// The turn at `offset`, or which column of it a record cannot stand without does not read.
+fn read_turn(
+    row: &rusqlite::Row<'_>,
+    offset: usize,
+) -> rusqlite::Result<Option<std::result::Result<TurnRecord, UnreadableTurn>>> {
     let Some(id) = row.get::<_, Option<String>>(offset)? else {
         return Ok(None);
     };
@@ -96,29 +145,33 @@ pub(super) fn turn_from_row(
         },
         None => None,
     };
-    Ok(Some(TurnRecord {
+    let source = match row.get::<_, String>(offset + 1)?.parse() {
+        Ok(source) => source,
+        Err(error) => {
+            return Ok(Some(Err(UnreadableTurn {
+                id,
+                column: offset + 1,
+                what: "source",
+                error,
+            })));
+        }
+    };
+    let permission = match row.get::<_, String>(offset + 14)?.parse() {
+        Ok(permission) => permission,
+        Err(error) => {
+            return Ok(Some(Err(UnreadableTurn {
+                id,
+                column: offset + 14,
+                what: "permission level",
+                error,
+            })));
+        }
+    };
+    Ok(Some(Ok(TurnRecord {
         id,
-        source: row
-            .get::<_, String>(offset + 1)?
-            .parse()
-            .map_err(|error: String| {
-                rusqlite::Error::FromSqlConversionFailure(
-                    offset + 1,
-                    rusqlite::types::Type::Text,
-                    error.into(),
-                )
-            })?,
+        source,
         started_at: row.get(offset + 2)?,
-        permission: row
-            .get::<_, String>(offset + 14)?
-            .parse()
-            .map_err(|error: String| {
-                rusqlite::Error::FromSqlConversionFailure(
-                    offset + 14,
-                    rusqlite::types::Type::Text,
-                    error.into(),
-                )
-            })?,
+        permission,
         ended_at: row.get(offset + 3)?,
         status,
         stop_reason,
@@ -131,7 +184,7 @@ pub(super) fn turn_from_row(
             cache_creation_input_tokens: row.get::<_, i64>(offset + 10)?.max(0) as u64,
             cache_read_input_tokens: row.get::<_, i64>(offset + 11)?.max(0) as u64,
         },
-    }))
+    })))
 }
 
 impl TurnStore {
@@ -286,7 +339,9 @@ impl TurnStore {
     }
 
     /// A session's turns, newest first: at most `limit` of them, from the one before `before`
-    /// when a cursor is given, and the id to pass back as `before` when more remain.
+    /// when a cursor is given, and the id to pass back as `before` when more remain. A `before`
+    /// that names no turn of the session is refused as [`MekaError::TurnNotFound`]: answered as an
+    /// empty page, it would read as the end of the turns.
     pub async fn list_turns(
         &self,
         session_id: Uuid,
@@ -294,39 +349,53 @@ impl TurnStore {
         before: Option<Uuid>,
     ) -> Result<(Vec<TurnRecord>, Option<Uuid>)> {
         let fetch = i64::from(limit).saturating_add(1);
-        self.connection
+        let page = self
+            .connection
             .call(move |connection| -> rusqlite::Result<_> {
+                // Among this session's turns alone: another session's would page this one from
+                // where that turn began.
+                let cursor: Option<(String, String)> = match before {
+                    None => None,
+                    Some(before) => {
+                        let found = connection
+                            .query_row(
+                                "SELECT started_at, id FROM turns WHERE id = ?1 AND session_id = ?2",
+                                rusqlite::params![before.to_string(), session_id.to_string()],
+                                |row| Ok((row.get(0)?, row.get(1)?)),
+                            )
+                            .optional()?;
+                        let Some(found) = found else {
+                            return Ok(Err(before));
+                        };
+                        Some(found)
+                    }
+                };
+                let (started_at, id) = cursor.unzip();
                 let mut statement = connection.prepare(&format!(
                     "SELECT {TURN_COLUMNS} FROM turns t
                      WHERE t.session_id = ?1
-                       AND (?2 IS NULL OR (t.started_at, t.id) <
-                           (SELECT started_at, id FROM turns WHERE id = ?2))
+                       AND (?2 IS NULL OR (t.started_at, t.id) < (?2, ?3))
                      ORDER BY t.started_at DESC, t.id DESC
-                     LIMIT ?3"
+                     LIMIT ?4"
                 ))?;
                 let turns = statement
                     .query_map(
-                        rusqlite::params![
-                            session_id.to_string(),
-                            before.map(|id| id.to_string()),
-                            fetch
-                        ],
+                        rusqlite::params![session_id.to_string(), started_at, id, fetch],
                         |row| turn_from_row(row, 0),
                     )?
                     .collect::<rusqlite::Result<Vec<Option<TurnRecord>>>>()?;
-                Ok(turns.into_iter().flatten().collect::<Vec<TurnRecord>>())
+                Ok(Ok(turns.into_iter().flatten().collect::<Vec<TurnRecord>>()))
             })
             .await
-            .map(|mut turns| {
-                let next = if turns.len() > limit as usize {
-                    turns.truncate(limit as usize);
-                    turns.last().map(|turn| turn.id)
-                } else {
-                    None
-                };
-                (turns, next)
-            })
-            .map_err(|error| MekaError::Database(format!("failed to list turns: {error}")))
+            .map_err(|error| MekaError::Database(format!("failed to list turns: {error}")))?;
+        let mut turns = page.map_err(|turn| MekaError::TurnNotFound { turn })?;
+        let next = if turns.len() > limit as usize {
+            turns.truncate(limit as usize);
+            turns.last().map(|turn| turn.id)
+        } else {
+            None
+        };
+        Ok((turns, next))
     }
 
     /// One turn of a session by id, or `None` when the session opened no turn under it.

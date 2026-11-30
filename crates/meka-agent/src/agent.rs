@@ -723,6 +723,33 @@ impl Agent {
         self.provider().resolved_effort()
     }
 
+    /// What the store holds of session `session_id`, as a resume runs on it, with the repair the
+    /// read made written through the journal: the read of an agent that holds the session, so its
+    /// sink is told the row as it is told every other.
+    pub async fn load_conversation(
+        &self,
+        session_id: Uuid,
+    ) -> Result<meka_base::conversation::Conversation> {
+        let loaded = self.store.load_conversation(session_id).await?;
+        if let Some(repair) = &loaded.repair {
+            self.save_load_repair(session_id, repair).await?;
+        }
+        Ok(loaded.conversation)
+    }
+
+    /// Write `repair`, the repair a read of session `session_id`'s stored conversation made
+    /// ([`meka_store::LoadedConversation::repair`]), through the journal, naming no turn: for an
+    /// opening, which reads ahead of the steps that can refuse it and writes once none can. A
+    /// failed write leaves the store behind memory, which the next turn's start puts right.
+    pub async fn save_load_repair(
+        &self,
+        session_id: Uuid,
+        repair: &meka_base::conversation::Event,
+    ) -> Result<()> {
+        self.note_save(self.journal.save_event(session_id, repair, &[], None).await)
+            .map(drop)
+    }
+
     /// Replace `conversation` with what the store holds of session `session_id` when the two views
     /// hold different numbers of messages, ahead of anything counted on one view and applied to the
     /// other, as a rewind, a repair and a redaction are: a count taken on either would cut the
@@ -742,7 +769,7 @@ impl Agent {
                 .store(false, std::sync::atomic::Ordering::Relaxed);
             return Ok(false);
         }
-        let stored = self.store.load_conversation(session_id).await?;
+        let stored = self.load_conversation(session_id).await?;
         let unchanged = stored
             .as_slice()
             .iter()

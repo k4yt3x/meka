@@ -2487,6 +2487,7 @@ async fn messages(store: &meka_store::Store, id: Uuid) -> usize {
         .load_conversation(id)
         .await
         .expect("the conversation")
+        .conversation
         .len()
 }
 
@@ -3823,7 +3824,13 @@ async fn an_archive_exported_and_imported_reads_back_the_same_conversation() {
     assert_ne!(copy, id);
     let read = |id| {
         let store = store.clone();
-        async move { store.load_conversation(id).await.expect("the conversation") }
+        async move {
+            store
+                .load_conversation(id)
+                .await
+                .expect("the conversation")
+                .conversation
+        }
     };
     assert_eq!(read(copy).await.as_slice(), read(id).await.as_slice());
 }

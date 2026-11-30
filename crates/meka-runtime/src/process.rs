@@ -162,7 +162,8 @@ pub enum Serves {
 pub struct RuntimeSettings {
     /// How long an idle session stays resident: none, never let go for idleness.
     pub idle_release: Option<Duration>,
-    /// A session let go for idleness is deleted, when nothing in its tree is pinned or scheduled.
+    /// A session let go for idleness is deleted, when nothing in its tree is pinned, scheduled or
+    /// waiting in its inbox.
     pub delete_when_idle: bool,
     /// How many turns run at once: none, no limit.
     pub max_concurrent_turns: Option<usize>,
@@ -1989,8 +1990,8 @@ impl Opening {
         };
         retire_what_was_left(store, id).await;
         // Read before the repins, so a conversation that cannot be read refuses the opening with
-        // the row as it was.
-        let conversation = store.load_conversation(id).await?;
+        // the row as it was; the repair the read made is written once nothing can refuse it.
+        let loaded = store.load_conversation(id).await?;
         let profiles = self.profiles_for(Some(id));
         let resolved =
             repin_profile(store, &profiles, id, &row, options.profile.as_deref()).await?;
@@ -2029,7 +2030,7 @@ impl Opening {
                 answers,
             })
             .await?;
-        engine.agent.hydrate_checklist(&conversation).await;
+        engine.agent.hydrate_checklist(&loaded.conversation).await;
         let intake = Intake::open(store.clone(), Some(id)).await?;
         // Taken over past the last step that can refuse the opening.
         let lock = match lock {
@@ -2039,6 +2040,12 @@ impl Opening {
                 .ok_or_else(|| MekaError::Internal("the copy's lock left its slot".to_string()))?,
         };
         *meka_base::sync::lock(&engine.agent.cells().session_lock) = Some(lock);
+        if let Some(repair) = &loaded.repair
+            && let Err(error) = engine.agent.save_load_repair(id, repair).await
+        {
+            tracing::warn!("failed to save the repair of session {id}'s conversation: {error}");
+        }
+        let conversation = loaded.conversation;
         // Last: an opening refused at any step before leaves the row at the level and in the
         // workspace it had. What the row already says is not written again, so an opening that
         // changes nothing does not move the session in a listing.

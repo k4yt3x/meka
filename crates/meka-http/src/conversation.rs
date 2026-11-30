@@ -231,7 +231,7 @@ pub(crate) fn edit_refused(id: Uuid, context: &str, error: MekaError) -> Problem
         (status = 400, description = "`before` is not a UUID (`/errors/invalid-body`)", body = ProblemDetail),
         (status = 401, description = "Authorization missing or invalid", body = ProblemDetail),
         (status = 403, description = "Insufficient scope", body = ProblemDetail),
-        (status = 404, description = "Session not found", body = ProblemDetail),
+        (status = 404, description = "Session not found (`/errors/session-not-found`), or `before` names no turn of it (`/errors/not-found`)", body = ProblemDetail),
         (status = 500, description = "Internal server error", body = ProblemDetail),
     ),
     security(("bearerAuth" = ["sessions:r"]))

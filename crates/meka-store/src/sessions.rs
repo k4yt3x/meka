@@ -2,7 +2,7 @@
 
 use meka_base::permission::Permission;
 
-use super::{projects::Decided, turns::turn_from_row, *};
+use super::{projects::Decided, turns::latest_turn_from_row, *};
 
 /// Raw row from the `messages` table, the on-disk shape of a single
 /// [`meka_base::conversation::Event`]. Internal to the session module: only the encoder and decoder
@@ -760,6 +760,31 @@ impl SessionSweep {
     }
 }
 
+/// A stored conversation as a resume runs on it ([`Store::load_conversation`]), and the repair the
+/// read made of the view, which the read leaves to its caller to write.
+#[derive(Debug, Clone)]
+pub struct LoadedConversation {
+    /// The view, replayed and repaired.
+    pub conversation: meka_base::conversation::Conversation,
+    /// The repair that drops what a crash left unanswered, when the view held such a call: the
+    /// last of the conversation's events, and not yet in the store. Memory holds the view after
+    /// it, and a view in memory shorter than the store's would have every count taken on one land
+    /// wrong on the other, a rewind's included, so the caller writes it.
+    pub repair: Option<meka_base::conversation::Event>,
+}
+
+/// Where [`Store::save_compaction`] wrote each row, by what the row is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompactionRows {
+    /// The boundary's position.
+    pub boundary: i64,
+    /// Each copy's position, in the order the kept messages were handed in.
+    pub copies: Vec<i64>,
+    /// The position of the repair that restates the view after the copies, written when the
+    /// view had rewritten a message the compaction kept, so the model reads what it read.
+    pub repair: Option<i64>,
+}
+
 /// What a turn sweep deleted, so its caller can say so at the level a configured deletion is
 /// reported at.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -963,8 +988,8 @@ pub struct ProbedSource {
     queued: tokio::sync::OwnedMutexGuard<()>,
     lock: FileLock,
 }
-/// What the retention sweep may take: a root session whose tree nobody pinned and no schedule
-/// speaks for, as a `WHERE` fragment over `sessions`.
+/// What the retention sweep may take: a root session whose tree nobody pinned, no schedule speaks
+/// for and no open inbox item waits in, as a `WHERE` fragment over `sessions`.
 ///
 /// A session expires as a tree. `parent_session_id` carries `ON DELETE CASCADE`, so deleting a
 /// root takes every sub-agent under it, and every other door that acts on a tree (the cascade of
@@ -978,15 +1003,22 @@ pub struct ProbedSource {
 /// take a pinned child with an expiring root. So does a schedule anywhere in it, whatever
 /// `updated_at` says: only turns bump that column ([`ScheduleStore::claim_occurrence`] and
 /// [`ScheduleStore::complete_claim`] touch `schedules` alone), so a gated watcher that
-/// evaluates every tick and rarely fires looks untouched for exactly as long as it is working, and
-/// a schedule created against a child (reachable over HTTP, whose only gate is that the session
-/// exists) would be cascaded away with the root.
+/// evaluates every tick and rarely fires looks untouched for exactly as long as it is working.
+/// Every door that plants a schedule refuses a sub-agent's session, so one stands on a root; the
+/// tree walk that finds a pin finds it there all the same.
+///
+/// So does an inbox item still open (neither delivered nor withdrawn, as
+/// [`InboxStore::list_open`] reads it) anywhere in the tree. It was accepted from a producer who
+/// is told how it ends, and nothing moves `updated_at` while it waits for a process to open its
+/// turn, for a retry or for a slot, or as a sub-agent's item waits for its parent's next call.
+/// Taken with the cascade, its producer would hear the session deleted and never the item's end.
 ///
 /// A constant because it is applied twice, in two statements, and the pair is only sound while
 /// they agree: see [`Store::delete_the_unattached_among`].
 ///
 /// [`ScheduleStore::claim_occurrence`]: crate::schedule::ScheduleStore::claim_occurrence
 /// [`ScheduleStore::complete_claim`]: crate::schedule::ScheduleStore::complete_claim
+/// [`InboxStore::list_open`]: crate::inbox::InboxStore::list_open
 const EXPIRABLE: &str = "parent_session_id IS NULL \
      AND id NOT IN ( \
          WITH RECURSIVE tree(id, root) AS ( \
@@ -997,6 +1029,8 @@ const EXPIRABLE: &str = "parent_session_id IS NULL \
          SELECT root FROM tree \
           WHERE id IN (SELECT id FROM sessions WHERE pinned_at IS NOT NULL) \
              OR id IN (SELECT session_id FROM schedules) \
+             OR id IN (SELECT session_id FROM inbox_items \
+                        WHERE delivered_at IS NULL AND withdrawn_at IS NULL) \
      )";
 /// How many sessions a prefix scan fetches before it stops counting.
 ///
@@ -2954,6 +2988,7 @@ impl Store {
     ///   JSON-serialized envelope in `content`.
     ///
     /// Answers the row's id, its position in the log.
+    #[cfg(any(test, feature = "testing"))]
     pub(crate) async fn save_event(
         &self,
         session_id: Uuid,
@@ -2965,10 +3000,10 @@ impl Store {
             .map(|(position, _)| position)
     }
 
-    /// [`Self::save_event`], stamping `inbox_items` as appended in the same transaction. The
-    /// message carries their text, so the two facts have to land together: a stamp without the
-    /// row would claim the model was shown words it never saw, and a row without the stamp would
-    /// show them twice. Answers the row's id and each item it stamped.
+    /// Persist one event of the conversation log, stamping `inbox_items` as appended in the same
+    /// transaction. The message carries their text, so the two facts have to land together: a
+    /// stamp without the row would claim the model was shown words it never saw, and a row without
+    /// the stamp would show them twice. Answers the row's id and each item it stamped.
     pub async fn save_event_marking_inbox(
         &self,
         session_id: Uuid,
@@ -3045,24 +3080,35 @@ impl Store {
     /// A compaction's rows in one transaction, for the reason
     /// [`Self::save_events_atomic_marking_inbox`] gives: its boundary, then each message it kept,
     /// written as a copy so that every reader that shows history says the kept turn once, where it
-    /// was first said, while the model reads it after the boundary. Answers the rows' ids: the
-    /// boundary's, then each copy's.
+    /// was first said, while the model reads it after the boundary, then the repair restating the
+    /// view when it had rewritten a kept message. Answers each row's id by what the row is.
     pub async fn save_compaction(
         &self,
         session_id: Uuid,
         boundary: &meka_base::conversation::Event,
         kept: &[meka_base::conversation::Message],
         turn: Option<Uuid>,
-    ) -> Result<Vec<i64>> {
+    ) -> Result<CompactionRows> {
         let prepared: Vec<PreparedEvent> = std::iter::once(PreparedEvent::from_event(boundary))
             .chain(kept.iter().map(|message| {
                 PreparedEvent::from_event(&meka_base::conversation::Event::Append(message.clone()))
                     .kept()
             }))
             .collect();
-        self.save_prepared_atomic(session_id, prepared, &[], turn)
-            .await
-            .map(|(positions, _)| positions)
+        let (positions, _) = self
+            .save_prepared_atomic(session_id, prepared, &[], turn)
+            .await?;
+        // In the order written: `link_kept_copies` puts its repair after the last copy.
+        let mut positions = positions.into_iter();
+        let boundary = positions.next().ok_or_else(|| {
+            MekaError::Internal("a compaction's write answered no boundary".to_string())
+        })?;
+        let copies = positions.by_ref().take(kept.len()).collect();
+        Ok(CompactionRows {
+            boundary,
+            copies,
+            repair: positions.next(),
+        })
     }
 
     /// The one transaction both doors above write through.
@@ -3128,7 +3174,8 @@ impl Store {
     /// still carries the original for provenance.
     ///
     /// `blobs` are the image bytes the archive carries; every reference in the events has to name
-    /// one of them or a blob the store already holds, or the import is refused whole. A project a
+    /// one of them or a blob the store already holds, or the import is refused whole, as it is for
+    /// an image an event carries inline under a label that is not an image type. A project a
     /// record names has to be one the store has when the rows are written, or the import is
     /// refused whole in the planner's words.
     pub async fn import_sessions(
@@ -3182,13 +3229,25 @@ impl Store {
                 // An archive carries references, but one written by hand or by another tool may
                 // carry bytes; either way the row gets a reference and the bytes a blob. The
                 // bytes join the archive's, stored ahead of the rows, so the check below sees
-                // them.
+                // them. Their label is the event's, which the blob route serves back as a
+                // `Content-Type`, so it is held to the rule the archive's own blobs are.
                 let mut prepared = PreparedEvent::from_recorded(&RecordedEvent {
                     event: imported.event,
                     reply: imported.reply,
                 })
                 .said(imported.said.as_ref());
-                archive_blobs.append(&mut prepared.take_blobs());
+                let mut inline = prepared.take_blobs();
+                if let Some(blob) = inline
+                    .iter()
+                    .find(|blob| !meka_base::image::is_raster_media_type(&blob.media_type))
+                {
+                    return Err(MekaError::Usage(format!(
+                        "an event in the archive carries an image labeled '{}', which is not an \
+                         image type",
+                        blob.media_type
+                    )));
+                }
+                archive_blobs.append(&mut inline);
                 events.push((
                     imported.at,
                     prepared,
@@ -3483,13 +3542,12 @@ impl Store {
     /// The conversation a resume runs on: the view's events with their images inlined, replayed,
     /// and stripped of assistant messages whose `tool_use` blocks a crash left unanswered.
     ///
-    /// The one door for making a persisted conversation resident, whichever host or tool asks:
-    /// the runtime's opening of a stored session, and the sub-agent follow-up.
-    /// What it repairs is said once, here, at `warn`.
-    pub async fn load_conversation(
-        &self,
-        session_id: Uuid,
-    ) -> Result<meka_base::conversation::Conversation> {
+    /// The one read for making a persisted conversation resident, whichever host or tool asks:
+    /// the runtime's opening of a stored session, the sub-agent follow-up, and an agent reading
+    /// its session again. It writes nothing: the repair it made is answered for the caller to
+    /// write through its journal, once nothing can still refuse what it read for. What it repairs
+    /// is said once, here, at `warn`.
+    pub async fn load_conversation(&self, session_id: Uuid) -> Result<LoadedConversation> {
         let mut events = self.load_view_events(session_id).await?;
         // The rows hold image references; a turn needs the bytes, so they come back here, once,
         // and only for images the view still shows.
@@ -3497,15 +3555,14 @@ impl Store {
         let mut conversation = meka_base::conversation::Conversation::from_events(events);
 
         // Anthropic's API rejects an orphaned `tool_use`, so a log a crash cut mid-tool-call is
-        // repaired on the way in, and the repair is saved: a view in memory shorter than the
-        // store's would have every count taken on one land wrong on the other, a rewind's
-        // included. Between turns, so it names none; it puts messages back, so it is no rewind.
+        // repaired on the way in. Between turns, so it names none; it puts messages back, so it
+        // is no rewind.
         let dropped = conversation.sanitize_orphans();
-        if !dropped.is_empty()
-            && let Some(repair) = conversation.events().last()
-        {
-            self.save_event(session_id, repair, None).await?;
-        }
+        let repair = if dropped.is_empty() {
+            None
+        } else {
+            conversation.events().last().cloned()
+        };
         for message in dropped {
             let tool_use_ids: Vec<String> = message
                 .content
@@ -3533,7 +3590,10 @@ impl Store {
                  their declared media type"
             );
         }
-        Ok(conversation)
+        Ok(LoadedConversation {
+            conversation,
+            repair,
+        })
     }
 
     /// [`Self::load_events`] with each event's row stamp, in the same order: for an export, which
@@ -3662,8 +3722,8 @@ impl Store {
             .map_err(|error| MekaError::Database(format!("failed to save message: {error}")))
     }
 
-    /// The row half of [`Self::save_event`]: the message, the blobs it took its images out into,
-    /// and the references that tie the two, in one transaction.
+    /// The row half of [`Self::save_event_marking_inbox`]: the message, the blobs it took its
+    /// images out into, and the references that tie the two, in one transaction.
     async fn save_row(
         &self,
         session_id: Uuid,
@@ -4704,7 +4764,7 @@ impl Store {
                     let project: String = row.get(12)?;
                     let title = effective_title(set_title, &id_str, row.get(13)?, title_chars);
                     let spent = spent_from_row(row, 14)?;
-                    let last_turn = turn_from_row(row, 19)?;
+                    let last_turn = latest_turn_from_row(row, 19)?;
                     Ok((
                         id_str,
                         created_at,
@@ -4825,7 +4885,7 @@ impl Store {
                     let project: String = row.get(12)?;
                     let title = effective_title(set_title, &id_str, row.get(13)?, meka_base::conversation::TITLE_CHARS);
                     let spent = spent_from_row(row, 14)?;
-                    let last_turn = turn_from_row(row, 19)?;
+                    let last_turn = latest_turn_from_row(row, 19)?;
                     Ok((
                         id_str,
                         created_at,
@@ -5193,9 +5253,11 @@ impl Store {
                 let transaction = connection
                     .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
                 // A turn's age is its rows' age, so an expired turn in a compacted session has no
-                // rows left below the boundary; one with none above it either is gone whole,
-                // unless a copy a compaction kept still says it, which history names it by. The
-                // turns still named are gathered once, not once per turn.
+                // rows left that the sweep chose; one no row names at all is gone whole, unless a
+                // copy a compaction kept still says it, which history names it by. Any row, not
+                // only those at or above the boundary: a compaction landing since the rows were
+                // chosen moves the boundary over rows nobody chose, and its record would go with
+                // them standing. The turns still named are gathered once, not once per turn.
                 let turns = transaction.execute(
                     &format!(
                         "WITH {latest_boundaries}
@@ -5206,7 +5268,7 @@ impl Store {
                                AND t.id NOT IN (
                                    SELECT m.turn_id FROM messages m
                                    JOIN latest ON latest.session_id = m.session_id
-                                   WHERE m.id >= latest.boundary AND m.turn_id IS NOT NULL)
+                                   WHERE m.turn_id IS NOT NULL)
                                AND t.id NOT IN (
                                    SELECT m.said_turn_id FROM messages m
                                    JOIN latest ON latest.session_id = m.session_id
@@ -5587,8 +5649,9 @@ impl Store {
     }
 
     /// Delete a root session whose tree is [`EXPIRABLE`], and nothing else: what an idle server
-    /// may take from under nobody, by the rule the retention sweep follows, so a pin or a schedule
-    /// anywhere in the tree keeps it. `false` when the row was spared or is gone.
+    /// may take from under nobody, by the rule the retention sweep follows, so a pin, a schedule or
+    /// an open inbox item anywhere in the tree keeps it. `false` when the row was spared or is
+    /// gone.
     pub async fn delete_session_if_expirable(&self, session_id: Uuid) -> Result<bool> {
         let deleted = self
             .connection

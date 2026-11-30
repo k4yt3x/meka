@@ -2085,6 +2085,107 @@ async fn a_turn_sweep_that_deleted_rows_says_history_changed_at_the_logs_end() {
     );
 }
 
+/// A compaction's write reports every row it wrote, each at its own position: the boundary, the
+/// copies, and the repair the store writes after them when the view had rewritten a kept message,
+/// so the report ends where the log does.
+#[tokio::test(start_paused = true)]
+async fn a_compaction_s_report_names_every_row_it_wrote_the_repair_included() {
+    let store = store().await;
+    let (session, turn) = session_with_a_turn(&store).await;
+    save(&store, session, &user(&["look"]), Some(turn)).await;
+    // The view rewrites the prompt in place, as a degrade or a redaction does.
+    let rewritten = Message::user("look, as the view rewrote it");
+    save(
+        &store,
+        session,
+        &LogEvent::Repair {
+            replaced_count: 1,
+            messages: vec![rewritten.clone()],
+        },
+        Some(turn),
+    )
+    .await;
+    let boundary = LogEvent::CompactBoundary {
+        summary: Message::user("the summary"),
+        replaced_count: 1,
+        record: meka_base::conversation::CompactionRecord::for_test(),
+        loaded_tools_snapshot: Default::default(),
+        checklist_snapshot: Default::default(),
+    };
+    let (sink, mut reports) = Sink::for_test(store.clone(), Arc::new(AtomicBool::new(false)));
+
+    let written = sink
+        .save_compaction(session, &boundary, &[rewritten], Some(turn))
+        .await
+        .expect("the compaction is written");
+
+    let repair = written
+        .repair
+        .expect("the view had rewritten the kept message");
+    let mut reported = Vec::new();
+    while let Ok(report) = reports.try_recv() {
+        if let Report::Wrote(Written { rows, .. }) = report {
+            reported.extend(rows.iter().map(|row| row.position.0));
+        }
+    }
+    assert_eq!(reported, [written.boundary, written.copies[0], repair]);
+    let end = store
+        .last_log_row(session)
+        .await
+        .expect("the log's end")
+        .expect("a row");
+    assert_eq!(reported.last(), Some(&end));
+}
+
+/// An agent that reads its session again and drops a call a crash left unanswered writes the
+/// repair through its journal, so its sink reports the row as it reports every other.
+#[tokio::test(start_paused = true)]
+async fn a_read_that_drops_a_call_left_unanswered_reports_its_repair() {
+    let store = store().await;
+    let (session, turn) = session_with_a_turn(&store).await;
+    save(&store, session, &user(&["run it"]), Some(turn)).await;
+    let unanswered = Message {
+        role: Role::Assistant,
+        content: vec![ContentBlock::ToolUse {
+            id: "call-1".to_string(),
+            name: "shell_execute".to_string(),
+            input: serde_json::json!({"command": "true"}),
+            unparsed: None,
+            provider_fields: None,
+        }],
+        provider_fields: None,
+    };
+    save(&store, session, &LogEvent::Append(unanswered), Some(turn)).await;
+    let provider = Arc::new(MockProvider::from_rounds(Vec::new()));
+    let agent = build_test_agent(
+        provider,
+        meka_tools::ToolRegistry::for_test(Vec::new()),
+        &store,
+    );
+    agent.cells().session_id.set(session);
+    let (sink, mut reports) = Sink::for_test(store.clone(), Arc::new(AtomicBool::new(false)));
+    let agent = agent.with_journal_for_test(sink);
+
+    let conversation = agent
+        .load_conversation(session)
+        .await
+        .expect("the conversation");
+
+    assert_eq!(conversation.len(), 1, "the call is dropped");
+    let mut reported = Vec::new();
+    while let Ok(report) = reports.try_recv() {
+        if let Report::Wrote(Written { rows, .. }) = report {
+            reported.extend(rows.iter().map(|row| row.position.0));
+        }
+    }
+    let end = store
+        .last_log_row(session)
+        .await
+        .expect("the log's end")
+        .expect("a row");
+    assert_eq!(reported, [end], "the repair's row");
+}
+
 #[tokio::test(start_paused = true)]
 async fn an_intake_opened_on_a_log_ending_in_a_rewind_publishes_no_second_rewind() {
     let store = store().await;

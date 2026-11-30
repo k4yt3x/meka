@@ -459,6 +459,7 @@ impl Setup {
                     .load_conversation(row)
                     .await
                     .expect("the conversation")
+                    .conversation
                     .len(),
                 record: meka_base::conversation::CompactionRecord::for_test(),
                 loaded_tools_snapshot: Default::default(),
@@ -470,10 +471,13 @@ impl Setup {
                 .expect("compacted");
         }
         let conversation = match row {
-            Some(row) => store
-                .load_conversation(row)
-                .await
-                .expect("the conversation"),
+            Some(row) => {
+                store
+                    .load_conversation(row)
+                    .await
+                    .expect("the conversation")
+                    .conversation
+            }
             None => Conversation::new(),
         };
         let provider = Arc::new(MockProvider::from_rounds(self.rounds));
@@ -1206,7 +1210,7 @@ impl Journal for Trapped {
         boundary: &LogEvent,
         kept: &[Message],
         turn: Option<Uuid>,
-    ) -> Result<Vec<i64>> {
+    ) -> Result<meka_store::CompactionRows> {
         self.sink
             .save_compaction(session_id, boundary, kept, turn)
             .await
@@ -4240,7 +4244,8 @@ async fn a_session_opened_on_a_compacted_conversation_tells_no_title_at_its_next
         .store
         .load_conversation(session.row.expect("the row"))
         .await
-        .expect("the conversation");
+        .expect("the conversation")
+        .conversation;
     assert!(
         conversation
             .title_within(meka_base::conversation::TITLE_CHARS)
@@ -5851,6 +5856,7 @@ async fn in_the_conversation(store: &Store, row: Uuid, id: Uuid) -> bool {
         .load_conversation(row)
         .await
         .expect("the conversation")
+        .conversation
         .as_slice()
         .iter()
         .flat_map(|said| &said.content)
@@ -7503,7 +7509,8 @@ async fn a_compaction_stopped_while_it_waits_to_ask_again_ends_as_a_stopped_turn
         .store
         .load_conversation(row)
         .await
-        .expect("the conversation");
+        .expect("the conversation")
+        .conversation;
 
     let compacting = session.handle.compact(Compact::default());
     loop {
@@ -7536,7 +7543,8 @@ async fn a_compaction_stopped_while_it_waits_to_ask_again_ends_as_a_stopped_turn
         .store
         .load_conversation(row)
         .await
-        .expect("the conversation");
+        .expect("the conversation")
+        .conversation;
     assert_eq!(after.as_slice(), before.as_slice(), "as it was");
     assert_eq!(
         session.store.count_compactions(row).await.expect("counted"),

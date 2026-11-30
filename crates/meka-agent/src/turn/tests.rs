@@ -3013,7 +3013,8 @@ async fn an_interrupt_during_a_nudge_round_rides_the_nudge() {
     let stored = store
         .load_conversation(session_id)
         .await
-        .expect("the stored conversation");
+        .expect("the stored conversation")
+        .conversation;
     assert_eq!(
         stored
             .as_slice()
@@ -5236,7 +5237,11 @@ async fn a_degrade_after_a_reload_spares_what_was_accepted_before_it() {
         )
         .await
         .unwrap_or_else(|error| panic!("the third turn runs (the second: {second:?}): {error}"));
-    let stored = store.load_conversation(session_id).await.expect("load");
+    let stored = store
+        .load_conversation(session_id)
+        .await
+        .expect("load")
+        .conversation;
     assert_eq!(
         images_in(stored.as_slice()),
         1,

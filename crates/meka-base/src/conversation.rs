@@ -10,7 +10,7 @@
 //!
 //! On disk, events are stored row-per-event in the `messages` table; the encoding lives in
 //! `store::sessions`'s `encode_event_for_db` / `decode_event_from_row` helpers, behind the
-//! `meka_store::Store::save_event` / `meka_store::Store::load_events` API.
+//! `meka_store::Store::save_event_marking_inbox` / `meka_store::Store::load_events` API.
 
 use serde::{Deserialize, Serialize};
 
