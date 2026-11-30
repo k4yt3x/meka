@@ -235,9 +235,9 @@ pub struct SessionCells {
     /// A compaction `context_compact` asked for, drained by the turn loop once the batch's results
     /// are in. Inert on a sub-agent, which is registered no `context_*` tool.
     pub pending_compaction: PendingCompaction,
-    /// The site of the session that spawned this one, whose reach bounds every write of this
-    /// one's at that session's level as it stands ([`ToolSite::write_scope`]). `None` on a root
-    /// session.
+    /// The site of the session that spawned this one, whose reach bounds every write and read of
+    /// this one's at that session's level as it stands ([`ToolSite::write_scope`],
+    /// [`ToolSite::read_scope`]). `None` on a root session.
     pub within: Option<Arc<ToolSite>>,
 }
 
@@ -426,14 +426,19 @@ impl ToolSite {
     }
 
     /// The read boundary of the session this site serves, as one scope: the one definition every
-    /// in-process read and every sandbox dialect judge a read by.
+    /// in-process read and every sandbox dialect judge a read by. Held within the reach of the
+    /// session that spawned it, and of that one's parent in turn, as [`Self::write_scope`] is.
     pub fn read_scope(&self) -> meka_base::workspace::ReadScope {
-        meka_base::workspace::ReadScope::new(
+        let scope = meka_base::workspace::ReadScope::new(
             self.permission.clone(),
             self.roots.clone(),
             self.read_only_roots.clone(),
             self.read_boundary.clone(),
-        )
+        );
+        match &self.within {
+            Some(parent) => scope.within(parent.read_scope(), parent.cwd.clone()),
+            None => scope,
+        }
     }
 }
 

@@ -2612,6 +2612,67 @@ async fn a_shutdown_ends_a_reconnect_in_flight_and_its_child() {
     );
 }
 
+/// A reconnect ended because its server was taken out says what took it out, as a call on the
+/// entry taken out does: a removal from the configuration, or a restart under a new entry, rather
+/// than a shutdown that is not happening.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_reconnect_ended_by_a_removal_or_a_restart_says_which() {
+    for (ending, told) in [
+        ("removal", "was removed from the configuration"),
+        ("restart", "was restarted; make the call again"),
+    ] {
+        let stub = StubServer::prepare(serde_json::json!({
+            "tools": ["search"], "legacy_only": true, "exit_after": 1
+        }))
+        .await;
+        stub.connect().await;
+        assert!(
+            eventually(std::time::Duration::from_secs(10), async || stub
+                .entry
+                .needs_reconnect()
+                .await)
+            .await,
+            "{ending}: the stub was supposed to exit after its first listing"
+        );
+        // The process the reconnect spawns answers nothing, so the reconnect is still connecting
+        // when its server is taken out.
+        let handshakes = stub.sent("initialize");
+        stub.write_state(serde_json::json!({"tools": ["search"], "mute": true}));
+        let reconnecting = tokio::spawn({
+            let entry = Arc::clone(&stub.entry);
+            async move { entry.reconnect(&CancellationToken::new()).await }
+        });
+        assert!(
+            eventually(std::time::Duration::from_secs(10), async || stub
+                .sent("initialize")
+                > handshakes)
+            .await,
+            "{ending}: the reconnect never reached its server"
+        );
+
+        if ending == "removal" {
+            stub.manager.remove_server("stub").await.expect("removed");
+        } else {
+            let config = McpServerConfig::clone(&stub.entry.configured());
+            stub.manager
+                .replace_server(&config, stub.entry.credential_generation)
+                .await
+                .expect("restarted");
+        }
+        let refused = reconnecting
+            .await
+            .expect("the reconnect's task")
+            .expect_err("the reconnect ends with its entry");
+        assert_eq!(
+            refused.to_string(),
+            format!("MCP connection error: stub: {told}"),
+            "{ending}"
+        );
+        stub.manager.shutdown_within(SHUTDOWN_BUDGET).await;
+    }
+}
+
 /// An asker that never answers, as a user who has stepped away.
 #[cfg(unix)]
 struct Absent;

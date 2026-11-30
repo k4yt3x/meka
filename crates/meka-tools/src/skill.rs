@@ -141,7 +141,7 @@ fn require_root(cache: &SkillCache, tool_name: &str) -> Result<std::path::PathBu
 /// a broken skill under a read-only `additional_directories` root it answers "not found", so the
 /// refusal names the path instead.
 ///
-/// [`skills::write_skill`] refuses the same case independently; this exists so the refusal arrives
+/// `SkillCache::write` refuses the same case independently; this exists so the refusal arrives
 /// as a readable tool result rather than a tool error, and so `skill_delete` gets it too.
 fn reject_unreadable(
     name: &str,
@@ -404,7 +404,7 @@ impl Tool for SkillWriteTool {
 
 /// Stamped into the `author` frontmatter of a skill the agent *creates*.
 ///
-/// Only on creation: [`skills::write_skill`] keeps an existing `author`, so refining a skill you
+/// Only on creation: `SkillCache::write` keeps an existing `author`, so refining a skill you
 /// wrote does not quietly reassign it. Informational only, using a field skills already had. It
 /// exists so `meka skill list` is legible about where an entry came from, not as a guard: nothing
 /// branches on it.

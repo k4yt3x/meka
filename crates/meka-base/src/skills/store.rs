@@ -40,7 +40,7 @@ pub fn refuse_foreign_write(
     })
 }
 /// The same rule for a delete, with the remedy a delete has.
-pub fn refuse_foreign_delete(
+pub(crate) fn refuse_foreign_delete(
     index: &SkillIndex,
     name: &str,
     native_root: &Path,
@@ -172,7 +172,7 @@ pub(super) fn foreign_location(
 /// for, so every frontmatter key survives a rewrite, including `metadata` entries Meka has no
 /// meaning for. `author` is only stamped on a skill that does not already claim one, since
 /// overwriting a human's attribution loses information nothing else records.
-pub fn write_skill(
+pub(crate) fn write_skill(
     root: &Path,
     name: &str,
     description: &str,
@@ -243,7 +243,7 @@ pub fn write_skill(
 /// store lock, and a `meka skill add`, a `PUT /v1/skills/{name}` or an editor save that lands in
 /// between would otherwise be overwritten with text computed against what it replaced. The
 /// comparison is made under the lock, against the body [`load_skill_source`] returns now.
-pub fn write_skill_body(
+pub(crate) fn write_skill_body(
     root: &Path,
     name: &str,
     expected: &str,
@@ -417,21 +417,19 @@ pub struct WrittenSkill {
     /// The file as written.
     pub text: String,
 }
-/// What [`delete_skill`] removed: the directory, the skill file inside it, and that file's text as
-/// it was, which a host draws as the change. The text is `None` when the file could not be read,
-/// since a skill Meka cannot read is still one it must be able to remove.
+/// What [`SkillCache::delete`] removed: the directory, the skill file inside it, and that file's
+/// text as it was, which a host draws as the change. The text is `None` when the file could not be
+/// read, since a skill Meka cannot read is still one it must be able to remove.
 #[derive(Debug, Clone)]
 pub struct DeletedSkill {
     pub dir: PathBuf,
     pub file: PathBuf,
     pub text: Option<String>,
 }
-/// Delete one skill's whole directory, returning the path removed.
-///
-/// The directory, not just `SKILL.md`: a skill's bundled scripts and data files are part of it, and
-/// leaving them behind would turn a delete into a broken half-skill that discovery keeps warning
-/// about. Matches `meka skill remove`.
-pub fn delete_skill(root: &Path, name: &str) -> Result<DeletedSkill, String> {
+/// [`remove_skill`], the removal [`SkillCache::delete`] makes, with its refusals as text, for the
+/// tests of the rules the removal holds.
+#[cfg(test)]
+pub(crate) fn delete_skill(root: &Path, name: &str) -> Result<DeletedSkill, String> {
     remove_skill(root, name).map_err(|failure| match failure {
         Removal::NotFound => format!("skill '{name}' not found"),
         Removal::Refused(refusal) => refusal,
@@ -448,8 +446,12 @@ impl From<String> for Removal {
         Self::Refused(refusal)
     }
 }
-/// [`delete_skill`], telling a name with no skill apart from every other reason nothing was
-/// removed.
+/// Delete one skill's whole directory, returning the path removed, or why nothing was: a name with
+/// no skill, told apart from every other reason. The removal [`SkillCache::delete`] makes.
+///
+/// The directory, not just `SKILL.md`: a skill's bundled scripts and data files are part of it, and
+/// leaving them behind would turn a delete into a broken half-skill that discovery keeps warning
+/// about. Matches `meka skill remove`.
 fn remove_skill(root: &Path, name: &str) -> Result<DeletedSkill, Removal> {
     // Lookup rules, not write rules. A name the spec refuses does not load, but it is still named
     // by the startup warning and by the skipped list, so the door that removes it must accept what

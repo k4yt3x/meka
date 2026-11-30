@@ -7195,6 +7195,79 @@ async fn a_worker_reads_its_additional_readable_directories_and_nothing_beyond()
     );
 }
 
+/// A sub-agent stands within its root's reach as the root stands, not only as it stood at the
+/// spawn: one given a directory of its own by a root at `unrestricted`, in a process that confines
+/// reads, is refused a write there and a read once the root is lowered to `workspace` while the
+/// sub-agent runs, as the root itself would be.
+#[tokio::test(start_paused = true)]
+async fn a_root_lowered_while_its_sub_agent_runs_narrows_what_the_sub_agent_writes_and_reads() {
+    let install = an_install_enabling(THREE_LEVELS, "confine_reads = true\n");
+    let places = places(&install);
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let store = runtime.store_for_test();
+    let notes = places.elsewhere.join("notes.txt");
+    let out = places.elsewhere.join("out.txt");
+    std::fs::write(&notes, "ELSEWHERE-WORDS").expect("written");
+    let (root, ..) = a_root_opened(
+        &install,
+        &scripts,
+        &runtime,
+        opening(Permission::Unrestricted, &places.work, Vec::new()),
+        vec![
+            spawn_round(
+                "s1",
+                serde_json::json!({
+                    "prompt": "work there",
+                    "permission": "workspace",
+                    "working_directory": places.elsewhere.to_string_lossy(),
+                }),
+            ),
+            text_round("done"),
+        ],
+    )
+    .await;
+    let gate = tokio_util::sync::CancellationToken::new();
+    scripts.give_child(vec![
+        held_before(
+            &gate,
+            tool_round(vec![
+                call(
+                    "w1",
+                    "file_write",
+                    serde_json::json!({"path": out.to_string_lossy(), "content": "x"}),
+                ),
+                call(
+                    "r1",
+                    "file_read",
+                    serde_json::json!({"path": notes.to_string_lossy()}),
+                ),
+            ]),
+        ),
+        text_round("finished"),
+    ]);
+
+    let mut events = watch(&root).await;
+    within(root.start(says("go"))).await.expect("admitted");
+    let child = started_child(&mut events).await;
+    within(root.set(SettingChange::Level(Permission::Workspace)))
+        .await
+        .expect("lowered");
+    gate.cancel();
+    until_ended(&mut events).await;
+
+    let transcript = transcript_of(&store, child).await;
+    assert!(
+        !out.exists() && transcript.contains("resolves outside the workspace"),
+        "the sub-agent wrote where its lowered root cannot: {transcript}"
+    );
+    assert!(
+        !transcript.contains("ELSEWHERE-WORDS")
+            && transcript.contains("outside the readable directories"),
+        "the sub-agent read where its lowered root cannot: {transcript}"
+    );
+}
+
 /// With the process's reads unconfined, a stated scope confines the sub-agent on its own: an
 /// `unrestricted` root hands a sub-agent a read boundary the way it hands one a write boundary. The
 /// sub-agent reads the granted directory and the system directories, and is refused beside them.

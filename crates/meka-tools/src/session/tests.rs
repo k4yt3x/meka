@@ -886,3 +886,87 @@ fn a_worker_writes_only_within_its_parent_s_reach_as_it_stands() {
         "a worker wrote in the directory its parent moved away from"
     );
 }
+
+/// A worker reads only where its parent's reads reach, judged at the parent's level as it stands,
+/// as its writes are: a worker given a directory of its own under an `unrestricted` parent of a
+/// process that confines reads reads there, and once the parent is lowered to `workspace`, whose
+/// reads that boundary confines, it reads there no longer, as its parent cannot. A worker that took
+/// the parent's directory when it was spawned loses it the same way once the parent moves away.
+#[test]
+fn a_worker_reads_only_within_its_parent_s_reach_as_it_stands() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let (home, elsewhere, moved) = (
+        temp.path().join("home"),
+        temp.path().join("elsewhere"),
+        temp.path().join("moved"),
+    );
+    for directory in [&home, &elsewhere, &moved] {
+        std::fs::create_dir_all(directory).expect("a directory");
+        std::fs::write(directory.join("notes"), "text").expect("a file");
+    }
+    let parent = ToolSite {
+        read_boundary: meka_base::workspace::ReadBoundary {
+            confined: true,
+            base: Vec::new(),
+            directories: meka_base::paths::Directories::new(None, None),
+        },
+        ..ToolSite::for_test().with_cwd(meka_base::workspace::SharedCwd::new(home.clone()))
+    };
+    let reads = |site: &ToolSite, target: &std::path::Path| match site
+        .read_scope()
+        .fence(&site.cwd)
+        .refusal(target)
+    {
+        Some(refusal) => Err(refusal),
+        None => Ok(()),
+    };
+    let scoped = ToolSite {
+        read_boundary: parent.read_boundary.for_worker(true),
+        ..worker_of(&parent, &elsewhere)
+    };
+    let bare = ToolSite {
+        read_boundary: parent.read_boundary.for_worker(false),
+        ..worker_of(&parent, &home)
+    };
+    assert_eq!(reads(&scoped, &elsewhere.join("notes")), Ok(()));
+
+    // What the worker's shell may read, as its confinement is resolved for a command.
+    let shell_reads = |site: &ToolSite| {
+        let directories = meka_base::paths::Directories::new(None, None);
+        match meka_base::sandbox::Confinement::resolve(
+            true,
+            meka_base::permission::Permission::Workspace,
+            &site.write_scope(meka_base::workspace::WriteLocks::default(), &directories),
+            &site.read_scope(),
+            &site.cwd,
+            meka_base::config::Network::Host,
+        ) {
+            meka_base::sandbox::Confinement::Workspace { readable, .. } => readable,
+            _ => None,
+        }
+        .unwrap_or_default()
+    };
+    let elsewhere_resolved = std::fs::canonicalize(&elsewhere).expect("canonical");
+    assert!(shell_reads(&scoped).contains(&elsewhere_resolved));
+
+    parent
+        .permission
+        .set_unchecked(meka_base::permission::Permission::Workspace);
+    assert!(
+        reads(&scoped, &elsewhere.join("notes")).is_err(),
+        "a worker read where its lowered parent cannot"
+    );
+    assert!(
+        !shell_reads(&scoped)
+            .iter()
+            .any(|root| elsewhere_resolved.starts_with(root)),
+        "a worker's shell reads where its lowered parent cannot"
+    );
+    assert_eq!(reads(&bare, &home.join("notes")), Ok(()));
+
+    parent.cwd.set(moved.clone());
+    assert!(
+        reads(&bare, &home.join("notes")).is_err(),
+        "a worker read in the directory its parent moved away from"
+    );
+}

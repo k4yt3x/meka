@@ -1042,27 +1042,13 @@ impl ReadBoundary {
     }
 }
 
-/// The roots a confined read may land under: the writable roots, the read-only roots and the
-/// base set, canonical, with anything already covered by another dropped. Writable roots are
-/// readable by definition, so the one list [`writable_roots`] computes is the first part of this
-/// one, and the two cannot disagree about a root.
-pub(crate) fn readable_roots(
-    cwd: &SharedCwd,
-    roots: &SharedRoots,
-    read_only_roots: &SharedRoots,
-    base: &[PathBuf],
-    directories: &Directories,
-) -> Vec<PathBuf> {
-    retain_broadest(
-        usable_roots(
-            std::iter::once(cwd.get())
-                .chain(roots.get())
-                .chain(read_only_roots.get()),
-            directories,
-        )
-        .into_iter()
-        .chain(base.iter().cloned()),
-    )
+/// The roots a confined read may land under: a session's own usable roots (its working directory,
+/// its workspace roots and its read-only roots, as [`ReadScope`] resolves them) and the base set,
+/// with anything already covered by another dropped. Writable roots are readable by definition,
+/// so the one list [`writable_roots`] computes is the first part of this one, and the two cannot
+/// disagree about a root.
+pub(crate) fn readable_roots(session: &[PathBuf], base: &[PathBuf]) -> Vec<PathBuf> {
+    retain_broadest(session.iter().chain(base).cloned())
 }
 
 /// The usable directories of a workspace beyond its working directory: what the scope lines name
@@ -1213,6 +1199,10 @@ pub struct ReadScope {
     roots: SharedRoots,
     read_only_roots: SharedRoots,
     boundary: ReadBoundary,
+    /// The scope of the session that spawned this one, and that session's working directory:
+    /// every read this one admits lands within that one's reach too, judged at that session's
+    /// level as it stands, as [`WriteScope`]'s writes are.
+    outer: Option<Arc<(ReadScope, SharedCwd)>>,
 }
 
 impl ReadScope {
@@ -1227,28 +1217,54 @@ impl ReadScope {
             roots,
             read_only_roots,
             boundary,
+            outer: None,
         }
+    }
+
+    /// This scope, held within `parent`'s, the scope of the session that spawned this one, whose
+    /// working directory is `parent_cwd`.
+    #[must_use]
+    pub fn within(mut self, parent: Self, parent_cwd: SharedCwd) -> Self {
+        self.outer = Some(Arc::new((parent, parent_cwd)));
+        self
     }
 
     /// The roots a read must land under at `level`, or `None` when reads reach everywhere: with
     /// the boundary off, and at `unrestricted`, the one level that disclaims every boundary. Like
     /// [`WriteScope::confined_to_at`], the level is the caller's, read once at its enforcement
-    /// site.
+    /// site, and the roots are held within the parent's at its level as it stands.
     pub(crate) fn confined_to_at(
         &self,
         level: crate::permission::Permission,
         cwd: &SharedCwd,
     ) -> Option<Vec<PathBuf>> {
-        if !self.boundary.confined || level == crate::permission::Permission::Unrestricted {
-            return None;
+        self.reach_at(level, cwd).map(|(reach, _session)| reach)
+    }
+
+    /// The roots a read must land under at `level`, the system directories among them, and the
+    /// session's own roots among those, each held within the parent's reach at the parent's level
+    /// as it stands ([`Self::within`]), of two nested roots the inner one; `None` when neither
+    /// confines reads. The parent's level is read off its handle here, since it is another
+    /// session's, which a call of this one does not read.
+    fn reach_at(
+        &self,
+        level: crate::permission::Permission,
+        cwd: &SharedCwd,
+    ) -> Option<(Vec<PathBuf>, Vec<PathBuf>)> {
+        let own = self
+            .session_roots_at(level, cwd)
+            .map(|session| (readable_roots(&session, &self.boundary.base), session));
+        let Some((parent, parent_cwd)) = self.outer.as_deref() else {
+            return own;
+        };
+        match (own, parent.reach_at(parent.permission.get(), parent_cwd)) {
+            (own, None) => own,
+            (None, bound) => bound,
+            (Some((reach, session)), Some((bound, _))) => Some((
+                reached_by_both(&reach, &bound),
+                reached_by_both(&session, &bound),
+            )),
         }
-        Some(readable_roots(
-            cwd,
-            &self.roots,
-            &self.read_only_roots,
-            &self.boundary.base,
-            &self.boundary.directories,
-        ))
     }
 
     /// The session's own readable roots at `level`, without the system directories, or `None`
@@ -1295,13 +1311,8 @@ impl ReadScope {
         let mut fence = ReadFence::at(level, &self.boundary.directories);
         // The session's roots resolved once, then the whole set over them, so a refusal can name
         // the former without resolving them a second time.
-        if let Some(session) = self.session_roots_at(level, cwd) {
-            fence.confined = Some(retain_broadest(
-                session
-                    .iter()
-                    .cloned()
-                    .chain(self.boundary.base.iter().cloned()),
-            ));
+        if let Some((reach, session)) = self.reach_at(level, cwd) {
+            fence.confined = Some(reach);
             fence.named = session;
         }
         fence

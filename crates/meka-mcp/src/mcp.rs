@@ -1450,9 +1450,10 @@ impl ServerEntry {
             let result = connect.await;
 
             match result {
-                // Ended by a shutdown: the entry is about to be closed, so nothing is recorded
-                // against it and no retry spawned.
-                Ok(None) => return Err(self.shutdown_refusal()),
+                // Ended by a shutdown or by the entry's taking out, said in the words of whichever
+                // it was: the entry is closed or about to be, so nothing is recorded against it and
+                // no retry spawned.
+                Ok(None) => return Err(self.ended_refusal()),
                 Ok(Some(Err(MekaError::Interrupted))) => return Err(MekaError::Interrupted),
                 Ok(Some(Ok(new_service))) => {
                     self.adopt_connection(new_service).await?;

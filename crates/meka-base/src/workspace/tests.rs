@@ -2063,13 +2063,11 @@ fn readable_roots_fold_every_kind_of_root_in() {
     for directory in [&work, &nested, &docs] {
         std::fs::create_dir_all(directory).expect("mkdir");
     }
-    let roots = readable_roots(
-        &SharedCwd::new(work.clone()),
-        &SharedRoots::new(vec![nested]),
-        &SharedRoots::new(vec![docs.clone()]),
-        &[top.join("system")],
+    let session = usable_roots(
+        [work.clone(), nested, docs.clone()],
         &Directories::new(None, None),
     );
+    let roots = readable_roots(&session, &[top.join("system")]);
     assert_eq!(roots, vec![work, docs, top.join("system")]);
 }
 

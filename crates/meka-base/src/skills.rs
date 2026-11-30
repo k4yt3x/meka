@@ -51,8 +51,8 @@ pub struct Skill {
     ///
     /// The spec requires frontmatter `name` and the directory to match, so for a conforming skill
     /// this is the same string. Where they disagree, discovery warns and the directory wins:
-    /// [`write_skill`] and [`delete_skill`] both join this onto a root, and the `/skill` grammar
-    /// keys on it, so identity has to stay the filesystem key.
+    /// [`write_skill`] and [`SkillCache::delete`] both join this onto a root, and the `/skill`
+    /// grammar keys on it, so identity has to stay the filesystem key.
     pub name: String,
     pub source_dir: PathBuf,
     pub description: String,
