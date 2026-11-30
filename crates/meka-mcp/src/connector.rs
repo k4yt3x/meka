@@ -329,11 +329,13 @@ pub(super) async fn connect_one(
         }
     };
 
-    // A server removed while this connect ran has nothing to adopt the connection: dropping it
-    // here closes it, where adopting it would keep a transport, a child process for a stdio
-    // server, open on an entry nothing holds.
+    // A server removed while this connect ran has nothing to adopt the connection: it is closed
+    // here, child and all, where adopting it would keep a transport, a child process for a stdio
+    // server, open on an entry nothing holds. Closed rather than dropped, as a refused adoption
+    // is: a drop leaves the child to a task of rmcp's, seconds later, that no shutdown counts.
     if !manager.holds(&entry) {
         tracing::debug!("MCP server '{server_name}' was removed while connecting; closing");
+        super::close_service(&server_name, connected).await;
         return;
     }
     let version = connected
@@ -341,7 +343,7 @@ pub(super) async fn connect_one(
         .peer_info()
         .map(|info| info.protocol_version.to_string())
         .unwrap_or_default();
-    // Adopted before tool registration so `list_all_tools` below goes through the live peer via
+    // Adopted before tool registration so the tool listing below goes through the live peer via
     // `require_connected`; refused once a shutdown has begun, when there is nothing left to
     // register into.
     if let Err(error) = entry.adopt_connection(connected).await {

@@ -43,7 +43,7 @@ fn base64_image(format: image::ImageFormat) -> String {
 fn convert_tool_result_content_text_only() {
     use rmcp::model::ContentBlock;
     let items = vec![ContentBlock::text("hello"), ContentBlock::text("world")];
-    let blocks = convert_tool_result_content(&items);
+    let blocks = convert_tool_result_content(&items, None);
     assert_eq!(blocks.len(), 1);
     match &blocks[0] {
         meka_base::conversation::ToolResultContent::Text { text } => {
@@ -58,7 +58,7 @@ fn convert_tool_result_content_image_passthrough() {
     use rmcp::model::ContentBlock;
     let data = base64_image(image::ImageFormat::Png);
     let items = vec![ContentBlock::image(data.clone(), "image/png")];
-    let blocks = convert_tool_result_content(&items);
+    let blocks = convert_tool_result_content(&items, None);
     assert_eq!(blocks.len(), 1);
     match &blocks[0] {
         meka_base::conversation::ToolResultContent::Image { source } => {
@@ -78,7 +78,7 @@ fn convert_tool_result_content_image_media_type_comes_from_bytes() {
         base64_image(image::ImageFormat::Jpeg),
         "image/png",
     )];
-    let blocks = convert_tool_result_content(&items);
+    let blocks = convert_tool_result_content(&items, None);
     match &blocks[0] {
         meka_base::conversation::ToolResultContent::Image { source } => {
             assert_eq!(source.media_type(), "image/jpeg");
@@ -96,7 +96,7 @@ fn convert_tool_result_content_image_converts_a_format_providers_do_not_take() {
         base64_image(image::ImageFormat::Bmp),
         "image/png",
     )];
-    let blocks = convert_tool_result_content(&items);
+    let blocks = convert_tool_result_content(&items, None);
     assert_eq!(blocks.len(), 1);
     match &blocks[0] {
         meka_base::conversation::ToolResultContent::Image { source } => {
@@ -122,7 +122,7 @@ fn convert_tool_result_content_image_that_does_not_decode_is_suppressed() {
         .decode(base64_image(image::ImageFormat::Png))
         .expect("decodes");
     let cut = base64::engine::general_purpose::STANDARD.encode(&whole[..whole.len() / 2]);
-    let blocks = convert_tool_result_content(&[ContentBlock::image(cut, "image/png")]);
+    let blocks = convert_tool_result_content(&[ContentBlock::image(cut, "image/png")], None);
     assert_eq!(blocks.len(), 1);
     match &blocks[0] {
         meka_base::conversation::ToolResultContent::Text { text } => {
@@ -136,7 +136,7 @@ fn convert_tool_result_content_image_that_does_not_decode_is_suppressed() {
 fn convert_tool_result_content_image_rejects_non_image_bytes() {
     use rmcp::model::ContentBlock;
     let items = vec![ContentBlock::image("BASE64DATA", "image/svg+xml")];
-    let blocks = convert_tool_result_content(&items);
+    let blocks = convert_tool_result_content(&items, None);
     assert_eq!(blocks.len(), 1);
     match &blocks[0] {
         meka_base::conversation::ToolResultContent::Text { text } => {
@@ -152,7 +152,7 @@ fn convert_tool_result_content_image_rejects_oversize() {
     use rmcp::model::ContentBlock;
     let oversized = "X".repeat(MAX_MCP_IMAGE_BYTES + 1);
     let items = vec![ContentBlock::image(oversized, "image/png")];
-    let blocks = convert_tool_result_content(&items);
+    let blocks = convert_tool_result_content(&items, None);
     assert_eq!(blocks.len(), 1);
     match &blocks[0] {
         meka_base::conversation::ToolResultContent::Text { text } => {
@@ -172,7 +172,7 @@ fn convert_tool_result_content_image_rejects_over_the_provider_ceiling() {
     let base64_len = meka_base::image::MAX_IMAGE_RAW_BYTES / 3 * 4 + 4096;
     assert!(base64_len < MAX_MCP_IMAGE_BYTES, "must sit between the two");
     let items = vec![ContentBlock::image("A".repeat(base64_len), "image/png")];
-    let blocks = convert_tool_result_content(&items);
+    let blocks = convert_tool_result_content(&items, None);
     assert_eq!(blocks.len(), 1);
     match &blocks[0] {
         meka_base::conversation::ToolResultContent::Text { text } => {
@@ -191,7 +191,7 @@ fn convert_tool_result_content_mixed_keeps_ordering() {
         ContentBlock::image(base64_image(image::ImageFormat::Png), "image/png"),
         ContentBlock::text("after"),
     ];
-    let blocks = convert_tool_result_content(&items);
+    let blocks = convert_tool_result_content(&items, None);
     assert_eq!(blocks.len(), 3);
     assert!(matches!(
         blocks[0],
@@ -205,6 +205,55 @@ fn convert_tool_result_content_mixed_keeps_ordering() {
         blocks[2],
         meka_base::conversation::ToolResultContent::Text { .. }
     ));
+}
+
+/// One ceiling holds every text a tool result's conversion writes, across the whole result: a
+/// text block's, an embedded text resource's and the structured content's alike. What is past it
+/// is dropped and the result says so.
+#[test]
+fn every_text_a_tool_result_writes_counts_against_one_ceiling() {
+    use meka_base::conversation::ToolResultContent;
+    use rmcp::model::ContentBlock;
+
+    let whole = "x".repeat(MAX_MCP_TEXT_BYTES);
+    let structured = serde_json::json!({"rows": whole});
+    for (shape, items, structured) in [
+        (
+            "embedded resources",
+            vec![
+                ContentBlock::embedded_text("file:///a", whole.clone()),
+                ContentBlock::embedded_text("file:///b", whole.clone()),
+            ],
+            None,
+        ),
+        (
+            "structured content",
+            vec![ContentBlock::text(whole.clone())],
+            Some(&structured),
+        ),
+    ] {
+        let blocks = convert_tool_result_content(&items, structured);
+        let texts: Vec<&str> = blocks
+            .iter()
+            .filter_map(|block| match block {
+                ToolResultContent::Text { text } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        let last = texts.last().copied().unwrap_or_default();
+        let note = last.rfind("\n... (").unwrap_or_else(|| {
+            panic!(
+                "{shape}: the cut is not said: {:?}",
+                &last[last.len().saturating_sub(200)..]
+            )
+        });
+        // The line break ahead of the note is the one byte past the ceiling Meka itself writes.
+        let kept = texts.iter().map(|text| text.len()).sum::<usize>() - (last.len() - note);
+        assert!(
+            kept <= MAX_MCP_TEXT_BYTES + 1,
+            "{shape}: {kept} bytes kept past the {MAX_MCP_TEXT_BYTES} byte ceiling"
+        );
+    }
 }
 
 /// The `initialize` request is Meka's, not the SDK's: the version is pinned here rather than

@@ -235,6 +235,10 @@ pub struct SessionCells {
     /// A compaction `context_compact` asked for, drained by the turn loop once the batch's results
     /// are in. Inert on a sub-agent, which is registered no `context_*` tool.
     pub pending_compaction: PendingCompaction,
+    /// The site of the session that spawned this one, whose reach bounds every write of this
+    /// one's at that session's level as it stands ([`ToolSite::write_scope`]). `None` on a root
+    /// session.
+    pub within: Option<Arc<ToolSite>>,
 }
 
 impl SessionCells {
@@ -276,6 +280,7 @@ impl SessionCells {
             files,
             session_lock: meka_store::SessionLockSlot::default(),
             pending_compaction: PendingCompaction::default(),
+            within: None,
         }
     }
 
@@ -350,6 +355,7 @@ impl SessionCells {
             read_boundary: self.read_boundary.clone(),
             network: self.network,
             session_id: self.session_id.clone(),
+            within: self.within.clone(),
         }
     }
 }
@@ -371,6 +377,8 @@ pub struct ToolSite {
     /// See [`SessionCells::network`].
     pub(crate) network: meka_base::config::Network,
     pub(crate) session_id: SharedSessionId,
+    /// See [`SessionCells::within`].
+    pub(crate) within: Option<Arc<ToolSite>>,
 }
 
 impl ToolSite {
@@ -390,6 +398,30 @@ impl ToolSite {
             read_boundary,
             network,
             session_id: SharedSessionId::default(),
+            within: None,
+        }
+    }
+
+    /// The boundary every write of this site's session lands within, the one definition the file
+    /// tools, `scratchpad_save_file` and the shell's confinement judge a write by: its own roots at
+    /// its level, held within the reach of the session that spawned it, and of that one's parent
+    /// in turn.
+    pub(crate) fn write_scope(
+        &self,
+        locks: meka_base::workspace::WriteLocks,
+        directories: &meka_base::paths::Directories,
+    ) -> meka_base::workspace::WriteScope {
+        let scope = meka_base::workspace::WriteScope::new(
+            self.permission.clone(),
+            self.roots.clone(),
+            locks.clone(),
+            directories,
+        );
+        match &self.within {
+            Some(parent) => {
+                scope.within(parent.write_scope(locks, directories), parent.cwd.clone())
+            }
+            None => scope,
         }
     }
 

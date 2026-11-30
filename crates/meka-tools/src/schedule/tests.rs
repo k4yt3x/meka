@@ -441,6 +441,39 @@ async fn list_and_cancel_round_trip() {
     assert!(after.contains("No schedules"), "{after}");
 }
 
+/// The store keeps a schedule whose stored id does not decode cancelable by its column, and the
+/// cancel of one answers that it was canceled, whatever characters its id holds where the short
+/// form cuts it.
+#[tokio::test]
+async fn canceling_a_schedule_whose_stored_id_is_damaged_answers_that_it_was_canceled() {
+    let (tool, session_id, manager) = harness().await;
+    tool.execute(
+        serde_json::json!({"prompt": "watch the build", "every": "1h"}),
+        crate::ToolContext::for_test(CancellationToken::new()),
+    )
+    .await
+    .expect("creates");
+    manager
+        .run_sql_for_test("UPDATE schedules SET id = 'abcdef0\u{e9}-damaged'")
+        .await;
+    let cancel = ScheduleCancelTool {
+        schedules: Arc::new(StoreSchedules::new(manager.clone())),
+        context: ScheduleContext {
+            store: manager,
+            site: crate::session::ToolSite::for_test().with_session_id(session_id),
+        },
+    };
+    let canceled = cancel
+        .execute(
+            serde_json::json!({"id": "abcdef0"}),
+            crate::ToolContext::for_test(CancellationToken::new()),
+        )
+        .await
+        .expect("cancels")
+        .text_content();
+    assert!(canceled.contains("Canceled schedule"), "{canceled}");
+}
+
 #[tokio::test]
 async fn cancel_reports_a_miss_rather_than_failing() {
     let (_tool, session_id, manager) = harness().await;

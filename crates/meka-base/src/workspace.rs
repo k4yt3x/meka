@@ -1813,6 +1813,27 @@ pub fn admit_within_parent_reach(
         .admit_within_reach(parent.level, parent.cwd, shown, directory)
 }
 
+/// The roots that lie within one of `own` and one of `bound` alike: of two nested roots the inner
+/// one, and nothing of two apart.
+fn reached_by_both(own: &[PathBuf], bound: &[PathBuf]) -> Vec<PathBuf> {
+    let mut both: Vec<PathBuf> = Vec::new();
+    for root in own {
+        for outer in bound {
+            let inner = if is_within_roots(root, std::slice::from_ref(outer)) {
+                root
+            } else if is_within_roots(outer, std::slice::from_ref(root)) {
+                outer
+            } else {
+                continue;
+            };
+            if !both.contains(inner) {
+                both.push(inner.clone());
+            }
+        }
+    }
+    both
+}
+
 /// Whether `path` lies within one of `roots`.
 ///
 /// Split out so the fence and its tests agree on what containment means, and so a root that equals
@@ -1999,6 +2020,12 @@ pub struct WriteScope {
     denied: bool,
     /// The installation whose own directories no workspace root reaches.
     directories: Directories,
+    /// The scope of the session that spawned this one, and that session's working directory:
+    /// every write this one admits lands within that one's reach too, judged at that session's
+    /// level as it stands. A sub-agent's level follows its parent's as it moves, and its reach
+    /// does with it, so a parent lowered while the sub-agent runs narrows it at once rather than
+    /// at its next follow-up.
+    outer: Option<Arc<(WriteScope, SharedCwd)>>,
 }
 
 impl WriteScope {
@@ -2014,7 +2041,16 @@ impl WriteScope {
             denied: false,
             locks,
             directories: directories.clone(),
+            outer: None,
         }
+    }
+
+    /// This scope, held within `parent`'s, the scope of the session that spawned this one, whose
+    /// working directory is `parent_cwd`.
+    #[must_use]
+    pub fn within(mut self, parent: Self, parent_cwd: SharedCwd) -> Self {
+        self.outer = Some(Arc::new((parent, parent_cwd)));
+        self
     }
 
     /// The installation whose own directories this boundary keeps out of every workspace, which
@@ -2042,7 +2078,31 @@ impl WriteScope {
     /// here: a level that should never reach a write door must fail closed if one is ever wired to
     /// it. The level is the caller's, read once at its enforcement site, never re-read off the
     /// handle here: a door that judged the call at one level must not confine it at another.
+    ///
+    /// Held within the parent's scope when there is one ([`Self::within`]): the roots are those
+    /// both reach, of two nested roots the inner one. The parent's level is read off its handle
+    /// here, since it is another session's, which a call of this one does not read.
     pub(crate) fn confined_to_at(
+        &self,
+        level: crate::permission::Permission,
+        cwd: &SharedCwd,
+    ) -> Option<Vec<PathBuf>> {
+        let own = self.own_confinement_at(level, cwd);
+        let Some((parent, parent_cwd)) = self.outer.as_deref() else {
+            return own;
+        };
+        match (
+            own,
+            parent.confined_to_at(parent.permission.get(), parent_cwd),
+        ) {
+            (own, None) => own,
+            (None, bound) => bound,
+            (Some(own), Some(bound)) => Some(reached_by_both(&own, &bound)),
+        }
+    }
+
+    /// [`Self::confined_to_at`] for this scope's own roots alone.
+    fn own_confinement_at(
         &self,
         level: crate::permission::Permission,
         cwd: &SharedCwd,
@@ -2188,6 +2248,7 @@ impl WriteScope {
             locks: WriteLocks::default(),
             denied: true,
             directories: directories.clone(),
+            outer: None,
         }
     }
 

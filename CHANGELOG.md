@@ -167,6 +167,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `GET /v1/sessions/{id}/turns` answers `404` for a `before` that names no turn of the session.
 - A resume refused after reading the session no longer writes to it or moves it ahead for `-c`.
 - One damaged turn record no longer fails every session listing.
+- An MCP server's question during a call no longer reaches another session after a restart.
+- A sub-agent's MCP call after its server restarts reaches the restarted server.
+- A stopped or timed-out MCP reconnect no longer leaves its server process running.
+- A resource URI an MCP server reports reaches the model and the log sanitized and bounded.
+- An MCP tool result's 4 MiB text ceiling counts embedded resources and structured content too.
+- Meka stops reading an MCP server's tool, resource or prompt listing once past its cap.
+- `memory_write` refuses the tier of a project that no longer exists.
+- `agent_list` shows what a sub-agent was asked without control characters.
+- A running sub-agent's writes narrow at once when its parent's level or directory changes.
 
 ### Security
 

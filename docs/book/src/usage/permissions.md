@@ -116,6 +116,9 @@ parent's here either: every directory
 it is handed is admitted against what the parent can read, the working directory and the
 workspace list against what it can write when the sub-agent writes, and a follow-up re-admits the
 whole scope against the parent's reach at that moment, at the level the sub-agent runs at then.
+While it runs, its writes, through the file tools and its shell's confinement alike, land only
+where the parent's writes can as the parent stands: a parent lowered to `workspace`, or one that
+changes its working directory there, narrows the sub-agents it spawned at once.
 
 The file tools refuse a path outside the boundary in the same words whether or not it exists, and
 name it as it was given rather than where a symlink leads, so a confined session learns neither

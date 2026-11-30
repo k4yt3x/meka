@@ -18,6 +18,11 @@ pub struct ResourceUpdates {
     ledger: Mutex<Ledger>,
 }
 
+/// How much of one URI the ledger keeps, in terminal columns. A URI comes from the server, any
+/// length it likes up to a message's bound, and reaches the model in every listing of the ledger
+/// and the log of every update: past this it is cut and marked, far above any URI a server means.
+const MAX_URI_COLUMNS: usize = 2048;
+
 /// The most entries the ledger will hold. Keyed by `(server, uri)`, so a server that invents a
 /// fresh URI per notification grows it without bound, and nothing ever removes an entry. The bound
 /// is generous: a server with more than this many *distinct* resources changing in one process
@@ -25,14 +30,18 @@ pub struct ResourceUpdates {
 const MAX_LEDGER_ENTRIES: usize = 10_000;
 
 impl ResourceUpdates {
-    /// Record that a resource was updated. Stamp is unix seconds.
-    pub(crate) fn record(&self, server_name: &str, uri: &str) {
+    /// Record that a resource was updated, answering the URI as the ledger keeps it: on one line,
+    /// without the characters that would repaint a terminal or reorder what a reader sees, and cut
+    /// at [`MAX_URI_COLUMNS`]. The one door a `resources/updated` of either era takes, so what
+    /// the server wrote reaches neither the model nor the log as written. Stamp is unix seconds.
+    pub(crate) fn record(&self, server_name: &str, uri: &str) -> String {
+        let uri = meka_base::text::sanitize_to_line(uri, MAX_URI_COLUMNS);
         let stamp = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_secs())
             .unwrap_or(0);
         let mut state = meka_base::sync::lock(&self.ledger);
-        let key = (server_name.to_string(), uri.to_string());
+        let key = (server_name.to_string(), uri.clone());
         // Re-recording a URI already in the ledger is just a restamp and cannot grow it.
         if state.len() >= MAX_LEDGER_ENTRIES && !state.contains_key(&key) {
             // Drop the oldest rather than refusing the new one: the agent asks this list what to
@@ -51,6 +60,7 @@ impl ResourceUpdates {
             }
         }
         state.insert(key, stamp);
+        uri
     }
 
     /// Drop every update recorded for `server_name`: the server is out of the configuration, and

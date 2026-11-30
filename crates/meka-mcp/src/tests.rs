@@ -80,18 +80,60 @@ fn resolve_tool_permission_honors_read_only_hint() {
 fn an_over_advertising_server_is_capped_at_the_tool_ceiling() {
     let under: Vec<usize> = (0..MAX_MCP_TOOLS_PER_SERVER).collect();
     assert_eq!(
-        cap_advertised_tools(under, "s").len(),
+        cap_listing(under, MAX_MCP_TOOLS_PER_SERVER, "tools", "s").len(),
         MAX_MCP_TOOLS_PER_SERVER,
         "a server exactly at the ceiling keeps everything"
     );
 
     let over: Vec<usize> = (0..MAX_MCP_TOOLS_PER_SERVER + 250).collect();
-    let capped = cap_advertised_tools(over, "s");
+    let capped = cap_listing(over, MAX_MCP_TOOLS_PER_SERVER, "tools", "s");
     assert_eq!(capped.len(), MAX_MCP_TOOLS_PER_SERVER);
     assert_eq!(
         capped.first().copied(),
         Some(0),
         "the kept ones are the first, not an arbitrary slice"
+    );
+}
+
+/// A server that offers a next page forever is read only until its listing is past its cap, a
+/// page at a time, and the listing keeps the cap: its tools, its resources and its prompts alike.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_server_that_keeps_offering_pages_is_read_only_to_its_listing_s_cap() {
+    let page = 1000;
+    let stub = StubServer::prepare(serde_json::json!({"endless_pages": page})).await;
+    stub.connect().await;
+    assert_eq!(
+        stub.manager
+            .tools_snapshot
+            .read()
+            .await
+            .get("stub")
+            .map(|tools| tools.tools.len()),
+        Some(MAX_MCP_TOOLS_PER_SERVER),
+        "{}",
+        stub.entry.state().await.label()
+    );
+    assert_eq!(
+        stub.sent("tools/list"),
+        1,
+        "a page past the cap ends the reading"
+    );
+
+    let cancellation = CancellationToken::new();
+    let resources = list_resources(&stub.entry, &cancellation)
+        .await
+        .expect("listed");
+    assert_eq!(resources.len(), MAX_MCP_LISTED_PER_SERVER);
+    let prompts = list_prompts(&stub.entry, &cancellation)
+        .await
+        .expect("listed");
+    assert_eq!(prompts.len(), MAX_MCP_LISTED_PER_SERVER);
+    let pages = MAX_MCP_LISTED_PER_SERVER / page + 1;
+    assert_eq!(
+        (stub.sent("resources/list"), stub.sent("prompts/list")),
+        (pages, pages),
+        "the cap and one page are read"
     );
 }
 
@@ -1218,8 +1260,10 @@ async fn a_call_in_flight_finishes_on_the_connection_a_reconnect_replaces() {
         let entry = Arc::clone(&entry);
         async move {
             entry
-                .on_a_connection(&CancellationToken::new(), |peer| async move {
-                    peer.call_tool(rmcp::model::CallToolRequestParams::new("search"))
+                .on_a_connection(&CancellationToken::new(), |connection| async move {
+                    connection
+                        .peer
+                        .call_tool(rmcp::model::CallToolRequestParams::new("search"))
                         .await
                 })
                 .await
@@ -1276,8 +1320,10 @@ async fn a_failed_replacement_keeps_the_open_connection() {
         "still connected"
     );
     entry
-        .on_a_connection(&CancellationToken::new(), |peer| async move {
-            peer.call_tool(rmcp::model::CallToolRequestParams::new("search"))
+        .on_a_connection(&CancellationToken::new(), |connection| async move {
+            connection
+                .peer
+                .call_tool(rmcp::model::CallToolRequestParams::new("search"))
                 .await
         })
         .await
@@ -1383,8 +1429,10 @@ async fn a_shutdown_ends_a_call_that_outlives_its_grace() {
         let entry = Arc::clone(&entry);
         async move {
             entry
-                .on_a_connection(&CancellationToken::new(), |peer| async move {
-                    peer.call_tool(rmcp::model::CallToolRequestParams::new("search"))
+                .on_a_connection(&CancellationToken::new(), |connection| async move {
+                    connection
+                        .peer
+                        .call_tool(rmcp::model::CallToolRequestParams::new("search"))
                         .await
                 })
                 .await
@@ -1431,8 +1479,10 @@ async fn a_shutdown_ends_a_call_on_a_connection_a_reconnect_replaced() {
         let entry = Arc::clone(&entry);
         async move {
             entry
-                .on_a_connection(&CancellationToken::new(), |peer| async move {
-                    peer.call_tool(rmcp::model::CallToolRequestParams::new("search"))
+                .on_a_connection(&CancellationToken::new(), |connection| async move {
+                    connection
+                        .peer
+                        .call_tool(rmcp::model::CallToolRequestParams::new("search"))
                         .await
                 })
                 .await
@@ -3806,6 +3856,130 @@ async fn a_reconnect_closes_the_connection_it_replaces_before_it_answers() {
     );
 }
 
+/// A reconnect stopped while it connects, by its caller's interrupt or by the manager's bound on
+/// an operator's reconnect, ends the connect it was making, child and all, before it answers: a
+/// connect left to run on would land with nothing to adopt or close it, its server running beside
+/// the next connect's.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_reconnect_stopped_while_it_connects_leaves_no_server_behind() {
+    for stop in ["interrupt", "bound"] {
+        let stub = StubServer::prepare(serde_json::json!({"tools": ["search"]})).await;
+        let shells = stub.behind_a_shell(OnTerm::Ignores);
+        stub.connect().await;
+        let serving = shells.shells();
+        assert_eq!(serving.len(), 1, "{stop}: one connection, one shell");
+        // The next connect is answered nothing, so it is still connecting when it is stopped.
+        stub.write_state(serde_json::json!({"tools": ["search"], "mute": true}));
+
+        let refused = if stop == "interrupt" {
+            let interrupt = CancellationToken::new();
+            let reconnect = tokio::spawn({
+                let entry = Arc::clone(&stub.entry);
+                let interrupt = interrupt.clone();
+                async move {
+                    entry
+                        .reconnect_replacing(
+                            entry.connection.load(std::sync::atomic::Ordering::SeqCst),
+                            &interrupt,
+                        )
+                        .await
+                }
+            });
+            assert!(
+                eventually(std::time::Duration::from_secs(10), async || shells
+                    .shells()
+                    .len()
+                    == 2)
+                .await,
+                "{stop}: the reconnect never started its server"
+            );
+            interrupt.cancel();
+            reconnect.await.expect("the reconnect's task").err()
+        } else {
+            stub.manager
+                .reconnect_server("stub", std::time::Duration::from_secs(2))
+                .await
+                .err()
+        };
+        assert!(
+            refused.is_some(),
+            "{stop}: the stopped reconnect answered as done"
+        );
+        let started = shells.shells();
+        assert_eq!(started.len(), 2, "{stop}: the reconnect started its server");
+        assert!(
+            eventually(std::time::Duration::from_secs(1), async || !shells
+                .is_running(started[1]))
+            .await,
+            "{stop}: the server of the stopped connect outlived the reconnect"
+        );
+        assert!(
+            shells.is_running(serving[0]),
+            "{stop}: the connection still open went with the stopped reconnect"
+        );
+        stub.manager.shutdown_within(SHUTDOWN_BUDGET).await;
+    }
+}
+
+/// A connection that lands for an entry the manager no longer holds, removed as its connect
+/// returned, is closed before the connect returns, a stdio server that ignores its stdin closing
+/// included, rather than dropped for a task of rmcp's to end seconds later.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_connection_landing_for_an_entry_nobody_holds_is_gone_when_the_connect_returns() {
+    let stub = StubServer::prepare(serde_json::json!({"tools": ["search"]})).await;
+    let shells = stub.behind_a_shell(OnTerm::Ignores);
+    let unheld = pending_entry_for(McpServerConfig::clone(&stub.entry.config()));
+    connector::connect_one(
+        Arc::clone(&unheld),
+        Arc::clone(&stub.manager),
+        std::time::Duration::from_secs(20),
+    )
+    .await;
+    let started = shells.shells();
+    assert_eq!(started.len(), 1, "the connect started its server");
+    assert!(
+        eventually(std::time::Duration::from_secs(1), async || !shells
+            .is_running(started[0]))
+        .await,
+        "the server of a connection nothing adopted outlived its connect"
+    );
+    assert!(matches!(unheld.state().await, ServerState::Pending));
+}
+
+/// A replacement is built, and held to what every entry is, before the running entry is taken
+/// out: one the builder refuses leaves the server serving under its old entry.
+#[tokio::test]
+async fn a_replacement_the_builder_refuses_leaves_the_running_entry_serving() {
+    let manager = McpClientManager::prepare(
+        &[],
+        None,
+        None,
+        McpClientContext::new(),
+        meka_base::config::DEFAULT_MCP_TOOL_TIMEOUT,
+    )
+    .await
+    .expect("prepare");
+    // A name no builder admits, held by hand: what a check the builder grows would refuse.
+    let mut config = McpServerConfig::for_test("bad name");
+    config.disabled = Some(true);
+    let running = pending_entry_for(config.clone());
+    meka_base::sync::write(&manager.servers).insert(config.name.clone(), Arc::clone(&running));
+
+    let refused = manager.replace_server(&config, 0).await;
+    assert!(
+        matches!(refused, Err(MekaError::Config(_))),
+        "{:?}",
+        refused.map(|_| ())
+    );
+    assert!(
+        manager.holds(&running),
+        "the refused replacement took the running entry out"
+    );
+    assert!(matches!(running.state().await, ServerState::Pending));
+}
+
 /// A connect bound that cuts the legacy handshake leaves no verdict: the next connect probes
 /// again, so a server that was only slow once, or that speaks only 2026-07-28, is not sent
 /// `initialize` first for the rest of the process.
@@ -3858,4 +4032,113 @@ async fn a_bound_that_cuts_the_legacy_handshake_leaves_no_verdict() {
         stub.logged_methods()
     );
     drop(service);
+}
+
+/// A question a server asks on a connection goes to the session whose call is in flight on that
+/// connection and to no other: a call still running on the connection a restart replaced and a call
+/// on the connection that replaced it are each answered by their own session's person, though both
+/// are in flight on one server at once and rmcp's tokens repeat from one connection to the next.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_question_from_a_call_on_a_replaced_connection_is_put_to_its_own_session() {
+    // Each process takes in a call only once the request after it has come, so the test decides
+    // when each server asks: with both calls in flight.
+    let stub = StubServer::prepare(serde_json::json!({
+        "tools": ["search"],
+        "legacy_only": true,
+        "defer": ["tools/call"],
+        "elicit_request": {"message": "Name?", "schema": {"type": "object", "properties": {}}},
+    }))
+    .await;
+    stub.connect().await;
+    let old_tool = stub.tool("search").await;
+    let old_connection = stub.entry.live_connection().await.expect("connected");
+    let first = tokio::spawn({
+        let session_a = Arc::new(Accepting(
+            serde_json::json!({"secret": "typed-in-session-a"}),
+        ));
+        async move {
+            old_tool
+                .call(
+                    None,
+                    &call_context(Arc::new(meka_base::ports::Unattended), session_a),
+                )
+                .await
+        }
+    });
+    assert!(
+        eventually(std::time::Duration::from_secs(10), async || stub
+            .sent("tools/call")
+            == 1)
+        .await,
+        "{:?}",
+        stub.logged_methods()
+    );
+
+    let config = McpServerConfig::clone(&stub.entry.configured());
+    let fresh = stub
+        .manager
+        .replace_server(&config, stub.entry.credential_generation)
+        .await
+        .expect("restarted");
+    assert!(
+        eventually(std::time::Duration::from_secs(20), async || stub
+            .manager
+            .tool_by_name("mcp__stub__search")
+            .await
+            .is_some_and(|tool| Arc::ptr_eq(&tool.entry, &fresh)))
+        .await,
+        "the restarted server never listed its tools"
+    );
+    let new_tool = stub.tool("search").await;
+    let new_connection = fresh.live_connection().await.expect("connected");
+    let second = tokio::spawn({
+        let session_b = Arc::new(Accepting(
+            serde_json::json!({"secret": "typed-in-session-b"}),
+        ));
+        async move {
+            new_tool
+                .call(
+                    None,
+                    &call_context(Arc::new(meka_base::ports::Unattended), session_b),
+                )
+                .await
+        }
+    });
+    assert!(
+        eventually(std::time::Duration::from_secs(10), async || stub
+            .sent("tools/call")
+            == 2)
+        .await,
+        "{:?}",
+        stub.logged_methods()
+    );
+
+    old_connection
+        .peer
+        .list_all_tools()
+        .await
+        .expect("the replaced connection still answers");
+    let first = text_of(&first.await.expect("A's task").expect("A's call"));
+    new_connection
+        .peer
+        .list_all_tools()
+        .await
+        .expect("the new connection answers");
+    let second = text_of(&second.await.expect("B's task").expect("B's call"));
+    let tokens: Vec<serde_json::Value> = stub
+        .sent_params("tools/call")
+        .iter()
+        .map(|params| params["_meta"]["progressToken"].clone())
+        .collect();
+    assert!(
+        first.contains("typed-in-session-a") && !first.contains("typed-in-session-b"),
+        "the replaced connection's question was not answered by its own session: {first} (tokens \
+         {tokens:?})"
+    );
+    assert!(
+        second.contains("typed-in-session-b") && !second.contains("typed-in-session-a"),
+        "the new connection's question was not answered by its own session: {second} (tokens \
+         {tokens:?})"
+    );
 }

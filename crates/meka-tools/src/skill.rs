@@ -108,6 +108,14 @@ impl Tool for SkillReadTool {
     }
 }
 
+/// A refusal of the store's, or of the tool's own, as the failure of `tool_name`.
+fn tool_error(tool_name: &str, error: impl std::fmt::Display) -> MekaError {
+    MekaError::ToolExecution {
+        tool_name: tool_name.to_string(),
+        message: error.to_string(),
+    }
+}
+
 /// Resolve the skills root, or fail naming the cause rather than reporting an empty store. Mirrors
 /// `require_root` in [`crate::memory`].
 fn require_root(cache: &SkillCache, tool_name: &str) -> Result<std::path::PathBuf> {
@@ -314,110 +322,42 @@ impl Tool for SkillWriteTool {
     ) -> Result<ToolOutput> {
         let root = require_root(&self.skills, "skill_write")?;
         let name = require_str(&input, "name", "skill_write")?;
-        // Before the join below, and again inside `write_skill`. Same layered guard `memory_write`
-        // applies: these tools run at read permission, so the character class is what keeps this
-        // from being an arbitrary-file-write primitive.
-        skills::validate_skill_name(&name).map_err(|message| MekaError::ToolExecution {
-            tool_name: "skill_write".to_string(),
-            message,
-        })?;
         // Omit-to-keep, like `body` and `priority` below: the only copy of a description the agent
         // can see is the `[Skills]` index's, elided to 500 characters, so requiring it would make a
-        // body-only refinement rewrite a long description as its elision.
-        let requested_description =
-            optional_str(&input, "description", "skill_write")?.map(str::to_string);
+        // body-only refinement rewrite a long description as its elision. What an omitted one
+        // keeps, and every other rule of the write, is `SkillCache::write`'s.
+        let description = optional_str(&input, "description", "skill_write")?.map(str::to_string);
         // `Some("")` is an explicit request to clear the body, as it is on `memory_write`.
         let body: Option<String> =
             optional_str_allowing_empty(&input, "body", "skill_write")?.map(str::to_string);
-        let requested_priority = super::util::optional_i64(&input, "priority", "skill_write")?
+        // Clamped rather than refused, as `memory_write` clamps: the caller is a model. Omitted
+        // keeps the stored rank, as `PUT /v1/skills` has it.
+        let priority = super::util::optional_i64(&input, "priority", "skill_write")?
             .map(|raw| meka_base::entry::parse_priority(Some(raw), "skill", &name));
 
+        // Ahead of the store's own refusal of the same file, which names no remedy: a file that is
+        // both foreign and unparseable needs its parse error named, and the model a way on.
         let installed = self.skills.current().await;
-        // Omitted means "leave it alone", as `PUT /v1/skills` has it: reading the absence as the
-        // default would demote a prioritized skill every time the agent refined its text, and
-        // priority decides which entries the index cap drops.
-        let priority = requested_priority.unwrap_or_else(|| {
-            installed
-                .find(&name)
-                .map_or(meka_base::entry::DEFAULT_PRIORITY, |skill| skill.priority)
-        });
-        // Unreadable first, because it is the more specific answer: a file that is both foreign and
-        // unparseable needs its parse error named, which the plain foreign refusal cannot carry.
-        //
-        // Both run before the description is resolved: `SkillIndex` keeps loaded and skipped
-        // skills disjoint, so a skill whose `SKILL.md` is present but unparseable is absent from
-        // `installed.find`, and resolving first would answer a body-only write with "no skill
-        // named 'x' exists".
         if let Some(refusal) = reject_unreadable(&name, &installed, &root) {
             return Ok(refusal);
         }
-        if let Some(refusal) = skills::refuse_foreign_write(&installed, &name, &root) {
-            return Ok(ToolOutput::failed(refusal.where_it_lives()));
-        }
-
-        let existing = installed.find(&name);
-        // Resolved against the same snapshot `priority` used, so both answer "what does the skill
-        // already say" from one read. A write that creates the skill has nothing to keep, so the
-        // description is required there and the refusal says which case this is.
-        let description = match requested_description {
-            Some(description) => description,
-            None => match existing {
-                // Truncated to what `write_skill` will accept, because it is being carried rather
-                // than authored: `parse_skill_definition` only warns about an over-long
-                // description, so a skill imported from a repository loads with one, and handing
-                // it straight back would make `write_skill` refuse over a field the call never
-                // mentioned. Truncated to the spec's 1024, not the index's 500, which would
-                // reintroduce the silent rewrite omit-to-keep exists to prevent.
-                Some(skill) => skill
-                    .description
-                    .char_indices()
-                    .nth(skills::MAX_DESCRIPTION_CHARS)
-                    .map_or_else(
-                        || skill.description.clone(),
-                        |(cut, _)| skill.description[..cut].to_string(),
-                    ),
-                None => {
-                    return Err(MekaError::ToolExecution {
-                        tool_name: "skill_write".to_string(),
-                        message: format!(
-                            "no skill named '{name}' exists, so a description is required to create it"
-                        ),
-                    });
-                }
-            },
-        };
-        // On the blocking pool, for the same reason `memory_write` is: the write goes through
-        // `write_file_atomic`, which `fsync`s, and a `fsync` parks the calling thread for as long
-        // as the filesystem takes. On a runtime worker that is every other session's turn waiting.
-        let written = {
-            let root = root.clone();
-            let name = name.clone();
-            let description = description.clone();
-            let body = body.clone();
-            tokio::task::spawn_blocking(move || {
-                skills::write_skill(
-                    &root,
-                    &name,
-                    &description,
-                    priority,
-                    Some(AGENT_AUTHOR),
-                    body.as_deref(),
-                )
+        let written = match self
+            .skills
+            .write(skills::SkillWrite::Fields {
+                name: name.clone(),
+                description,
+                priority,
+                body: body.clone(),
+                author: Some(AGENT_AUTHOR.to_string()),
             })
             .await
-            .map_err(|error| MekaError::ToolExecution {
-                tool_name: "skill_write".to_string(),
-                message: format!("write task failed: {error}"),
-            })?
-            .map_err(|message| MekaError::ToolExecution {
-                tool_name: "skill_write".to_string(),
-                message,
-            })?
+        {
+            Ok(saved) => saved.written,
+            Err(refusal @ MekaError::SkillInReadOnlyRoot { .. }) => {
+                return Ok(ToolOutput::from_error(&refusal));
+            }
+            Err(error) => return Err(tool_error("skill_write", error)),
         };
-        // The write is only visible to the next `current()` if the cache notices it, and a
-        // `(mtime, size)` snapshot cannot see a same-tick rewrite of the same length; the
-        // dispatcher flow writes a skill and hands it to `agent_spawn(skill:)` in the same turn.
-        self.skills.invalidate().await;
 
         let skills::WrittenSkill {
             skill,
@@ -521,12 +461,8 @@ impl Tool for SkillEditTool {
     ) -> Result<ToolOutput> {
         let root = require_root(&self.skills, "skill_edit")?;
         let name = require_str(&input, "name", "skill_edit")?;
-        // Write rules, as `skill_write` applies them: an edit rewrites the file, and the name is
-        // joined onto the root.
-        skills::validate_skill_name(&name).map_err(|message| MekaError::ToolExecution {
-            tool_name: "skill_edit".to_string(),
-            message,
-        })?;
+        // The write rule, ahead of reading a skill the edit could not write back.
+        skills::validate_skill_name(&name).map_err(|message| tool_error("skill_edit", message))?;
         let old_string = require_str(&input, "old_string", "skill_edit")?;
         let new_string =
             super::util::require_str_allowing_empty(&input, "new_string", "skill_edit")?;
@@ -534,12 +470,13 @@ impl Tool for SkillEditTool {
             super::util::optional_bool(&input, "replace_all", "skill_edit")?.unwrap_or(false);
 
         let installed = self.skills.current().await;
-        // Unreadable first, for the reason `skill_write` gives.
+        // Unreadable first, for the reason `skill_write` gives; a read-only root ahead of reading
+        // a body the edit could not write back, in the words `SkillCache::write_body` refuses it.
         if let Some(refusal) = reject_unreadable(&name, &installed, &root) {
             return Ok(refusal);
         }
         if let Some(refusal) = skills::refuse_foreign_write(&installed, &name, &root) {
-            return Ok(ToolOutput::failed(refusal.where_it_lives()));
+            return Ok(ToolOutput::from_error(&MekaError::from(refusal)));
         }
         let Some(skill) = installed.find(&name) else {
             return Err(MekaError::ToolExecution {
@@ -593,30 +530,19 @@ impl Tool for SkillEditTool {
                 }
             };
 
-        // On the blocking pool for the reason `skill_write` gives, and compared against the body
-        // read above under the store lock: the read happened outside it, so a write that landed in
-        // between is refused rather than overwritten.
-        let outcome = {
-            let root = root.clone();
-            let name = name.clone();
-            let body = body.clone();
-            let edited = edited.clone();
-            tokio::task::spawn_blocking(move || {
-                skills::write_skill_body(&root, &name, &body, &edited)
-            })
+        // Compared against the body read above under the store lock: the read happened outside
+        // it, so a write that landed in between is refused rather than overwritten.
+        let outcome = match self
+            .skills
+            .write_body(&name, body.clone(), edited.clone())
             .await
-            .map_err(|error| MekaError::ToolExecution {
-                tool_name: "skill_edit".to_string(),
-                message: format!("write task failed: {error}"),
-            })?
-            .map_err(|message| MekaError::ToolExecution {
-                tool_name: "skill_edit".to_string(),
-                message,
-            })?
+        {
+            Ok(outcome) => outcome,
+            Err(refusal @ MekaError::SkillInReadOnlyRoot { .. }) => {
+                return Ok(ToolOutput::from_error(&refusal));
+            }
+            Err(error) => return Err(tool_error("skill_edit", error)),
         };
-        // See the note in `skill_write`; on a refusal the store moved under the index, which is
-        // one more reason to read it again.
-        self.skills.invalidate().await;
         let written = match outcome {
             skills::BodyWrite::Saved(written) => *written,
             skills::BodyWrite::ChangedUnderneath => {
@@ -690,32 +616,29 @@ impl Tool for SkillDeleteTool {
     ) -> Result<ToolOutput> {
         let root = require_root(&self.skills, "skill_delete")?;
         let name = require_str(&input, "name", "skill_delete")?;
-        // Lookup rules: a skill whose name predates the spec is still listed and still readable, so
-        // it has to be removable too.
-        skills::validate_addressable_name(&name).map_err(|message| MekaError::ToolExecution {
-            tool_name: "skill_delete".to_string(),
-            message,
-        })?;
 
         let installed = self.skills.current().await;
-        // Unreadable first, for the reason `skill_write` gives.
+        // Unreadable first, for the reason `skill_write` gives, and refused here, since the store
+        // removes such a skill for a person. A skill the model cannot see is not one it deletes.
         if let Some(refusal) = reject_unreadable(&name, &installed, &root) {
             return Ok(refusal);
-        }
-        if let Some(refusal) = skills::refuse_foreign_delete(&installed, &name, &root) {
-            return Ok(ToolOutput::failed(refusal.where_it_lives()));
         }
         if installed.find(&name).is_none() {
             return Ok(ToolOutput::failed(format!("skill '{name}' not found.")));
         }
 
-        let removed =
-            skills::delete_skill(&root, &name).map_err(|message| MekaError::ToolExecution {
-                tool_name: "skill_delete".to_string(),
-                message,
-            })?;
-        // See the note in `skill_write`: the index must not keep listing a skill that is gone.
-        self.skills.invalidate().await;
+        // The name's lookup rule, a read-only root and a skill gone meanwhile are
+        // `SkillCache::delete`'s, which removes on the blocking pool under the store's lock.
+        let removed = match self.skills.delete(&name).await {
+            Ok(removed) => removed,
+            Err(MekaError::SkillNotFound { .. }) => {
+                return Ok(ToolOutput::failed(format!("skill '{name}' not found.")));
+            }
+            Err(refusal @ MekaError::SkillInReadOnlyRoot { .. }) => {
+                return Ok(ToolOutput::from_error(&refusal));
+            }
+            Err(error) => return Err(tool_error("skill_delete", error)),
+        };
 
         let path = removed.dir.display();
         tracing::info!("deleted skill {path}");

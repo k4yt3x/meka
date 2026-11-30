@@ -369,6 +369,8 @@ pub(super) async fn build_worker(
     );
     sub_cells.read_only_roots = workspace.read_only_roots;
     sub_cells.read_boundary = workspace.read_boundary;
+    // Held within the parent's reach as it stands, as its level is held under the parent's.
+    sub_cells.within = Some(Arc::new(params.cells.site()));
     sub_cells.network = workspace.network;
     sub_cells.session_id = sub_shared_session_id;
     sub_cells.project = meka_tools::session::SharedProject::new(params.cells.project.get());

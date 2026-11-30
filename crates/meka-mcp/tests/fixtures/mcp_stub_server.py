@@ -20,6 +20,8 @@ request, so a test can change what the server does between two requests to it. T
       "exit_after_asking": true,            exit once tools/call has asked `elicit` as
                                             input_required, before the call is sent again
       "fail_list": -32603,                  answer tools/list with this JSON-RPC error code
+      "endless_pages": 100,                 answer tools/list, resources/list and prompts/list with
+                                            pages of this many entries, each offering a next cursor
       "exit": true,                         exit at once, whatever it is doing
       "fail_initialize": true,              answer initialize with an error, as a server that
                                             cannot start a session
@@ -230,6 +232,29 @@ class Server:
             reply(message_id, result)
         elif method == "tools/list" and current.get("fail_list") is not None:
             fail(message_id, current["fail_list"], "listing refused")
+        elif method in ("tools/list", "resources/list", "prompts/list") and current.get(
+            "endless_pages"
+        ):
+            size = current["endless_pages"]
+            page = int(params.get("cursor") or 0)
+            names = [f"e{page * size + index}" for index in range(size)]
+            if method == "tools/list":
+                key = "tools"
+                entries = [
+                    {"name": name, "inputSchema": {"type": "object", "properties": {}}}
+                    for name in names
+                ]
+            elif method == "resources/list":
+                key = "resources"
+                entries = [{"uri": f"file:///{name}", "name": name} for name in names]
+            else:
+                key = "prompts"
+                entries = [{"name": name} for name in names]
+            result = {key: entries, "nextCursor": str(page + 1)}
+            if self.era == MODERN:
+                result["ttlMs"] = 60000
+                result["cacheScope"] = "private"
+            reply(message_id, self.result(result))
         elif method == "tools/list":
             time.sleep(current.get("list_delay_ms", 0) / 1000)
             result = {

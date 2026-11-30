@@ -1437,6 +1437,9 @@ async fn a_call_on_a_server_taken_out_is_told_what_took_it_out() {
             .registry
             .get("mcp__stub__search")
             .expect("the server's tool");
+        // A restarted server that has listed its tools takes the call made again, so the one
+        // restarted here answers nothing and lists nothing.
+        stub.write_state(serde_json::json!({"tools": ["search"], "mute": true}));
         match ending {
             "removal" => stub.manager.remove_server("stub").await.expect("removed"),
             "restart" => {
@@ -1468,4 +1471,84 @@ async fn a_call_on_a_server_taken_out_is_told_what_took_it_out() {
             .shutdown_within(meka_mcp::SHUTDOWN_BUDGET)
             .await;
     }
+}
+
+/// A sub-agent's registry follows no listing, and its call once the server has been restarted
+/// goes to the tool the restarted server lists under the same name, where the level that admitted
+/// it covers that tool's: so the call made again, as the refusal of a restart says to, reaches the
+/// server, and one whose restart raised the tool's permission is refused without reaching it.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_worker_s_call_made_again_after_its_server_restarts_reaches_the_restarted_server() {
+    let stub = StubServer::prepare(serde_json::json!({"tools": ["search"]})).await;
+    stub.connect().await;
+    let restart = async |permission: Permission| {
+        let mut config = McpServerConfig::clone(
+            &stub
+                .manager
+                .server_entry("stub")
+                .expect("held")
+                .configured(),
+        );
+        config.permission = Some(permission);
+        let fresh = stub
+            .manager
+            .replace_server(&config, stub.entry.credential_generation)
+            .await
+            .expect("restarted");
+        assert!(
+            eventually(std::time::Duration::from_secs(20), async || matches!(
+                fresh.state().await,
+                ServerState::Connected { .. }
+            ) && stub
+                .registry
+                .get("mcp__stub__search")
+                .is_some())
+            .await,
+            "the restarted server never listed its tools"
+        );
+    };
+    restart(Permission::Read).await;
+    let worker = crate::ToolRegistry::new();
+    crate::mcp_adapter::install_on_worker_registry(&stub.manager, &worker).await;
+    let adapter = worker.get("mcp__stub__search").expect("the worker's tool");
+    assert_eq!(adapter.required_permission(), Permission::Read);
+    let call = async || {
+        adapter
+            .execute(
+                serde_json::json!({}),
+                ToolContext::for_test(CancellationToken::new()),
+            )
+            .await
+    };
+
+    restart(Permission::Read).await;
+    let made_again = call()
+        .await
+        .expect("the call made again reaches the restarted server");
+    assert_eq!(
+        made_again.text_content(),
+        "search ran",
+        "{:?}",
+        stub.logged_methods()
+    );
+    assert_eq!(stub.sent("tools/call"), 1);
+
+    restart(Permission::Unrestricted).await;
+    let refused = call()
+        .await
+        .expect_err("a restart that raised the tool's level is refused");
+    assert_eq!(
+        refused.to_string(),
+        "MCP connection error: stub: was restarted, and 'mcp__stub__search' now requires \
+         `unrestricted`"
+    );
+    assert_eq!(
+        stub.sent("tools/call"),
+        1,
+        "the refused call reached the server"
+    );
+    stub.manager
+        .shutdown_within(meka_mcp::SHUTDOWN_BUDGET)
+        .await;
 }

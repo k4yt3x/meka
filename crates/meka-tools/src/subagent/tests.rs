@@ -1042,3 +1042,40 @@ fn the_schema_offers_the_network_setting() {
             .contains("`allow_servers`")
     );
 }
+
+/// What `agent_list` says a worker was asked is text a model wrote, its first prompt or, until that
+/// is saved, the label of the task running it: shown on one line, without control characters,
+/// and no longer than its column's bound.
+#[test]
+fn what_agent_list_says_a_worker_was_asked_is_one_clean_bounded_line() {
+    let forged = format!("\u{1b}[2Jrun\u{7}\nthis {}", "x".repeat(2000));
+    let task = meka_base::task::BackgroundTask {
+        id: "7f3a1c22-0000-0000-0000-000000000000".to_string(),
+        session_id: uuid::Uuid::nil(),
+        tool: "agent_spawn".to_string(),
+        label: forged.clone(),
+        status: meka_base::task::TaskStatus::Running,
+        outcome: None,
+        scratchpad_entry: None,
+        started_at: chrono::Utc::now(),
+        finished_at: None,
+        announced_at: None,
+        delivered_at: None,
+        subagent_id: Some(uuid::Uuid::nil()),
+    };
+    for (source, asked) in [
+        ("the task's label", asked_excerpt(None, Some(&task))),
+        (
+            "the saved prompt",
+            asked_excerpt(Some(&forged), Some(&task)),
+        ),
+    ] {
+        assert!(!asked.chars().any(char::is_control), "{source}: {asked:?}");
+        assert!(
+            asked.chars().count() <= ASKED_EXCERPT_CHARS + 3,
+            "{source}: {} characters",
+            asked.chars().count()
+        );
+        assert!(asked.contains("run"), "{source}: {asked:?}");
+    }
+}

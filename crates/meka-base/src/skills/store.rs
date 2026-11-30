@@ -642,7 +642,8 @@ pub struct SavedSkill {
 }
 impl SkillCache {
     /// Write one skill into Meka's own root, then make this cache read the store again: the one
-    /// write every door of the store converges on.
+    /// write of a skill's fields or file every door of the store converges on, the model's tools
+    /// among them; a body edit is [`Self::write_body`].
     ///
     /// Asked in this order: the name, by the write rule, before anything else reads it or joins it
     /// onto the root; the priority; a name in a read-only root, whose refusal says where the skill
@@ -732,6 +733,36 @@ impl SkillCache {
         };
         self.invalidate().await;
         Ok(saved)
+    }
+
+    /// Replace one skill's body in Meka's own root while it still reads `expected`
+    /// ([`write_skill_body`]), then make this cache read the store again, whatever the answer: a
+    /// body that changed underneath is the store moving under the index too. `skill_edit`'s
+    /// write, held to [`Self::write`]'s rules: the name by the write rule, a name in a read-only
+    /// root, and a file of Meka's own that does not parse.
+    pub async fn write_body(
+        &self,
+        name: &str,
+        expected: String,
+        body: String,
+    ) -> crate::error::Result<BodyWrite> {
+        use crate::error::MekaError;
+        validate_skill_name(name).map_err(MekaError::Usage)?;
+        let root = self.writable_root()?;
+        let installed = self.current().await;
+        if let Some(refusal) = refuse_foreign_write(&installed, name, &root) {
+            return Err(refusal.into());
+        }
+        if let Some(reason) = installed.skip_reason(name) {
+            return Err(MekaError::Usage(not_a_valid_skill(name, reason)));
+        }
+        let name = name.to_string();
+        let written = blocking(move || {
+            write_skill_body(&root, &name, &expected, &body).map_err(MekaError::Usage)
+        })
+        .await;
+        self.invalidate().await;
+        written
     }
 
     /// Delete one skill's whole directory from Meka's own root, then make this cache read the

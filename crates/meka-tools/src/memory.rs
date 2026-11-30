@@ -25,7 +25,7 @@ use meka_base::{
     permission::Permission,
 };
 use meka_provider::ToolDefinition;
-use meka_store::memory::{MemoryStore, MemoryView, SearchResults, Terms, WriteRequest};
+use meka_store::memory::{IfExists, MemoryStore, MemoryView, MemoryWrite, SearchResults, Terms};
 
 use super::{
     Tool, ToolOutput,
@@ -152,32 +152,13 @@ impl Tool for MemoryWriteTool {
     ) -> Result<ToolOutput> {
         let name = require_str(&input, "name", "memory_write")?;
         let name = name.as_str();
-        memory::validate_memory_name(name).map_err(|message| MekaError::ToolExecution {
-            tool_name: "memory_write".to_string(),
-            message,
-        })?;
         // Omit-to-keep, like `body`, `tags` and `priority`: the only copy of a description the
         // agent can see is the index's, elided to 500 characters, so requiring it would make a
         // body-only refinement rewrite a long description as its elision. The store resolves the
         // absence in SQL, and refuses it when the write would create the memory rather than update
-        // one.
-        let description = match optional_str(&input, "description", "memory_write")? {
-            None => None,
-            Some(text) => {
-                // Whitespace is not the same question as "renders as nothing": format characters
-                // are not whitespace, so three zero-width spaces would pass and render as blank in
-                // the index the model reads every turn.
-                if !memory::description_says_something(text) {
-                    return Err(MekaError::ToolExecution {
-                        tool_name: "memory_write".to_string(),
-                        message: "'description' renders as nothing once formatting characters are \
-                             stripped"
-                            .to_string(),
-                    });
-                }
-                Some(text.to_string())
-            }
-        };
+        // one. Every rule of what the fields may hold is `MemoryStore::put`'s, the write every
+        // door converges on.
+        let description = optional_str(&input, "description", "memory_write")?.map(str::to_string);
         // An absent `body` means "leave it alone", not "make it empty": the schema marks the field
         // optional, so the call that changes only a priority is one the tool invites, and rendering
         // the absence as `""` would silently delete everything the memory said. `Some("")` is still
@@ -204,34 +185,17 @@ impl Tool for MemoryWriteTool {
                     .map_err(|message| tool_error("memory_write", message))?,
             ),
         };
-        // The same omit-to-keep rule and the same refusal of a malformed list as `tags`.
-        let references: Option<Vec<String>> =
-            match string_or_list(&input, "references", "memory_write")? {
-                None => None,
-                Some(list) => Some(
-                    memory::normalize_references(&list)
-                        .map_err(|message| tool_error("memory_write", message))?,
-                ),
-            };
+        // The same omit-to-keep rule as `tags`.
+        let references: Option<Vec<String>> = string_or_list(&input, "references", "memory_write")?;
         // A blank is a value here, as it is in `body` and `expires`: `""` clears the source.
-        let source = match optional_str_allowing_empty(&input, "source", "memory_write")? {
-            None => None,
-            Some(text) => Some(
-                memory::normalize_source(text)
-                    .map_err(|message| tool_error("memory_write", message))?,
-            ),
-        };
+        let source =
+            optional_str_allowing_empty(&input, "source", "memory_write")?.map(str::to_string);
         let verified =
             super::util::optional_bool(&input, "verified", "memory_write")?.unwrap_or(false);
         // Three answers, like the store's field: absent keeps, `""` clears, anything else is a
-        // moment the parser has to accept.
-        let expires_at = match optional_str_allowing_empty(&input, "expires", "memory_write")? {
-            None => None,
-            Some(raw) if meka_base::text::is_blank(raw) => Some(None),
-            Some(raw) => Some(Some(
-                memory::parse_expiry(raw).map_err(|message| tool_error("memory_write", message))?,
-            )),
-        };
+        // moment the store's parser has to accept.
+        let expires =
+            optional_str_allowing_empty(&input, "expires", "memory_write")?.map(str::to_string);
         // The tier, as the store takes it: `None` keeps a stored memory's tier and creates in
         // the session's own, an empty project is the global tier. `project` names the session's,
         // and a session on none has no such tier to name.
@@ -263,16 +227,6 @@ impl Tool for MemoryWriteTool {
         // one transaction) but for the near-duplicate check below, which is a read.
         let _duplicate_guard = self.memories.lock_duplicate_check().await;
 
-        // Normalized before the write so the doors agree on what a tag is: `Infra` and ` infra `
-        // are the same label, and a duplicate would otherwise be stored twice in one column.
-        let tags = match tags {
-            Some(tags) => Some(
-                memory::normalize_tags(&tags)
-                    .map_err(|message| tool_error("memory_write", message))?,
-            ),
-            None => None,
-        };
-
         // Read before the write, since the write is what creates the row, and kept whole: the
         // confirmation needs to know whether there was a body to keep rather than merely a row, or
         // it would claim to have kept the body of a memory that had none, and the change reported
@@ -301,24 +255,20 @@ impl Tool for MemoryWriteTool {
         // stale between the check above and this.
         let written = self
             .memories
-            .write(WriteRequest {
+            .put(MemoryWrite {
                 name: name.to_string(),
                 view: view.clone(),
                 project,
-                // Normalized to one line here rather than only at `PUT /v1/memories/{name}`, so all
-                // three write doors store what `meka memory export` writes and a round trip is
-                // byte-exact.
-                description: description
-                    .as_deref()
-                    .map(meka_base::entry::normalize_description),
+                description,
                 tags,
                 body,
                 priority,
                 load,
                 references,
                 source,
-                expires_at,
+                expires,
                 verified,
+                if_exists: IfExists::Replace,
             })
             .await
             .map_err(|error| tool_error("memory_write", error))?;

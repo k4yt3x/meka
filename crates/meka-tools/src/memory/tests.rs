@@ -1,3 +1,4 @@
+use meka_store::memory::WriteRequest;
 use tokio_util::sync::CancellationToken;
 
 use super::*;
@@ -216,7 +217,7 @@ async fn a_description_of_only_formatting_characters_is_refused() {
         .await
         .expect_err("a description that renders as nothing must not be stored");
     assert!(
-        refused.to_string().contains("renders as nothing"),
+        refused.to_string().contains("description"),
         "and the refusal has to name the reason: {refused}"
     );
     assert!(
@@ -2673,7 +2674,10 @@ async fn written_project(memories: &MemoryStore, name: &str) -> String {
 /// no project tier to name.
 #[tokio::test]
 async fn memory_write_files_into_the_session_s_project_unless_tier_says_otherwise() {
-    let memories = store().await;
+    // A store that has the project, since a write that names a project's tier asks for it.
+    let database = meka_store::Store::for_test().await;
+    database.add_project("webdev").await.expect("the project");
+    let memories = database.memory_store(true, meka_base::config::MEMORY_INLINE_MAX_BYTES_DEFAULT);
     let write = MemoryWriteTool {
         memories: memories.clone(),
         project: on_project("webdev"),
@@ -2942,4 +2946,57 @@ async fn the_duplicate_note_and_the_read_follow_the_view() {
     .await
     .expect_err("another project's memory is unknown here");
     assert!(refused.to_string().contains("elsewhere"), "{refused}");
+}
+
+/// A refusal of `memory_write` reads as its message alone, under the failure label: the store's
+/// refusals of a write (a description a create needs, a tier the name may not take, the inline
+/// budget) carry no error kind into the result the model reads.
+#[tokio::test]
+async fn a_memory_write_refusal_reads_without_an_error_kind() {
+    let memories = store().await;
+    let write = MemoryWriteTool {
+        memories: memories.clone(),
+        project: Default::default(),
+    };
+    let refused = write
+        .execute(
+            serde_json::json!({"name": "brand-new", "body": "text"}),
+            crate::ToolContext::for_test(CancellationToken::new()),
+        )
+        .await
+        .expect_err("a create without a description is refused");
+    let read = ToolOutput::from_error(&refused).text_content();
+    assert!(read.contains("a description is required"), "{read}");
+    assert!(
+        !read.contains("invalid request"),
+        "the model reads an error kind in: {read}"
+    );
+}
+
+/// `memory_write` writes through the store's one door for a write, so a rule the door holds holds
+/// for the model too: a tier of a project the store does not have is refused, and nothing is
+/// written.
+#[tokio::test]
+async fn memory_write_refuses_the_tier_of_a_project_the_store_does_not_have() {
+    let memories = store().await;
+    let write = MemoryWriteTool {
+        memories: memories.clone(),
+        project: on_project("gone"),
+    };
+    let refused = write
+        .execute(
+            serde_json::json!({"name": "stack", "description": "Uses pnpm", "tier": "project"}),
+            crate::ToolContext::for_test(CancellationToken::new()),
+        )
+        .await
+        .expect_err("a project the store does not have is refused");
+    assert!(refused.to_string().contains("'gone'"), "{refused}");
+    assert!(
+        memories
+            .get("stack", &MemoryView::All)
+            .await
+            .expect("get")
+            .is_none(),
+        "nothing was written"
+    );
 }

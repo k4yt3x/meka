@@ -72,26 +72,57 @@ pub(crate) const MAX_MCP_IMAGE_BYTES: usize = 10 * meka_base::text::MIB;
 
 /// Tools one MCP server may advertise before the list is cut.
 ///
-/// `list_all_tools` pages until the server stops offering a cursor, so a server that keeps offering
-/// one keeps Meka reading, and every tool it returns costs a `ToolDefinition` resident for the
-/// session plus a line in the catalog the model reads on every turn. The cap is far above any
-/// real server (the largest published ones advertise dozens) and exists so the ceiling belongs to
-/// Meka rather than to whatever is on the other end of the socket.
+/// A listing pages until the server stops offering a cursor, so a server that keeps offering one
+/// would keep Meka reading for the request's whole bound; [`list_paged`] stops once past this, and
+/// every tool kept costs a `ToolDefinition` resident for the session plus a line in the catalog
+/// the model reads on every turn. The cap is far above any real server (the largest published ones
+/// advertise dozens) and exists so the ceiling belongs to Meka rather than to whatever is on the
+/// other end of the socket.
 pub const MAX_MCP_TOOLS_PER_SERVER: usize = 512;
 
-/// Keep at most [`MAX_MCP_TOOLS_PER_SERVER`] of what a server advertised, warning when it bites.
+/// Resources, or prompts, one MCP server's listing may hold before it is cut, read as
+/// [`MAX_MCP_TOOLS_PER_SERVER`] is: a listing goes whole to the model in a tool result. Far above
+/// the tools' cap, since a server of files lists one resource per file, and far above any real
+/// server's.
+pub(crate) const MAX_MCP_LISTED_PER_SERVER: usize = 10_000;
+
+/// Read a listing page by page, `page` fetching the one after its cursor, until the server stops
+/// offering a cursor or more than `cap` entries are in: what a server that keeps offering cursors
+/// costs is `cap` and one page, not whatever it sends until the request's bound. The entries read
+/// come back whole, for [`cap_listing`] to cut and count what it drops.
+async fn list_paged<T, Fut>(
+    cap: usize,
+    page: impl Fn(rmcp::model::PaginatedRequestParams) -> Fut,
+) -> std::result::Result<Vec<T>, ServiceError>
+where
+    Fut: std::future::Future<Output = std::result::Result<(Vec<T>, Option<String>), ServiceError>>,
+{
+    let mut listed = Vec::new();
+    let mut cursor = None;
+    loop {
+        let (entries, next) =
+            page(rmcp::model::PaginatedRequestParams::default().with_cursor(cursor)).await?;
+        listed.extend(entries);
+        match next {
+            Some(next) if listed.len() <= cap => cursor = Some(next),
+            _ => return Ok(listed),
+        }
+    }
+}
+
+/// Keep at most `cap` of the `what` a server listed, warning when it bites.
 ///
-/// A free function rather than an inline block so the bound is assertable: reaching it through
-/// `list_tools_bounded` needs a live server, so raising the constant to `usize::MAX` would leave
-/// every suite green. The tool list is held per session and re-sent in every request's tools
-/// array, so an unbounded one is resident cost on every turn, not just at connect.
-fn cap_advertised_tools<T>(listed: Vec<T>, server_name: &str) -> Vec<T> {
-    if listed.len() > MAX_MCP_TOOLS_PER_SERVER {
+/// A free function rather than an inline block so the bound is assertable: reaching it through a
+/// listing needs a live server, so raising a cap to `usize::MAX` would leave every suite green.
+/// The tool list is held per session and re-sent in every request's tools array, so an unbounded
+/// one is resident cost on every turn, not just at connect.
+fn cap_listing<T>(listed: Vec<T>, cap: usize, what: &str, server_name: &str) -> Vec<T> {
+    if listed.len() > cap {
         tracing::warn!(
-            "MCP server '{server_name}' advertised {listed} tools; keeping the first {MAX_MCP_TOOLS_PER_SERVER}",
+            "MCP server '{server_name}' listed {listed} {what} or more; keeping the first {cap}",
             listed = listed.len()
         );
-        return listed.into_iter().take(MAX_MCP_TOOLS_PER_SERVER).collect();
+        return listed.into_iter().take(cap).collect();
     }
     listed
 }
@@ -355,7 +386,6 @@ fn build_entry(
     original_config: &McpServerConfig,
     overlay: &meka_base::config::McpOverlay,
     credential_generation: u64,
-    subscriptions: subscriptions::Subscriptions,
     basis: &EntryBasis<'_>,
 ) -> Result<Arc<ServerEntry>> {
     let (config, unresolved) = settle_entry(original_config, overlay);
@@ -423,7 +453,7 @@ fn build_entry(
         dropped_tools: std::sync::atomic::AtomicUsize::new(0),
         listings: ToolListings::default(),
         connection: std::sync::atomic::AtomicU64::new(0),
-        subscriptions,
+        subscriptions: subscriptions::Subscriptions::default(),
         legacy_era: std::sync::atomic::AtomicBool::new(false),
         connects: Arc::clone(basis.connects),
     }))
@@ -687,11 +717,15 @@ pub struct NotConnected {
 }
 
 /// A request's hold on the connection it runs on; see [`ServerEntry::live_connection`].
+#[derive(Clone)]
 pub(crate) struct LiveConnection {
     /// The connection's peer, which the request is sent through.
     pub(crate) peer: Peer<RoleClient>,
     /// Which of the entry's connections this is, for [`ServerEntry::renew_rejected`].
     pub(crate) generation: u64,
+    /// Which connection this is to its handler, which a call registers under in the progress
+    /// registry so what the server sends on this connection finds the calls made on it alone.
+    pub(crate) connection: progress::ConnectionId,
     _service: Arc<McpRunningService>,
 }
 
@@ -849,8 +883,10 @@ pub struct ServerEntry {
     /// up, set when the connector starts; an entry of a manager that never started one (a
     /// throwaway for `meka mcp reconnect`) has no background to hand it to.
     pub(crate) background_retry: OnceLock<BackgroundRetry>,
-    /// How many tools the last `tools/list` dropped to stay under [`MAX_MCP_TOOLS_PER_SERVER`].
-    /// Recorded so the cap is *disclosed* rather than only logged: a tool that vanished between
+    /// How many tools the last `tools/list` read and dropped to stay under
+    /// [`MAX_MCP_TOOLS_PER_SERVER`]: the rest of the page that crossed it, since no page after it
+    /// is read, so a server may offer more than this. Recorded so the cap is *disclosed* rather
+    /// than only logged: a tool that vanished between
     /// what the server offers and what Meka registered is indistinguishable, from the outside,
     /// from a tool the server never had.
     pub dropped_tools: std::sync::atomic::AtomicUsize,
@@ -998,9 +1034,9 @@ impl ServerEntry {
 
     /// `tools/list`, bounded in both time and count.
     ///
-    /// `list_all_tools` follows the server's pagination cursor to exhaustion, so a server that
-    /// answers slowly holds the caller open with no deadline, and one that keeps handing back
-    /// cursors grows the tool set without limit. Every caller (the connect path, a
+    /// A listing follows the server's pagination cursor, so a server that answers slowly holds the
+    /// caller open with no deadline, and one that keeps handing back cursors grows the tool set
+    /// without limit unless the reading stops ([`list_paged`]). Every caller (the connect path, a
     /// `tools/list_changed` refresh and `meka mcp tools`) wants both bounds.
     pub(crate) async fn list_tools_bounded(
         &self,
@@ -1008,7 +1044,12 @@ impl ServerEntry {
     ) -> Result<Vec<rmcp::model::Tool>> {
         // Held while it runs, as every request's is, so a shutdown's grace waits for it too.
         let connection = self.live_connection().await?;
-        let listed = tokio::time::timeout(timeout, connection.peer.list_all_tools())
+        let peer = &connection.peer;
+        let listing = list_paged(MAX_MCP_TOOLS_PER_SERVER, |params| async move {
+            let page = peer.list_tools(Some(params)).await?;
+            Ok((page.tools, page.next_cursor))
+        });
+        let listed = tokio::time::timeout(timeout, listing)
             .await
             .map_err(|_elapsed| MekaError::McpConnection {
                 server_name: self.server_name.clone(),
@@ -1030,7 +1071,7 @@ impl ServerEntry {
         drop(connection);
 
         let advertised = listed.len();
-        let kept = cap_advertised_tools(listed, &self.server_name);
+        let kept = cap_listing(listed, MAX_MCP_TOOLS_PER_SERVER, "tools", &self.server_name);
         self.dropped_tools.store(
             advertised.saturating_sub(kept.len()),
             std::sync::atomic::Ordering::Relaxed,
@@ -1073,6 +1114,7 @@ impl ServerEntry {
             return Ok(LiveConnection {
                 peer: service.peer().clone(),
                 generation: self.connection.load(std::sync::atomic::Ordering::SeqCst),
+                connection: service.service().connection(),
                 _service: Arc::clone(service),
             });
         }
@@ -1099,11 +1141,11 @@ impl ServerEntry {
         attempt: F,
     ) -> Result<std::result::Result<T, ServiceError>>
     where
-        F: Fn(Peer<RoleClient>) -> Fut,
+        F: Fn(LiveConnection) -> Fut,
         Fut: std::future::Future<Output = std::result::Result<T, ServiceError>>,
     {
         let first = self.live_connection().await?;
-        match attempt(first.peer.clone()).await {
+        match attempt(first.clone()).await {
             Err(ServiceError::TransportClosed) => self.reconnect(cancellation).await?,
             Err(error)
                 if self.config().headers_helper.is_some() && rejected_as_unauthorized(&error) =>
@@ -1116,7 +1158,7 @@ impl ServerEntry {
         }
         drop(first);
         let second = self.live_connection().await?;
-        Ok(attempt(second.peer.clone()).await)
+        Ok(attempt(second).await)
     }
 
     /// Replace connection `seen` with a fresh one, whether or not its transport has closed: what a
@@ -1352,8 +1394,9 @@ impl ServerEntry {
     /// The connect future is `!Send` for an OAuth-authenticated server (rmcp's auth module holds a
     /// `!Sync` closure slot across an await), so each attempt is driven on a `spawn_blocking`
     /// thread with the outer runtime's `Handle` to keep `Tool::execute`'s `Send` bound satisfied.
-    /// The caller's stop leaves that thread to its own end; the bound and a shutdown end it from
-    /// inside its own future.
+    /// The caller's stop, the bound and a shutdown all end it from inside its own future, and the
+    /// thread is waited for, so a connect that lands is adopted or refused and closed, never
+    /// dropped with a handle nobody awaits.
     async fn reconnect_attempts(
         self: &Arc<Self>,
         cancellation: &tokio_util::sync::CancellationToken,
@@ -1379,10 +1422,11 @@ impl ServerEntry {
             }
             let handle = tokio::runtime::Handle::current();
             let entry = Arc::clone(self);
+            let stop = cancellation.clone();
             let connecting = self.connects.connecting();
-            // The bound and the stop sit inside the blocking thread's own future, which is the
+            // The bound and every stop sit inside the blocking thread's own future, which is the
             // one thing that can end it: dropping the join handle out here abandons the thread,
-            // and with it the child the connect was spawning.
+            // and with it the child the connect was spawning or the connection it lands.
             let connect = tokio::task::spawn_blocking(move || {
                 let _connecting = connecting;
                 handle.block_on(async {
@@ -1390,6 +1434,7 @@ impl ServerEntry {
                         biased;
                         _ = entry.connects.stopping().cancelled() => None,
                         _ = entry.removed.cancelled() => None,
+                        _ = stop.cancelled() => Some(Err(MekaError::Interrupted)),
                         result = tokio::time::timeout(bound, connector::connect_server(&entry)) => {
                             Some(result.unwrap_or_else(|_elapsed| Err(MekaError::McpConnection {
                                 server_name: entry.server_name.clone(),
@@ -1402,15 +1447,13 @@ impl ServerEntry {
             // Counted until the service is adopted or refused: the thread's own count ends when
             // its future returns, and a shutdown must not pass between the two.
             let landing = self.connects.connecting();
-            let result = tokio::select! {
-                result = connect => result,
-                _ = cancellation.cancelled() => return Err(MekaError::Interrupted),
-            };
+            let result = connect.await;
 
             match result {
                 // Ended by a shutdown: the entry is about to be closed, so nothing is recorded
                 // against it and no retry spawned.
                 Ok(None) => return Err(self.shutdown_refusal()),
+                Ok(Some(Err(MekaError::Interrupted))) => return Err(MekaError::Interrupted),
                 Ok(Some(Ok(new_service))) => {
                     self.adopt_connection(new_service).await?;
                     drop(landing);
@@ -1610,7 +1653,6 @@ impl McpClientManager {
                 original_config,
                 &overlay,
                 generations.get(&original_config.name).copied().unwrap_or(0),
-                subscriptions::Subscriptions::default(),
                 &basis,
             )?;
             // A refused entry is not pending: it is failed for good, and the connector's
@@ -1956,20 +1998,16 @@ impl McpClientManager {
         config: &McpServerConfig,
         credential_generation: u64,
     ) -> Result<Arc<ServerEntry>> {
-        self.start_entry(
-            config,
-            credential_generation,
-            subscriptions::Subscriptions::default(),
-        )
+        let entry = self.prepare_entry(config, credential_generation)?;
+        self.start_entry(entry)
     }
 
-    /// [`Self::add_server`], the entry holding `subscriptions` from the start, so its first
-    /// connection is asked for them.
-    fn start_entry(
-        self: &Arc<Self>,
+    /// `config` as an entry of this manager, through [`build_entry`], the one builder: validated,
+    /// and reachable by nothing until [`Self::start_entry`] puts it in service.
+    fn prepare_entry(
+        &self,
         config: &McpServerConfig,
         credential_generation: u64,
-        subscriptions: subscriptions::Subscriptions,
     ) -> Result<Arc<ServerEntry>> {
         let basis = EntryBasis {
             token_store: self.token_store.as_ref(),
@@ -1978,21 +2016,19 @@ impl McpClientManager {
             directories: &self.directories,
             connects: &self.connects,
         };
-        let entry = build_entry(
-            config,
-            self.overlay(),
-            credential_generation,
-            subscriptions,
-            &basis,
-        )?;
+        build_entry(config, self.overlay(), credential_generation, &basis)
+    }
+
+    /// Put `entry`, from [`Self::prepare_entry`], in service under its name and connect it.
+    fn start_entry(self: &Arc<Self>, entry: Arc<ServerEntry>) -> Result<Arc<ServerEntry>> {
         let mut servers = meka_base::sync::write(&self.servers);
-        if servers.contains_key(&config.name) {
+        if servers.contains_key(&entry.server_name) {
             return Err(MekaError::McpConnection {
-                server_name: config.name.clone(),
+                server_name: entry.server_name.clone(),
                 message: "duplicate server name".to_string(),
             });
         }
-        servers.insert(config.name.clone(), Arc::clone(&entry));
+        servers.insert(entry.server_name.clone(), Arc::clone(&entry));
         drop(servers);
         let connect_timeout = self.request_timeout();
         self.wire_entry(&entry, connect_timeout);
@@ -2105,18 +2141,17 @@ impl McpClientManager {
     /// for a change to what the connection is made from, a changed `url` or a flipped `disabled`,
     /// and for a credential written under the running entry. The subscriptions sessions held on
     /// the entry taken out are held on the new one, whose first connection is asked for them: the
-    /// sessions asked for them, and a restart is no unsubscribe.
+    /// sessions asked for them, and a restart is no unsubscribe. The new entry is built ahead of
+    /// the taking out, so a configuration the builder refuses leaves the running one serving.
     pub async fn replace_server(
         self: &Arc<Self>,
         config: &McpServerConfig,
         credential_generation: u64,
     ) -> Result<Arc<ServerEntry>> {
+        let entry = self.prepare_entry(config, credential_generation)?;
         let previous = self.take_out(&config.name, CloseReason::Replaced).await?;
-        self.start_entry(
-            config,
-            credential_generation,
-            subscriptions::Subscriptions::carried_from(&previous.subscriptions),
-        )
+        entry.subscriptions.carry_from(&previous.subscriptions);
+        self.start_entry(entry)
     }
 
     /// Put `config`'s policy keys in place on the running server of the same name, keeping its
@@ -2345,20 +2380,34 @@ impl McpClientManager {
                 // Bounded here rather than inside: a reconnect retries an HTTP transport up to
                 // five times with its own backoff and wraps none of it in a timeout, so an
                 // endpoint that blackholes connections would hold this request far past the
-                // budget the caller passed in. The re-list it ends with carries its own bound, so
-                // this covers the whole of it either way.
-                tokio::time::timeout(
-                    connect_timeout,
-                    entry.reconnect_replacing(
-                        entry.connection.load(std::sync::atomic::Ordering::SeqCst),
-                        &tokio_util::sync::CancellationToken::new(),
-                    ),
-                )
-                .await
-                .map_err(|_| MekaError::McpConnection {
-                    server_name: server_name.to_string(),
-                    message: format!("reconnect did not complete within {connect_timeout:?}"),
-                })??;
+                // budget the caller passed in. The bound stops the reconnect as an interrupt does,
+                // from inside the connect's own thread, and the reconnect is waited for: dropped at
+                // the bound, it would leave a connect landing with nothing to adopt or close it.
+                // The re-list a landed connect ends with carries its own bound.
+                let bound = tokio_util::sync::CancellationToken::new();
+                let reconnect = entry.reconnect_replacing(
+                    entry.connection.load(std::sync::atomic::Ordering::SeqCst),
+                    &bound,
+                );
+                tokio::pin!(reconnect);
+                let replaced = tokio::select! {
+                    replaced = &mut reconnect => replaced,
+                    () = tokio::time::sleep(connect_timeout) => {
+                        bound.cancel();
+                        reconnect.await
+                    }
+                };
+                match replaced {
+                    Err(MekaError::Interrupted) if bound.is_cancelled() => {
+                        return Err(MekaError::McpConnection {
+                            server_name: server_name.to_string(),
+                            message: format!(
+                                "reconnect did not complete within {connect_timeout:?}"
+                            ),
+                        });
+                    }
+                    replaced => replaced?,
+                }
             }
             ServerState::Failed { .. } => {
                 // Under `reconnect_lock`, which is the same guard `retry_until_connected` takes
@@ -2689,10 +2738,23 @@ pub async fn list_resources(
 ) -> Result<Vec<Resource>> {
     bounded(entry, "resources/list", cancellation, async {
         entry
-            .on_a_connection(cancellation, |peer| async move {
-                peer.list_all_resources().await
+            .on_a_connection(cancellation, |connection| async move {
+                let peer = &connection.peer;
+                list_paged(MAX_MCP_LISTED_PER_SERVER, |params| async move {
+                    let page = peer.list_resources(Some(params)).await?;
+                    Ok((page.resources, page.next_cursor))
+                })
+                .await
             })
             .await?
+            .map(|listed| {
+                cap_listing(
+                    listed,
+                    MAX_MCP_LISTED_PER_SERVER,
+                    "resources",
+                    &entry.server_name,
+                )
+            })
             .map_err(|error| MekaError::McpConnection {
                 server_name: entry.server_name.clone(),
                 message: format!("failed to list resources: {error}"),
@@ -2736,7 +2798,9 @@ pub async fn read_resource(
             message: format!("failed to read resource '{uri}': {error}"),
         };
         entry
-            .on_a_connection(cancellation, |peer| rounds(entry, peer, params.clone()))
+            .on_a_connection(cancellation, |connection| {
+                rounds(entry, connection.peer, params.clone())
+            })
             .await?
             .map_err(failed)
     })
@@ -2749,11 +2813,23 @@ pub async fn list_prompts(
 ) -> Result<Vec<Prompt>> {
     bounded(entry, "prompts/list", cancellation, async {
         entry
-            .on_a_connection(
-                cancellation,
-                |peer| async move { peer.list_all_prompts().await },
-            )
+            .on_a_connection(cancellation, |connection| async move {
+                let peer = &connection.peer;
+                list_paged(MAX_MCP_LISTED_PER_SERVER, |params| async move {
+                    let page = peer.list_prompts(Some(params)).await?;
+                    Ok((page.prompts, page.next_cursor))
+                })
+                .await
+            })
             .await?
+            .map(|listed| {
+                cap_listing(
+                    listed,
+                    MAX_MCP_LISTED_PER_SERVER,
+                    "prompts",
+                    &entry.server_name,
+                )
+            })
             .map_err(|error| MekaError::McpConnection {
                 server_name: entry.server_name.clone(),
                 message: format!("failed to list prompts: {error}"),
@@ -2799,7 +2875,9 @@ pub async fn get_prompt(
             message: format!("failed to render prompt '{name}': {error}"),
         };
         entry
-            .on_a_connection(cancellation, |peer| rounds(entry, peer, params.clone()))
+            .on_a_connection(cancellation, |connection| {
+                rounds(entry, connection.peer, params.clone())
+            })
             .await?
             .map_err(failed)
     })

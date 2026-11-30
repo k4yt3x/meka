@@ -828,3 +828,61 @@ fn full_export_includes_pre_compaction_turns() {
         "full export must include the retained tail:\n{markdown}"
     );
 }
+
+/// A worker's site whose level is held under `parent`'s and whose working directory is `cwd`,
+/// held within `parent`'s reach as a spawn holds it.
+fn worker_of(parent: &ToolSite, cwd: &std::path::Path) -> ToolSite {
+    ToolSite {
+        permission: meka_base::permission::SharedPermission::with_ceiling(
+            meka_base::permission::Permission::Workspace,
+            meka_base::permission::EnabledPermissions::ALL,
+            &parent.permission,
+        ),
+        cwd: meka_base::workspace::SharedCwd::new(cwd.to_path_buf()),
+        within: Some(Arc::new(parent.clone())),
+        ..ToolSite::for_test()
+    }
+}
+
+/// A worker writes only where its parent's reach lets it, judged at the parent's level as it
+/// stands: a worker given a directory of its own under an `unrestricted` parent writes there, and
+/// once the parent is lowered to `workspace` it writes there no longer, as its parent cannot. A
+/// worker that took the parent's directory when it was spawned loses it the same way once the
+/// parent moves away from it.
+#[test]
+fn a_worker_writes_only_within_its_parent_s_reach_as_it_stands() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let (home, elsewhere, moved) = (
+        temp.path().join("home"),
+        temp.path().join("elsewhere"),
+        temp.path().join("moved"),
+    );
+    for directory in [&home, &elsewhere, &moved] {
+        std::fs::create_dir_all(directory).expect("a directory");
+    }
+    let parent = ToolSite::for_test().with_cwd(meka_base::workspace::SharedCwd::new(home.clone()));
+    let directories = meka_base::paths::Directories::new(None, None);
+    let admits = |site: &ToolSite, target: &std::path::Path| {
+        site.write_scope(meka_base::workspace::WriteLocks::default(), &directories)
+            .admit_shown(&site.cwd, target, target)
+    };
+
+    let scoped = worker_of(&parent, &elsewhere);
+    let bare = worker_of(&parent, &home);
+    assert_eq!(admits(&scoped, &elsewhere.join("out")), Ok(()));
+
+    parent
+        .permission
+        .set_unchecked(meka_base::permission::Permission::Workspace);
+    assert!(
+        admits(&scoped, &elsewhere.join("out")).is_err(),
+        "a worker wrote where its lowered parent cannot"
+    );
+    assert_eq!(admits(&bare, &home.join("out")), Ok(()));
+
+    parent.cwd.set(moved.clone());
+    assert!(
+        admits(&bare, &home.join("out")).is_err(),
+        "a worker wrote in the directory its parent moved away from"
+    );
+}

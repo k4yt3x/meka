@@ -1015,9 +1015,7 @@ impl ToolRegistry {
     /// test above that routes their reads and writes through its own `Files`.
     #[cfg(any(test, feature = "testing"))]
     pub fn register_file_tools_for_test(&self, site: crate::session::ToolSite) {
-        let scope = meka_base::workspace::WriteScope::new(
-            site.permission.clone(),
-            site.roots.clone(),
+        let scope = site.write_scope(
             meka_base::workspace::WriteLocks::default(),
             &meka_base::paths::Directories::new(None, None),
         );
@@ -1364,12 +1362,7 @@ impl ToolRegistry {
         let read_tracker = self.read_tracker.clone();
         // One scope for every tool that writes a path the user named, so `file_write`, `file_edit`
         // and `scratchpad_save_file` cannot end up judging the boundary differently.
-        let write_scope = meka_base::workspace::WriteScope::new(
-            site.permission.clone(),
-            site.roots.clone(),
-            core.write_locks.clone(),
-            &core.directories,
-        );
+        let write_scope = site.write_scope(core.write_locks.clone(), &core.directories);
         *meka_base::sync::write(&self.write_scope) = Some(write_scope.clone());
         self.register_builtin(Arc::new(file::ReadFileTool {
             read_tracker: read_tracker.clone(),

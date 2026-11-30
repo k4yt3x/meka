@@ -1841,6 +1841,35 @@ fn a_host_names_no_crate_below_the_runtime_but_as_the_ledger_allows() {
     );
 }
 
+/// The skill store's writes have one door each in `SkillCache` (`write`, `write_body`, `delete`),
+/// which holds every rule of the write and runs it off the runtime's workers; the model's tools
+/// write through it, so a rule the door gains reaches them as it reaches the hosts, and name none
+/// of [`SKILL_WRITERS`].
+#[test]
+fn the_tools_write_skills_through_the_skill_cache() {
+    let root = workspace_root();
+    let tools = root.join("crates/meka-tools/src");
+    let named: Vec<String> = workspace_production_files(root)
+        .into_iter()
+        .filter(|path| path.starts_with(&tools))
+        .flat_map(|path| {
+            let source = fs::read_to_string(&path).expect("read a source file");
+            names_below_the_runtime(&source)
+                .into_iter()
+                .filter(|named| named.starts_with("meka_base::skills::"))
+                .map(move |named| {
+                    let relative = path.strip_prefix(root).unwrap_or(&path).display();
+                    format!("{relative} names {named}")
+                })
+        })
+        .collect();
+    assert!(
+        named.is_empty(),
+        "a tool writes a skill around `SkillCache`:\n  {}",
+        named.join("\n  ")
+    );
+}
+
 /// The rule over a fixture: a host that names the store, or a skill writer through the base
 /// by name, alias or glob, is refused, a ledger entry allows what it names, and one that no longer
 /// holds is refused. Not read: a file outside the list or whose path only begins as a listed one's,

@@ -15,7 +15,7 @@ use meka_base::{
     ports::{Asks, ElicitationResponse, Events},
 };
 use rmcp::{
-    ClientLifecycleMode, ErrorData as McpError, Peer, RoleClient,
+    ClientLifecycleMode, ErrorData as McpError, RoleClient,
     handler::client::ClientHandler,
     model::{
         CallToolRequest, CallToolRequestParams, CancelledNotificationParam, ClientRequest,
@@ -27,7 +27,9 @@ use rmcp::{
     service::{NotificationContext, PeerRequestOptions, RequestContext, ServiceError},
 };
 
-use super::{MAX_MCP_IMAGE_BYTES, McpClientContext, ServerEntry};
+use super::{
+    LiveConnection, MAX_MCP_IMAGE_BYTES, McpClientContext, ServerEntry, progress::ConnectionId,
+};
 
 /// A trait rather than an inherent method because `ElicitationResponse` is `meka_base`'s and the
 /// result is rmcp's, which the base crate does not depend on.
@@ -88,6 +90,10 @@ pub(super) fn stdio_probe() -> ClientLifecycleMode {
 pub struct MekaClientHandler {
     server_name: Arc<str>,
     context: Arc<McpClientContext>,
+    /// Which connection this handler serves, the key its calls are registered under in the
+    /// progress registry: what a notification or a request the server sends on it is matched
+    /// against, since rmcp's tokens repeat from one connection to the next.
+    connection: ConnectionId,
     /// The process id of the stdio child the connection runs over, `None` over HTTP. Held here,
     /// where every door that closes a connection reads it from the connection itself, because the
     /// transport that owns the child is out of reach inside rmcp's task.
@@ -96,18 +102,29 @@ pub struct MekaClientHandler {
 
 impl MekaClientHandler {
     pub(crate) fn new(server_name: String, context: Arc<McpClientContext>) -> Self {
+        let connection = context.progress.open_connection();
         Self {
             server_name: Arc::from(server_name),
             context,
+            connection,
             child_process_id: None,
         }
     }
 
     /// This handler for a connection over the stdio child `process_id`. Each child gets its own,
-    /// so a probe's child and the legacy handshake's are never confused.
+    /// with a connection of its own, so a probe's child and the legacy handshake's are never
+    /// confused.
     pub(crate) fn with_child_process_id(mut self, process_id: Option<u32>) -> Self {
+        self.connection = self.context.progress.open_connection();
         self.child_process_id = process_id;
         self
+    }
+
+    /// Which connection this handler serves; see [`ProgressRegistry::register`].
+    ///
+    /// [`ProgressRegistry::register`]: crate::progress::ProgressRegistry::register
+    pub(crate) fn connection(&self) -> ConnectionId {
+        self.connection
     }
 
     /// The process id of the stdio child the connection runs over, `None` over HTTP.
@@ -191,8 +208,12 @@ impl ClientHandler for MekaClientHandler {
     ) -> impl Future<Output = ()> + Send + '_ {
         let server = Arc::clone(&self.server_name);
         let context = Arc::clone(&self.context);
+        let connection = self.connection;
         async move {
-            context.progress.dispatch(server.as_ref(), params).await;
+            context
+                .progress
+                .dispatch(connection, server.as_ref(), params)
+                .await;
         }
     }
 
@@ -228,13 +249,15 @@ impl ClientHandler for MekaClientHandler {
     ) -> impl Future<Output = std::result::Result<ElicitResult, McpError>> + Send + '_ {
         let server = Arc::clone(&self.server_name);
         let context = Arc::clone(&self.context);
+        let connection = self.connection;
         async move {
-            // The caller is the in-flight call's, found through the progress registry. With no
-            // call from `server` in flight (the server elicited outside a tool call, or the
-            // progress guard already dropped) there is no human to ask, and with calls from two
-            // sessions in flight there is no telling which human, so declining is the answer in
-            // both cases rather than a guess that lands the prompt in the wrong session.
-            let (caller, deadline) = match context.progress.elicitation_route(server.as_ref()) {
+            // The caller is the in-flight call's on the connection the request came on, found
+            // through the progress registry. With no call in flight on it (the server elicited
+            // outside a tool call, or the progress guard already dropped) there is no human to
+            // ask, and with calls from two sessions in flight on it there is no telling which
+            // human, so declining is the answer in both cases rather than a guess that lands the
+            // prompt in the wrong session.
+            let (caller, deadline) = match context.progress.elicitation_route(connection) {
                 crate::progress::ElicitationRoute::To { caller, deadline } => (caller, deadline),
                 crate::progress::ElicitationRoute::Nobody => {
                     tracing::warn!(
@@ -246,7 +269,7 @@ impl ClientHandler for MekaClientHandler {
                 crate::progress::ElicitationRoute::Ambiguous => {
                     tracing::warn!(
                         "MCP server '{server}' requested elicitation while calls from more than \
-                         one session are in flight; declining"
+                         one session are in flight on its connection; declining"
                     );
                     return Ok(ElicitationResponse::Decline.into_result());
                 }
@@ -299,8 +322,8 @@ pub(super) async fn refresh_tools_after_list_changed(
 /// Record that `uri` on `server_name` changed, for `mcp_resource_updates_list`; the counterpart
 /// of [`refresh_tools_after_list_changed`] for `resources/updated`, reached from both eras too.
 pub(super) fn record_resource_update(server_name: &str, context: &McpClientContext, uri: &str) {
+    let uri = context.resource_updates.record(server_name, uri);
     tracing::info!("MCP server '{server_name}' reported resource updated: {uri}");
-    context.resource_updates.record(server_name, uri);
 }
 
 /// A URL a server names for a browser, as the one string every surface shows, relays and opens,
@@ -593,13 +616,28 @@ impl McpTool {
         self.entry.server_name()
     }
 
+    /// The tool of this one's name that the entry put in place of its server's lists, once the
+    /// manager has restarted the server under a new entry: what a call through a listing that
+    /// follows no change goes to. `None` while this tool's entry is the one the manager holds, and
+    /// while the entry in its place lists no tool of the name, as before its first listing lands.
+    pub async fn replacement(&self) -> Option<Arc<McpTool>> {
+        let manager = self.entry.client_context.manager()?.upgrade()?;
+        if manager.holds(&self.entry) {
+            return None;
+        }
+        manager
+            .tool_by_name(&self.namespaced_name)
+            .await
+            .filter(|tool| !Arc::ptr_eq(&tool.entry, &self.entry))
+    }
+
     /// One attempt at the call on the connection as it stands: every round the server asks for,
     /// under one deadline. A transport that was closed before the call's first request went out
     /// is the caller's to reopen and call again on; one that closes once a request has gone is
     /// [`Attempt::Unanswered`], since the server may have run the call.
     async fn call_tool_once(
         &self,
-        peer: Peer<RoleClient>,
+        connection: LiveConnection,
         mut params: CallToolRequestParams,
         context: &CallContext,
     ) -> std::result::Result<Attempt<rmcp::model::CallToolResult>, ServiceError> {
@@ -627,7 +665,10 @@ impl McpTool {
         loop {
             (params.input_responses, params.request_state) = rounds.carry();
             let request = ClientRequest::CallToolRequest(CallToolRequest::new(params.clone()));
-            let answer = match self.send_bounded(&peer, request, context, deadline).await {
+            let answer = match self
+                .send_bounded(&connection, request, context, deadline)
+                .await
+            {
                 Ok(Attempt::Answered(answer)) => answer,
                 Ok(Attempt::Stopped(stopped)) => return Ok(Attempt::Stopped(stopped)),
                 Ok(Attempt::Unanswered) => return Ok(Attempt::Unanswered),
@@ -668,24 +709,26 @@ impl McpTool {
     /// connection that still stands.
     async fn send_bounded(
         &self,
-        peer: &Peer<RoleClient>,
+        connection: &LiveConnection,
         request: ClientRequest,
         context: &CallContext,
         deadline: tokio::time::Instant,
     ) -> std::result::Result<Attempt<ServerResult>, ServiceError> {
+        let peer = &connection.peer;
         let handle = peer
             .send_cancellable_request(request, PeerRequestOptions::no_options())
             .await?;
         let request_id = handle.id.clone();
-        // The call's entry in the progress registry, under the token rmcp minted for the request:
-        // rmcp stamps its own `progressToken` over anything `_meta` carried, so that token is the
-        // one the server echoes and the only one a notification can be found by, and it exists
-        // only once the request is sent. The caller is the calling session, kept on the entry
-        // because the rmcp notification handler runs on a separately-spawned task (see
-        // `rmcp::service::spawn_service_task`) and cannot read the caller's task-local.
+        // The call's entry in the progress registry, under the connection it was sent on and the
+        // token rmcp minted for the request: rmcp stamps its own `progressToken` over anything
+        // `_meta` carried, so that token is the one the server echoes and the only one a
+        // notification can be found by, and it exists only once the request is sent. The caller
+        // is the calling session, kept on the entry because the rmcp notification handler runs on
+        // a separately-spawned task (see `rmcp::service::spawn_service_task`) and cannot read the
+        // caller's task-local.
         let _progress_guard = self.entry.client_context.progress.register(
             &handle.progress_token,
-            self.entry.server_name().to_string(),
+            connection.connection,
             self.remote_tool_name.clone(),
             context.live_call_id.clone(),
             Some(Caller::of(context)),
@@ -771,8 +814,8 @@ impl McpTool {
         };
         let result = match self
             .entry
-            .on_a_connection(&context.cancellation, |peer| {
-                self.call_tool_once(peer, params.clone(), context)
+            .on_a_connection(&context.cancellation, |connection| {
+                self.call_tool_once(connection, params.clone(), context)
             })
             .await?
         {
@@ -843,65 +886,86 @@ enum Attempt<T> {
     Unanswered,
 }
 
-/// Map MCP `CallToolResult.content` items to Meka's provider-layer `ToolResultContent` blocks. Text
-/// stays text and images pass through as image blocks; audio, embedded resources and resource
-/// links collapse to text placeholders, because no provider accepts them as tool-result blocks.
+/// The most text one tool result keeps: every byte the conversion writes, a text block's, an
+/// embedded resource's, a placeholder's and the structured content's alike. The one unbounded
+/// thing a server controls in a tool result: every byte of text goes into the session and back to
+/// the provider on every later turn. Generous enough that no real result reaches it; four
+/// megabytes is roughly a million tokens.
+///
+/// Past it the excess is *dropped*, not spilled, which is a weaker guarantee than the one
+/// `tools::shell` gives. The conversion is a pure transform over content blocks with no session
+/// to spill into, and `scratchpad::persist_oversized_results` runs on the `ToolOutput` *after*
+/// `execute` returns, so it never sees what was cut. Threading the scratchpad through the
+/// conversion is worth doing once a real server is observed hitting four megabytes. The loss is
+/// disclosed either way, so the model never answers from a silent truncation.
+const MAX_MCP_TEXT_BYTES: usize = 4 * meka_base::text::MIB;
+
+/// The text a conversion has written so far, held to [`MAX_MCP_TEXT_BYTES`] across the whole
+/// result rather than per block: an accepted image flushes the buffer into a block of its own, so
+/// a ceiling compared against the buffer alone lets a result shaped
+/// `[4 MiB text][small PNG][4 MiB text][PNG]...` pass on every round. The resident total is the
+/// sum of the flushed blocks, which is what the model is sent.
+#[derive(Default)]
+struct KeptText {
+    buffer: String,
+    kept: usize,
+    dropped: usize,
+}
+
+impl KeptText {
+    /// Write `piece` on a line of its own, as much of it as the ceiling leaves room for.
+    fn push(&mut self, piece: &str) {
+        if self.kept >= MAX_MCP_TEXT_BYTES {
+            self.dropped += piece.len();
+            return;
+        }
+        if !self.buffer.is_empty() {
+            self.buffer.push('\n');
+            self.kept += 1;
+        }
+        let room = MAX_MCP_TEXT_BYTES.saturating_sub(self.kept);
+        let cut = if piece.len() <= room {
+            piece.len()
+        } else {
+            piece.floor_char_boundary(room)
+        };
+        self.buffer.push_str(piece.get(..cut).unwrap_or_default());
+        self.kept += cut;
+        self.dropped += piece.len() - cut;
+    }
+
+    /// Move what is written into a text block of its own, ahead of a block that is not text.
+    fn flush(&mut self, out: &mut Vec<meka_base::conversation::ToolResultContent>) {
+        if !self.buffer.is_empty() {
+            out.push(meka_base::conversation::ToolResultContent::Text {
+                text: std::mem::take(&mut self.buffer),
+            });
+        }
+    }
+}
+
+/// Map an MCP `CallToolResult`'s content items, and its structured content, to Meka's
+/// provider-layer `ToolResultContent` blocks. Text stays text and images pass through as image
+/// blocks; audio, embedded resources and resource links collapse to text placeholders, because no
+/// provider accepts them as tool-result blocks. Every text written is held to
+/// [`MAX_MCP_TEXT_BYTES`].
+///
+/// `structured` is appended as a fenced JSON block for the model to read, unless a text block
+/// already states it. A gate's `at` predicate computes on the structured value itself; its
+/// `changed` and `matches` predicates read this text, so what is appended here is part of what
+/// such a gate judges.
 pub fn convert_tool_result_content(
     items: &[rmcp::model::ContentBlock],
+    structured: Option<&serde_json::Value>,
 ) -> Vec<meka_base::conversation::ToolResultContent> {
     use meka_base::conversation::ToolResultContent;
 
-    // The one unbounded thing a server controls in a tool result: every byte of text goes into
-    // the session and back to the provider on every later turn. Generous enough that no real
-    // result reaches it; four megabytes is roughly a million tokens.
-    //
-    // Past it the excess is *dropped*, not spilled, which is a weaker guarantee than the one
-    // `tools::shell` gives. This function is a pure transform over content blocks with no session
-    // to spill into, and `scratchpad::persist_oversized_results` runs on the `ToolOutput` *after*
-    // `execute` returns, so it never sees what was cut. Threading the scratchpad through the
-    // conversion is worth doing once a real server is observed hitting four megabytes. The loss
-    // is disclosed either way, so the model never answers from a silent truncation.
-    const MAX_MCP_TEXT_BYTES: usize = 4 * meka_base::text::MIB;
-
     let mut blocks: Vec<ToolResultContent> = Vec::new();
-    let mut text_buffer = String::new();
-    let mut text_dropped: usize = 0;
-    // Counted across the whole result, not per buffer: the accepted-image arm calls `flush_text`,
-    // which `mem::take`s the buffer, so a ceiling compared against `text_buffer.len()` alone lets
-    // a result shaped `[4 MiB text][small PNG][4 MiB text][PNG]...` pass on every round. The
-    // resident total is the sum of the flushed blocks, which is what the model is sent.
-    let mut text_kept: usize = 0;
-
-    let flush_text = |buffer: &mut String, out: &mut Vec<ToolResultContent>| {
-        if !buffer.is_empty() {
-            out.push(ToolResultContent::Text {
-                text: std::mem::take(buffer),
-            });
-        }
-    };
+    let mut text = KeptText::default();
 
     for item in items {
         match item {
-            rmcp::model::ContentBlock::Text(text_content) => {
-                if text_kept >= MAX_MCP_TEXT_BYTES {
-                    text_dropped += text_content.text.len();
-                    continue;
-                }
-                if !text_buffer.is_empty() {
-                    text_buffer.push('\n');
-                    text_kept += 1;
-                }
-                let room = MAX_MCP_TEXT_BYTES - text_kept;
-                if text_content.text.len() <= room {
-                    text_buffer.push_str(&text_content.text);
-                    text_kept += text_content.text.len();
-                } else {
-                    let cut = text_content.text.floor_char_boundary(room);
-                    text_buffer.push_str(&text_content.text[..cut]);
-                    text_kept += cut;
-                    text_dropped += text_content.text.len() - cut;
-                }
-            }
+            rmcp::model::ContentBlock::Text(text_content) => text.push(&text_content.text),
             rmcp::model::ContentBlock::Image(image) => {
                 // Two ceilings, and both matter, checked on the base64 so a payload past either
                 // costs no decode. `MAX_MCP_IMAGE_BYTES` is Meka's own memory and quota guard. The
@@ -935,84 +999,85 @@ pub fn convert_tool_result_content(
                 };
                 match prepared {
                     Ok(source) => {
-                        flush_text(&mut text_buffer, &mut blocks);
+                        text.flush(&mut blocks);
                         blocks.push(ToolResultContent::Image { source });
                     }
-                    Err(reason) => {
-                        if !text_buffer.is_empty() {
-                            text_buffer.push('\n');
-                        }
-                        text_buffer.push_str(&format!("[image suppressed: {reason}]"));
-                    }
+                    Err(reason) => text.push(&format!("[image suppressed: {reason}]")),
                 }
             }
-            rmcp::model::ContentBlock::Audio(audio) => {
-                if !text_buffer.is_empty() {
-                    text_buffer.push('\n');
+            rmcp::model::ContentBlock::Audio(audio) => text.push(&format!(
+                "[audio content: {}, {} base64 bytes; Meka does not yet pass audio to the provider]",
+                audio.mime_type,
+                audio.data.len()
+            )),
+            rmcp::model::ContentBlock::Resource(resource) => match &resource.resource {
+                rmcp::model::ResourceContents::TextResourceContents { uri, text: body, .. } => {
+                    text.push(&format!("--- {uri}\n{body}"));
                 }
-                text_buffer.push_str(&format!(
-                    "[audio content: {}, {} base64 bytes; Meka does not yet pass audio to the provider]",
-                    audio.mime_type,
-                    audio.data.len()
-                ));
-            }
-            rmcp::model::ContentBlock::Resource(resource) => {
-                if !text_buffer.is_empty() {
-                    text_buffer.push('\n');
-                }
-                match &resource.resource {
-                    rmcp::model::ResourceContents::TextResourceContents { uri, text, .. } => {
-                        text_buffer.push_str(&format!("--- {uri}\n{text}"));
-                    }
-                    rmcp::model::ResourceContents::BlobResourceContents {
-                        uri,
-                        mime_type,
-                        blob,
-                        ..
-                    } => {
-                        text_buffer.push_str(&format!(
-                            "[embedded blob resource: {} ({}), {} base64 bytes]",
-                            uri,
-                            mime_type.as_deref().unwrap_or("application/octet-stream"),
-                            blob.len()
-                        ));
-                    }
-                    _ => text_buffer.push_str("[embedded resource omitted]"),
-                }
-            }
+                rmcp::model::ResourceContents::BlobResourceContents {
+                    uri,
+                    mime_type,
+                    blob,
+                    ..
+                } => text.push(&format!(
+                    "[embedded blob resource: {} ({}), {} base64 bytes]",
+                    uri,
+                    mime_type.as_deref().unwrap_or("application/octet-stream"),
+                    blob.len()
+                )),
+                _ => text.push("[embedded resource omitted]"),
+            },
             rmcp::model::ContentBlock::ResourceLink(link) => {
-                if !text_buffer.is_empty() {
-                    text_buffer.push('\n');
-                }
-                text_buffer.push_str(&format!("[resource link: {}]", link.uri));
+                text.push(&format!("[resource link: {}]", link.uri));
             }
             // `ContentBlock` is non-exhaustive; a block kind this build doesn't recognize collapses
             // to a placeholder rather than being dropped silently.
-            _ => {
-                if !text_buffer.is_empty() {
-                    text_buffer.push('\n');
-                }
-                text_buffer.push_str("[unsupported content omitted]");
-            }
+            _ => text.push("[unsupported content omitted]"),
         }
     }
 
-    if text_dropped > 0 {
-        if !text_buffer.is_empty() {
-            text_buffer.push('\n');
+    if let Some(structured) = structured
+        && !restated_as_text(structured, items)
+    {
+        let pretty = serde_json::to_string_pretty(structured).unwrap_or_default();
+        if !pretty.is_empty() {
+            text.flush(&mut blocks);
+            text.push(&format!(
+                "\n\n---\n**Structured content:**\n```json\n{pretty}\n```"
+            ));
         }
-        text_buffer.push_str(&format!(
-            "\n... ({text_dropped} further bytes of text were dropped; this server's result exceeded the {MAX_MCP_TEXT_BYTES} \
-             byte ceiling)"
+    }
+
+    if text.dropped > 0 {
+        if !text.buffer.is_empty() {
+            text.buffer.push('\n');
+        }
+        text.buffer.push_str(&format!(
+            "\n... ({dropped} further bytes of text were dropped; this server's result exceeded the {MAX_MCP_TEXT_BYTES} \
+             byte ceiling)",
+            dropped = text.dropped
         ));
     }
-    flush_text(&mut text_buffer, &mut blocks);
+    text.flush(&mut blocks);
     if blocks.is_empty() {
         blocks.push(ToolResultContent::Text {
             text: String::new(),
         });
     }
     blocks
+}
+
+/// Whether a text block of `content` is `structured` as JSON on its own: the specification asks a
+/// server that returns `structuredContent` to return the same JSON in a text block, and the model
+/// is sent it once.
+fn restated_as_text(structured: &serde_json::Value, content: &[rmcp::model::ContentBlock]) -> bool {
+    content.iter().any(|block| match block {
+        rmcp::model::ContentBlock::Text(text) => {
+            serde_json::from_str::<serde_json::Value>(&text.text)
+                .is_ok_and(|parsed| parsed == *structured)
+        }
+        _ => false,
+    })
 }
 
 #[cfg(test)]

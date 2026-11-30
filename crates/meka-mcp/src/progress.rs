@@ -1,7 +1,7 @@
 //! Plumbing for forwarding MCP `notifications/progress` updates from servers up to the session that
 //! made the call. rmcp announces a `progressToken` on every request it sends; the server then emits
-//! progress notifications carrying that token. The [`McpClientContext`] keeps a map from the server
-//! and token to the call's caller so the rmcp notification dispatch (which runs on a
+//! progress notifications carrying that token. The [`McpClientContext`] keeps a map from the
+//! connection and token to the call's caller so the rmcp notification dispatch (which runs on a
 //! separately-spawned task; see `rmcp::service::spawn_service_task`) can find the session even
 //! though it can't read the caller's task-local. RAII guards remove the entry when the
 //! in-flight call finishes so orphaned tokens don't pile up.
@@ -10,7 +10,10 @@
 
 use std::{
     collections::HashMap,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
 use meka_base::ports::{EngineEvent, ProgressUpdate};
@@ -18,21 +21,30 @@ use rmcp::model::{NumberOrString, ProgressNotificationParam, ProgressToken};
 
 use crate::handler::Caller;
 
-/// The in-flight calls of one MCP client context. Per-call entries are keyed by the server and
+/// The in-flight calls of one MCP client context. Per-call entries are keyed by the connection and
 /// its progress token; the entry also holds the calling session's caller so the dispatch path can
 /// route events to the right session without relying on task-local propagation (which doesn't
 /// survive rmcp's spawned-handler tasks).
 #[derive(Default)]
 pub(crate) struct ProgressRegistry {
     entries: Arc<Mutex<HashMap<Key, Entry>>>,
+    /// The last [`ConnectionId`] handed out.
+    connections: AtomicU64,
 }
 
+/// One connection to a server, as the registry tells it from every other connection of the same
+/// context: a server's connection and the one a restart or a reconnect put beside it while calls
+/// still run on the first are two.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct ConnectionId(u64);
+
 /// What one in-flight request is found by. rmcp mints the token from a counter that starts at
-/// zero on every connection, so two servers with calls in flight hand out the same numbers and a
-/// token names a request only beside the server whose connection minted it.
+/// zero on every connection, so two connections with calls in flight, of two servers or of one,
+/// hand out the same numbers and a token names a request only beside the connection that minted
+/// it.
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct Key {
-    server_name: String,
+    connection: ConnectionId,
     token: String,
 }
 
@@ -48,22 +60,27 @@ struct Entry {
 }
 
 impl ProgressRegistry {
-    /// Register an in-flight request to `server_name` under `token`, the one rmcp minted for it
-    /// and the server echoes. The caller is the calling session, stored alongside the call
+    /// A connection id no other connection of this context has: one per connection's handler.
+    pub(crate) fn open_connection(&self) -> ConnectionId {
+        ConnectionId(self.connections.fetch_add(1, Ordering::Relaxed) + 1)
+    }
+
+    /// Register an in-flight request sent on `connection` under `token`, the one rmcp minted for
+    /// it and the server echoes. The caller is the calling session, stored alongside the call
     /// context so the rmcp notification handler can later look it up by token. Returns a
     /// [`ProgressGuard`] that removes the entry when dropped, the `_progress_guard` binding the
     /// MCP tool adapter holds while the request is in flight.
     pub(crate) fn register(
         &self,
         token: &ProgressToken,
-        server_name: String,
+        connection: ConnectionId,
         tool_name: String,
         tool_use_id: Option<String>,
         caller: Option<Caller>,
         deadline: tokio::time::Instant,
     ) -> ProgressGuard {
         let key = Key {
-            server_name,
+            connection,
             token: token_key(token),
         };
         meka_base::sync::lock(&self.entries).insert(key.clone(), Entry {
@@ -79,13 +96,18 @@ impl ProgressRegistry {
     }
 
     /// Called from `MekaClientHandler::on_progress` (the `ClientHandler` trait impl in
-    /// `crates/meka-mcp/src/handler.rs`) with the server the notification came from. Looks up the
-    /// registered context by server and token, forwards the update to the calling session's events,
-    /// and emits an `info!` log line for the audience off the session (e.g. a tail on the Meka
-    /// stderr).
-    pub(crate) async fn dispatch(&self, server_name: &str, params: ProgressNotificationParam) {
+    /// `crates/meka-mcp/src/handler.rs`) with the connection the notification came on and its
+    /// server's name. Looks up the registered context by connection and token, forwards the update
+    /// to the calling session's events, and emits an `info!` log line for the audience off the
+    /// session (e.g. a tail on the Meka stderr).
+    pub(crate) async fn dispatch(
+        &self,
+        connection: ConnectionId,
+        server_name: &str,
+        params: ProgressNotificationParam,
+    ) {
         let key = Key {
-            server_name: server_name.to_string(),
+            connection,
             token: token_key(&params.progress_token),
         };
         let snapshot = {
@@ -139,13 +161,15 @@ impl ProgressRegistry {
         }
     }
 
-    /// Where an elicitation from `server_name` goes: the caller of the tool calls in flight on that
-    /// server, when they all belong to one. The server's request lands on the rmcp handler
-    /// task with only its own request id and the originating server, and MCP's elicitation is a
-    /// server-initiated request with no link back to the tool call that provoked it, so the
-    /// in-flight calls are all there is to go on. One session with parallel calls to the server is
-    /// unambiguous; two sessions on the same server are not, and picking one would surface the
-    /// prompt in the wrong editor and answer the other session's call with what this one typed.
+    /// Where an elicitation that arrived on `connection` goes: the caller of the tool calls in
+    /// flight on that connection, when they all belong to one. The server's request lands on the
+    /// rmcp handler task with only its own request id and the connection it came on, and MCP's
+    /// elicitation is a server-initiated request with no link back to the tool call that provoked
+    /// it, so the calls in flight on the connection are all there is to go on; a call on another
+    /// connection, the server's same name included, cannot have provoked it. One session with
+    /// parallel calls on the connection is unambiguous; two sessions on it are not, and picking one
+    /// would surface the prompt in the wrong editor and answer the other session's call with what
+    /// this one typed.
     /// Callers whose askers name the session whose observers answer them
     /// ([`meka_base::ports::Asks::prompts_reach`]) are one route when they name the same one, a
     /// parent's and its sub-agent's included, since one person answers both.
@@ -153,10 +177,10 @@ impl ProgressRegistry {
     /// The route's deadline is the latest of those calls' own: whichever of them asked, the prompt
     /// is answerable for no longer than that call waits, and a call that ends sooner is canceled
     /// with its question by the server.
-    pub(crate) fn elicitation_route(&self, server_name: &str) -> ElicitationRoute {
+    pub(crate) fn elicitation_route(&self, connection: ConnectionId) -> ElicitationRoute {
         let calls: Vec<(Caller, tokio::time::Instant)> = meka_base::sync::lock(&self.entries)
             .iter()
-            .filter(|(key, _entry)| key.server_name == server_name)
+            .filter(|(key, _entry)| key.connection == connection)
             .filter_map(|(_key, entry)| entry.caller.clone().map(|caller| (caller, entry.deadline)))
             .collect();
         let mut route = ElicitationRoute::Nobody;
@@ -176,11 +200,11 @@ impl ProgressRegistry {
         route
     }
 
-    /// Test helper: whether a request to `server_name` is registered under `token`.
+    /// Test helper: whether a request sent on `connection` is registered under `token`.
     #[cfg(test)]
-    pub(crate) fn is_registered(&self, server_name: &str, token: &ProgressToken) -> bool {
+    pub(crate) fn is_registered(&self, connection: ConnectionId, token: &ProgressToken) -> bool {
         meka_base::sync::lock(&self.entries).contains_key(&Key {
-            server_name: server_name.to_string(),
+            connection,
             token: token_key(token),
         })
     }
@@ -207,15 +231,15 @@ fn token_key(token: &ProgressToken) -> String {
 
 /// Where an elicitation goes, from [`ProgressRegistry::elicitation_route`].
 pub(crate) enum ElicitationRoute {
-    /// The one caller with calls in flight on the server, and the latest of their deadlines.
+    /// The one caller with calls in flight on the connection, and the latest of their deadlines.
     To {
         caller: Caller,
         deadline: tokio::time::Instant,
     },
-    /// No call on the server is in flight: it elicited outside a tool call, or the call's guard
-    /// is already gone.
+    /// No call on the connection is in flight: the server elicited outside a tool call, or the
+    /// call's guard is already gone.
     Nobody,
-    /// Calls from more than one session are in flight on the server.
+    /// Calls from more than one session are in flight on the connection.
     Ambiguous,
 }
 

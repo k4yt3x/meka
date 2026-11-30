@@ -115,13 +115,11 @@ impl Subscriptions {
             .collect()
     }
 
-    /// A set holding what `previous` holds, for the entry a restart builds in place of the one
-    /// `previous` belongs to, before anything can reach the new entry.
-    pub(crate) fn carried_from(previous: &Self) -> Self {
-        Self {
-            holders: std::sync::Mutex::new(meka_base::sync::lock(&previous.holders).clone()),
-            pump: tokio::sync::Mutex::new(None),
-        }
+    /// Hold what `previous` holds, on the entry a restart builds in place of the one `previous`
+    /// belongs to, before anything can reach the new entry.
+    pub(crate) fn carry_from(&self, previous: &Self) {
+        let held = meka_base::sync::lock(&previous.holders).clone();
+        *meka_base::sync::lock(&self.holders) = held;
     }
 
     /// Add `session` to `uri`'s holders.
@@ -481,16 +479,15 @@ async fn open_stream(
     mending: Mending,
 ) -> Result<Subscription> {
     bounded(entry, "subscriptions/listen", cancellation, async {
-        let listen = |peer: rmcp::Peer<rmcp::RoleClient>| async move {
-            peer.listen(listen_filter(&entry.subscriptions.uris()))
+        let listen = |connection: crate::LiveConnection| async move {
+            connection
+                .peer
+                .listen(listen_filter(&entry.subscriptions.uris()))
                 .await
         };
         let opened = match mending {
             Mending::Reconnect => entry.on_a_connection(cancellation, listen).await?,
-            Mending::Never => {
-                let connection = entry.live_connection().await?;
-                listen(connection.peer.clone()).await
-            }
+            Mending::Never => listen(entry.live_connection().await?).await,
         };
         opened.map_err(|error| MekaError::McpConnection {
             server_name: entry.server_name.clone(),
@@ -740,16 +737,15 @@ async fn legacy_subscribe(
     mending: Mending,
 ) -> Result<()> {
     bounded(entry, "resources/subscribe", cancellation, async {
-        let subscribe = |peer: rmcp::Peer<rmcp::RoleClient>| async move {
-            peer.subscribe(SubscribeRequestParams::new(uri.to_string()))
+        let subscribe = |connection: crate::LiveConnection| async move {
+            connection
+                .peer
+                .subscribe(SubscribeRequestParams::new(uri.to_string()))
                 .await
         };
         let subscribed = match mending {
             Mending::Reconnect => entry.on_a_connection(cancellation, subscribe).await?,
-            Mending::Never => {
-                let connection = entry.live_connection().await?;
-                subscribe(connection.peer.clone()).await
-            }
+            Mending::Never => subscribe(entry.live_connection().await?).await,
         };
         subscribed.map_err(|error| MekaError::McpConnection {
             server_name: entry.server_name.clone(),
@@ -770,16 +766,15 @@ async fn legacy_unsubscribe(
     mending: Mending,
 ) -> Result<()> {
     bounded(entry, "resources/unsubscribe", cancellation, async {
-        let unsubscribe = |peer: rmcp::Peer<rmcp::RoleClient>| async move {
-            peer.unsubscribe(UnsubscribeRequestParams::new(uri.to_string()))
+        let unsubscribe = |connection: crate::LiveConnection| async move {
+            connection
+                .peer
+                .unsubscribe(UnsubscribeRequestParams::new(uri.to_string()))
                 .await
         };
         let unsubscribed = match mending {
             Mending::Reconnect => entry.on_a_connection(cancellation, unsubscribe).await?,
-            Mending::Never => {
-                let connection = entry.live_connection().await?;
-                unsubscribe(connection.peer.clone()).await
-            }
+            Mending::Never => unsubscribe(entry.live_connection().await?).await,
         };
         unsubscribed.map_err(|error| MekaError::McpConnection {
             server_name: entry.server_name.clone(),

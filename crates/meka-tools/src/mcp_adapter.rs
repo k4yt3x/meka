@@ -25,6 +25,29 @@ impl McpToolAdapter {
     pub(crate) fn new(tool: Arc<McpTool>) -> Self {
         Self { tool }
     }
+
+    /// The tool a call through this adapter goes to: its own, or, once the manager has restarted
+    /// its server under a new entry, the tool of the same name the new entry lists. A session's
+    /// registry takes the new listing in this adapter's place, but a sub-agent's follows no
+    /// listing, and every call through it would meet the entry taken out and be told to make the
+    /// call again. Followed only where this adapter's permission, which admitted the call, covers
+    /// the new tool's: a restart that raised it is refused rather than run under the old one.
+    async fn callee(&self) -> Result<Arc<McpTool>> {
+        let Some(replacement) = self.tool.replacement().await else {
+            return Ok(Arc::clone(&self.tool));
+        };
+        if !replacement.permission.is_within(self.tool.permission) {
+            return Err(meka_base::error::MekaError::McpConnection {
+                server_name: self.tool.server_name().to_string(),
+                message: format!(
+                    "was restarted, and '{name}' now requires `{required}`",
+                    name = replacement.namespaced_name,
+                    required = replacement.permission
+                ),
+            });
+        }
+        Ok(replacement)
+    }
 }
 
 #[async_trait]
@@ -68,7 +91,7 @@ impl crate::Detachable for McpToolAdapter {
         _context: &ToolContext,
     ) -> Result<crate::Started> {
         let arguments = forwarded_arguments(&input, &self.tool.parameters);
-        let tool = Arc::clone(&self.tool);
+        let tool = self.callee().await?;
         Ok(crate::Started::running(None, move |context| async move {
             let result = tool.call(arguments, &call_context(context)).await?;
             let hint = format!("mcp_{}_{}", tool.server_name(), tool.raw_name());
@@ -249,21 +272,8 @@ fn tool_output_from_result(
     result: &rmcp::model::CallToolResult,
     scratchpad_hint: String,
 ) -> ToolOutput {
-    let mut content = convert_tool_result_content(&result.content);
-
-    // Structured content is appended as a fenced JSON block for the model to read, unless a text
-    // block already states it. A gate's `at` predicate computes on the `structured` field below;
-    // its `changed` and `matches` predicates read this text, so what is appended here is part of
-    // what such a gate judges.
-    if let Some(structured) = &result.structured_content
-        && !restated_as_text(structured, &result.content)
-    {
-        let pretty = serde_json::to_string_pretty(structured).unwrap_or_default();
-        if !pretty.is_empty() {
-            let appended = format!("\n\n---\n**Structured content:**\n```json\n{pretty}\n```");
-            content.push(meka_base::conversation::ToolResultContent::Text { text: appended });
-        }
-    }
+    let mut content =
+        convert_tool_result_content(&result.content, result.structured_content.as_ref());
 
     // Unicode sanitization on every text block that came from the server.
     for block in content.iter_mut() {
@@ -280,19 +290,6 @@ fn tool_output_from_result(
         metadata: None,
         structured: result.structured_content.clone(),
     }
-}
-
-/// Whether a text block of `content` is `structured` as JSON on its own: the specification asks a
-/// server that returns `structuredContent` to return the same JSON in a text block, and the model
-/// is sent it once.
-fn restated_as_text(structured: &serde_json::Value, content: &[rmcp::model::ContentBlock]) -> bool {
-    content.iter().any(|block| match block {
-        rmcp::model::ContentBlock::Text(text) => {
-            serde_json::from_str::<serde_json::Value>(&text.text)
-                .is_ok_and(|parsed| parsed == *structured)
-        }
-        _ => false,
-    })
 }
 
 /// The arguments an MCP call actually carries: everything the model sent, minus Meka's own.

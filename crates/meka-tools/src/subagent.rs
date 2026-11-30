@@ -1345,12 +1345,7 @@ impl Tool for AgentListTool {
                 }
             };
             let task = tasks.iter().find(|task| task.subagent_id == Some(row.id));
-            let asked = session
-                .as_ref()
-                .map(|session| session.title.as_str())
-                .filter(|title| !title.is_empty())
-                .or_else(|| task.map(|task| task.label.as_str()))
-                .unwrap_or_default();
+            let asked = asked_excerpt(session.as_ref().map(|session| session.title.as_str()), task);
             rows.push(vec![
                 row.id.to_string(),
                 if running.is_running(row.id) {
@@ -1369,7 +1364,7 @@ impl Tool for AgentListTool {
                     .as_deref()
                     .map(|path| path.display().to_string())
                     .unwrap_or_default(),
-                meka_base::text::excerpt(asked, ASKED_EXCERPT_CHARS),
+                asked,
             ]);
         }
 
@@ -1394,6 +1389,21 @@ impl Tool for AgentListTool {
             ),
             false,
         ))
+    }
+}
+
+/// What `agent_list` says a worker was asked: its first prompt as its row saved it, or until that
+/// is saved, the label of the task running it as [`crate::background::shown_label`] words it.
+/// Either is text a model wrote, shown on one line without control characters and cut to
+/// [`ASKED_EXCERPT_CHARS`].
+fn asked_excerpt(title: Option<&str>, task: Option<&meka_base::task::BackgroundTask>) -> String {
+    match title.filter(|title| !title.is_empty()) {
+        Some(title) => {
+            meka_base::text::excerpt(&meka_base::text::sanitize_text(title), ASKED_EXCERPT_CHARS)
+        }
+        None => task
+            .map(|task| crate::background::shown_label_within(task, ASKED_EXCERPT_CHARS))
+            .unwrap_or_default(),
     }
 }
 

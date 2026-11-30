@@ -585,10 +585,14 @@ impl Tool for ScheduleCancelTool {
                         })
                         .await;
                 }
+                // By `get`, as `Schedule::short_id` words one: the row is gone already, and a
+                // stored id this build did not write may hold a character across the cut.
                 Ok(ToolOutput::text(
                     format!(
                         "Canceled schedule {}.",
-                        &canceled_id[..8.min(canceled_id.len())]
+                        canceled_id
+                            .get(..meka_base::text::ID_PREFIX)
+                            .unwrap_or(canceled_id)
                     ),
                     false,
                 ))
