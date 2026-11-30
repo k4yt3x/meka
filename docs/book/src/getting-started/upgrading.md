@@ -13,9 +13,27 @@ and `-shm` companions with the file.
 ## 0.96 to 0.97
 
 The store moves forward on its first open, behind the automatic backup: a turn or a compaction can
-now fail because its account was renamed or removed while in use, and records that refusal. 0.96
+now fail because its account was renamed or removed while in use, and records that refusal, and
+each session's working directory and workspace directories take their canonical spelling. 0.96
 refuses a store 0.97 has opened; downgrading means restoring the backup the upgrade took. Session
 archives are `format_version` 31; a 0.96 archive (30) is read as it is, and 0.96 refuses a 31.
+
+**A session's directories are recorded in the spelling the filesystem gives them.** 0.97 holds a
+session's working directory and workspace directories in their canonical spelling, and leaves one
+out of the workspace, with a warning, once it no longer resolves to that spelling, so a link made
+later at or above it does not move the workspace. 0.96's screen and one-shot run recorded the
+directory they started in as the shell spelled it, which on Windows can keep a drive letter or a
+name in the case you typed it, an 8.3 short name, or a `subst` or mapped drive, and its ACP server
+recorded an editor's additional directories as the editor sent them. The store's migration
+rewrites each such directory to its canonical spelling, so the session resumes with its workspace
+as before. Two kinds are left as recorded: a directory that does not resolve when the store
+migrates, on a drive that is not connected for one, and a spelling that passes through a symbolic
+link or a junction, since where a link leads now need not be where it led when the session was
+recorded. A session that records one resumes with that directory left out and a warning naming it:
+name the working directory again with `/cd`; an editor names its additional directories again as
+it loads the session, and any other run adds one for itself with
+`--additional-workspace-directory`. A recorded directory on a network path that no longer answers
+can hold that first open for as long as the system waits on it, once.
 
 **`[serve].gc_scan_interval` is gone.** A session `meka serve` holds is let go the moment it has
 been idle for `idle_timeout`, so nothing scans for idle sessions and the key has nothing left to

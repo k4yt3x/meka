@@ -255,7 +255,7 @@ async fn a_session_opened_again_after_idleness_runs_in_the_directory_its_row_rec
     fixture.scripts.give(vec![text_round("answer")]);
     let elsewhere = fixture.work().join("elsewhere");
     std::fs::create_dir_all(&elsewhere).expect("a second directory");
-    let elsewhere = std::fs::canonicalize(&elsewhere).expect("canonical");
+    let elsewhere = meka_base::workspace::canonical_for_test(&elsewhere);
     with_editor(Arc::clone(&host), async |editor| {
         let created = within(
             editor

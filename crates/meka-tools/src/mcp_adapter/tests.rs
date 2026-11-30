@@ -1552,3 +1552,93 @@ async fn a_worker_s_call_made_again_after_its_server_restarts_reaches_the_restar
         .shutdown_within(meka_mcp::SHUTDOWN_BUDGET)
         .await;
 }
+
+/// A sub-agent's call once a restart has left no tool of its name is told why in the words of the
+/// server as it now stands, a listing without the tool, the state it was restarted into or its
+/// removal, never to make the call again: the call made again would meet the same entry taken
+/// out, every time.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_worker_s_call_after_a_restart_that_left_no_tool_of_its_name_says_why() {
+    let stub = StubServer::prepare(serde_json::json!({"tools": ["search"]})).await;
+    stub.connect().await;
+    let worker = crate::ToolRegistry::new();
+    crate::mcp_adapter::install_on_worker_registry(&stub.manager, &worker).await;
+    let adapter = worker.get("mcp__stub__search").expect("the worker's tool");
+    let call = async || match adapter
+        .execute(
+            serde_json::json!({}),
+            ToolContext::for_test(CancellationToken::new()),
+        )
+        .await
+    {
+        Ok(output) => output.text_content(),
+        Err(error) => error.to_string(),
+    };
+    let configured = McpServerConfig::clone(
+        &stub
+            .manager
+            .server_entry("stub")
+            .expect("held")
+            .configured(),
+    );
+
+    // Restarted under a policy that lists the tool no longer.
+    let fresh = stub
+        .manager
+        .replace_server(
+            &McpServerConfig {
+                disabled_tools: Some(vec!["search".to_string()]),
+                ..configured.clone()
+            },
+            stub.entry.credential_generation,
+        )
+        .await
+        .expect("restarted");
+    assert!(
+        eventually(std::time::Duration::from_secs(20), async || matches!(
+            fresh.state().await,
+            ServerState::Connected { .. }
+        ) && stub
+            .manager
+            .tools_snapshot_for_test()
+            .read()
+            .await
+            .contains_key("stub"))
+        .await,
+        "the restarted server never listed its tools"
+    );
+    assert_eq!(
+        call().await,
+        "MCP connection error: stub: was restarted, and no longer offers 'mcp__stub__search'"
+    );
+
+    // Restarted disabled.
+    let disabled = stub
+        .manager
+        .replace_server(
+            &McpServerConfig {
+                disabled: Some(true),
+                ..configured
+            },
+            stub.entry.credential_generation,
+        )
+        .await
+        .expect("restarted");
+    assert!(matches!(disabled.state().await, ServerState::Disabled));
+    assert_eq!(
+        call().await,
+        "MCP connection error: stub: is disabled in config"
+    );
+
+    // Removed.
+    stub.manager.remove_server("stub").await.expect("removed");
+    assert_eq!(
+        call().await,
+        "MCP connection error: stub: was removed from the configuration"
+    );
+    assert_eq!(stub.sent("tools/call"), 0, "no call reached the server");
+    stub.manager
+        .shutdown_within(meka_mcp::SHUTDOWN_BUDGET)
+        .await;
+}

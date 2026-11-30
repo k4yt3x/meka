@@ -676,7 +676,127 @@ const MIGRATIONS: &[Migration] = &[
         name: "failures_record_an_account_gone_while_in_use",
         step: Step::Sql(""),
     },
+    // 0.97 holds a session's working directory and its workspace directories in the canonical
+    // spelling each was accepted in, and leaves out one that no longer resolves to it. 0.96's
+    // screen and one-shot recorded the process directory as the shell spelled it, which on Windows
+    // keeps the case typed, a short name and a mapped or `subst` drive, and its ACP recorded an
+    // editor's additional directories as sent: each that resolves takes its canonical spelling,
+    // and one that does not, or that passes through a link, is left as recorded.
+    Migration {
+        name: "recorded_directories_take_their_canonical_spelling",
+        step: Step::Rust(recorded_directories_take_their_canonical_spelling),
+    },
 ];
+
+/// See the ledger entry. A sub-agent's spec is left as it is: the scope it records is judged again,
+/// canonical, by every follow-up that hands it back, so its spelling holds no directory. Safe to
+/// replay: a canonical spelling resolves to itself, so a second run writes nothing.
+fn recorded_directories_take_their_canonical_spelling(
+    transaction: &rusqlite::Transaction<'_>,
+) -> rusqlite::Result<()> {
+    let rows: Vec<(String, Option<String>, Option<String>)> = {
+        let mut statement = transaction.prepare(
+            "SELECT id, working_directory, additional_workspace_directories_json FROM sessions \
+             WHERE working_directory IS NOT NULL \
+                OR additional_workspace_directories_json IS NOT NULL",
+        )?;
+        let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
+        rows.collect::<rusqlite::Result<_>>()?
+    };
+    // Resolved once a spelling: the rows of one tree, and the sessions of one project, name the
+    // same directories, and a directory on a network share can take seconds to answer.
+    let mut known = std::collections::HashMap::new();
+    for (id, working_directory, roots) in rows {
+        let directory = working_directory
+            .as_deref()
+            .and_then(|recorded| canonical_spelling_0_97(recorded, &mut known));
+        let roots = roots.as_deref().and_then(|roots| {
+            let mut roots = serde_json::from_str::<serde_json::Value>(roots).ok()?;
+            let mut changed = false;
+            for root in roots.as_array_mut()? {
+                if let Some(canonical) = root
+                    .as_str()
+                    .and_then(|recorded| canonical_spelling_0_97(recorded, &mut known))
+                {
+                    *root = serde_json::Value::String(canonical);
+                    changed = true;
+                }
+            }
+            changed.then(|| roots.to_string())
+        });
+        if directory.is_some() || roots.is_some() {
+            transaction.execute(
+                "UPDATE sessions SET \
+                     working_directory = COALESCE(?1, working_directory), \
+                     additional_workspace_directories_json = \
+                         COALESCE(?2, additional_workspace_directories_json) \
+                 WHERE id = ?3",
+                rusqlite::params![directory, roots, id],
+            )?;
+        }
+    }
+    Ok(())
+}
+
+/// The canonical spelling of the directory `recorded` names where it is another, as 0.97 records
+/// one: what `canonicalize` answers, without the `\\?\` Windows puts ahead of a drive path. None
+/// for a spelling that is canonical already, for one that names no directory now, which is left
+/// as recorded, for one that is not absolute, which names a directory only beside the process
+/// that wrote it, for one whose canonical spelling is not text, which a column cannot hold, and
+/// for one that passes through a link ([`passes_through_a_link_0_97`]). `known` holds what each
+/// spelling resolved to.
+fn canonical_spelling_0_97(
+    recorded: &str,
+    known: &mut std::collections::HashMap<String, Option<String>>,
+) -> Option<String> {
+    if let Some(found) = known.get(recorded) {
+        return found.clone();
+    }
+    let path = std::path::Path::new(recorded);
+    let found = path
+        .is_absolute()
+        .then(|| std::fs::canonicalize(path).ok())
+        .flatten()
+        .filter(|canonical| canonical.is_dir())
+        .map(without_verbatim_prefix_0_97)
+        .and_then(|canonical| canonical.into_os_string().into_string().ok())
+        .filter(|canonical| canonical != recorded)
+        // Asked last, of a spelling that is not its own canonical one alone: each directory above
+        // it is a question to the filesystem.
+        .filter(|_| !passes_through_a_link_0_97(path));
+    known.insert(recorded.to_string(), found.clone());
+    found
+}
+
+/// Whether `path` or a directory above it is a link, a Windows junction among them. Where such a
+/// spelling leads is the link's to say, and the link can have been made since the spelling was
+/// recorded, by a command the session ran among others: taking where it leads now would record a
+/// directory nobody named. Left as recorded, 0.97 leaves it out of the workspace with a warning
+/// until it is named again, as it does a link made from here on.
+fn passes_through_a_link_0_97(path: &std::path::Path) -> bool {
+    path.ancestors().any(|part| {
+        std::fs::symlink_metadata(part).is_ok_and(|metadata| metadata.file_type().is_symlink())
+    })
+}
+
+/// `path` without the `\\?\` prefix Windows' `canonicalize` puts ahead of a drive path, rebuilt
+/// from its components, the drive's letter as text and the rest as they are; any other path as it
+/// is, a share's verbatim path among them, which 0.97 records as `canonicalize` gives it.
+fn without_verbatim_prefix_0_97(path: std::path::PathBuf) -> std::path::PathBuf {
+    #[cfg(windows)]
+    {
+        use std::path::{Component, Prefix};
+        let mut components = path.components();
+        if let Some(Component::Prefix(prefix)) = components.next()
+            && let Prefix::VerbatimDisk(letter) = prefix.kind()
+        {
+            let mut rebuilt = std::path::PathBuf::from(format!("{}:", letter as char));
+            rebuilt.extend(components);
+            return rebuilt;
+        }
+    }
+    path
+}
 
 /// `inbox_items.schedule_id`, `gate_output`, `occurrences`, `due_at` and `fired_at`, nullable, and
 /// the index a schedule's waiting fire is found by. Each column is guarded on the column set for

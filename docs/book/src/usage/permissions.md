@@ -200,8 +200,9 @@ to them is spelled, so another path to the same directory (a second mount of it,
 readers refuse a process's own `/proc` directory (`/proc/<pid>`, `/proc/self`,
 `/proc/thread-self`), whose `environ`, `cmdline`, `fd` and `mem` carry what the process was given,
 Meka's own environment and an MCP server's credential included, whether or not any of Meka's
-directories exists; the system-wide files beside them (`/proc/meminfo`, `/proc/cpuinfo`,
-`/proc/mounts`, `/proc/net/*`) stay readable. Landlock
+directories exists, and wherever procfs is mounted: a second mount of it, or a process's
+directory bound elsewhere, is refused the same way. The system-wide files beside them
+(`/proc/meminfo`, `/proc/cpuinfo`, `/proc/mounts`, `/proc/net/*`) stay readable. Landlock
 rules only add access, so Meka hides them there by never covering them: reading files is granted
 per sibling along the path to each, which keeps their names and sizes visible and their bytes
 not, and a workspace directory above them is split the same way, at the cost that a new file under

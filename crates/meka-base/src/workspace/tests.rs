@@ -690,7 +690,173 @@ fn a_process_s_proc_entries_are_not_readable_below_unrestricted() {
             "unrestricted reads {entry}"
         );
     }
-    assert!(!is_process_proc_entry(Path::new("/procfs/1234/environ")));
+    assert!(!is_process_proc_entry(
+        Path::new("/procfs/1234/environ"),
+        &ProcMounts::of_this_process()
+    ));
+}
+
+/// The mount table tells every mount of procfs, wherever it is and whatever of procfs it shows,
+/// and nothing that is not procfs, a mount point's escaped space included.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_mount_table_tells_every_mount_of_procfs() {
+    let table = b"22 1 0:21 / /proc rw,nosuid,nodev,noexec,relatime shared:12 - proc proc rw
+23 1 0:22 / /sys rw,nosuid shared:2 - sysfs sysfs rw
+40 22 0:35 / /proc/sys/fs/binfmt_misc rw,relatime shared:24 - binfmt_misc binfmt_misc rw
+51 30 0:47 / /var/lib/mock/build\\040root/proc rw,relatime - proc proc rw
+52 30 0:21 /1234 /srv/one rw,relatime master:12 - proc proc rw
+53 30 0:48 / /tmp/notproc rw - tmpfs proc rw
+";
+    assert_eq!(procfs_mounts_in(table), vec![
+        ProcMount {
+            point: PathBuf::from("/proc"),
+            root: PathBuf::from("/"),
+        },
+        ProcMount {
+            point: PathBuf::from("/var/lib/mock/build root/proc"),
+            root: PathBuf::from("/"),
+        },
+        ProcMount {
+            point: PathBuf::from("/srv/one"),
+            root: PathBuf::from("/1234"),
+        },
+    ]);
+}
+
+/// A path names a process's procfs entry by the mount of procfs it lies on, whatever that mount
+/// is spelled and whatever of procfs it shows: a second mount's `environ`, and one process's
+/// directory bound elsewhere, are refused as `/proc`'s are, and what lies beside them is not.
+#[cfg(unix)]
+#[test]
+fn a_process_s_entries_are_known_on_every_mount_of_procfs() {
+    let procfs = ProcMounts(vec![
+        ProcMount {
+            point: PathBuf::from("/proc"),
+            root: PathBuf::from("/"),
+        },
+        ProcMount {
+            point: PathBuf::from("/build/proc"),
+            root: PathBuf::from("/"),
+        },
+        ProcMount {
+            point: PathBuf::from("/srv/one"),
+            root: PathBuf::from("/1234"),
+        },
+    ]);
+    for entry in [
+        "/proc/1234/environ",
+        "/build/proc/1234/environ",
+        "/build/proc/thread-self/cmdline",
+        "/srv/one/environ",
+        "/srv/one/task/1235/mem",
+    ] {
+        assert!(
+            is_process_proc_entry(Path::new(entry), &procfs),
+            "{entry} is a process's entry"
+        );
+    }
+    for other in [
+        "/proc/meminfo",
+        "/build/proc/cpuinfo",
+        "/build/procfs/1234/environ",
+        "/build/1234/environ",
+        "/srv/two/environ",
+    ] {
+        assert!(
+            !is_process_proc_entry(Path::new(other), &procfs),
+            "{other} is no process's entry"
+        );
+    }
+    let own = std::process::id();
+    assert!(!is_process_proc_entry(
+        Path::new(&format!("/build/proc/{own}/net/tcp")),
+        &procfs
+    ));
+    assert!(is_process_proc_entry(
+        Path::new("/build/proc/1/mounts"),
+        &procfs
+    ));
+}
+
+#[cfg(target_os = "linux")]
+const SECOND_PROCFS: &str = "WORKSPACE_TESTS_SECOND_PROCFS";
+
+/// Through a second mount of procfs, made where the fence is asked, a process's `environ` is
+/// refused at `read` and this process's `mounts` stays readable, as at `/proc`. The mount is made
+/// in a user and pid namespace of the test's own, where it needs no privilege, and what asks is a
+/// child, since a process with threads cannot enter a namespace. Skipped, saying so, where the
+/// system gives no such namespace.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_process_s_entries_are_refused_through_a_second_mount_of_procfs() {
+    let in_a_namespace = || {
+        let mut unshare = std::process::Command::new("unshare");
+        unshare.args(["--user", "--map-root-user", "--mount", "--pid", "--fork"]);
+        unshare
+    };
+    match in_a_namespace().arg("true").output() {
+        Ok(output) if output.status.success() => {}
+        refused => {
+            eprintln!("skipping: no user and pid namespace of its own on this system: {refused:?}");
+            return;
+        }
+    }
+    let temp = tempfile::tempdir().expect("tempdir");
+    let base = canonical_for_test(temp.path());
+    std::fs::create_dir(base.join("proc")).expect("a mount point");
+    let ran = in_a_namespace()
+        .args([
+            "sh",
+            "-c",
+            r#"mount -t proc proc "$1" && exec "$2" --exact "$3" --ignored --nocapture"#,
+            "sh",
+        ])
+        .arg(base.join("proc"))
+        .arg(std::env::current_exe().expect("the test binary"))
+        .arg("workspace::tests::the_fence_asked_where_procfs_is_mounted_twice")
+        .env(SECOND_PROCFS, &base)
+        .output()
+        .expect("the child runs");
+    let said = format!(
+        "{}{}",
+        String::from_utf8_lossy(&ran.stdout),
+        String::from_utf8_lossy(&ran.stderr)
+    );
+    assert!(ran.status.success() && said.contains("1 passed"), "{said}");
+}
+
+/// The child of [`a_process_s_entries_are_refused_through_a_second_mount_of_procfs`]: ignored so a
+/// plain run never selects it, and doing nothing when it is selected by hand.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "re-entered by its parent test inside a pid namespace; does nothing on its own"]
+fn the_fence_asked_where_procfs_is_mounted_twice() {
+    use crate::permission::Permission;
+    let Some(base) = std::env::var_os(SECOND_PROCFS) else {
+        return;
+    };
+    let second = PathBuf::from(base).join("proc");
+    let fence = ReadFence::at(Permission::Read, &Directories::new(None, None));
+    let environ = second.join("self").join("environ");
+    assert!(
+        std::fs::read(resolve_existing_prefix(&environ)).is_ok(),
+        "the premise: the second mount shows this process's environment"
+    );
+    assert!(
+        fence.refusal(&environ).is_some(),
+        "{} is readable at `read`",
+        environ.display()
+    );
+    assert!(
+        fence.refusal(&second.join("1").join("cmdline")).is_some(),
+        "another spelling of a process's entry there is readable at `read`"
+    );
+    assert_eq!(
+        fence.refusal(&second.join("self").join("mounts")),
+        None,
+        "this process's own `mounts` there is refused"
+    );
 }
 
 /// The system-wide `/proc` files stay readable below `unrestricted` as a read tool judges them,
@@ -1176,10 +1342,22 @@ fn a_verbatim_root_admits_an_as_spelled_path_inside_it() {
         as_spelled.join("a").join("b")
     );
 
+    // Held as every door holds a working directory, canonical with the prefix stripped: a root
+    // held in another spelling of its directory is left out ([`pinned_root`]), and the raw handle
+    // is one wherever `TEMP` goes through a short name.
     let roots = writable_roots(
-        &shared(temp.path()),
+        &shared(&as_spelled),
         &roots_for_test(),
         &Directories::new(None, None),
+    );
+    assert_eq!(
+        writable_roots(
+            &shared(&canonical),
+            &roots_for_test(),
+            &Directories::new(None, None)
+        ),
+        roots,
+        "a root held in its verbatim spelling is the same root"
     );
     assert!(
         is_within_roots(&as_spelled.join("f.txt"), &roots),

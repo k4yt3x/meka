@@ -386,42 +386,45 @@ fn other_paths_to(_directory: &Path) -> Vec<PathBuf> {
     Vec::new()
 }
 
+/// A path as the mount table writes it, where a name's space, tab, newline and backslash are
+/// `\040`, `\011`, `\012` and `\134`. Read as bytes, since a mount point's name need not be text.
+#[cfg(target_os = "linux")]
+fn mount_table_path(field: &[u8]) -> PathBuf {
+    use std::os::unix::ffi::OsStringExt;
+
+    let mut bytes = Vec::with_capacity(field.len());
+    let mut rest = field;
+    while let Some((&byte, after)) = rest.split_first() {
+        let octal = after
+            .get(..3)
+            .filter(|_| byte == b'\\')
+            .and_then(|digits| std::str::from_utf8(digits).ok())
+            .and_then(|digits| u8::from_str_radix(digits, 8).ok());
+        match octal {
+            Some(escaped) => {
+                bytes.push(escaped);
+                rest = after.get(3..).unwrap_or_default();
+            }
+            None => {
+                bytes.push(byte);
+                rest = after;
+            }
+        }
+    }
+    PathBuf::from(std::ffi::OsString::from_vec(bytes))
+}
+
 /// The paths `mount_table`, the text of `/proc/self/mountinfo`, says reach `directory` or a part of
 /// it through a mount other than the one its own path goes through. Read as bytes, since a mount
 /// point's name need not be text.
 #[cfg(target_os = "linux")]
 fn paths_through_other_mounts(directory: &Path, mount_table: &[u8]) -> Vec<ThroughAnotherMount> {
-    use std::os::unix::ffi::OsStringExt;
-
     /// One mount: its filesystem, the directory of that filesystem it shows, and where.
     struct Mount<'a> {
         filesystem: &'a [u8],
         root: PathBuf,
         point: PathBuf,
     }
-    // A name's space, tab, newline and backslash are written `\040`, `\011`, `\012` and `\134`.
-    let unescaped = |field: &[u8]| {
-        let mut bytes = Vec::with_capacity(field.len());
-        let mut rest = field;
-        while let Some((&byte, after)) = rest.split_first() {
-            let octal = after
-                .get(..3)
-                .filter(|_| byte == b'\\')
-                .and_then(|digits| std::str::from_utf8(digits).ok())
-                .and_then(|digits| u8::from_str_radix(digits, 8).ok());
-            match octal {
-                Some(escaped) => {
-                    bytes.push(escaped);
-                    rest = after.get(3..).unwrap_or_default();
-                }
-                None => {
-                    bytes.push(byte);
-                    rest = after;
-                }
-            }
-        }
-        PathBuf::from(std::ffi::OsString::from_vec(bytes))
-    };
     // `36 35 98:0 /mnt1 /mnt2 rw,noatime master:1 - ext3 /dev/root rw`: the third field is the
     // filesystem's device, the fourth the directory of it the mount shows, the fifth where.
     let mounts: Vec<Mount<'_>> = mount_table
@@ -429,8 +432,8 @@ fn paths_through_other_mounts(directory: &Path, mount_table: &[u8]) -> Vec<Throu
         .filter_map(|line| {
             let mut fields = line.split(|&byte| byte == b' ');
             let filesystem = fields.nth(2)?;
-            let root = unescaped(fields.next()?);
-            let point = unescaped(fields.next()?);
+            let root = mount_table_path(fields.next()?);
+            let point = mount_table_path(fields.next()?);
             Some(Mount {
                 filesystem,
                 root,
@@ -651,6 +654,7 @@ fn private_read_refusal_with(
     ReadFence {
         level: permission,
         private: PrivateDirectories::among(private.to_vec()),
+        procfs: ProcMounts::of_this_process(),
         readable: readable.to_vec(),
         confined: None,
         named: Vec::new(),
@@ -658,8 +662,72 @@ fn private_read_refusal_with(
     .refusal_shown(target, target)
 }
 
-/// Whether `target` lies under a process's own directory in `/proc`: `/proc/<pid>`, or `self` and
-/// `thread-self`, which canonicalization has usually already turned into a pid.
+/// Where procfs shows in this mount namespace: every mount of it, at its point, with the directory
+/// of procfs the mount shows (`/` for a whole procfs, `/<pid>` for a process's directory bound
+/// elsewhere). Asked of the mount table rather than known by the spelling `/proc`: what a path
+/// names is the filesystem's to say, and a second mount of procfs (a build root's, a container
+/// tool's) shows every process's `environ` as `/proc` does.
+struct ProcMounts(Vec<ProcMount>);
+
+/// One mount of procfs: where, and the directory of procfs it shows.
+#[derive(Debug, PartialEq, Eq)]
+struct ProcMount {
+    point: PathBuf,
+    root: PathBuf,
+}
+
+impl ProcMounts {
+    /// The mounts of procfs in this process's mount namespace; `/proc` alone where there is no
+    /// mount table to ask, as on every platform but Linux.
+    fn of_this_process() -> Self {
+        #[cfg(target_os = "linux")]
+        {
+            match std::fs::read("/proc/self/mountinfo") {
+                Ok(mount_table) => return Self(procfs_mounts_in(&mount_table)),
+                Err(error) => tracing::debug!("failed to read the mount table: {error}"),
+            }
+        }
+        Self(vec![ProcMount {
+            point: PathBuf::from("/proc"),
+            root: PathBuf::from("/"),
+        }])
+    }
+
+    /// `target` as procfs names it from its own root: under the deepest mount of procfs `target`
+    /// lies in, the directory that mount shows joined with the rest. None for a path on no mount
+    /// of it.
+    fn inside(&self, target: &Path) -> Option<PathBuf> {
+        let mount = self
+            .0
+            .iter()
+            .filter(|mount| target.starts_with(&mount.point))
+            .max_by_key(|mount| mount.point.components().count())?;
+        let rest = target.strip_prefix(&mount.point).ok()?;
+        Some(mount.root.join(rest))
+    }
+}
+
+/// Each mount of procfs `mount_table`, the text of `/proc/self/mountinfo`, lists.
+#[cfg(target_os = "linux")]
+fn procfs_mounts_in(mount_table: &[u8]) -> Vec<ProcMount> {
+    // `36 35 98:0 / /proc rw,nosuid shared:13 - proc proc rw`: the fourth field is the directory
+    // of the filesystem the mount shows, the fifth where, and the filesystem's type is the first
+    // field past the lone `-` that ends the optional ones.
+    mount_table
+        .split(|&byte| byte == b'\n')
+        .filter_map(|line| {
+            let mut fields = line.split(|&byte| byte == b' ');
+            let root = mount_table_path(fields.nth(3)?);
+            let point = mount_table_path(fields.next()?);
+            let filesystem = fields.skip_while(|field| *field != b"-").nth(1)?;
+            (filesystem == b"proc").then_some(ProcMount { point, root })
+        })
+        .collect()
+}
+
+/// Whether `target` lies under a process's own directory in procfs, wherever procfs is mounted
+/// ([`ProcMounts`]): `<pid>`, or `self` and `thread-self`, which canonicalization has usually
+/// already turned into a pid.
 ///
 /// The system-wide files stay readable, since they carry no secret: `meminfo` and `cpuinfo`, and
 /// `mounts` and `net/*`, which are links to the reading process's own `mounts` and `net`, so those
@@ -669,13 +737,13 @@ fn private_read_refusal_with(
 /// `fd`, `maps` and `mem` (readable for a child under the default ptrace scope) hold the rest. The
 /// sandboxed shell already sees no other process; this is the same line for the in-process
 /// readers.
-fn is_process_proc_entry(target: &Path) -> bool {
+fn is_process_proc_entry(target: &Path, procfs: &ProcMounts) -> bool {
     use std::path::Component;
-    let mut components = target.components();
-    if components.next() != Some(Component::RootDir) {
+    let Some(inside) = procfs.inside(target) else {
         return false;
-    }
-    if components.next() != Some(Component::Normal("proc".as_ref())) {
+    };
+    let mut components = inside.components();
+    if components.next() != Some(Component::RootDir) {
         return false;
     }
     let Some(Component::Normal(process)) = components.next() else {
@@ -706,6 +774,8 @@ pub struct ReadFence {
     /// The level the fence was built at; at `unrestricted` it refuses nothing.
     level: crate::permission::Permission,
     private: PrivateDirectories,
+    /// Where procfs shows, whose process directories no read below `unrestricted` reaches.
+    procfs: ProcMounts,
     readable: Vec<PathBuf>,
     /// The roots a read must stay under, or `None` when reads reach everywhere.
     confined: Option<Vec<PathBuf>>,
@@ -722,6 +792,7 @@ impl ReadFence {
             return Self {
                 level: permission,
                 private: PrivateDirectories::default(),
+                procfs: ProcMounts(Vec::new()),
                 readable: Vec::new(),
                 confined: None,
                 named: Vec::new(),
@@ -730,6 +801,7 @@ impl ReadFence {
         Self {
             level: permission,
             private: PrivateDirectories::among(private_directories(directories)),
+            procfs: ProcMounts::of_this_process(),
             readable: readable_within_private(directories),
             confined: None,
             named: Vec::new(),
@@ -768,7 +840,7 @@ impl ReadFence {
         }) {
             return None;
         }
-        if is_process_proc_entry(judged) {
+        if is_process_proc_entry(judged, &self.procfs) {
             return Some(format!(
                 "'{}' is a process's `/proc` entry, which only `unrestricted` reads: `environ`, \
                  `cmdline`, `fd` and `mem` carry what the process was given.",

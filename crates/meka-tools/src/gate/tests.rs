@@ -155,6 +155,47 @@ async fn a_gate_tool_call_returns_the_tools_text_and_its_success() {
     );
 }
 
+/// A probe for a session that records no directory reads where the process runs, as its shell
+/// probe would, with reads confined to the session's own directories: the process directory is
+/// the probe's, held as every working directory is held.
+#[tokio::test]
+async fn a_gate_probe_for_a_session_with_no_directory_reads_in_the_process_directory() {
+    use meka_base::schedule::GateTools;
+    let toolset = GateToolset {
+        mcp: None,
+        core: crate::session::CoreMaterials {
+            sandbox_enabled: false,
+            sandbox_capability: meka_base::sandbox::SandboxCapability::Unavailable,
+            builtin_filter: BuiltinToolFilter::from_config(None, Vec::new(), HashMap::new()),
+            ..crate::session::CoreMaterials::for_test()
+        },
+        read_boundary: meka_base::workspace::ReadBoundary {
+            confined: true,
+            base: Vec::new(),
+            directories: meka_base::paths::Directories::new(None, None),
+        },
+        network: meka_base::config::Network::Host,
+        resolution: std::sync::OnceLock::new(),
+    };
+
+    // This crate's manifest, read and never written, in the directory `cargo test` runs in.
+    let outcome = toolset
+        .call(
+            "file_read",
+            &serde_json::json!({ "path": "Cargo.toml" }),
+            std::time::Duration::from_secs(10),
+            None,
+            None,
+        )
+        .await;
+    assert!(
+        outcome
+            .as_ref()
+            .is_ok_and(|outcome| outcome.succeeded && outcome.text.contains("[package]")),
+        "the probe read the process directory: {outcome:?}"
+    );
+}
+
 /// A dispatcher with no MCP manager cannot have anything mid-handshake.
 #[test]
 fn a_gate_without_mcp_never_claims_a_server_is_still_connecting() {

@@ -464,6 +464,11 @@ pub struct McpClientManager {
     /// removed over HTTP while the process runs; a reader clones the `Arc` out and holds no
     /// guard across an await.
     servers: std::sync::RwLock<HashMap<String, Arc<ServerEntry>>>,
+    /// The names whose server was removed and not added since. A restart takes its entry out a
+    /// moment before it puts the new one in, so a name that serves nothing is a restart under way
+    /// unless it is here: what a tool of an entry a restart took out is told
+    /// ([`handler::McpTool::replacement`]).
+    removed: std::sync::Mutex<std::collections::HashSet<String>>,
     /// The context every server's handler reports into; the ledgers a tool reads live on it.
     pub client_context: Arc<McpClientContext>,
     /// Global fallback permission from `[mcp].default_permission`. Consulted by
@@ -1672,6 +1677,7 @@ impl McpClientManager {
         let (settled_tx, _) = tokio::sync::watch::channel(initial_settled);
         let manager = Arc::new(Self {
             servers: std::sync::RwLock::new(servers),
+            removed: std::sync::Mutex::default(),
             client_context,
             mcp_default_permission,
             overlay: OnceLock::from(overlay),
@@ -2030,6 +2036,7 @@ impl McpClientManager {
             });
         }
         servers.insert(entry.server_name.clone(), Arc::clone(&entry));
+        meka_base::sync::lock(&self.removed).remove(&entry.server_name);
         drop(servers);
         let connect_timeout = self.request_timeout();
         self.wire_entry(&entry, connect_timeout);
@@ -2088,6 +2095,10 @@ impl McpClientManager {
                     message: self.unknown_server(name),
                 });
             };
+            // Under the same guard, so whoever finds the name serving nothing finds it here.
+            if reason == CloseReason::Removed {
+                meka_base::sync::lock(&self.removed).insert(name.to_string());
+            }
             entry
         };
         // A connect or a retry in flight on the entry ends here, with the child a stdio connect was
@@ -2236,6 +2247,19 @@ impl McpClientManager {
             .flat_map(|server| server.tools.iter())
             .find(|tool| tool.namespaced_name == name)
             .map(Arc::clone)
+    }
+
+    /// Whether the entry held under `server_name` has listed its tools. A restart takes the
+    /// listing of the entry it takes out before the new entry is held, and a listing lands only
+    /// for the entry held ([`Self::update_server_tools`]), so one under the name is the held
+    /// entry's.
+    pub(crate) async fn has_listed(&self, server_name: &str) -> bool {
+        self.tools_snapshot.read().await.contains_key(server_name)
+    }
+
+    /// Whether `server_name` names a server that was removed and not added since.
+    pub(crate) fn was_removed(&self, server_name: &str) -> bool {
+        meka_base::sync::lock(&self.removed).contains(server_name)
     }
 
     /// Every configured server's name, in name order.

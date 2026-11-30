@@ -74,16 +74,24 @@ impl GateToolset {
         )
     }
 
-    /// Build the per-call built-in registry, rooted at the schedule's directory.
+    /// Build the per-call built-in registry, rooted at the schedule's directory, or at the
+    /// process directory for a session that records none, which is where its shell probe runs.
     ///
     /// Only [`meka_base::schedule::GateTools::call`] needs this. Resolution goes through
     /// [`Self::resolution_registry`] instead, because what a tool *requires* does not depend on
     /// where it would run, and building one of these is not free: `register_core_tools`
     /// constructs a web client, which builds a TLS stack and reads `[web].ca_cert_file` from disk.
     pub(super) fn builtins(&self, cwd: Option<&std::path::Path>) -> Result<ToolRegistry> {
-        let directory = cwd
-            .map(std::path::Path::to_path_buf)
-            .unwrap_or_else(|| std::path::PathBuf::from("."));
+        // In its canonical spelling, the one a root is held in: a working directory spelled
+        // otherwise, `.` among them, is left out of every boundary. One that cannot be read
+        // stands as `.`, which then resolves to no root, as a deleted directory does.
+        let directory = match cwd {
+            Some(cwd) => cwd.to_path_buf(),
+            None => meka_base::workspace::process_directory().unwrap_or_else(|error| {
+                tracing::warn!("failed to read the process directory for a gate probe: {error}");
+                std::path::PathBuf::from(".")
+            }),
+        };
         ToolRegistry::for_gate(
             &self.core,
             crate::session::ToolSite::detached(
@@ -99,7 +107,7 @@ impl GateToolset {
     ///
     /// Separate from [`Self::builtins`] because resolution is asked far more often than dispatch:
     /// once per gated schedule per agent turn, once per `schedule_list`, and once per scheduler
-    /// sweep. A directory of `.` is fine here, since nothing about a permission depends on the cwd.
+    /// sweep. Rooted at the process directory, since nothing about a permission depends on the cwd.
     pub(super) fn resolution_registry(&self) -> &ToolRegistry {
         self.resolution
             .get_or_init(|| self.builtins(None).map(std::sync::Arc::new).ok())

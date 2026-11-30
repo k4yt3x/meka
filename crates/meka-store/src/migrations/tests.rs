@@ -601,6 +601,10 @@ fn the_ledger_is_append_only() {
             "failures_record_an_account_gone_while_in_use",
             16697655577844797835_u64,
         ),
+        (
+            "recorded_directories_take_their_canonical_spelling",
+            3275884790256240174_u64,
+        ),
     ];
     /// Every column-zero item of `production` that a step can name, by a call, as a value or
     /// as a constant it reads, whatever its visibility, with its text: an item the digest
@@ -7842,4 +7846,145 @@ fn a_project_shaped_store_that_lost_its_version_replays_to_head_unchanged() {
         schema_fingerprint(&connection).expect("fingerprint"),
         HEAD_SCHEMA_FINGERPRINT
     );
+}
+
+/// The step rewrites a working directory and a workspace directory recorded in another spelling
+/// of a directory that is there, here through a `..`, to the canonical one; leaves a canonical
+/// one, one spelled through a link above it or at it, one that is gone, a relative one and a list
+/// it cannot read as recorded, and every other column with them; and a second run changes nothing.
+#[cfg(unix)]
+#[test]
+fn recorded_directories_take_their_canonical_spelling_and_replay_as_a_no_op() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let base = std::fs::canonicalize(temp.path()).expect("canonical");
+    let real = base.join("real");
+    for directory in ["project", "extra"] {
+        std::fs::create_dir_all(real.join(directory)).expect("a directory");
+    }
+    std::os::unix::fs::symlink(&real, base.join("link")).expect("a link above them");
+    std::os::unix::fs::symlink(real.join("extra"), base.join("direct")).expect("a link at one");
+    let spelled = |path: std::path::PathBuf| path.display().to_string();
+    let (respelled, respelled_extra, direct) = (
+        spelled(real.join("extra").join("..").join("project")),
+        spelled(real.join("project").join("..").join("extra")),
+        spelled(base.join("direct")),
+    );
+    let (linked, linked_extra) = (
+        spelled(base.join("link").join("project")),
+        spelled(base.join("link").join("extra")),
+    );
+    let (project, extra, gone) = (
+        spelled(real.join("project")),
+        spelled(real.join("extra")),
+        spelled(base.join("gone")),
+    );
+    let spec = format!(
+        r#"{{"permission":"workspace","working_directory":"{respelled}","network":"host"}}"#
+    );
+    let mut connection = store_as_0_42_left_it();
+    stopped_before(
+        &mut connection,
+        "recorded_directories_take_their_canonical_spelling",
+    );
+    /// A row as 0.96 recorded it: its id, working directory, workspace directories and spec.
+    type Recorded096 = (&'static str, Option<String>, Option<String>, Option<String>);
+    let rows: [Recorded096; 9] = [
+        (
+            "respelled",
+            Some(respelled.clone()),
+            Some(serde_json::json!([respelled_extra, gone, 7]).to_string()),
+            Some(spec.clone()),
+        ),
+        (
+            "linked",
+            Some(linked.clone()),
+            Some(serde_json::json!([linked_extra, direct]).to_string()),
+            None,
+        ),
+        (
+            "canonical",
+            Some(project.clone()),
+            Some(serde_json::json!([extra]).to_string()),
+            None,
+        ),
+        ("gone", Some(gone.clone()), None, None),
+        // One column converts and the other stands: neither write takes the other's value away.
+        (
+            "only-its-list",
+            Some(gone.clone()),
+            Some(serde_json::json!([respelled_extra]).to_string()),
+            None,
+        ),
+        (
+            "only-its-directory",
+            Some(respelled.clone()),
+            Some(serde_json::json!([gone]).to_string()),
+            None,
+        ),
+        ("relative", Some(".".to_string()), None, None),
+        ("unreadable", None, Some("not json".to_string()), None),
+        ("nothing", None, None, None),
+    ];
+    for (id, directory, roots, spec) in &rows {
+        connection
+            .execute(
+                "INSERT INTO sessions (id, created_at, updated_at, working_directory, \
+                     additional_workspace_directories_json, subagent_spec_json) \
+                     VALUES (?1, 'then', 'then', ?2, ?3, ?4)",
+                rusqlite::params![id, directory, roots, spec],
+            )
+            .expect("a row as 0.96 recorded it");
+    }
+    let recorded = |connection: &rusqlite::Connection| {
+        connection
+            .prepare(
+                "SELECT id, working_directory, additional_workspace_directories_json, \
+                     subagent_spec_json, updated_at FROM sessions ORDER BY id",
+            )
+            .expect("prepare")
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, Option<String>>(1)?,
+                    row.get::<_, Option<String>>(2)?,
+                    row.get::<_, Option<String>>(3)?,
+                    row.get::<_, String>(4)?,
+                ))
+            })
+            .expect("query")
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .expect("rows")
+    };
+    let mut expected: Vec<_> = rows
+        .iter()
+        .map(|(id, directory, roots, spec)| {
+            (
+                id.to_string(),
+                directory.clone(),
+                roots.clone(),
+                spec.clone(),
+                "then".to_string(),
+            )
+        })
+        .collect();
+    expected.sort();
+    if let Some(row) = expected.iter_mut().find(|row| row.0 == "respelled") {
+        row.1 = Some(project.clone());
+        row.2 = Some(serde_json::json!([extra, gone, 7]).to_string());
+    }
+    if let Some(row) = expected.iter_mut().find(|row| row.0 == "only-its-list") {
+        row.2 = Some(serde_json::json!([extra]).to_string());
+    }
+    if let Some(row) = expected
+        .iter_mut()
+        .find(|row| row.0 == "only-its-directory")
+    {
+        row.1 = Some(project.clone());
+    }
+    let transaction = connection.transaction().expect("transaction");
+    recorded_directories_take_their_canonical_spelling(&transaction).expect("the step");
+    assert_eq!(recorded(&transaction), expected);
+    recorded_directories_take_their_canonical_spelling(&transaction).expect("a replay");
+    transaction.commit().expect("commit");
+    assert_eq!(recorded(&connection), expected);
 }

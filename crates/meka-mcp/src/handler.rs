@@ -28,7 +28,8 @@ use rmcp::{
 };
 
 use super::{
-    LiveConnection, MAX_MCP_IMAGE_BYTES, McpClientContext, ServerEntry, progress::ConnectionId,
+    CloseReason, LiveConnection, MAX_MCP_IMAGE_BYTES, McpClientContext, ServerEntry, ServerState,
+    progress::ConnectionId,
 };
 
 /// A trait rather than an inherent method because `ElicitationResponse` is `meka_base`'s and the
@@ -616,19 +617,53 @@ impl McpTool {
         self.entry.server_name()
     }
 
-    /// The tool of this one's name that the entry put in place of its server's lists, once the
-    /// manager has restarted the server under a new entry: what a call through a listing that
-    /// follows no change goes to. `None` while this tool's entry is the one the manager holds, and
-    /// while the entry in its place lists no tool of the name, as before its first listing lands.
-    pub async fn replacement(&self) -> Option<Arc<McpTool>> {
-        let manager = self.entry.client_context.manager()?.upgrade()?;
+    /// What a call through a listing that follows no change goes to once the manager has
+    /// restarted this tool's server under a new entry: the tool of this one's name that the entry
+    /// in its place lists. `None` while this tool's entry is the one the manager holds, and while
+    /// the restart is still under way, the new entry not yet in place, connecting or listing, when
+    /// the call meets the restart's own words, true then. Refused once the entry in place has
+    /// settled without a tool of the name, in the words of its state (disabled, failed) or that it
+    /// no longer offers the tool, and once no entry is in place since the server was removed: a
+    /// call made again through this tool would meet the entry taken out, and could never be made.
+    pub async fn replacement(&self) -> Result<Option<Arc<McpTool>>> {
+        let Some(manager) = self
+            .entry
+            .client_context
+            .manager()
+            .and_then(|manager| manager.upgrade())
+        else {
+            return Ok(None);
+        };
         if manager.holds(&self.entry) {
-            return None;
+            return Ok(None);
         }
-        manager
+        let Some(current) = manager.entry(self.entry.server_name()) else {
+            if manager.was_removed(self.entry.server_name()) {
+                return Err(self.entry.closed_refusal(CloseReason::Removed));
+            }
+            return Ok(None);
+        };
+        if let Some(tool) = manager
             .tool_by_name(&self.namespaced_name)
             .await
-            .filter(|tool| !Arc::ptr_eq(&tool.entry, &self.entry))
+            .filter(|tool| Arc::ptr_eq(&tool.entry, &current))
+        {
+            return Ok(Some(tool));
+        }
+        // Still connecting, or connected and not yet listed, it may yet list the tool, and the
+        // restart's words are true: the call made again once it has listed goes to it.
+        let reason = match current.state().await {
+            ServerState::Pending => return Ok(None),
+            ServerState::Connected { .. } if !manager.has_listed(current.server_name()).await => {
+                return Ok(None);
+            }
+            ServerState::Connected { .. } => Some(format!(
+                "was restarted, and no longer offers '{}'",
+                self.namespaced_name
+            )),
+            settled => settled.unavailable_reason(),
+        };
+        Err(current.unavailable(reason))
     }
 
     /// One attempt at the call on the connection as it stands: every round the server asks for,

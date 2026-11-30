@@ -119,9 +119,9 @@ async fn a_write_is_refused_unwritten_while_a_token_file_serve_reads_is_gone() {
             "default_profile = \"mock\"\n\n[accounts.mock]\nbackend = \
              \"openai-chat-completions\"\nbase_url = \"http://127.0.0.1:9/\"\n\n\
              [profiles.mock]\naccount = \"mock\"\nmodel = \"mock-model\"\n\n[serve]\nbind = \
-             \"127.0.0.1:0\"\n\n[[serve.tokens]]\ntoken_file = \"{}\"\nscopes = \
+             \"127.0.0.1:0\"\n\n[[serve.tokens]]\ntoken_file = {:?}\nscopes = \
              [\"config:w\"]\n",
-            token.display()
+            token.to_string_lossy()
         ),
     )
     .expect("config.toml");

@@ -96,6 +96,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A failed tool call reads `Tool error: …`, where it read `Error: …`, another label or none.
 - The refusal of an image on a profile without vision names the command or route that turns it on.
 - A workspace directory a symlink has since replaced is left out with a warning until named again.
+- Upgrading rewrites the directories each session records to their canonical spelling.
 - The screen's row for a failed turn says what its record keeps, the error's own text under it.
 - A failure that is Meka's own reads `internal error; the reason is in the Meka log` everywhere.
 

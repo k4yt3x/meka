@@ -30,10 +30,13 @@ impl McpToolAdapter {
     /// its server under a new entry, the tool of the same name the new entry lists. A session's
     /// registry takes the new listing in this adapter's place, but a sub-agent's follows no
     /// listing, and every call through it would meet the entry taken out and be told to make the
-    /// call again. Followed only where this adapter's permission, which admitted the call, covers
-    /// the new tool's: a restart that raised it is refused rather than run under the old one.
+    /// call again. Where the new entry lists no tool of the name, the call is refused in the words
+    /// of that entry's state, or as a tool the server no longer offers
+    /// ([`McpTool::replacement`]). Followed only where this adapter's permission, which admitted
+    /// the call, covers the new tool's: a restart that raised it is refused rather than run under
+    /// the old one.
     async fn callee(&self) -> Result<Arc<McpTool>> {
-        let Some(replacement) = self.tool.replacement().await else {
+        let Some(replacement) = self.tool.replacement().await? else {
             return Ok(Arc::clone(&self.tool));
         };
         if !replacement.permission.is_within(self.tool.permission) {

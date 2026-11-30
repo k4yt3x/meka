@@ -852,10 +852,11 @@ fn worker_of(parent: &ToolSite, cwd: &std::path::Path) -> ToolSite {
 #[test]
 fn a_worker_writes_only_within_its_parent_s_reach_as_it_stands() {
     let temp = tempfile::tempdir().expect("tempdir");
+    let base = meka_base::workspace::canonical_for_test(temp.path());
     let (home, elsewhere, moved) = (
-        temp.path().join("home"),
-        temp.path().join("elsewhere"),
-        temp.path().join("moved"),
+        base.join("home"),
+        base.join("elsewhere"),
+        base.join("moved"),
     );
     for directory in [&home, &elsewhere, &moved] {
         std::fs::create_dir_all(directory).expect("a directory");
@@ -895,10 +896,11 @@ fn a_worker_writes_only_within_its_parent_s_reach_as_it_stands() {
 #[test]
 fn a_worker_reads_only_within_its_parent_s_reach_as_it_stands() {
     let temp = tempfile::tempdir().expect("tempdir");
+    let base = meka_base::workspace::canonical_for_test(temp.path());
     let (home, elsewhere, moved) = (
-        temp.path().join("home"),
-        temp.path().join("elsewhere"),
-        temp.path().join("moved"),
+        base.join("home"),
+        base.join("elsewhere"),
+        base.join("moved"),
     );
     for directory in [&home, &elsewhere, &moved] {
         std::fs::create_dir_all(directory).expect("a directory");
@@ -946,7 +948,7 @@ fn a_worker_reads_only_within_its_parent_s_reach_as_it_stands() {
         }
         .unwrap_or_default()
     };
-    let elsewhere_resolved = std::fs::canonicalize(&elsewhere).expect("canonical");
+    let elsewhere_resolved = meka_base::workspace::canonical_for_test(&elsewhere);
     assert!(shell_reads(&scoped).contains(&elsewhere_resolved));
 
     parent
