@@ -59,9 +59,24 @@ fn holding<Q, A: agent_client_protocol::JsonRpcResponse>(
         .map_err(|_| agent_client_protocol::Error::internal_error())
 }
 
+/// A test's body with its type erased, as [`with_any_editor`] takes it.
+type Body<'a> = Box<
+    dyn FnOnce(ConnectionTo<Client>, Editor) -> std::pin::Pin<Box<dyn Future<Output = ()> + 'a>>
+        + 'a,
+>;
+
 /// Run `body` as the agent's side of a connection to a scripted editor, handed the connection
 /// and what the editor is sent.
-async fn with_editor(body: impl AsyncFnOnce(ConnectionTo<Client>, Editor)) {
+async fn with_editor<'a>(body: impl AsyncFnOnce(ConnectionTo<Client>, Editor) + 'a) {
+    let body: Body<'a> =
+        Box::new(move |connection, editor| Box::pin(async move { body(connection, editor).await }));
+    with_any_editor(body).await;
+}
+
+/// [`with_editor`] past the body's type. The connection is made here, in a function that is not
+/// generic over the body, so its type is instantiated once and not once for every test: the session
+/// tests' `with_any_editor` says what that costs.
+async fn with_any_editor(body: Body<'_>) {
     let (update, updates) = unbounded_channel();
     let (permission, permissions) = unbounded_channel();
     let (read, reads) = unbounded_channel();

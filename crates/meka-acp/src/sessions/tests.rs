@@ -48,8 +48,21 @@ struct Editor {
     updates: UnboundedReceiver<SessionNotification>,
 }
 
+/// A test's body with its type erased, as [`with_any_editor`] takes it.
+type Body<'a> = Box<dyn FnOnce(Editor) -> std::pin::Pin<Box<dyn Future<Output = ()> + 'a>> + 'a>;
+
 /// Run `body` as an editor connected to `host`, initialized as one that advertised nothing.
-async fn with_editor(host: Arc<Host>, body: impl AsyncFnOnce(Editor)) {
+async fn with_editor<'a>(host: Arc<Host>, body: impl AsyncFnOnce(Editor) + 'a) {
+    let body: Body<'a> = Box::new(move |editor| Box::pin(async move { body(editor).await }));
+    with_any_editor(host, body).await;
+}
+
+/// [`with_editor`] past the body's type. The connection is made here, in a function that is not
+/// generic: made in one generic over the body, the type of the connection with the host's handlers
+/// chained is instantiated again for every test, and its name, tens of kilobytes long and repeated
+/// in every function over it, takes the tests' debug information to gigabytes. Building it then
+/// needs about 16 GB of memory, and on Windows its PDB reaches the format's 4 GB.
+async fn with_any_editor(host: Arc<Host>, body: Body<'_>) {
     let (agent_side, client_side) = agent_client_protocol::Channel::duplex();
     let (finish, finished) = tokio::sync::oneshot::channel::<()>();
     let (update, updates) = unbounded_channel();
