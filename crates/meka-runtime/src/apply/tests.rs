@@ -1099,6 +1099,7 @@ async fn a_grant_a_logout_clears_is_revoked_even_when_its_serving_is_refused() {
 
 /// A grant a removal clears is revoked at the provider even when the write of `config.toml` that
 /// follows the clear fails: the entry stays, with nothing stored to present or to revoke later.
+#[cfg(unix)]
 #[tokio::test]
 async fn a_grant_a_removal_clears_is_revoked_even_when_its_config_write_fails() {
     use std::os::unix::fs::PermissionsExt as _;
