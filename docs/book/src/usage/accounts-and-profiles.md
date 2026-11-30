@@ -160,6 +160,29 @@ Stored credentials with no account: archive
 `meka account remove archive` then deletes it. The same applies to MCP servers, reported by [`meka
 mcp list`](./mcp.md#meka-mcp-cli) and cleaned by `meka mcp remove <name>`.
 
+The one credential to keep is the one [a rename cut short](#a-rename-cut-short) left behind.
+
+### A rename cut short
+
+`meka account rename` and `meka profile rename` write the store first and `config.toml` second, and
+take the first back when the second fails. A Meka that dies between the two, killed or with the
+machine losing power, takes nothing back: the store carries the new name and the file the old one.
+Nothing is lost, and the rename is finished by making the file say what the store does.
+
+- **An account.** `meka account list` shows the old name as not authenticated and the new one
+  under "Stored credentials with no account", a run on the account asks for a login, and the same
+  rename is refused over the leftover credential. Leave that credential where it is: rename
+  `[accounts.<name>]` to `[accounts.<new-name>]` in `config.toml`, and point the `account` of
+  every profile on it at the new name. The account is authenticated again without a login.
+- **A profile.** `meka session list` shows its sessions on the new name, each is refused its next
+  turn as naming no configured profile, and the same rename is refused because sessions already
+  record the new name. Rename `[profiles.<name>]` to `[profiles.<new-name>]`, and write the new
+  name wherever else the file has the old one: `default_profile`, and another profile's
+  `fallbacks`.
+
+A host that was running reads the edit as it reads any other; see
+[When edits take effect](../configuration/overview.md#when-edits-take-effect).
+
 ## Examples
 
 Each backend needs an account and then a profile on it; the account holds the login, the profile
