@@ -110,7 +110,7 @@ async fn show(runtime: &Runtime, id_prefix: &str, format: crate::cli::OutputForm
     }
     meka_host::render::write_stdout(show_lines(
         &listed.schedule,
-        withheld_words(&listed.withheld, listed.level),
+        withheld_words(&listed.withheld, listed.level, false),
     ))?;
     Ok(())
 }

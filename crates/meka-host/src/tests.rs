@@ -124,3 +124,37 @@ fn two_words_after_rewind_are_no_shape_of_it() {
         );
     }
 }
+
+/// Whether `watch` resolves on its first poll.
+#[cfg(unix)]
+async fn resolves_at_once(watch: impl std::future::Future<Output = ()>) -> bool {
+    let mut watch = std::pin::pin!(watch);
+    std::future::poll_fn(|context| std::task::Poll::Ready(watch.as_mut().poll(context).is_ready()))
+        .await
+}
+
+/// A termination watch whose listener cannot be installed waits for the other one, and with
+/// neither never resolves, so a server is not drained that nothing asked to end; a signal heard
+/// by either ends the wait.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_termination_watch_resolves_on_a_signal_and_never_on_a_listener_that_failed() {
+    type Listening = std::pin::Pin<Box<dyn std::future::Future<Output = std::io::Result<()>>>>;
+    let failed =
+        || -> Listening { Box::pin(async { Err(std::io::Error::other("cannot listen")) }) };
+    let silent = || -> Listening { Box::pin(std::future::pending()) };
+    let signaled = || -> Listening { Box::pin(async { Ok(()) }) };
+    for (ctrl_c, terminate, resolves, case) in [
+        (failed(), silent(), false, "Ctrl+C failed"),
+        (silent(), failed(), false, "SIGTERM failed"),
+        (failed(), failed(), false, "both failed"),
+        (signaled(), failed(), true, "Ctrl+C heard"),
+        (failed(), signaled(), true, "SIGTERM heard"),
+    ] {
+        assert_eq!(
+            resolves_at_once(first_termination(ctrl_c, terminate)).await,
+            resolves,
+            "{case}"
+        );
+    }
+}

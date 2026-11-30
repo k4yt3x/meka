@@ -1027,3 +1027,15 @@ fn no_block_row_ever_exceeds_the_width_it_was_given() {
         }
     }
 }
+
+/// A terminal gets stdout's text without the escapes a model may have copied from what it read,
+/// and a pipe gets it byte for byte.
+#[test]
+fn a_terminal_gets_stdout_s_text_without_its_escapes_and_a_pipe_gets_the_bytes() {
+    let text = "hello \u{1b}]52;c;aGk=\u{7} \u{1b}[2J world\n\tdone";
+    assert_eq!(
+        text_for_stdout(text, true),
+        "hello ]52;c;aGk=  world\n\tdone"
+    );
+    assert_eq!(text_for_stdout(text, false), text);
+}

@@ -201,7 +201,7 @@ fn get_fields(skill: &skills::Skill, body_bytes: u64) -> Vec<(Cow<'static, str>,
 }
 
 /// `meka skill show <name>`: print the body as the agent receives it, i.e. the base-directory
-/// header followed by the body verbatim.
+/// header followed by the body, verbatim to a pipe and without its controls to a terminal.
 pub(crate) async fn run_show(
     skills: &Skills,
     name: &str,
@@ -216,7 +216,12 @@ pub(crate) async fn run_show(
         ))?;
         return Ok(());
     }
-    meka_host::render::write_stdout(skills.body(name).await?)?;
+    use std::io::IsTerminal as _;
+    let body = skills.body(name).await?;
+    meka_host::render::write_stdout(meka_host::render::text_for_stdout(
+        &body,
+        std::io::stdout().is_terminal(),
+    ))?;
     Ok(())
 }
 

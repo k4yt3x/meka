@@ -114,19 +114,20 @@ meka -c
 
 ## Piping
 
-The answer goes to stdout and everything else to stderr, so `meka -p … 2>/dev/null | next-tool`
-hands the next tool only what you asked for. That holds for every command, not just this one.
+The answer goes to stdout and everything else to stderr, so
+`meka --oneshot -p … 2>/dev/null | next-tool` hands the next tool only what you asked for. That
+holds for every command, not just this one.
 
 A reader that stops reading is its own decision, and Meka exits `0` for it:
 
 ```bash
-meka -p "summarize this log" | head -20     # exits 0; head got its lines
+meka --oneshot -p "summarize this log" | head -20     # exits 0; head got its lines
 ```
 
 A stdout that *cannot* take the answer is a different thing, and fails the run:
 
 ```bash
-meka -p "summarize this log" > /full/disk   # exits non-zero, and says why on stderr
+meka --oneshot -p "summarize this log" > /full/disk   # exits non-zero, and says why on stderr
 ```
 
 The distinction matters in a script: the first is how pipelines end, the second is data you asked

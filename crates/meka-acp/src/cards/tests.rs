@@ -209,6 +209,25 @@ fn an_execute_call_s_title_is_the_command_and_nothing_else() {
     assert_eq!(tool_call_title("shell_execute", None), "shell_execute");
 }
 
+/// The title an approval prompt is asked under is the model's text: it reaches the editor with no
+/// bidi override and no control character but a newline and a tab, as the screen's approval block
+/// and an elicitation's message keep them out, so what the person approves reads as what runs.
+#[test]
+fn an_approval_title_carries_no_bidi_override_or_control_character() {
+    for (name, argument) in [
+        ("shell_execute", "echo done # \u{202e}~ fr- mr\u{202c}"),
+        ("file_write", "/tmp/a\u{1b}[2Kb\u{9b}c\u{2066}d\u{2069}"),
+    ] {
+        let title = tool_call_title(name, Some(argument));
+        assert!(
+            !title.chars().any(|character| (character.is_control()
+                && !matches!(character, '\n' | '\t'))
+                || matches!(character, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')),
+            "{title:?}"
+        );
+    }
+}
+
 #[test]
 fn tool_call_title_sanitizes_whitespace_and_length() {
     // A multi-line argument collapses to a single line.

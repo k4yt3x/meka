@@ -536,6 +536,34 @@ fn mcp_add_no_login_prints_skip_hint_when_probe_says_auth_required() {
     );
 }
 
+/// A key an MCP server's `url` takes from the environment, which `config.toml` expands there so
+/// the file never holds it, stays out of the log when `meka mcp add`'s probe cannot reach the
+/// server: what the probe says of its failure names the server and no URL's query.
+#[test]
+fn an_unreachable_probe_of_mcp_add_does_not_log_the_key_its_url_expands() {
+    let install = Install::new();
+    let output = install
+        .meka(&[
+            "mcp",
+            "add",
+            "keyed",
+            "http://127.0.0.1:1/mcp?api_key=${PROBE_KEY}",
+        ])
+        .env("PROBE_KEY", "the-probe-key-value")
+        .output()
+        .expect("run Meka");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    assert!(
+        stderr.contains("127.0.0.1:1/mcp"),
+        "the probe's failure is said: {stderr}"
+    );
+    assert!(
+        !stderr.contains("the-probe-key-value"),
+        "the expanded key reached stderr: {stderr}"
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn mcp_add_rollback_on_sigint_during_auto_login() {
@@ -3478,6 +3506,141 @@ fn no_command_dies_because_its_reader_stopped_reading() {
     }
 }
 
+/// What `command` writes to stdout when stdout is a terminal: the master side of a pseudo-terminal
+/// whose other side is the command's stdout, read until the command has exited and nothing is
+/// left to read. Answered with the exit status and every byte.
+#[cfg(unix)]
+fn stdout_on_a_terminal(mut command: Command) -> (std::process::ExitStatus, Vec<u8>) {
+    use std::os::fd::{AsRawFd as _, FromRawFd as _, OwnedFd};
+
+    let mut master: libc::c_int = -1;
+    let mut slave: libc::c_int = -1;
+    // SAFETY: `openpty` writes the two descriptors it opens; the null name, termios and window
+    // ask for its defaults.
+    let opened = unsafe {
+        libc::openpty(
+            &mut master,
+            &mut slave,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
+    };
+    assert_eq!(opened, 0, "openpty");
+    // SAFETY: both are descriptors `openpty` just opened, which nothing else owns; neither may
+    // ride into a child another test forks, or the terminal never hangs up.
+    let (master, slave) = unsafe {
+        libc::fcntl(master, libc::F_SETFD, libc::FD_CLOEXEC);
+        libc::fcntl(slave, libc::F_SETFD, libc::FD_CLOEXEC);
+        (OwnedFd::from_raw_fd(master), OwnedFd::from_raw_fd(slave))
+    };
+    let mut child = command
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::from(slave))
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("spawn Meka");
+    // The command holds this side's only other copy.
+    drop(command);
+    let mut written = Vec::new();
+    let mut buffer = [0u8; 4096];
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    loop {
+        let exited = child.try_wait().expect("wait for Meka");
+        let mut poll = libc::pollfd {
+            fd: master.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        // SAFETY: `master` is open, and the buffer outlives the call.
+        let read = unsafe {
+            if libc::poll(&mut poll, 1, 50) > 0 && poll.revents & libc::POLLIN != 0 {
+                libc::read(master.as_raw_fd(), buffer.as_mut_ptr().cast(), buffer.len())
+            } else {
+                -1
+            }
+        };
+        if let Ok(read) = usize::try_from(read)
+            && read > 0
+        {
+            written.extend_from_slice(&buffer[..read]);
+            continue;
+        }
+        if let Some(status) = exited {
+            return (status, written);
+        }
+        assert!(std::time::Instant::now() < deadline, "Meka did not exit");
+    }
+}
+
+/// A session's exported transcript reaches a terminal without the escapes a model may have copied
+/// into it, and reaches a pipe byte for byte.
+#[cfg(unix)]
+#[test]
+fn an_export_to_a_terminal_carries_no_escape_and_one_to_a_pipe_carries_the_bytes() {
+    let install = Install::new();
+    install.write_config(UNRESTRICTED_CONFIG);
+    install.write_script(
+        r#"[[{"type":"text","text":"set \u001b]52;c;aGk=\u0007 and \u001b[2J cleared"},
+             {"type":"message_end","stop_reason":"end_turn"}]]"#,
+    );
+    let created = install
+        .meka(&["--oneshot", "-p", "hello"])
+        .current_dir(install.work_dir())
+        .stdin(std::process::Stdio::null())
+        .output()
+        .expect("run Meka");
+    assert!(
+        created.status.success(),
+        "{}",
+        String::from_utf8_lossy(&created.stderr)
+    );
+    let id = only_session(&install);
+    let args = ["session", "export", id.as_str(), "--output", "-"];
+
+    let (status, shown) = stdout_on_a_terminal(install.meka(&args));
+    let shown = String::from_utf8_lossy(&shown);
+    assert!(status.success(), "{shown}");
+    assert!(
+        shown.contains("cleared"),
+        "the transcript was written: {shown:?}"
+    );
+    assert!(!shown.contains('\u{1b}'), "{shown:?}");
+    assert!(!shown.contains('\u{7}'), "{shown:?}");
+
+    let piped = run_isolated(&install, &args);
+    assert!(piped.status.success());
+    let piped = String::from_utf8_lossy(&piped.stdout);
+    assert!(piped.contains("\u{1b}]52;c;aGk=\u{7}"), "{piped:?}");
+}
+
+/// A skill's body reaches a terminal without the escapes its file holds, and a pipe byte for byte.
+#[cfg(unix)]
+#[test]
+fn a_skill_shown_on_a_terminal_carries_no_escape_and_one_piped_carries_the_bytes() {
+    let install = Install::new();
+    let skill = install.config_dir().join("skills").join("demo");
+    std::fs::create_dir_all(&skill).expect("skill dir");
+    std::fs::write(
+        skill.join("SKILL.md"),
+        "---\nname: demo\ndescription: A demo\n---\n\nRun \u{1b}]0;title\u{7} it.\n",
+    )
+    .expect("write SKILL.md");
+    let args = ["skill", "show", "demo"];
+
+    let (status, shown) = stdout_on_a_terminal(install.meka(&args));
+    let shown = String::from_utf8_lossy(&shown);
+    assert!(status.success(), "{shown}");
+    assert!(shown.contains("it."), "the body was written: {shown:?}");
+    assert!(!shown.contains('\u{1b}'), "{shown:?}");
+    assert!(!shown.contains('\u{7}'), "{shown:?}");
+
+    let piped = run_isolated(&install, &args);
+    assert!(piped.status.success());
+    let piped = String::from_utf8_lossy(&piped.stdout);
+    assert!(piped.contains("\u{1b}]0;title\u{7}"), "{piped:?}");
+}
+
 /// A destination the user named is not a pipeline, and losing it is still a failure.
 ///
 /// `meka … | head` exits 0 because the reader chose to stop, and that carve-out has to mean the
@@ -4586,23 +4749,25 @@ fn tool_show_prints_a_builtin_with_the_schema_the_model_receives() {
     );
 }
 
-/// A name that matches no tool is refused with the nearest built-in, or with the listing to read
-/// when nothing is near.
+/// A name that matches no tool is refused in the one sentence for a name a store does not hold,
+/// with the nearest built-in, or with the listing to read when nothing is near.
 #[test]
 fn tool_show_refuses_a_name_that_matches_nothing() {
     let install = Install::new();
     let output = run_isolated(&install, &["tool", "show", "file_reed"]);
     assert!(!output.status.success(), "{:?}", output.status);
     let stderr = String::from_utf8_lossy(&output.stderr);
+    let unknown = meka_base::text::no_entry_named("tool", "file_reed");
     assert!(
-        stderr.contains("no tool named 'file_reed'") && stderr.contains("Did you mean `file_read`"),
+        stderr.contains(&format!("{unknown}. Did you mean `file_read`")),
         "{stderr}"
     );
     let output = run_isolated(&install, &["tool", "show", "nothing_like_it"]);
     assert!(!output.status.success(), "{:?}", output.status);
     let stderr = String::from_utf8_lossy(&output.stderr);
+    let unknown = meka_base::text::no_entry_named("tool", "nothing_like_it");
     assert!(
-        stderr.contains("no tool named 'nothing_like_it'; list them with `meka tool list`"),
+        stderr.contains(&format!("{unknown}; list them with `meka tool list`")),
         "{stderr}"
     );
 }
@@ -5431,6 +5596,47 @@ fn memory_export_imports_into_another_installation() {
         forced.status.success(),
         "{}",
         String::from_utf8_lossy(&forced.stderr)
+    );
+}
+
+/// `meka memory export` into a directory that holds files is refused naming the flag that points
+/// it elsewhere, spelled as the command takes it.
+#[test]
+fn an_export_into_a_directory_that_holds_files_names_a_flag_the_command_takes() {
+    let install = Install::new();
+    let added = run_isolated(&install, &["memory", "add", "tone", "--description", "d"]);
+    assert!(
+        added.status.success(),
+        "{}",
+        String::from_utf8_lossy(&added.stderr)
+    );
+    let taken = install.root().join("taken");
+    std::fs::create_dir_all(&taken).expect("a directory");
+    std::fs::write(taken.join("other.txt"), "x").expect("a file in it");
+    let refused = run_isolated(&install, &[
+        "memory",
+        "export",
+        "--directory",
+        taken.to_str().expect("utf-8"),
+    ]);
+    let said = String::from_utf8_lossy(&refused.stderr).to_string();
+    assert!(!refused.status.success(), "{said}");
+    let flag = said
+        .split('`')
+        .nth(1)
+        .unwrap_or_else(|| panic!("the refusal names a flag: {said}"))
+        .to_string();
+    let elsewhere = install.root().join("elsewhere");
+    let retried = run_isolated(&install, &[
+        "memory",
+        "export",
+        &flag,
+        elsewhere.to_str().expect("utf-8"),
+    ]);
+    assert!(
+        retried.status.success(),
+        "the refusal said `{flag}`, which the command does not take: {said}\n{}",
+        String::from_utf8_lossy(&retried.stderr)
     );
 }
 

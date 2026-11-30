@@ -21,6 +21,24 @@ fn a_sticky_permission_option_names_the_tool_it_covers() {
     }
 }
 
+/// The arguments an approval prompt shows are the model's text: they reach the editor with no bidi
+/// override and no control character JSON leaves unescaped, and every visible character kept.
+#[test]
+fn an_approval_s_arguments_carry_no_bidi_override_or_control_character() {
+    let block = approval_arguments_block(&serde_json::json!({
+        "path": "/tmp/a\u{9b}b",
+        "content": "safe \u{202e}txt.exe\u{202c} \u{2066}x\u{2069}\u{1b}[2J",
+    }));
+    assert!(
+        !block
+            .chars()
+            .any(|character| (character.is_control() && character != '\n')
+                || matches!(character, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')),
+        "{block:?}"
+    );
+    assert!(block.contains("txt.exe"), "{block}");
+}
+
 #[test]
 fn translate_permission_outcome_maps_each_option() {
     use agent_client_protocol::v1::schema::SelectedPermissionOutcome;

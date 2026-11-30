@@ -3019,6 +3019,7 @@ impl<'held> Screen<'held> {
                             meka_host::render::schedule::withheld_words(
                                 &listed.withheld,
                                 listed.level,
+                                true,
                             ),
                         ),
                         Ok::<(), String>(()),

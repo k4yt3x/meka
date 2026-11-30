@@ -116,7 +116,8 @@ pub(super) struct HeldForTest {
 /// A session the editor has open, as the table holds it.
 struct Open {
     session: Session,
-    /// What it is opened again with once it has been let go for idleness.
+    /// What it is opened again with once it has been let go for idleness: no workspace, so the
+    /// row's.
     reopen: OpenOptions,
 }
 
@@ -202,6 +203,12 @@ pub(super) enum Job {
     Compacted {
         compacted: Pending<Compacted>,
         owed: Owed,
+    },
+    /// A stop the editor asked for, marked as `stop` and sent as `stopped`: settled on the
+    /// translator once answered.
+    Stopped {
+        stop: HostStop,
+        stopped: Pending<Stopped>,
     },
 }
 
@@ -324,8 +331,9 @@ impl Host {
         }
     }
 
-    /// What a session opened with `directory` and `roots` the editor named is opened with, then
-    /// and again once it has been let go for idleness.
+    /// What a session opened with `directory` and `roots` the editor named is opened with. Opened
+    /// again once it has been let go for idleness, it takes them from its row, which another
+    /// process may have moved meanwhile ([`Self::open`]).
     pub(super) fn opened_with(&self, directory: PathBuf, roots: Vec<PathBuf>) -> OpenOptions {
         OpenOptions {
             workspace: Some(Workspace { directory, roots }),
@@ -336,9 +344,10 @@ impl Host {
         }
     }
 
-    /// Attach to session `id`, `handle`, for the editor on `connection`, and start its reader,
-    /// which answers what `opening` asks: the session is open from now on, so a request for it
-    /// behind this one is sent to the same handle and served once it has opened.
+    /// Attach to session `id`, `handle`, opened with `reopen`, for the editor on `connection`, and
+    /// start its reader, which answers what `opening` asks: the session is open from now on, so a
+    /// request for it behind this one is sent to the same handle and served once it has opened.
+    /// Opened again after idleness, it is opened as `reopen` but for the workspace, its row's.
     pub(super) fn open(
         self: &Arc<Self>,
         id: Uuid,
@@ -399,7 +408,10 @@ impl Host {
         };
         sessions.insert(id, Open {
             session: session.clone(),
-            reopen,
+            reopen: OpenOptions {
+                workspace: None,
+                ..reopen
+            },
         });
         let reader = Reader {
             host: Arc::clone(self),
@@ -561,14 +573,11 @@ impl Host {
         )
     }
 
-    /// The editor's commands: the local ones and the skills its sessions are offered.
+    /// The skills the editor's palette lists and `/<name>` invokes: every installed one, whatever
+    /// `[skills] enabled` says, since that switch keeps skills from the model alone, as the
+    /// screen's `/skill` and a run's `--skill` reach them.
     pub(super) async fn skill_index(&self) -> Arc<meka_base::skills::SkillIndex> {
-        let skills = self.runtime.skills();
-        if skills.is_enabled() {
-            skills.list().await
-        } else {
-            Arc::default()
-        }
+        self.runtime.skills().list().await
     }
 }
 
@@ -589,12 +598,12 @@ impl Session {
         stopped
     }
 
-    /// [`Self::stop`], its answer awaited off the caller: a stop that found nothing to stop is
-    /// told to the translator.
+    /// [`Self::stop`], its answer handed to the session's reader: a stop that found nothing to stop
+    /// is told to the translator ahead of every event published after the answer, so the turn a
+    /// prompt behind it starts is not taken for the one it stopped.
     pub(super) fn stop_and_settle(&self, turn: Option<Uuid>, stop: HostStop) {
         let stopped = self.stop(turn, stop);
-        let session = self.clone();
-        tokio::spawn(async move { session.settle(stop, stopped.await) });
+        self.hand(Job::Stopped { stop, stopped });
     }
 
     /// Cancel the session's work as the editor's `session/cancel` asks: counted first, so every
@@ -739,6 +748,13 @@ async fn unheard(job: Job) {
             }
             owed.responder.respond_with_error(gone())
         }
+        // Nothing of a session that is gone to settle, and nobody to answer.
+        Job::Stopped { stopped, .. } => {
+            if let Err(error) = stopped.await {
+                tracing::debug!("a stop behind a session that is gone: {error}");
+            }
+            Ok(())
+        }
     };
     if let Err(error) = answered {
         tracing::debug!("failed to answer the editor: {error}");
@@ -763,6 +779,7 @@ enum Arrived {
     Admitted(Box<Admitted>),
     Changed(Box<Changed>),
     Compacted(Box<Compaction>),
+    Stopped(HostStop, meka_base::error::Result<Stopped>),
 }
 
 /// A compaction's answer, as the reader takes it.
@@ -1168,6 +1185,11 @@ impl Reader {
                     owed,
                 }))
             })),
+            Job::Stopped { stop, stopped } => {
+                self.pending.push(Box::pin(
+                    async move { Arrived::Stopped(stop, stopped.await) },
+                ))
+            }
         }
     }
 
@@ -1266,8 +1288,12 @@ impl Reader {
                 if let Some(subscription) = subscription {
                     self.drain(subscription).await;
                 }
-                let said = self.with(|updates| updates.answered(by, &change, answer.as_ref()));
-                self.say(said).await;
+                // A reader that never opened has no translator, and the editor no session to draw
+                // the change on: the change's refusal is all there is to say.
+                if self.session.phase.opened.load(Ordering::SeqCst) {
+                    let said = self.with(|updates| updates.answered(by, &change, answer.as_ref()));
+                    self.say(said).await;
+                }
                 let relay = self.host.serving.relay_provider_errors;
                 let answered = match (responder, answer) {
                     (ChangeResponder::Mode(responder), Ok(_)) => {
@@ -1287,6 +1313,7 @@ impl Reader {
                 };
                 self.answered(answered);
             }
+            Arrived::Stopped(stop, answer) => self.session.settle(stop, answer),
             // Its end was published ahead of its answer: once read, a compaction that began is
             // answered as its turn's end answers, and one refused before it began with the refusal.
             Arrived::Compacted(compaction) => {

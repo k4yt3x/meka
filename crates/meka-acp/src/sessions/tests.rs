@@ -243,6 +243,66 @@ async fn a_session_let_go_for_idleness_is_opened_again_by_the_request_that_finds
     .await;
 }
 
+/// A session let go for idleness is opened again by the next request in the directory its row
+/// records, not the one the editor named when it first opened it: a move of the row made elsewhere
+/// meanwhile stands.
+#[tokio::test(start_paused = true)]
+async fn a_session_opened_again_after_idleness_runs_in_the_directory_its_row_records() {
+    let idle = Duration::from_secs(60);
+    let fixture = Fixture::releasing(Vec::new(), Some(idle)).await;
+    let host = Host::new(fixture.runtime.clone(), serving());
+    fixture.scripts.give(Vec::new());
+    fixture.scripts.give(vec![text_round("answer")]);
+    let elsewhere = fixture.work().join("elsewhere");
+    std::fs::create_dir_all(&elsewhere).expect("a second directory");
+    let elsewhere = std::fs::canonicalize(&elsewhere).expect("canonical");
+    with_editor(Arc::clone(&host), async |editor| {
+        let created = within(
+            editor
+                .connection
+                .send_request(NewSessionRequest::new(fixture.work()))
+                .block_task(),
+        )
+        .await
+        .expect("created");
+        let session = created.session_id;
+        let id = Uuid::parse_str(session.0.as_ref()).expect("an id");
+        tokio::time::advance(idle + Duration::from_secs(1)).await;
+        within(async {
+            while fixture.runtime.lookup(id).is_some() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
+        // Another hand moves the stored row while nothing holds it.
+        within(fixture.runtime.catalog().set(
+            id,
+            meka_runtime::handle::SettingChange::Directory(elsewhere.clone()),
+        ))
+        .await
+        .expect("moved");
+        let answered = within(
+            editor
+                .connection
+                .send_request(prompt(&session, "again"))
+                .block_task(),
+        )
+        .await
+        .expect("answered");
+        assert_eq!(answered.stop_reason, StopReason::EndTurn);
+        let shown = within(fixture.runtime.catalog().show(id))
+            .await
+            .expect("shown");
+        let recorded = shown.record.row.and_then(|row| row.cwd);
+        assert_eq!(
+            recorded.as_deref(),
+            Some(elsewhere.as_path()),
+            "opened again in the directory its row records"
+        );
+    })
+    .await;
+}
+
 /// A delete of a session the editor has open is answered once the session's reader has taken its
 /// end, so nothing is sent for it behind the answer, and the host has forgotten it by then.
 #[tokio::test(start_paused = true)]
@@ -435,6 +495,72 @@ async fn a_prompt_behind_a_cancel_behind_a_load_runs() {
         assert_eq!(answered.stop_reason, StopReason::EndTurn);
     })
     .await;
+}
+
+/// A cancel with nothing running takes its mark back on the session's reader, ahead of the turn a
+/// prompt behind it starts, however late any task elsewhere runs: here the cancel is sent from a
+/// runtime that ends at once, and the prompt behind it runs its turn to its end.
+#[tokio::test(start_paused = true)]
+async fn a_prompt_behind_a_cancel_while_idle_runs_whatever_runs_late_elsewhere() {
+    let fixture = Fixture::new(Vec::new()).await;
+    let host = Host::new(fixture.runtime.clone(), serving());
+    fixture.scripts.give(vec![text_round("ran")]);
+    with_editor(Arc::clone(&host), async |editor| {
+        let created = within(
+            editor
+                .connection
+                .send_request(NewSessionRequest::new(fixture.work()))
+                .block_task(),
+        )
+        .await
+        .expect("created");
+        let id = Uuid::parse_str(created.session_id.0.as_ref()).expect("an id");
+        let session = host.resident(id).expect("open");
+        std::thread::spawn(move || {
+            let elsewhere = tokio::runtime::Builder::new_current_thread()
+                .build()
+                .expect("a runtime");
+            elsewhere.block_on(async { session.cancel() });
+        })
+        .join()
+        .expect("canceled");
+        let answered = within(
+            editor
+                .connection
+                .send_request(prompt(&created.session_id, "go"))
+                .block_task(),
+        )
+        .await
+        .expect("answered");
+        assert_eq!(answered.stop_reason, StopReason::EndTurn);
+    })
+    .await;
+}
+
+/// A change sent behind an opening that is refused is refused in turn, and nothing is logged as
+/// an error: a reader that never opened has no translator to draw the change with, and needs none.
+#[tokio::test(start_paused = true)]
+async fn a_change_behind_a_refused_opening_is_refused_with_no_error_logged() {
+    let fixture = Fixture::new(Vec::new()).await;
+    let host = Host::new(fixture.runtime.clone(), serving());
+    let logs = meka_base::streams::capture::capture_logs(tracing::Level::ERROR);
+    with_editor(Arc::clone(&host), async |editor| {
+        let session = SessionId::new(Uuid::new_v4().to_string());
+        let loading = editor
+            .connection
+            .send_request(LoadSessionRequest::new(session.clone(), fixture.work()));
+        let changing = editor
+            .connection
+            .send_request(SetSessionModeRequest::new(session.clone(), "workspace"));
+        within(loading.block_task())
+            .await
+            .expect_err("no session has the id");
+        within(changing.block_task())
+            .await
+            .expect_err("refused behind the opening");
+    })
+    .await;
+    assert_eq!(logs.logged(), "", "nothing failed that a log should report");
 }
 
 /// A cancel that arrives once a prompt's turn has ended, and before the reader has read that end,

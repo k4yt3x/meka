@@ -31,7 +31,7 @@ fn shell_gate(command: &str, predicate: GatePredicate) -> Gate {
 }
 
 /// What `schedule show` says of `schedule` at `level`: the verdict the schedules door gives,
-/// against `tools`, in the words this module gives it.
+/// against `tools`, in the words this module gives it to a reader that holds `tools`.
 fn withheld_summary(
     memory: &meka_base::schedule::SchedulerMemory,
     schedule: &Schedule,
@@ -41,6 +41,7 @@ fn withheld_summary(
     withheld_words(
         &meka_base::schedule::schedule_withheld(memory, schedule, level, tools),
         level,
+        tools.is_some(),
     )
 }
 
@@ -170,6 +171,24 @@ fn the_verdict_distinguishes_cannot_fire_from_cannot_tell() {
         None,
     );
     assert_eq!(healthy, "no", "and an authorized gate is not withheld");
+}
+
+/// A tool gate a reader cannot judge is said for why this reader cannot: a host, which holds a
+/// dispatcher, because the gate's MCP server is still connecting, and a command, which holds
+/// none, because it cannot resolve a tool gate at all. The two send an operator to different
+/// places.
+#[test]
+fn an_undetermined_tool_gate_says_why_its_reader_cannot_tell() {
+    let undetermined = meka_base::schedule::Withheld::Undetermined;
+    let host = withheld_words(&undetermined, Some(Permission::Read), true);
+    let command = withheld_words(&undetermined, Some(Permission::Read), false);
+    assert!(host.starts_with("unknown"), "{host}");
+    assert!(command.starts_with("unknown"), "{command}");
+    assert_ne!(
+        host, command,
+        "a host and a command cannot tell for different reasons"
+    );
+    assert!(host.contains("MCP server"), "{host}");
 }
 
 /// The table holds 120 columns against the widest cell every column can produce.

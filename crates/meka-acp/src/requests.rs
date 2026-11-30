@@ -41,7 +41,7 @@ use uuid::Uuid;
 
 use super::{
     client::initialized,
-    errors::{acp_error_for, build_failure_error, internal_error, invalid_params_error},
+    errors::{acp_error_for, internal_error, invalid_params_error},
     options::{
         APPROVALS_CONFIG_ID, PERMISSION_CONFIG_ID, PROFILE_CONFIG_ID, PROJECT_CONFIG_ID,
         approvals_value, option_value, parse_mode_id, unknown_level, unknown_option,
@@ -208,17 +208,8 @@ fn new_session(
         Ok(roots) => roots,
         Err(error) => return responder.respond_with_error(error),
     };
-    let installation = host.runtime.installation();
-    // In the shell's words: an editor's user has a terminal beside it.
-    if let Err(refusal) = installation.profiles().default_profile.clone() {
-        return responder.respond_with_error(build_failure_error(
-            "no default profile",
-            &anyhow::Error::from(refusal),
-            relay,
-        ));
-    }
     ignore_client_mcp_servers("session/new", &request.mcp_servers);
-    let levels = installation.levels();
+    let levels = host.runtime.installation().levels();
     let creating = host.runtime.create(NewSession {
         level: levels.default,
         approvals: levels.approvals,
@@ -840,7 +831,7 @@ async fn schedules_shown(
             let listed = schedules.show(&prefix, Some(session)).await?;
             LocalAnswer::fenced(&schedule::show_lines(
                 &listed.schedule,
-                schedule::withheld_words(&listed.withheld, listed.level),
+                schedule::withheld_words(&listed.withheld, listed.level, true),
             ))
         }
         ScheduleWords::Cancel(prefix) => {

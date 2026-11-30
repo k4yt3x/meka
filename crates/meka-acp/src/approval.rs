@@ -8,10 +8,16 @@ use meka_base::ports::PermissionOutcome;
 ///
 /// The title names the destination; this is what would be written there. Pretty-printed JSON
 /// rather than the screen's key-per-line rendering because an editor renders markdown, where a code
-/// block keeps a multi-line `content` legible and a client-side width does the wrapping.
+/// block keeps a multi-line `content` legible and a client-side width does the wrapping. JSON
+/// escapes the C0 controls but neither the C1 ones nor a bidi override, which the model's text may
+/// hold and which would reorder what the person reads, so those are taken out as the title's are;
+/// `raw_input` carries the arguments as they are.
 pub(super) fn approval_arguments_block(input: &serde_json::Value) -> String {
     let rendered = serde_json::to_string_pretty(input).unwrap_or_else(|_| input.to_string());
-    format!("```json\n{rendered}\n```")
+    format!(
+        "```json\n{}\n```",
+        meka_base::text::sanitize_stream_text(&rendered)
+    )
 }
 /// Stable string IDs for the four permission options. The agent and the client must agree on these;
 /// picking them as `const`s keeps the match arm in [`translate_permission_outcome`] honest.

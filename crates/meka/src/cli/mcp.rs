@@ -681,7 +681,10 @@ async fn probe_and_announce(name: &str, url: &str) -> ProbeOutcome {
             ProbeOutcome::Inconclusive
         }
         McpAuthProbe::Unreachable { message } => {
-            tracing::warn!("probe: failed to reach '{url}': {message}");
+            // `url` is expanded, so its query may hold the key `config.toml` names by variable,
+            // and reqwest's message quotes it.
+            let message = meka_base::text::redact_urls(&message);
+            tracing::warn!("probe: failed to reach '{name}': {message}");
             ProbeOutcome::Inconclusive
         }
     }

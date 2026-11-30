@@ -21,9 +21,9 @@ pub fn transcript_markdown(session_id: uuid::Uuid, transcript: &Transcript) -> S
     )
 }
 
-/// Write `body`, session `session_id`'s export in `format`, to `output` (`-` for stdout), or to
-/// `session-<id>.<ext>` in the working directory when no path was given, answered with the path
-/// written.
+/// Write `body`, session `session_id`'s export in `format`, to `output` (`-` for stdout, through
+/// [`crate::render::text_for_stdout`]), or to `session-<id>.<ext>` in the working directory when
+/// no path was given, answered with the path written.
 pub fn write_session_export(
     session_id: uuid::Uuid,
     output: Option<&str>,
@@ -32,7 +32,11 @@ pub fn write_session_export(
 ) -> anyhow::Result<Option<std::path::PathBuf>> {
     match output {
         Some("-") => {
-            crate::render::write_stdout(body)?;
+            use std::io::IsTerminal as _;
+            crate::render::write_stdout(crate::render::text_for_stdout(
+                body,
+                std::io::stdout().is_terminal(),
+            ))?;
             Ok(None)
         }
         Some(path) => {

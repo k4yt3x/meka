@@ -224,24 +224,30 @@ pub fn show_lines(schedule: &meka_base::schedule::Schedule, withheld: &str) -> S
 }
 
 /// Whether a schedule can fire, spelled out, for what a reader answered of it at its session's
-/// `level` when that could be read.
+/// `level` when that could be read. `resolves_tool_gates` says whether the reader's process holds
+/// a dispatcher for a tool gate, as a host's does and a CLI command's does not.
 ///
-/// Three answers, because this command has no MCP manager and so cannot resolve a tool gate at all.
-/// Encoded as `yes` / `?` / blank, a blank would be a verdict that reads as missing data; with a
-/// line to itself each one can say which it is.
+/// Three answers, because a reader cannot always tell: a command with no dispatcher cannot resolve
+/// a tool gate at all, and a host cannot while the gate's MCP server is still connecting. Encoded
+/// as `yes` / `?` / blank, a blank would be a verdict that reads as missing data; with a line to
+/// itself each one can say which it is.
 pub fn withheld_words(
     withheld: &meka_base::schedule::Withheld,
     level: Option<meka_base::permission::Permission>,
+    resolves_tool_gates: bool,
 ) -> &'static str {
     match withheld {
         meka_base::schedule::Withheld::Yes(_) => "yes: this schedule cannot fire",
-        // `Undetermined` has two causes and they send an operator to different places, so the one
-        // this reader is in is named rather than the commoner one guessed at. A missing level is
-        // its own answer: the row records no permission, or the one it records is not in
+        // `Undetermined` has three causes and they send an operator to different places, so the
+        // one this reader is in is named rather than the commoner one guessed at. A missing level
+        // is its own answer: the row records no permission, or the one it records is not in
         // `[permissions] enabled` any more, which is the case that makes a schedule stop firing
         // after a config change and has nothing to do with gates.
         meka_base::schedule::Withheld::Undetermined if level.is_none() => {
             "unknown: this session's permission level could not be established"
+        }
+        meka_base::schedule::Withheld::Undetermined if resolves_tool_gates => {
+            "unknown: its gate's MCP server has not finished connecting"
         }
         meka_base::schedule::Withheld::Undetermined => {
             "unknown: this process cannot resolve a tool gate"

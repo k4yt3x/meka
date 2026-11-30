@@ -450,6 +450,8 @@ Four surfaces report it, and each says only what it can establish:
 - **`/schedule`** marks a schedule `held` when it cannot fire and `held?` when this process cannot
   establish the answer; no mark means "it will fire", not "I did not check". It shows `held?` for a
   schedule whose session level it could not read, since that is unestablished rather than fine.
+  `/schedule show`, on the screen and in an editor, spells the verdict out on a `withheld:` line,
+  which says `unknown` for a tool gate whose MCP server has not finished connecting.
 - **`meka schedule show`** spells the same verdict out on a `withheld:` line. It is a separate
   process from any host and so cannot resolve a tool gate, reporting that as unknown rather than as
   fine. `meka schedule list` carries it as the `withheld` field under `--format json`, and not in

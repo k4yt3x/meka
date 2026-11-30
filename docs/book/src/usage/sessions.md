@@ -671,6 +671,10 @@ To print to stdout (for piping):
 meka session export 550e8400-e29b-41d4-a716-446655440000 -o -
 ```
 
+On a terminal the transcript is printed with its control characters taken out but for newlines and
+tabs, so an escape sequence a command's output or the model wrote is shown rather than run; a pipe
+or a file gets it as recorded.
+
 In an editor over ACP, `/export` writes the Markdown export to `session-<id>.md` in the session's
 directory, the one the editor opened it in, and says the file's whole path.
 

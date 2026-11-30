@@ -901,20 +901,9 @@ fn print_answer(answer: &str) -> anyhow::Result<()> {
         return Ok(());
     }
     write_stdout(
-        &answer_for_stdout(answer, std::io::stdout().is_terminal()),
+        &meka_host::render::text_for_stdout(answer, std::io::stdout().is_terminal()),
         "the answer",
     )
-}
-
-/// The answer as it goes to stdout. A terminal executes what a model may have copied from what it
-/// read, an escape that clears the screen or sets the clipboard, so it gets the text with every
-/// control but a newline and a tab taken out, as the screen draws it; a pipe gets the bytes.
-fn answer_for_stdout(answer: &str, terminal: bool) -> std::borrow::Cow<'_, str> {
-    if terminal {
-        std::borrow::Cow::Owned(meka_base::text::sanitize_stream_text(answer))
-    } else {
-        std::borrow::Cow::Borrowed(answer)
-    }
 }
 
 #[cfg(test)]

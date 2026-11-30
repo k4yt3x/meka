@@ -249,8 +249,14 @@ pub(super) fn tool_kind_for(name: &str) -> ToolKind {
 /// label: Zed shows it in the terminal card, its copy button copies it, and it shows no `raw_input`
 /// for the kind, so a name in front corrupts the command and a collapsed or cut title is the only
 /// copy of it the user ever sees.
+///
+/// Either way the argument is the model's text and the title is what an approval prompt is asked
+/// under, so it reaches the editor without a control character but a newline and a tab, and
+/// without a bidi override, as an elicitation's message does: what the person approves reads as
+/// what runs.
 pub(super) fn tool_call_title(name: &str, display_summary: Option<&str>) -> String {
-    let argument = display_summary.map(str::trim).filter(|s| !s.is_empty());
+    let argument = display_summary.map(meka_base::text::sanitize_stream_text);
+    let argument = argument.as_deref().map(str::trim).filter(|s| !s.is_empty());
     if tool_kind_for(name) == ToolKind::Execute
         && let Some(command) = argument
     {

@@ -98,39 +98,48 @@ pub(crate) async fn wait_for_console_end() -> &'static str {
 
 /// Wait for a termination signal: SIGTERM or Ctrl+C on Unix; on Windows Ctrl+C, or what
 /// `wait_for_console_end` waits for. The one watch both servers drain on, so the two cannot
-/// differ about what ends a process.
+/// differ about what ends a process. A listener that cannot be installed is logged and waits
+/// forever, as the other watches do: resolving would end a process nothing asked to end.
 pub async fn wait_for_shutdown_signal() {
     #[cfg(unix)]
     {
-        let mut term =
-            match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
-                Ok(stream) => stream,
-                Err(error) => {
-                    tracing::warn!(
-                        "failed to install SIGTERM handler: {error}; relying on Ctrl+C only"
-                    );
-                    if let Err(error) = tokio::signal::ctrl_c().await {
-                        tracing::warn!("failed to listen for Ctrl+C: {error}");
-                    }
-                    return;
-                }
-            };
-        tokio::select! {
-            _ = tokio::signal::ctrl_c() => tracing::info!("SIGINT received, draining"),
-            _ = term.recv() => tracing::info!("SIGTERM received, draining"),
-        }
+        let terminate = async {
+            let mut stream =
+                tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+            stream.recv().await;
+            Ok(())
+        };
+        first_termination(tokio::signal::ctrl_c(), terminate).await;
     }
     #[cfg(windows)]
     {
         tokio::select! {
-            listened = tokio::signal::ctrl_c() => {
-                if let Err(error) = listened {
-                    tracing::warn!("failed to listen for Ctrl+C: {error}");
-                }
+            () = heard(tokio::signal::ctrl_c(), "Ctrl+C") => {
                 tracing::info!("Ctrl+C received, draining");
             }
             event = wait_for_console_end() => tracing::info!("{event} received, draining"),
         }
+    }
+}
+
+/// The first of `ctrl_c` and `terminate`, each a wait for its signal, to be heard.
+#[cfg(unix)]
+async fn first_termination(
+    ctrl_c: impl std::future::Future<Output = std::io::Result<()>>,
+    terminate: impl std::future::Future<Output = std::io::Result<()>>,
+) {
+    tokio::select! {
+        () = heard(ctrl_c, "Ctrl+C") => tracing::info!("SIGINT received, draining"),
+        () = heard(terminate, "SIGTERM") => tracing::info!("SIGTERM received, draining"),
+    }
+}
+
+/// Resolve once `listening`, a wait for the signal `what` names, hears it; never when it fails,
+/// which the log says.
+async fn heard(listening: impl std::future::Future<Output = std::io::Result<()>>, what: &str) {
+    if let Err(error) = listening.await {
+        tracing::warn!("failed to listen for {what}: {error}");
+        std::future::pending::<()>().await;
     }
 }
 

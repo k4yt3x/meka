@@ -26,7 +26,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking:** A held turn whose client has left stops if the feed still reading it falls behind.
 - **Breaking:** Export answers 409 while the session is busy or another process holds it.
 - **Breaking:** Compacting at `max_concurrent_turns` is refused with 429.
-- **Breaking:** `[skills] enabled = false` hides skills from the model only, not from the HTTP API.
+- **Breaking:** `[skills] enabled = false` hides skills from the model only, not the API or editors.
 - **Breaking:** An approval an editor answers `cancelled` stops the turn, as ACP defines it.
 - **Breaking:** Over ACP, a skill named after one of Meka's own commands is no longer offered.
 - Log targets name their crate (`meka_base::sandbox`, `meka_runtime::session`), not `meka::…`.
@@ -148,6 +148,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - An image redaction is counted and announced once when the round that reported it is retried.
 - A degrade undone because its retry failed says the content is back in the session.
 - A background call's start notice shows its label sanitized and shortened, as task listings do.
+- `meka mcp add` no longer logs the key an MCP server's `url` takes from the environment.
+- `meka session export -o -` and `meka skill show` print to a terminal without control characters.
+- `meka memory export`'s refusal of a directory that holds files names `--directory`.
+- `meka serve` and `meka acp` no longer drain at startup when a signal cannot be listened for.
+- An editor's error answer to an approval prompt denies that call instead of stopping every turn.
+- An editor's approval prompt shows the call without control characters or bidi overrides.
 
 ### Security
 

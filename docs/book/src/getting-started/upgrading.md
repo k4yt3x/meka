@@ -56,10 +56,11 @@ and counts against the cap, so with the server at `[serve].max_concurrent_turns`
 it used to run. Wait for the `Retry-After` and send it again.
 
 **`[skills] enabled = false` hides skills from the model only.** The switch keeps the skill tools
-and the skills section out of what the model is sent, and no longer closes the HTTP API: with it
-off, `/v1/skills` lists, reads, writes and deletes skills, and a turn's `options.skill` runs one,
-where each was refused with `404` or `422`. A token that must not reach the skill store is given
-neither `skills:r` nor `skills:w`; a skill nobody may invoke is removed from the store.
+and the skills section out of what the model is sent, and no longer closes the HTTP API or an
+editor's palette: with it off, `/v1/skills` lists, reads, writes and deletes skills, a turn's
+`options.skill` runs one, where each was refused with `404` or `422`, and `meka acp` lists every
+skill as a slash command and runs it. A token that must not reach the skill store is given neither
+`skills:r` nor `skills:w`; a skill nobody may invoke is removed from the store.
 
 **An approval an editor answers `cancelled` stops the turn.** ACP defines that answer to
 `session/request_permission` as the prompt turn being canceled, and `meka acp` now treats it so:

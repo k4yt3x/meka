@@ -189,6 +189,16 @@ async fn serve_on_stdio(
     .map_err(|error| anyhow::anyhow!("ACP server error: {error}"))
 }
 
+/// Whether `error`, what a request put to the editor failed with, is the connection ending: the
+/// two failures the SDK marks as its own when the connection terminates or its input ends. Any
+/// other is taken for the editor's answer to that one request (an error, or a result that does
+/// not parse), which an editor still connected may give; a connection gone all the same is found
+/// by the next send.
+fn is_connection_gone(error: &agent_client_protocol::Error) -> bool {
+    agent_client_protocol::is_connection_terminated(error)
+        || agent_client_protocol::is_incoming_transport_closed(error)
+}
+
 /// Whether the editor's connection is gone. One for the process: one closed pipe is every
 /// session's, so the signal carries no false positive.
 #[derive(Debug, Clone, Default)]

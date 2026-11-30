@@ -498,6 +498,55 @@ async fn an_approval_denied_fails_its_call() {
     .await;
 }
 
+/// An editor that answers an approval with a JSON-RPC error, or with a result that does not parse,
+/// denies that one call: the turn goes on, and nothing takes the editor for gone, since it is
+/// still connected.
+#[tokio::test(start_paused = true)]
+async fn an_editor_s_failed_answer_to_an_approval_denies_its_call_and_the_turn_goes_on() {
+    let fixture = Fixture::new(vec![Arc::new(Deploy) as Arc<dyn meka_tools::Tool>]).await;
+    let session = deploying(&fixture).await;
+    with_editor(async |connection, mut sent| {
+        let mut driven = Driven::attach(
+            &connection,
+            &session,
+            editor(),
+            SharedClientState::default(),
+        )
+        .await;
+        driven.runtime = Some(fixture.runtime.clone());
+        within(session.start(says("deploy")))
+            .await
+            .expect("admitted");
+        // Answered for as long as the turn runs: the first with an error, every later one with an
+        // outcome this protocol does not define.
+        let answering = async {
+            let (_, responder) = sent.permissions.recv().await.expect("asked");
+            responder
+                .respond_with_error(agent_client_protocol::Error::internal_error())
+                .expect("answered");
+            while let Some((_, responder)) = sent.permissions.recv().await {
+                responder
+                    .erase_to_json()
+                    .respond(serde_json::json!({"outcome": {"outcome": "a_newer_outcome"}}))
+                    .expect("answered");
+            }
+        };
+        within(async {
+            tokio::select! {
+                () = driven.until_ended() => {}
+                () = answering => {}
+            }
+        })
+        .await;
+        assert_eq!(driven.ended(), "ended end_turn");
+        assert!(driven.relayed.is_empty(), "{:?}", driven.relayed);
+        assert!(!driven.wire.latch.is_tripped());
+        assert_ne!(result_of(&fixture, &session, "d1").await, "deployed");
+        assert_ne!(result_of(&fixture, &session, "d2").await, "deployed");
+    })
+    .await;
+}
+
 /// An approval the editor never answers expires: the request ends, and the call is denied.
 #[tokio::test(start_paused = true)]
 async fn an_approval_nobody_answers_expires_and_its_call_is_denied() {

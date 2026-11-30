@@ -186,3 +186,23 @@ fn the_request_ceiling_reaches_the_client_as_a_refusal_it_can_act_on() {
     let data = serde_json::to_string(&reported.data).unwrap_or_default();
     assert!(data.contains("max_request_bytes"), "{data}");
 }
+
+/// A request that reaches a session the editor has closed meanwhile, or a process that is leaving,
+/// is refused with its sentence as `InvalidParams`, as a session that is not there is, and not as
+/// an internal error pointing at the log.
+#[test]
+fn a_request_on_a_session_closed_meanwhile_or_a_process_leaving_is_invalid_params() {
+    for error in [MekaError::SessionClosed, MekaError::Leaving] {
+        let reported = acp_error_for(&error, false);
+        assert_eq!(
+            reported.code,
+            agent_client_protocol::ErrorCode::INVALID_PARAMS,
+            "{error}: {reported:?}"
+        );
+        assert_eq!(
+            reported.data,
+            Some(serde_json::Value::String(error.to_string())),
+            "{error}"
+        );
+    }
+}

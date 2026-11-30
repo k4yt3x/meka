@@ -56,7 +56,13 @@ pub(crate) fn run_tool_subcommand(
                 } else {
                     format!(".{hint}")
                 };
-                return Err(MekaError::Usage(format!("no tool named '{name}'{remedy}")).into());
+                // Without `unknown_name`'s list: every built-in would be a listing, which the
+                // remedy names.
+                return Err(MekaError::Usage(format!(
+                    "{}{remedy}",
+                    meka_base::text::no_entry_named("tool", name)
+                ))
+                .into());
             };
             if *format == crate::cli::OutputFormat::Json {
                 crate::cli::write_json(&shown)?;

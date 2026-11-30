@@ -460,7 +460,7 @@ meka --no-stream
 
 ### `--format <FORMAT>`
 
-What a `--oneshot` run writes to stdout: `plain` (the default) streams the answer as text; `json` prints nothing during the turn and one object when it ends. See [One-shot mode](../usage/one-shot-mode.md#json-output) for the object's fields. The flag applies to `--oneshot` alone; a run without it is refused. `meka account usage`, `whoami` and `stats` take the same flag and values, and `meka session export --format` takes `markdown` or `json`.
+What a `--oneshot` run writes to stdout: `plain` (the default) prints the answer's last text block as text when the turn ends; `json` prints one object when it ends. Neither writes anything during the turn. See [One-shot mode](../usage/one-shot-mode.md#json-output) for the object's fields. The flag applies to `--oneshot` alone; a run without it is refused. `meka account usage`, `whoami` and `stats` take the same flag and values, and `meka session export --format` takes `markdown` or `json`.
 
 ```bash
 meka --oneshot -p "what changed?" --format json | jq -r .text

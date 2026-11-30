@@ -18,18 +18,6 @@ use uuid::Uuid;
 
 use super::*;
 
-/// A terminal gets the answer without the escapes a model may have copied from what it read,
-/// and a pipe gets it byte for byte.
-#[test]
-fn a_terminal_gets_the_answer_without_its_escapes_and_a_pipe_gets_the_bytes() {
-    let answer = "hello \u{1b}]52;c;aGk=\u{7} \u{1b}[2J world\n\tdone";
-    assert_eq!(
-        answer_for_stdout(answer, true),
-        "hello ]52;c;aGk=  world\n\tdone"
-    );
-    assert_eq!(answer_for_stdout(answer, false), answer);
-}
-
 // The translation.
 
 fn part() -> PartRef {

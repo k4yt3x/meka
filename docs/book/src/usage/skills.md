@@ -270,7 +270,9 @@ To invoke a skill mid-session inside the screen, use the slash command instead:
 
 ## `meka skill` CLI
 
-`meka skill list`, `get`, `show` and `remove` are described above; `meka skill add` scaffolds a new
+`meka skill list`, `get`, `show` and `remove` are described above. `show` prints the body to a
+terminal with its control characters taken out but for newlines and tabs, so an escape sequence in
+the file is shown rather than run, and to a pipe as written. `meka skill add` scaffolds a new
 skill at `~/.config/meka/skills/<name>/SKILL.md` from a template:
 
 ```bash

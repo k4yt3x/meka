@@ -549,7 +549,7 @@ pub(crate) async fn run_export(
         Ok(mut entries) => {
             if entries.next().is_some() {
                 return Err(MekaError::Usage(format!(
-                    "{} is not empty; point `--dir` at a new or empty directory",
+                    "{} is not empty; point `--directory` at a new or empty directory",
                     directory.display()
                 )));
             }
@@ -819,7 +819,7 @@ fn create_private_export_dir(directory: &Path) -> Result<()> {
     builder.create(directory).map_err(|error| {
         if error.kind() == std::io::ErrorKind::AlreadyExists {
             return MekaError::Usage(format!(
-                "{} was created while this export was starting; point `--dir` somewhere else",
+                "{} was created while this export was starting; point `--directory` somewhere else",
                 directory.display()
             ));
         }

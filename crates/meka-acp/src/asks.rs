@@ -29,6 +29,7 @@ use super::{
     client::SharedClientState,
     elicitation,
     errors::classify_fs_error,
+    is_connection_gone,
     messages::notice_update,
     updates::Ask,
 };
@@ -40,8 +41,8 @@ pub(crate) enum Relayed {
     /// cancelled: the reader stops it as the editor's own `session/cancel` does
     /// ([`super::host_stop`]), and the stop closes the prompt.
     Cancelled { turn: Uuid },
-    /// The connection refused a request: the reader asks the runtime to stop for leaving
-    /// ([`meka_runtime::process::Runtime::stop_for_leaving`]).
+    /// A request found the connection gone ([`super::is_connection_gone`]): the reader asks the
+    /// runtime to stop for leaving ([`meka_runtime::process::Runtime::stop_for_leaving`]).
     Tripped,
 }
 
@@ -212,10 +213,9 @@ impl Asking {
                     },
                 }
             }
-            // A conforming client answers every request, so a failed one is the connection: the
-            // stop the latch asks for closes a turn's prompt, and an answer here would reach the
-            // session ahead of it.
-            Err(error) => {
+            // The connection gone: the stop the latch asks for closes a turn's prompt, and an
+            // answer here would reach the session ahead of it.
+            Err(error) if is_connection_gone(&error) => {
                 tracing::debug!("failed to send session/request_permission: {error}");
                 if self.wire.lost() == Sent::Tripped {
                     self.tell(Relayed::Tripped);
@@ -223,6 +223,15 @@ impl Asking {
                 if prompt.turn_id.is_some() {
                     return;
                 }
+                ApprovalAnswer::Deny
+            }
+            // The editor answered this one request with a failure, which is no consent, and it is
+            // still there to be asked the next.
+            Err(error) => {
+                tracing::warn!(
+                    "the client answered the approval prompt for '{tool_name}' with a failure; \
+                     denying it: {error}"
+                );
                 ApprovalAnswer::Deny
             }
         };

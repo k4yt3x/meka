@@ -25,6 +25,17 @@ pub fn write_stdout_line(line: impl std::fmt::Display) -> io::Result<()> {
         .and_then(|()| out.flush())
         .map_err(reader_hung_up)
 }
+/// `text` as it goes to stdout, where `terminal` says whether stdout is one. A terminal executes
+/// what a model may have copied from what it read, an escape that clears the screen or sets the
+/// clipboard, so it gets the text with every control but a newline and a tab taken out, as the
+/// screen draws it; a pipe gets the bytes.
+pub fn text_for_stdout(text: &str, terminal: bool) -> std::borrow::Cow<'_, str> {
+    if terminal {
+        std::borrow::Cow::Owned(meka_base::text::sanitize_stream_text(text))
+    } else {
+        std::borrow::Cow::Borrowed(text)
+    }
+}
 /// The payload marking a broken pipe as *this process's stdout* rather than any other.
 ///
 /// A reader that stops reading is its own decision and Meka exits 0 for it, but that has to mean

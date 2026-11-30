@@ -573,7 +573,6 @@ impl From<ClientAnswers> for SessionCapabilities {
 /// should read.
 ///
 /// Shared by every route that opens a session, so each answers a builder refusal the same way.
-/// The twin of ACP's `build_failure_error`.
 pub(crate) fn agent_build_problem(
     id: Uuid,
     context: &str,

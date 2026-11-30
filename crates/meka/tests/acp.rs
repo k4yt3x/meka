@@ -2153,6 +2153,62 @@ model = "claude-sonnet-4-5"
     );
 }
 
+/// `[skills] enabled = false` keeps skills from the model alone: the editor's palette still lists
+/// an installed skill, and `/<name>` still invokes it.
+#[test]
+fn the_palette_lists_and_invokes_a_skill_with_skills_off() {
+    let config_toml = r#"
+[accounts.mock]
+backend = "anthropic-messages"
+
+[profiles.mock]
+account = "mock"
+model = "claude-sonnet-4-5"
+
+[skills]
+enabled = false
+"#;
+    let mut harness = AcpTestHarness::builder()
+        .config(config_toml)
+        .pre_spawn(|config_dir| {
+            let skill_dir = config_dir.join("skills").join("hello");
+            std::fs::create_dir_all(&skill_dir).expect("mkdir");
+            std::fs::write(
+                skill_dir.join("SKILL.md"),
+                "---\ndescription: say hi\n---\nrespond with SKILL_BODY_WORDS\n",
+            )
+            .expect("write SKILL.md");
+            serde_json::json!([[
+                { "type": "text", "text": "hello from agent" },
+                { "type": "message_end", "stop_reason": "end_turn" }
+            ]])
+        })
+        .build();
+    let session_id = harness.new_session();
+    let id = harness.prompt(&session_id, "/hello but be brief");
+    let (updates, response) = harness.collect_updates(&session_id, id);
+    assert_eq!(response["result"]["stopReason"], "end_turn", "{response}");
+    assert!(
+        updates.iter().any(|update| {
+            update["params"]["update"]["sessionUpdate"] == "available_commands_update"
+                && update["params"]["update"]["availableCommands"]
+                    .as_array()
+                    .is_some_and(|commands| commands.iter().any(|c| c["name"] == "hello"))
+        }),
+        "the palette lists the skill: {updates:?}"
+    );
+    let invoked: i64 = rusqlite::Connection::open(harness.database())
+        .expect("open the store")
+        .query_row(
+            "SELECT COUNT(*) FROM messages WHERE session_id = ?1 AND content LIKE \
+             '%SKILL_BODY_WORDS%'",
+            [&session_id],
+            |row| row.get(0),
+        )
+        .expect("count");
+    assert!(invoked > 0, "`/hello` ran the skill's body");
+}
+
 /// An editor's prompt keeps the files attached among its words in place: the model reads each
 /// where it sat, and a reload says the words with each file as the link it was sent as. One that
 /// invokes a skill is the invocation of all of it, the request read ahead of the skill's body, and
@@ -5269,13 +5325,11 @@ fn acp_session_prompt_does_not_retry_once_content_shown() {
     );
 }
 
-/// `session/request_permission` failure marks the connection as disconnected so the agent loop
-/// bails out promptly. A spec-conformant client always answers `Selected` / `Cancelled`, so a
-/// failed request (channel closed or peer JSON-RPC error) signals a broken/malformed client. The
-/// tool call is denied, and the process begins leaving and stops the turn as the shutdown's, since
-/// nobody is left to show it to; the turn resolves `cancelled`, not `end_turn`.
+/// An editor that answers an approval prompt with a JSON-RPC error is still connected: the call is
+/// denied, the turn goes on to its end, and the next prompt it sends, on a session of its own, is
+/// served.
 #[test]
-fn acp_session_prompt_request_permission_failure_marks_disconnect() {
+fn an_editor_s_error_answer_to_an_approval_denies_the_call_and_leaves_its_next_prompt_served() {
     let config_toml = r#"
 [accounts.mock]
 backend = "anthropic-messages"
@@ -5292,30 +5346,30 @@ enabled = ["read", "unrestricted"]
     let mut harness = AcpTestHarness::builder()
         .config(config_toml)
         .pre_spawn(|config_dir| {
-            let target = work_dir_beside(config_dir).join("would-write.txt");
+            let path = work_dir_beside(config_dir).join("would-write.txt");
             serde_json::json!([
                 [
-                    { "type": "text", "text": "writing..." },
                     { "type": "tool_use_start", "id": "call_write", "name": "file_write" },
                     {
                         "type": "tool_use_end",
-                        "input": { "path": target.to_str().unwrap(), "content": "hi" }
+                        "input": { "path": path.to_str().unwrap(), "content": "hi" }
                     },
                     { "type": "message_end", "stop_reason": "tool_use" }
                 ],
-                // Second round would emit "done" + end_turn, but the disconnect-mark must
-                // short-circuit the loop before it streams. If the mark wires up correctly this
-                // round is never drained.
                 [
-                    { "type": "text", "text": "done" },
+                    { "type": "text", "text": "not written" },
+                    { "type": "message_end", "stop_reason": "end_turn" }
+                ],
+                [
+                    { "type": "text", "text": "hello again" },
                     { "type": "message_end", "stop_reason": "end_turn" }
                 ]
             ])
         })
         .build();
+    let target = harness.work_dir().join("would-write.txt");
     let session_id = harness.new_session();
     let id = harness.prompt(&session_id, "write it");
-
     let (_updates, response) = harness.collect_updates_with_dispatch(&session_id, id, |value| {
         match value["method"].as_str() {
             Some("session/request_permission") => Some(jsonrpc_error(
@@ -5325,10 +5379,15 @@ enabled = ["read", "unrestricted"]
             _ => None,
         }
     });
+    assert_eq!(response["result"]["stopReason"], "end_turn", "{response}");
+    assert!(!target.exists(), "the denied write ran");
 
+    let other = harness.new_session();
+    let id = harness.prompt(&other, "hello");
+    let (_updates, response) = harness.collect_updates(&other, id);
     assert_eq!(
-        response["result"]["stopReason"], "cancelled",
-        "permission-Err must mark disconnect → next loop iter short-circuits; got: {response}",
+        response["result"]["stopReason"], "end_turn",
+        "a prompt after an error answer is served: {response}",
     );
 }
 

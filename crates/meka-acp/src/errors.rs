@@ -18,13 +18,14 @@ pub(super) fn invalid_params_error(message: impl ToString) -> agent_client_proto
 
 /// The JSON-RPC error a [`MekaError`] becomes on this host, decided once for every handler.
 ///
-/// A refusal the caller can act on is `InvalidParams`: a session that is not there, a turn already
-/// holding it, anything else the caller named that is not there (a task, a schedule), a level or
-/// profile this configuration does not have, an empty prompt, a sub-agent's id, a session another
-/// process holds, a request over the profile's own size ceiling, and the configuration and usage
-/// refusals that name their remedy. Their `Display` is the `data`, so no handler rewrites the
-/// sentence, except a login that must be redone, whose `Display` quotes the upstream: its `data` is
-/// its sentence, and the quote travels as an upstream's text does.
+/// A refusal the caller can act on is `InvalidParams`: a session that is not there or was closed
+/// meanwhile, a turn already holding it, anything else the caller named that is not there (a task,
+/// a schedule), a level or profile this configuration does not have, an empty prompt, a sub-agent's
+/// id, a session another process holds, a process that is leaving, a request over the profile's
+/// own size ceiling, and the configuration and usage refusals that name their remedy. Their
+/// `Display` is the `data`, so no handler rewrites the sentence, except a login that must be
+/// redone, whose `Display` quotes the upstream: its `data` is its sentence, and the quote travels
+/// as an upstream's text does.
 ///
 /// **Everything else is withheld on the same terms `ProblemDetail::for_error` withholds it**, which
 /// is why this takes `relay_provider_errors` rather than reading it: a `.into()` that silently
@@ -73,6 +74,8 @@ pub(super) fn acp_error_for(
         | meka_base::error::ErrorKind::SessionNotDrivable
         | meka_base::error::ErrorKind::SessionLocked
         | meka_base::error::ErrorKind::SessionNotFound
+        | meka_base::error::ErrorKind::SessionNotLoaded
+        | meka_base::error::ErrorKind::ShuttingDown
         | meka_base::error::ErrorKind::NotFound
         | meka_base::error::ErrorKind::TurnInFlight
         | meka_base::error::ErrorKind::AccountInUse => invalid_params_error(error),
@@ -118,24 +121,6 @@ pub(super) fn acp_error_text(error: &MekaError, relay_provider_errors: bool) -> 
         .and_then(|data| data.as_str())
         .map(str::to_string)
         .unwrap_or(error.message)
-}
-
-/// [`acp_error_for`] for a builder or a door that answers in `anyhow`: a [`MekaError`] inside is
-/// mapped as itself, and anything else is an `InternalError` naming neither, since an `anyhow`
-/// chain from a builder ends in whatever the provider registry or the store said. `context` goes to
-/// the log with it. The twin of the HTTP host's `agent_build_problem`.
-pub(super) fn build_failure_error(
-    context: &str,
-    error: &anyhow::Error,
-    relay_provider_errors: bool,
-) -> agent_client_protocol::Error {
-    match error.downcast_ref::<MekaError>() {
-        Some(error) => acp_error_for(error, relay_provider_errors),
-        None => {
-            tracing::error!("{context}: {error:#}");
-            internal_error(format!("{context}; the detail is in the Meka log"))
-        }
-    }
 }
 
 /// Classify an `fs/*` failure into the one distinction the file tools route on.
