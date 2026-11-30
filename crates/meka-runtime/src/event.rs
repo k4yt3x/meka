@@ -554,7 +554,8 @@ pub enum ChildEvent {
 pub struct SessionRecord {
     pub settings: SessionSettings,
     /// The row as the store had it when the record was handed over; none until it is written, and
-    /// none after a change that was written when the row could not be read after it.
+    /// none after a change that was written when the row could not be read after it, which the
+    /// session tells again with its row once the row reads.
     pub row: Option<meka_store::SessionSummary>,
     pub profile: ProfileFit,
 }

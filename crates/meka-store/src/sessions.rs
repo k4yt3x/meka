@@ -785,6 +785,12 @@ pub struct CompactionRows {
     pub repair: Option<i64>,
 }
 
+/// The locks an owner holds on its session's sub-agents, each by its sub-agent's id, from where it
+/// admits a delete of the tree until the delete runs ([`Store::lock_sub_agents`]). Dropped, they
+/// are let go.
+#[derive(Default)]
+pub struct SubAgentLocks(Vec<(Uuid, FileLock)>);
+
 /// What a turn sweep deleted, so its caller can say so at the level a configured deletion is
 /// reported at, and tell the sessions whose history lost rows.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -5660,7 +5666,20 @@ impl Store {
     /// the child it created may be running in the background under its own lock, and so may a
     /// sub-agent of that child.
     pub async fn delete_session(&self, session_id: Uuid) -> Result<bool> {
-        let held = self.lock_sub_agents(session_id).await?;
+        self.delete_session_holding(session_id, SubAgentLocks::default())
+            .await
+    }
+
+    /// [`Self::delete_session`] for an owner that asked for its sub-agents' locks ahead of the
+    /// delete ([`Self::lock_sub_agents`]) and hands them over as `held`: only a sub-agent `held`
+    /// lacks is locked now, since a second lock on one this process holds would refuse the owner
+    /// its own.
+    pub async fn delete_session_holding(
+        &self,
+        session_id: Uuid,
+        held: SubAgentLocks,
+    ) -> Result<bool> {
+        let held = self.lock_the_sub_agents(session_id, &[], held).await?;
         let deleted = self.delete_session_row(session_id).await?;
         drop(held);
         self.prune_orphan_lock_files().await;
@@ -5673,7 +5692,7 @@ impl Store {
     /// gone. The caller holds the root's lock; the sub-agents' are taken as
     /// [`Self::delete_session`] takes them.
     pub async fn delete_session_if_expirable(&self, session_id: Uuid) -> Result<bool> {
-        let held = self.lock_sub_agents(session_id).await?;
+        let held = self.lock_sub_agents(session_id, &[]).await?;
         let deleted = self
             .connection
             .call(move |connection| -> rusqlite::Result<_> {
@@ -5750,12 +5769,40 @@ impl Store {
     }
 
     /// The locks on every sub-agent under `root`, the root's own excepted, which its caller holds:
-    /// [`Self::lock_tree`] for an owner.
-    async fn lock_sub_agents(&self, root: Uuid) -> Result<Vec<FileLock>> {
-        let mut held = Vec::new();
+    /// [`Self::lock_tree`] for an owner, or the [`MekaError::SessionLocked`] of the first one
+    /// another holder has open, nothing held then. Each of `except` is left out with every
+    /// sub-agent under it: the owner's sub-agents at work, which hold their own locks until they
+    /// end. What an owner asks ahead of whatever its delete stops, and hands to
+    /// [`Self::delete_session_holding`].
+    pub async fn lock_sub_agents(&self, root: Uuid, except: &[Uuid]) -> Result<SubAgentLocks> {
+        self.lock_the_sub_agents(root, except, SubAgentLocks::default())
+            .await
+    }
+
+    /// `held` with the lock of every sub-agent under `root` it lacks, but each of `except` and the
+    /// sub-agents under it: the one walk every owner's lock of its sub-agents is.
+    async fn lock_the_sub_agents(
+        &self,
+        root: Uuid,
+        except: &[Uuid],
+        mut held: SubAgentLocks,
+    ) -> Result<SubAgentLocks> {
+        let mut left_out: std::collections::HashSet<Uuid> = except.iter().copied().collect();
+        // Root first, then by depth: a row's parent is met before it.
         for row in self.load_tree(root, "1").await? {
-            if row.id != root {
-                held.push(self.lock_session(row.id)?);
+            if row.id == root {
+                continue;
+            }
+            if left_out.contains(&row.id)
+                || row
+                    .parent_id
+                    .is_some_and(|parent| left_out.contains(&parent))
+            {
+                left_out.insert(row.id);
+                continue;
+            }
+            if !held.0.iter().any(|(locked, _)| *locked == row.id) {
+                held.0.push((row.id, self.lock_session(row.id)?));
             }
         }
         Ok(held)

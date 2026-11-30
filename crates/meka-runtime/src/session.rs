@@ -37,7 +37,7 @@ use meka_base::{
 };
 use meka_provider::ResolvedProfile;
 use meka_store::{
-    SessionPatch, SessionSummary, SourceLock, Store, export::SessionExport,
+    SessionPatch, SessionSummary, SourceLock, Store, SubAgentLocks, export::SessionExport,
     inbox::Withdrawal as StoreWithdrawal,
 };
 use meka_tools::subagent::ChildEnding;
@@ -456,8 +456,8 @@ struct Release {
     answers: Vec<Answer<Released>>,
     /// The session let itself go for idleness, which may delete it.
     idle: bool,
-    /// Where a delete is answered, once the session's rows are gone and it has closed.
-    deletes: Option<Answer<()>>,
+    /// The delete the session closes for, once nothing of it runs any more.
+    deletes: Option<Deleting>,
     /// The turn it stopped outlived the grace it was given, and was aborted.
     abandoned: bool,
     undelivered: Undelivered,
@@ -467,6 +467,15 @@ struct Release {
     /// The tasks whose rows the releases recorded stopped: none is handed back, so the session's
     /// next opening reports each.
     stopped_tasks: Vec<String>,
+}
+
+/// A delete a session admitted: where it is answered, once the session's rows are gone and it has
+/// closed, and the locks it asked for as it was admitted.
+struct Deleting {
+    answer: Answer<()>,
+    /// The locks of the sub-agents nothing here ran as the delete was admitted, held until the
+    /// rows go, so no other holder takes one in between.
+    held: SubAgentLocks,
 }
 
 impl Release {
@@ -809,6 +818,11 @@ struct Session {
     /// A rename changed the settings and the record is not told yet: it is once the rename is
     /// served.
     rename_untold: bool,
+    /// A rename gave the session the profile it holds, and the session has not seen that name
+    /// resolve since: a turn admitted on it is refused as one whose row another process moved is.
+    /// Kept apart from `rename_untold`, which a project's rename sets too and the telling of any
+    /// rename clears.
+    profile_unserved: bool,
     /// What its profile serves, as the last record handed out said it: a refit tells the record
     /// again when the installation says otherwise now.
     fit_told: ProfileFit,
@@ -827,6 +841,10 @@ struct Session {
     delete_when_idle: bool,
     /// When the turn a shutdown stopped is given up on, if it has not ended by then.
     give_up_at: Option<Instant>,
+    /// When the row is read again for a change that was written and whose row could not be read
+    /// after it: its record went out without the row, which a feed that tells a record by its row
+    /// tells nobody, so the record is owed once more, with the row, once the row reads.
+    record_owed_at: Option<Instant>,
     /// The session's detached calls, from each one's slot to its run's end.
     runs: RunTable,
     run_grace: Duration,
@@ -930,6 +948,7 @@ impl Session {
             title_told: false,
             title_owed: false,
             rename_untold: false,
+            profile_unserved: false,
             fit_told,
             in_flight: None,
             last_turn: None,
@@ -940,6 +959,7 @@ impl Session {
             idle_release,
             delete_when_idle,
             give_up_at: None,
+            record_owed_at: None,
             runs: RunTable::default(),
             run_grace,
             runs_give_up_at: None,
@@ -1014,6 +1034,7 @@ impl Session {
                 due = self.prompts.due() => self.prompt_due(due),
                 () = absence(idle_at) => self.idle_check().await,
                 () = absence(self.give_up_at) => self.give_up_on_the_stopped_turn(),
+                () = absence(self.record_owed_at) => self.tell_the_record_owed().await,
                 task = self.runs.next_end(), if self.runs.is_running() => self.run_ended(task).await,
                 () = absence(runs_give_up_at) => self.give_up_on_the_runs(),
             }
@@ -1285,15 +1306,19 @@ impl Session {
             None => (self.settings.profile.clone(), self.settings.project.clone()),
         };
         let resolved = match self.profiles.resolve(&profile).await {
-            // The row moved under the session onto a name this process has not read from the
-            // file, as another process's act moves it: only reading the file again serves it.
+            // The row names a profile this process has not read from the file: another process's
+            // act moved the row under the session, or a rename made here moved the row and the
+            // session together and was not served. Either way only reading the file again
+            // serves the name.
             Err(MekaError::ProfileNotConfigured { name, .. })
-                if name == profile && profile != self.settings.profile =>
+                if name == profile
+                    && (profile != self.settings.profile || self.profile_unserved) =>
             {
                 return Err(MekaError::ProfileNotServed { name });
             }
             resolved => resolved?,
         };
+        self.profile_unserved = false;
         if let Some(name) = &project {
             self.store.require_project(name).await?;
         }
@@ -1326,6 +1351,7 @@ impl Session {
         match renaming {
             Renaming::Profile { from, to } if self.settings.profile == from => {
                 self.settings.profile = to;
+                self.profile_unserved = true;
             }
             Renaming::Project { from, to }
                 if self.settings.project.as_deref() == Some(from.as_str()) =>
@@ -1343,18 +1369,25 @@ impl Session {
     /// serves is no longer what the last record handed out said, so a host that holds the record
     /// refuses an attachment by what is served now. A rename taken and not served yet is told
     /// once a serving serves the name it holds, its own or a later one: until then the record
-    /// would name a profile the process may not serve.
+    /// would name a profile the process may not serve. A name a rename gave the session is unserved
+    /// only until a serving knows it, whether or not a turn ran since: lost after that, it is not
+    /// configured, which reading the file again does not change.
     async fn refit(&mut self) {
-        if self.rename_untold {
+        if self.rename_untold || self.profile_unserved {
             // The configuration served now knows the name or not, whichever serving it came from.
             let unserved = matches!(
                 self.profiles.resolve(&self.settings.profile).await,
                 Err(MekaError::ProfileNotConfigured { .. })
             );
             if !unserved {
-                self.renames_served().await;
+                self.profile_unserved = false;
             }
-            return;
+            if self.rename_untold {
+                if !unserved {
+                    self.renames_served().await;
+                }
+                return;
+            }
         }
         if self.profiles.fit(&self.settings.profile) == self.fit_told {
             return;
@@ -1802,10 +1835,19 @@ impl Session {
 
     /// Delete the session: let go as a release lets it go, its runs stopped and waited for, and
     /// its rows deleted in [`Self::close`], once nothing of it runs any more, which answers. A
-    /// session with no row has none to delete.
+    /// session with no row has none to delete, and one with a sub-agent another holder has open is
+    /// refused as locked before anything of it is let go or stopped.
     async fn delete(&mut self, answer: Answer<()>) {
         let Some(session) = self.id.get().copied() else {
             return reply(answer, Err(MekaError::SessionNotStored));
+        };
+        // Asked ahead of the release and of the runs' stop, which a refusal after them would
+        // leave done. A child at work here holds its own lock, as each sub-agent under it does,
+        // so those are asked in `close`, once the release below has ended them.
+        let at_work = self.children.ids();
+        let held = match self.store.lock_sub_agents(session, &at_work).await {
+            Ok(held) => held,
+            Err(refused) => return reply(answer, Err(refused)),
         };
         // Said as the delete is taken, ahead of anything it writes.
         tracing::debug!("session {session}: deleting");
@@ -1813,7 +1855,7 @@ impl Session {
         // let go with it, as its runs are stopped.
         self.release(Leave::ASKED, Undelivered::Stay, None);
         if let State::Closing { release, .. } = &mut self.state {
-            release.deletes = Some(answer);
+            release.deletes = Some(Deleting { answer, held });
         }
         self.stop_runs_released().await;
     }
@@ -2383,9 +2425,10 @@ impl Session {
     /// reads moves before the write has landed, so a write the store refuses is a refused change
     /// with nothing applied, and no tool acts on a level that is then taken back. A write that
     /// lands is a change made, applied whatever the read of the row after it answers: a record
-    /// whose row could not be read is handed over without one. Changes to what the session
-    /// already holds write and publish nothing. No step emits or writes through the sink, whose
-    /// channel only this task reads, so all of it runs on this task.
+    /// whose row could not be read is handed over without one, and told again with its row once
+    /// the row reads ([`Self::tell_the_record_owed`]). Changes to what the session already holds
+    /// write and publish nothing. No step emits or writes through the sink, whose channel only
+    /// this task reads, so all of it runs on this task.
     async fn change(&mut self, changes: Vec<SettingChange>) -> Result<SessionRecord> {
         if matches!(self.state, State::Closing { .. }) {
             return Err(MekaError::SessionClosed);
@@ -2417,10 +2460,17 @@ impl Session {
                 self.store
                     .update_session(id, Checked::patch_all(&checked))
                     .await?;
-                self.row().await.unwrap_or_else(|error| {
-                    tracing::warn!("failed to read the session's row after a change: {error}");
-                    None
-                })
+                match self.row().await {
+                    Ok(row) => row,
+                    Err(error) => {
+                        tracing::warn!(
+                            "failed to read the session's row after a change; its record is told \
+                             again once the row reads: {error}"
+                        );
+                        self.record_owed_at = Some(Instant::now() + ROW_READ_AGAIN);
+                        None
+                    }
+                }
             }
             // Held: the engine writes the row from the cells at the first turn, and the title and
             // the pin once it has ([`Self::row_written`]).
@@ -2434,6 +2484,8 @@ impl Session {
         }
         if moves_the_window {
             self.show_gauge();
+            // The profile it holds from here on is one this change resolved.
+            self.profile_unserved = false;
         }
         self.settings = settings;
         self.show();
@@ -2463,6 +2515,20 @@ impl Session {
             MekaError::TurnInFlight { doing } => self.busy(doing),
             refused => refused,
         })
+    }
+
+    /// Read the row again for the change whose record went out without it, and tell the record
+    /// with it, which reaches the feeds that tell a record by its row, the process stream among
+    /// them. A row that still cannot be read is read again, at the same pace, until it is.
+    async fn tell_the_record_owed(&mut self) {
+        self.record_owed_at = None;
+        match self.record().await {
+            Ok(record) => self.publish(Event::Session(Box::new(record))),
+            Err(error) => {
+                tracing::debug!("failed again to read the session's row after a change: {error}");
+                self.record_owed_at = Some(Instant::now() + ROW_READ_AGAIN);
+            }
+        }
     }
 
     /// The session's row as the store has it now, or none before it is written.
@@ -3259,12 +3325,12 @@ impl Session {
         {
             closing.here().await;
         }
-        let State::Closing { release, .. } = &self.state else {
+        let State::Closing { release, .. } = &mut self.state else {
             return;
         };
         let undelivered = release.undelivered;
         let deletes = release.idle && self.delete_when_idle;
-        let deleting = release.deletes.is_some();
+        let deleting = release.deletes.take();
         // What the session still asks is asked of nobody now: every prompt closes before `Closed`,
         // those its root told it of too, whose close by the root finds nobody here now.
         for event in self.prompts.close_all() {
@@ -3308,11 +3374,15 @@ impl Session {
         }
         // Here, after the loop: what the session ran has ended, or was given up on, and so have
         // its children, so nothing of the tree reads or writes a row once its rows are gone.
-        let deleted = match self.id.get().copied() {
-            Some(id) if deleting => Some(delete_tree(&self.store, id, &self.tee).await),
-            _ => None,
+        let (deleting, deleted) = match (deleting, self.id.get().copied()) {
+            (Some(Deleting { answer, held }), Some(id)) => {
+                let deleted = delete_tree(&self.store, id, held, &self.tee).await;
+                (Some(answer), Some(deleted))
+            }
+            (Some(Deleting { answer, .. }), None) => (Some(answer), None),
+            (None, _) => (None, None),
         };
-        if deletes || deleting {
+        if deletes || deleting.is_some() {
             release_what_the_deleted_held(
                 &self.store,
                 self.agent.tool_registry().mcp_manager().as_deref(),
@@ -3360,7 +3430,7 @@ impl Session {
         }
         drop(residency);
         // Last: a delete answered finds the session gone from the registry.
-        if let Some(answer) = release.deletes {
+        if let Some(answer) = deleting {
             reply(answer, deleted.unwrap_or(Err(MekaError::SessionNotStored)));
         }
     }
@@ -3866,6 +3936,8 @@ impl Session {
             Event::Session(record) => {
                 if let Some(id) = record.id() {
                     self.know_id(id);
+                    // Any record with its row says what the one owed would.
+                    self.record_owed_at = None;
                 }
                 self.title_told = record.row.as_ref().is_some_and(|row| !row.title.is_empty());
             }
@@ -4036,6 +4108,10 @@ impl Session {
     }
 }
 
+/// How long after a change whose row could not be read once it was written the session reads the
+/// row again, and how long between two such reads while the store keeps refusing them.
+const ROW_READ_AGAIN: Duration = Duration::from_secs(1);
+
 // The rules for items a failed turn was opened on, as every host has them.
 
 /// The first wait before items a failed turn was opened on are offered again; it doubles with each
@@ -4198,11 +4274,12 @@ pub(super) async fn tree_ids(store: &Store, id: Uuid) -> Vec<Uuid> {
 
 /// Delete session `id`, which this session holds, with every row of its tree, each told deleted
 /// as the write lands: through the owner's door, since the session holds the lock the other door
-/// takes; it takes the lock of each sub-agent, so one another holder has open refuses the delete
-/// as locked, and nothing is deleted.
-async fn delete_tree(store: &Store, id: Uuid, tee: &Tee) -> Result<()> {
+/// takes, under `held`, the sub-agents' locks the delete asked for as it was admitted. The door
+/// takes the lock of each sub-agent `held` lacks, one that was at work here then, so one another
+/// holder has opened since refuses the delete as locked, and nothing is deleted.
+async fn delete_tree(store: &Store, id: Uuid, held: SubAgentLocks, tee: &Tee) -> Result<()> {
     let removed = tree_ids(store, id).await;
-    if !store.delete_session(id).await? {
+    if !store.delete_session_holding(id, held).await? {
         return Err(MekaError::SessionNotFound(id));
     }
     tee.deleted(&removed);
@@ -4621,7 +4698,10 @@ async fn compact_between_turns(
 /// the session runs no background work, has no row, or a turn could not start now, so that a
 /// claim, which is one-way, is not made for nothing. The session makes the claim, asked through
 /// `arrivals`, and tells it. Beside them, the turn's MCP grace when the question waited it out, so
-/// the turn does not wait it again; a `stop` ends the wait, and the turn's own admission refuses.
+/// the turn does not wait it again. A `stop` ends the wait with nothing claimed and no grace handed
+/// on: a turn of outcomes alone then opens on nothing, and any other goes on to its own admission,
+/// which refuses it while a server still connects and otherwise opens it, to stop at the top of
+/// its first round.
 async fn claim_outcomes(
     agent: &Agent,
     arrivals: &SessionArrivals,

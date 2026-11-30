@@ -118,7 +118,9 @@ pub enum Readiness {
     Ready(GraceWaited),
     /// The grace was waited out, and a required server is not connected.
     Refused(GraceWaited, MekaError),
-    /// A stop ended the wait. The turn's own admission refuses it.
+    /// A stop ended the wait, with no grace waited out. The turn's own admission, asked under the
+    /// same stop, refuses the turn while a server still connects; once every server has settled
+    /// it admits the turn, which opens and stops at the top of its first round.
     Stopped,
 }
 

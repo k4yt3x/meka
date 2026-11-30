@@ -44,7 +44,7 @@ use crate::{
     process::WeakRuntime,
     prompt::{AllowingAsks, Asking},
     sink::Sink,
-    stream::{Entering, ProcessStream, Sharing},
+    stream::{Entering, ProcessEvent, ProcessStream, ProcessSubscription, Sharing},
     tree::SessionRuns,
 };
 
@@ -3724,6 +3724,112 @@ async fn a_change_whose_row_cannot_be_read_after_its_write_is_made() {
     assert_eq!(status.record.settings.level, Permission::Workspace);
 }
 
+/// A change whose row could not be read after its write went out as a record with no row, which
+/// the process stream tells nobody; the session reads the row again until it reads, and then tells
+/// the record with it, on its own stream and on the process's.
+#[tokio::test(start_paused = true)]
+async fn a_change_whose_row_could_not_be_read_is_told_again_with_its_row_once_it_reads() {
+    let session = Setup::new(Vec::new()).open().await;
+    let mut events = watch(&session.handle).await;
+    let mut process = session.stream.subscribe(ReadFrom::Now);
+    let shared = |process: &mut ProcessSubscription| {
+        let mut records = Vec::new();
+        while let Some(Some(published)) = process.next().now_or_never() {
+            if let ProcessEvent::Session(record) = &*published.event {
+                records.push((**record).clone());
+            }
+        }
+        records
+    };
+    session
+        .store
+        .run_sql_for_test(
+            "CREATE TRIGGER unreadable AFTER UPDATE OF permission ON sessions \
+             BEGIN UPDATE sessions SET approvals = 'unreadable' WHERE id = NEW.id; END",
+        )
+        .await;
+    within(
+        session
+            .handle
+            .set(SettingChange::Level(Permission::Workspace)),
+    )
+    .await
+    .expect("made");
+    let told = records(&waiting(&mut events));
+    assert!(
+        matches!(told.as_slice(), [record] if record.row.is_none()),
+        "{told:?}"
+    );
+    assert!(
+        shared(&mut process).is_empty(),
+        "no row, so nothing to tell"
+    );
+
+    // Read again while it still cannot be read, more than once, and nothing is told.
+    tokio::time::sleep(ROW_READ_AGAIN * 3).await;
+    assert!(records(&waiting(&mut events)).is_empty());
+    session
+        .store
+        .run_sql_for_test("DROP TRIGGER unreadable; UPDATE sessions SET approvals = 0")
+        .await;
+    let again = next(&mut events).await.event;
+    let Event::Session(record) = &*again else {
+        panic!("the record, told again: {again:?}");
+    };
+    assert_eq!(record.settings.level, Permission::Workspace);
+    assert_eq!(
+        record.row.as_ref().and_then(|row| row.permission),
+        Some(Permission::Workspace),
+        "with its row: {record:?}"
+    );
+    let told = shared(&mut process);
+    assert!(
+        matches!(told.as_slice(), [record] if record.settings.level == Permission::Workspace),
+        "told on the process stream once the row reads: {told:?}"
+    );
+    // Told once: nothing is owed any more.
+    tokio::time::sleep(ROW_READ_AGAIN * 3).await;
+    assert!(records(&waiting(&mut events)).is_empty());
+}
+
+/// A record told with its row while one is owed says what the owed one would: the session tells
+/// no second record for the change whose row could not be read.
+#[tokio::test(start_paused = true)]
+async fn a_record_told_with_its_row_settles_the_one_a_change_owed() {
+    let session = Setup::new(Vec::new()).open().await;
+    let mut events = watch(&session.handle).await;
+    session
+        .store
+        .run_sql_for_test(
+            "CREATE TRIGGER unreadable AFTER UPDATE OF permission ON sessions \
+             BEGIN UPDATE sessions SET approvals = 'unreadable' WHERE id = NEW.id; END",
+        )
+        .await;
+    within(
+        session
+            .handle
+            .set(SettingChange::Level(Permission::Workspace)),
+    )
+    .await
+    .expect("made");
+    session
+        .store
+        .run_sql_for_test("DROP TRIGGER unreadable; UPDATE sessions SET approvals = 0")
+        .await;
+    let pinned = within(session.handle.set(SettingChange::Pinned(true)))
+        .await
+        .expect("pinned");
+    assert!(pinned.row.is_some(), "{pinned:?}");
+    let told = records(&waiting(&mut events));
+    assert!(
+        matches!(told.as_slice(), [without, with] if without.row.is_none() && with.row.is_some()),
+        "{told:?}"
+    );
+    tokio::time::sleep(ROW_READ_AGAIN * 3).await;
+    let told = records(&waiting(&mut events));
+    assert!(told.is_empty(), "nothing is owed any more: {told:?}");
+}
+
 /// The profiles an installation serves, which a test serves again: under other names, or reading
 /// images or not.
 struct Served {
@@ -3804,6 +3910,150 @@ async fn a_rename_not_served_is_told_once_a_later_serving_serves_its_name() {
     assert!(
         matches!(told.as_slice(), [record] if record.profile.reads_images == Some(false)),
         "what its profile serves is told as it changes: {told:?}"
+    );
+}
+
+/// A session and what its installation serves, on a script of one reply: opened on `Served`, which
+/// serves the session's own profile until a test says otherwise.
+async fn opened_on_what_is_served() -> (SessionHandle, Store, Uuid, Arc<Served>) {
+    let (mut parts, store, _provider, row, _mcp, _reports) =
+        Setup::new(vec![text_round("hello")]).parts().await;
+    let served = Arc::new(Served {
+        configured: parts.agent.cells().profile.current(),
+        names: std::sync::Mutex::new(vec!["test-profile".to_string()]),
+        vision: AtomicBool::new(true),
+    });
+    parts.profiles = Arc::clone(&served) as Arc<dyn Profiles>;
+    let id = row.expect("a stored session");
+    let handle = open(row, async move { Ok(parts) }).0;
+    (handle, store, id, served)
+}
+
+/// A rename made here moves the row and the session together; while the process has not served
+/// the new name, a turn is refused as one whose row another process moved is, by the refusal that
+/// names reading the file again, and runs once a serving knows the name.
+#[tokio::test(start_paused = true)]
+async fn a_turn_on_a_name_a_rename_gave_the_session_is_refused_as_not_served_until_it_is() {
+    let (handle, store, id, served) = opened_on_what_is_served().await;
+    // The rename's door: the rows moved, the sessions here told, and then its serving refused.
+    store
+        .update_session(id, SessionPatch {
+            profile: Some("renamed".to_string()),
+            ..SessionPatch::default()
+        })
+        .await
+        .expect("the row moves");
+    handle.renamed(Renaming::Profile {
+        from: "test-profile".to_string(),
+        to: "renamed".to_string(),
+    });
+    handle.refit();
+    let refused = within(handle.start(says("hello"))).await;
+    assert!(
+        matches!(&refused, Err(MekaError::ProfileNotServed { name }) if name == "renamed"),
+        "{refused:?}"
+    );
+
+    *meka_base::sync::lock(&served.names) = vec!["renamed".to_string()];
+    handle.refit();
+    let mut events = watch(&handle).await;
+    within(handle.start(says("hello")))
+        .await
+        .expect("admitted on the name now served");
+    until_ended(&mut events).await;
+
+    // Served once, the name is the session's as any other: lost later, it is not configured.
+    meka_base::sync::lock(&served.names).clear();
+    let refused = within(handle.start(says("again"))).await;
+    assert!(
+        matches!(&refused, Err(MekaError::ProfileNotConfigured { name, .. }) if name == "renamed"),
+        "{refused:?}"
+    );
+}
+
+/// A session changed onto another profile holds a name that change resolved, whatever rename it
+/// took before: lost later, that profile is refused as not configured.
+#[tokio::test(start_paused = true)]
+async fn a_session_changed_off_a_name_a_rename_gave_it_holds_no_rename_unserved() {
+    let (handle, store, id, served) = opened_on_what_is_served().await;
+    meka_base::sync::lock(&served.names).push("other".to_string());
+    store
+        .update_session(id, SessionPatch {
+            profile: Some("renamed".to_string()),
+            ..SessionPatch::default()
+        })
+        .await
+        .expect("the row moves");
+    handle.renamed(Renaming::Profile {
+        from: "test-profile".to_string(),
+        to: "renamed".to_string(),
+    });
+    within(handle.set(SettingChange::Profile("other".to_string())))
+        .await
+        .expect("changed onto a profile that is served");
+
+    meka_base::sync::lock(&served.names).retain(|name| name != "other");
+    let refused = within(handle.start(says("hello"))).await;
+    assert!(
+        matches!(&refused, Err(MekaError::ProfileNotConfigured { name, .. }) if name == "other"),
+        "{refused:?}"
+    );
+}
+
+/// A rename served with no turn since leaves the session holding a name it saw resolve at that
+/// serving: lost later, the profile is refused as not configured, which reading the file again
+/// would not change.
+#[tokio::test(start_paused = true)]
+async fn a_rename_served_with_no_turn_since_leaves_a_lost_profile_refused_as_not_configured() {
+    let (handle, store, id, served) = opened_on_what_is_served().await;
+    store
+        .update_session(id, SessionPatch {
+            profile: Some("renamed".to_string()),
+            ..SessionPatch::default()
+        })
+        .await
+        .expect("the row moves");
+    // The rename's door, served: the sessions here told, the records told, every resident refit.
+    handle.renamed(Renaming::Profile {
+        from: "test-profile".to_string(),
+        to: "renamed".to_string(),
+    });
+    *meka_base::sync::lock(&served.names) = vec!["renamed".to_string()];
+    handle.renames_served();
+    handle.refit();
+    within(handle.status()).await.expect("status");
+
+    meka_base::sync::lock(&served.names).clear();
+    let refused = within(handle.start(says("hello"))).await;
+    assert!(
+        matches!(&refused, Err(MekaError::ProfileNotConfigured { name, .. }) if name == "renamed"),
+        "{refused:?}"
+    );
+}
+
+/// A project's rename the session took is no rename of its profile: while its record is still
+/// owed, a profile the configuration lost is refused as not configured, which reading the file
+/// again would not change.
+#[tokio::test(start_paused = true)]
+async fn a_project_s_rename_not_told_yet_leaves_a_lost_profile_refused_as_not_configured() {
+    let (handle, store, _id, served) = opened_on_what_is_served().await;
+    store.add_project("work").await.expect("a project");
+    within(handle.set(SettingChange::Project(Some("work".to_string()))))
+        .await
+        .expect("on the project");
+    store
+        .rename_project("work", "play")
+        .await
+        .expect("renamed in the store");
+    handle.renamed(Renaming::Project {
+        from: "work".to_string(),
+        to: "play".to_string(),
+    });
+    meka_base::sync::lock(&served.names).clear();
+    let refused = within(handle.start(says("hello"))).await;
+    assert!(
+        matches!(&refused, Err(MekaError::ProfileNotConfigured { name, .. }) if name == "test-profile"),
+        "{refused:?}"
     );
 }
 
@@ -8305,6 +8555,55 @@ async fn a_delete_whose_sub_agent_another_holds_is_refused_and_deletes_nothing()
         );
     }
     drop(held);
+}
+
+/// A delete refused for a sub-agent another holder has open is refused where it is admitted, ahead
+/// of the release it begins with: the session serves on, its observers are told nothing, and the
+/// same delete goes through once the holder lets go.
+#[tokio::test(start_paused = true)]
+async fn a_delete_refused_for_a_sub_agent_another_holds_lets_nothing_of_the_session_go() {
+    let session = Setup::new(Vec::new()).open().await;
+    let row = session.row.expect("the row");
+    let (child, held) = a_sub_agent_held_elsewhere(&session).await;
+    let mut events = watch(&session.handle).await;
+    let refused = within(session.handle.delete()).await;
+    assert!(
+        matches!(refused, Err(MekaError::SessionLocked(locked)) if locked == child),
+        "{refused:?}"
+    );
+    let status = within(session.handle.status())
+        .await
+        .expect("the session serves on");
+    assert_eq!(status.state, SessionState::Idle);
+    let told = waiting(&mut events);
+    assert!(told.is_empty(), "nothing was let go or stopped: {told:?}");
+
+    drop(held);
+    within(session.handle.delete()).await.expect("deleted");
+    for id in [row, child] {
+        assert!(
+            !session.store.session_exists(id).await.expect("reads"),
+            "{id} is gone"
+        );
+    }
+}
+
+/// A delete holds the lock of each sub-agent nothing runs from where it is admitted until the rows
+/// go, and the delete that then runs under them takes none of them a second time: a second lock on
+/// one this process holds would refuse the session its own tree.
+#[tokio::test(start_paused = true)]
+async fn a_delete_runs_under_the_sub_agents_locks_it_asked_for_as_it_was_admitted() {
+    let session = Setup::new(Vec::new()).open().await;
+    let row = session.row.expect("the row");
+    let (child, lock) = a_sub_agent_held_elsewhere(&session).await;
+    drop(lock);
+    within(session.handle.delete()).await.expect("deleted");
+    for id in [row, child] {
+        assert!(
+            !session.store.session_exists(id).await.expect("reads"),
+            "{id} is gone"
+        );
+    }
 }
 
 /// A session let go for idleness whose sub-agent another holder has open is not deleted, nor is

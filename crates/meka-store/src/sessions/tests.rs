@@ -6906,6 +6906,90 @@ async fn delete_session_cascades_to_children() {
     );
 }
 
+/// A sub-agent of `parent`, written and held by nobody.
+async fn a_sub_agent(store: &Store, parent: Uuid) -> Uuid {
+    store
+        .create_child_session_for_test(
+            parent,
+            None,
+            Vec::new(),
+            None,
+            "read".to_string(),
+            "test-profile".to_string(),
+        )
+        .await
+        .expect("a sub-agent")
+        .0
+}
+
+/// Whether `id`'s lock is refused as held.
+fn is_held(store: &Store, id: Uuid) -> bool {
+    matches!(store.lock_session(id), Err(MekaError::SessionLocked(locked)) if locked == id)
+}
+
+/// An owner's delete runs under the locks it asked for ahead of it: from the ask on no other
+/// holder takes a sub-agent, and the delete takes none of them a second time, which a second
+/// descriptor on a lock this process holds would refuse.
+#[tokio::test]
+async fn an_owner_s_delete_runs_under_the_sub_agents_locks_it_asked_for_ahead() {
+    let store = Store::for_test().await;
+    let root = bare_session(&store).await;
+    let child = a_sub_agent(&store, root).await;
+    let grandchild = a_sub_agent(&store, child).await;
+
+    let held = store.lock_sub_agents(root, &[]).await.expect("asked");
+    assert!(is_held(&store, child) && is_held(&store, grandchild));
+    assert!(!is_held(&store, root), "the root's lock is its owner's");
+
+    assert!(
+        store
+            .delete_session_holding(root, held)
+            .await
+            .expect("deleted under them")
+    );
+    for id in [root, child, grandchild] {
+        assert!(!store.session_exists(id).await.expect("exists"), "{id}");
+    }
+}
+
+/// A sub-agent an owner leaves out of its ask is left out with every sub-agent under it, however
+/// deep, and the delete asks for each itself: one another holder has by then refuses the delete,
+/// nothing deleted.
+#[tokio::test]
+async fn a_sub_agent_left_out_of_the_ask_is_asked_by_the_delete_with_those_under_it() {
+    let store = Store::for_test().await;
+    let root = bare_session(&store).await;
+    let at_work = a_sub_agent(&store, root).await;
+    let under = a_sub_agent(&store, at_work).await;
+    let deeper = a_sub_agent(&store, under).await;
+    let dormant = a_sub_agent(&store, root).await;
+
+    let held = store
+        .lock_sub_agents(root, &[at_work])
+        .await
+        .expect("asked");
+    assert!(is_held(&store, dormant));
+    for id in [under, deeper] {
+        assert!(!is_held(&store, id), "{id} is left to its own holder");
+    }
+    let its_own = store.lock_session(at_work).expect("left to its holder");
+
+    match store.delete_session_holding(root, held).await {
+        Err(MekaError::SessionLocked(id)) => assert_eq!(id, at_work),
+        other => panic!("expected SessionLocked, got {:?}", other.map(|_| "Ok(_)")),
+    }
+    for id in [root, at_work, under, deeper, dormant] {
+        assert!(store.session_exists(id).await.expect("exists"), "{id}");
+    }
+    assert!(
+        !is_held(&store, dormant),
+        "a refused delete lets its locks go"
+    );
+
+    drop(its_own);
+    assert!(store.delete_session(root).await.expect("deleted"));
+}
+
 /// A session with no rows, for tests that assert on exactly the rows they wrote.
 async fn bare_session(store: &Store) -> Uuid {
     store

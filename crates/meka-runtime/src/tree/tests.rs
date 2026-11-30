@@ -2006,6 +2006,68 @@ async fn a_spawn_whose_sub_agent_s_session_is_gone_before_it_opens_leaves_no_row
     );
 }
 
+/// A spawn rolled back at its handoff was told created as its session's parts were made, so it is
+/// told deleted as its row goes, ahead of its release: a reader of the process stream is left
+/// holding no session that does not exist.
+#[tokio::test(start_paused = true)]
+async fn a_spawn_rolled_back_at_its_handoff_is_told_deleted_after_it_was_told_created() {
+    use crate::stream::ProcessEvent;
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let built = Arc::new(Held::default());
+    runtime.hold_children_for_test(ChildHolds {
+        built: Some(Arc::clone(&built)),
+        ..ChildHolds::default()
+    });
+    let (root, root_id) = a_root(&install, &scripts, &runtime, vec![
+        tool_round(vec![spawning("s1", "look around", false)]),
+        text_round("done"),
+    ])
+    .await;
+    let mut events = watch(&root).await;
+    let mut stream = runtime.subscribe(ReadFrom::Now);
+    within(root.start(says("delegate")))
+        .await
+        .expect("admitted");
+    within(built.reached.notified()).await;
+    let store = runtime.store_for_test();
+    let [child] = crate::session::tree_ids(&store, root_id)
+        .await
+        .into_iter()
+        .filter(|id| *id != root_id)
+        .collect::<Vec<_>>()[..]
+    else {
+        panic!("one sub-agent's row is written");
+    };
+    // Its place is read here, which indexes it by its id: the abort finds it by that.
+    assert!(runtime.is_registered(child), "its place is taken");
+    runtime.abort_for_test(child);
+    built.open.notify_one();
+    until_ended(&mut events).await;
+    assert!(!store.session_exists(child).await.expect("reads"));
+
+    let mut told = Vec::new();
+    while let Some(Some(published)) = stream.next().now_or_never() {
+        told.push(published.event);
+    }
+    let of_the_child: Vec<&str> = told
+        .iter()
+        .filter_map(|event| match &**event {
+            ProcessEvent::SessionCreated(record) if record.id() == Some(child) => Some("created"),
+            ProcessEvent::Resident { id, .. } if *id == child => Some("resident"),
+            ProcessEvent::SessionDeleted { id } if *id == child => Some("deleted"),
+            ProcessEvent::Released { id, .. } if *id == child => Some("released"),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        of_the_child,
+        ["created", "resident", "deleted", "released"],
+        "{told:?}"
+    );
+}
+
 /// A reply that streams its start and holds the rest until `gate`, ending at once on a stop.
 pub(crate) fn held_until(gate: &tokio_util::sync::CancellationToken) -> Vec<MockEvent> {
     vec![

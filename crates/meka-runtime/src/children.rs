@@ -104,9 +104,10 @@ pub(super) async fn create_worker_session(
 }
 
 /// What `step`, a step of starting the spawned worker on the row `sub_session_id`, answered, or the
-/// error it failed with once that row is rolled back: asked of every step from the row's write to
-/// the worker's session taking its parts (the build, the reads its session opens on, the handoff),
-/// each made while the caller holds the worker's lock, so nothing takes the row in between.
+/// error it failed with once that row is rolled back ([`roll_back`]): asked of each step from the
+/// row's write to the worker's parts being made (the build, the reads its session opens on), each
+/// made while the caller holds the worker's lock, so nothing takes the row in between. A handoff
+/// that fails rolls back itself, since it has a deletion to tell.
 pub(super) async fn unless_started<T>(
     store: &meka_store::Store,
     sub_session_id: Uuid,
@@ -121,13 +122,23 @@ pub(super) async fn unless_started<T>(
     match step {
         Ok(done) => Ok(done),
         Err(error) => {
-            if let Err(cleanup) = store.delete_session(sub_session_id).await {
-                tracing::warn!(
-                    "failed to start sub-agent {sub_session_id} and then failed to remove its \
-                     session row: {cleanup}"
-                );
-            }
+            roll_back(store, sub_session_id).await;
             Err(error)
+        }
+    }
+}
+
+/// Remove the row of the spawned worker `sub_session_id`, which did not start: whether the row
+/// went, for a caller that has told it created to tell it deleted.
+pub(super) async fn roll_back(store: &meka_store::Store, sub_session_id: Uuid) -> bool {
+    match store.delete_session(sub_session_id).await {
+        Ok(deleted) => deleted,
+        Err(cleanup) => {
+            tracing::warn!(
+                "failed to start sub-agent {sub_session_id} and then failed to remove its \
+                 session row: {cleanup}"
+            );
+            false
         }
     }
 }

@@ -62,7 +62,7 @@ use super::{
     arrivals::SessionArrivals,
     children::{
         WorkerPlacement, build_worker, create_worker_session, encoded_spec, follow_up_turn,
-        lock_worker, pinned_profile, record_follow_up, spawn_turn, unless_started,
+        lock_worker, pinned_profile, record_follow_up, roll_back, spawn_turn, unless_started,
         worker_conversation,
     },
     event::{InboxChange, OpenedOn},
@@ -1092,11 +1092,14 @@ impl SessionChildren {
             tracing::debug!("a child started for a parent that is gone");
         }
         if let Err(parts) = place.parts.send(opened) {
-            // Its session is gone without them, and they hold its lock until dropped.
-            let refused =
-                unless_opened(store, child, spawned, Err(edit_died(RUNNING_ITS_TURN))).await;
+            // Its session is gone without them, and they hold its lock until dropped. They told
+            // a spawn created as they were made, so the row rolled back is told deleted, ahead of
+            // the release their drop tells: a reader of the stream holds no session that is gone.
+            if spawned && roll_back(store, child).await {
+                runtime.announce(ProcessEvent::SessionDeleted { id: child });
+            }
             drop(parts);
-            return refused;
+            return Err(edit_died(RUNNING_ITS_TURN));
         }
         let hold = ChildHold {
             turn: Some(send_turn),
