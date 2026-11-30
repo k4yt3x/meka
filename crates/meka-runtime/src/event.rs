@@ -420,6 +420,17 @@ pub enum CompactionEvent {
     },
     /// One checkpoint call, whole, as it finishes.
     Call { call: Box<CheckpointCall> },
+    /// It ended without replacing the window, and the store refused the row that would say so:
+    /// told in that row's place, with what the row would record. A compaction whose row is
+    /// written is ended by its row alone.
+    Failed {
+        id: String,
+        trigger: CompactionTrigger,
+        /// What it failed on; for one that was stopped, the stop.
+        error: meka_base::error::RecordedFailure,
+        /// Whether it was stopped.
+        interrupted: bool,
+    },
 }
 
 /// A call a compaction's checkpoint made, as it finished.
@@ -542,7 +553,8 @@ pub enum ChildEvent {
 #[derive(Debug, Clone)]
 pub struct SessionRecord {
     pub settings: SessionSettings,
-    /// The row as the store had it when the record was handed over; none until it is written.
+    /// The row as the store had it when the record was handed over; none until it is written, and
+    /// none after a change that was written when the row could not be read after it.
     pub row: Option<meka_store::SessionSummary>,
     pub profile: ProfileFit,
 }
@@ -741,7 +753,9 @@ pub struct Snapshot {
     /// Its settings, and its row as the store had it as the observer attached.
     pub session: SessionRecord,
     pub turn: Option<TurnInFlight>,
-    /// The latest ending, however long ago, under the id its `Turn(Ended)` was published with.
+    /// The latest ending, however long ago, under the id its `Turn(Ended)` was published with; for
+    /// a turn that ended before the session was last opened, as its row records it, under the id
+    /// before the first that opening issued.
     pub last_turn: Option<Numbered<TurnClosing>>,
     pub prompts: Vec<Prompt>,
     pub checklist: Vec<ChecklistItem>,

@@ -185,6 +185,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - An export no longer changes the directory it is written into to mode `0700`.
 - At `unrestricted`, `file_read` reads a process's `/proc` entries.
 - `/proc/mounts` and `/proc/net/*` stay readable below `unrestricted`, as documented.
+- A feed client reconnecting after a restart or an eviction is handed the last turn's terminal.
 
 ### Security
 

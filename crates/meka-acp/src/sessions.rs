@@ -1327,13 +1327,16 @@ impl Reader {
                 }
                 let relay = self.host.serving.relay_provider_errors;
                 let answered = match answer {
-                    // Refused while a turn runs or the session closes, before anything began, so an
-                    // end waiting here is another compaction's: one that began answers with its
-                    // outcome or its task's death, never these.
-                    Err(error @ (MekaError::TurnInFlight { .. } | MekaError::SessionClosed)) => {
-                        owed.responder
-                            .respond_with_error(acp_error_for(&error, relay))
-                    }
+                    // Refused while a turn or an edit runs or the session closes, before anything
+                    // began, so an end waiting here is another compaction's: one that began answers
+                    // with its outcome or its task's death, never these.
+                    Err(
+                        error @ (MekaError::TurnInFlight { .. }
+                        | MekaError::EditInFlight { .. }
+                        | MekaError::SessionClosed),
+                    ) => owed
+                        .responder
+                        .respond_with_error(acp_error_for(&error, relay)),
                     answer => match (self.compactions_ended.pop_front(), answer) {
                         (Some(ended), _) => self.session.answer(owed, ended.answer, ended.usage),
                         (None, Err(error)) => owed

@@ -334,6 +334,27 @@ impl Updates {
             Event::Compaction(CompactionEvent::Call { call }) => {
                 self.checkpoint_called(call, &mut said);
             }
+            // Closed as its row would close it: the store refused the row.
+            Event::Compaction(CompactionEvent::Failed {
+                id,
+                trigger,
+                error,
+                interrupted,
+            }) => {
+                let error = if *interrupted {
+                    String::new()
+                } else {
+                    error.sentence(MekaError::sentence)
+                };
+                let update = compaction_failed_update(
+                    &self.client,
+                    id.clone(),
+                    *trigger,
+                    error,
+                    *interrupted,
+                );
+                self.say(update, &mut said);
+            }
             Event::Inbox(change) => self.inbox(change),
             Event::Task(task) => {
                 self.tasks.insert(task.id.clone(), task.clone());

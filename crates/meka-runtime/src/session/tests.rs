@@ -116,6 +116,10 @@ pub(crate) struct Setup {
     /// How the process words the error in the reason an item keeps once it is given up on for
     /// that error.
     item_reason_text: Option<ItemErrorText>,
+    /// The store and the row a session opened before was let go on, which this one opens again.
+    reopened: Option<(Store, Uuid)>,
+    /// Whether a session let go for idleness is deleted.
+    delete_when_idle: bool,
 }
 
 /// A session opened in a test, and what the test reads beside it.
@@ -217,7 +221,23 @@ impl Setup {
             dies_at_the_put_back: false,
             item_error_text: None,
             item_reason_text: None,
+            reopened: None,
+            delete_when_idle: false,
         }
+    }
+
+    /// Deleting the session once it is let go for idleness, when nothing in its tree is pinned or
+    /// scheduled.
+    fn deleting_when_idle(mut self) -> Self {
+        self.delete_when_idle = true;
+        self
+    }
+
+    /// Opening the session of `row` again, on `store`, as a process does once the session it
+    /// served was let go.
+    fn reopened(mut self, store: &Store, row: Uuid) -> Self {
+        self.reopened = Some((store.clone(), row));
+        self
     }
 
     /// Stating an error on an inbox item it puts off or gives up on as `text` does.
@@ -416,16 +436,22 @@ impl Setup {
         Option<Arc<meka_mcp::McpClientManager>>,
         tokio::sync::mpsc::Sender<Report>,
     ) {
-        let store = store().await;
-        let row = if self.written {
-            Some(
-                store
-                    .create_session(None, "test-profile".to_string())
-                    .await
-                    .expect("a session"),
-            )
-        } else {
-            None
+        let (store, row) = match self.reopened {
+            Some((store, row)) => (store, Some(row)),
+            None => {
+                let store = store().await;
+                let row = if self.written {
+                    Some(
+                        store
+                            .create_session(None, "test-profile".to_string())
+                            .await
+                            .expect("a session"),
+                    )
+                } else {
+                    None
+                };
+                (store, row)
+            }
         };
         if let Some(row) = row
             && !self.seed.is_empty()
@@ -705,7 +731,7 @@ impl Setup {
             desk,
             residency: Box::new(Unregistered),
             idle_release: self.idle_release,
-            delete_when_idle: false,
+            delete_when_idle: self.delete_when_idle,
             run_grace: RUN_GRACE,
             follows_the_client: true,
             interrupts,
@@ -2546,6 +2572,66 @@ async fn a_snapshot_names_the_ids_of_the_last_end_and_of_the_opening_message() {
     assert_eq!(snapshot.last_turn.expect("its end").id, ended);
 }
 
+/// Run `turn` to its end on a session that fails its request, then let the session go and open it
+/// again, later, as a process does: the end as it was published, the id the turn's start was
+/// published with, and the snapshot of an observer of the session opened again that resumes after
+/// that start.
+async fn reopened_after_a_failed_turn(turn: NewTurn) -> (TurnClosing, EventId, Snapshot) {
+    let first = Setup::new(vec![vec![MockEvent::Fail {
+        message: "no".to_string(),
+    }]])
+    .open()
+    .await;
+    let row = first.row.expect("the row");
+    let mut events = watch(&first.handle).await;
+    within(first.handle.start(turn)).await.expect("admitted");
+    let started = loop {
+        let published = next(&mut events).await;
+        if is_started(&published.event) {
+            break published.id.expect("numbered");
+        }
+    };
+    let (_, ended) = until_ended(&mut events).await;
+    within(first.handle.release(Undelivered::Stay))
+        .await
+        .expect("released");
+    tokio::time::advance(Duration::from_secs(1)).await;
+    let again = Setup::new(Vec::new())
+        .reopened(&first.store, row)
+        .open()
+        .await;
+    let (_, snapshot) = attach(&again.handle, Observer {
+        reads_from: ReadFrom::After(started),
+        ..Observer::default()
+    })
+    .await;
+    (ended, started, snapshot)
+}
+
+/// A session opened again hands over how its last turn ended, as its row records it, to an
+/// observer that missed that end before the session was let go: under an id past the one the
+/// observer resumes after and at or before the snapshot's, so a host hands it over, and saying
+/// whether the context still holds the turn's prompt.
+#[tokio::test(start_paused = true)]
+async fn a_session_opened_again_hands_over_its_last_turn_s_end() {
+    for (turn, withdrawn) in [(says("kept"), false), (withdrawing("taken back"), true)] {
+        let (ended, started, snapshot) = reopened_after_a_failed_turn(turn).await;
+        assert_eq!(ended.prompt_withdrawn, withdrawn, "{ended:?}");
+        let last = snapshot.last_turn.expect("the last turn's end");
+        assert_eq!(
+            (last.event.turn_id, &last.event.ending, last.event.source),
+            (ended.turn_id, &ended.ending, ended.source)
+        );
+        assert_eq!(last.event.prompt_withdrawn, withdrawn, "{last:?}");
+        assert!(
+            started < last.id && last.id <= snapshot.event,
+            "{started:?} < {:?} <= {:?}",
+            last.id,
+            snapshot.event
+        );
+    }
+}
+
 /// A turn that compacts ahead of its opening writes rows of its own before its prompt: the
 /// snapshot's opening message is the prompt.
 #[tokio::test(start_paused = true)]
@@ -3516,6 +3602,197 @@ async fn a_change_to_the_value_held_writes_and_publishes_nothing() {
     assert!(records(&waiting(&mut events)).is_empty());
 }
 
+/// Write `patch` to the row of `session` as another process writes a label: without the
+/// session's lock, while this one holds it.
+async fn written_elsewhere(session: &Opened, patch: meka_store::SessionPatch) {
+    session
+        .store
+        .update_session(session.row.expect("the session's row"), patch)
+        .await
+        .expect("written");
+}
+
+/// A pin another process set on the session held here is taken off by the holder's unpin: a
+/// label is the row's, so a change of one is compared with the row's.
+#[tokio::test(start_paused = true)]
+async fn the_holder_takes_off_a_pin_another_process_set() {
+    let session = Setup::new(Vec::new()).open().await;
+    written_elsewhere(&session, meka_store::SessionPatch {
+        pinned: Some(true),
+        ..Default::default()
+    })
+    .await;
+    let record = within(session.handle.set(SettingChange::Pinned(false)))
+        .await
+        .expect("unpinned");
+    assert!(!record.settings.pinned);
+    assert!(
+        stored_row(&session).await.pinned_at.is_none(),
+        "the row is unpinned"
+    );
+}
+
+/// A title another process set on the session held here is replaced by the holder's setting the
+/// title it last held again, and taken off by the holder's clearing a title it never held.
+#[tokio::test(start_paused = true)]
+async fn the_holder_sets_its_title_over_one_another_process_set() {
+    let session = Setup::new(Vec::new()).open().await;
+    within(
+        session
+            .handle
+            .set(SettingChange::Title(Some("Mine".to_string()))),
+    )
+    .await
+    .expect("titled");
+    let theirs = || meka_store::SessionPatch {
+        title: Some(Some("Theirs".to_string())),
+        ..Default::default()
+    };
+    written_elsewhere(&session, theirs()).await;
+    let record = within(
+        session
+            .handle
+            .set(SettingChange::Title(Some("Mine".to_string()))),
+    )
+    .await
+    .expect("titled again");
+    assert_eq!(record.settings.title.as_deref(), Some("Mine"));
+    assert_eq!(stored_row(&session).await.title, "Mine");
+    within(session.handle.set(SettingChange::Title(None)))
+        .await
+        .expect("cleared");
+    written_elsewhere(&session, theirs()).await;
+    let record = within(session.handle.set(SettingChange::Title(None)))
+        .await
+        .expect("cleared again");
+    assert_eq!(record.settings.title, None);
+    assert!(
+        !stored_row(&session).await.title_set,
+        "the title is cleared"
+    );
+}
+
+/// A change whose write lands is made, though the row cannot be read after it: what a turn reads
+/// and what the session holds move with the row, and the change is answered with no row.
+#[tokio::test(start_paused = true)]
+async fn a_change_whose_row_cannot_be_read_after_its_write_is_made() {
+    let session = Setup::new(Vec::new()).open().await;
+    // The write lands, and leaves the row unreadable.
+    session
+        .store
+        .run_sql_for_test(
+            "CREATE TRIGGER unreadable AFTER UPDATE OF permission ON sessions \
+             BEGIN UPDATE sessions SET approvals = 'unreadable' WHERE id = NEW.id; END",
+        )
+        .await;
+    let record = within(
+        session
+            .handle
+            .set(SettingChange::Level(Permission::Workspace)),
+    )
+    .await
+    .expect("made");
+    assert_eq!(record.settings.level, Permission::Workspace);
+    assert!(record.row.is_none(), "{record:?}");
+    session
+        .store
+        .run_sql_for_test("DROP TRIGGER unreadable; UPDATE sessions SET approvals = 0")
+        .await;
+    assert_eq!(
+        stored_row(&session).await.permission,
+        Some(Permission::Workspace)
+    );
+    assert_eq!(
+        session.agent.cells().permission.get(),
+        Permission::Workspace
+    );
+    let status = within(session.handle.status()).await.expect("status");
+    assert_eq!(status.record.settings.level, Permission::Workspace);
+}
+
+/// The profiles an installation serves, which a test serves again: under other names, or reading
+/// images or not.
+struct Served {
+    configured: ResolvedProfile,
+    names: std::sync::Mutex<Vec<String>>,
+    vision: AtomicBool,
+}
+
+impl Served {
+    fn serves(&self, name: &str) -> bool {
+        meka_base::sync::lock(&self.names)
+            .iter()
+            .any(|known| known == name)
+    }
+}
+
+#[async_trait]
+impl Profiles for Served {
+    async fn resolve(&self, name: &str) -> Result<ResolvedProfile> {
+        if !self.serves(name) {
+            return Err(MekaError::ProfileNotConfigured {
+                name: name.to_string(),
+                known: meka_base::sync::lock(&self.names).clone(),
+            });
+        }
+        Ok(ResolvedProfile {
+            profile: name.to_string(),
+            ..self.configured.clone()
+        })
+    }
+
+    fn fit(&self, name: &str) -> ProfileFit {
+        ProfileFit {
+            reads_images: self
+                .serves(name)
+                .then(|| self.vision.load(Ordering::SeqCst)),
+        }
+    }
+}
+
+/// A rename the session took that the process did not serve is told with the record once a later
+/// serving serves the name, and what its profile serves is told as it changes from then on: a
+/// rename left unserved does not silence the session's records.
+#[tokio::test(start_paused = true)]
+async fn a_rename_not_served_is_told_once_a_later_serving_serves_its_name() {
+    let (mut parts, _store, _provider, row, _mcp, _reports) = Setup::new(Vec::new()).parts().await;
+    let served = Arc::new(Served {
+        configured: parts.agent.cells().profile.current(),
+        names: std::sync::Mutex::new(vec!["test-profile".to_string()]),
+        vision: AtomicBool::new(true),
+    });
+    parts.profiles = Arc::clone(&served) as Arc<dyn Profiles>;
+    let handle = open(row, async move { Ok(parts) }).0;
+    let mut events = watch(&handle).await;
+    handle.renamed(Renaming::Profile {
+        from: "test-profile".to_string(),
+        to: "renamed".to_string(),
+    });
+    // The serving after the rename is refused: the old name is what is served still.
+    handle.refit();
+    within(handle.status()).await.expect("status");
+    assert!(
+        records(&waiting(&mut events)).is_empty(),
+        "nothing is told before the name is served"
+    );
+    *meka_base::sync::lock(&served.names) = vec!["renamed".to_string()];
+    handle.refit();
+    within(handle.status()).await.expect("status");
+    let told = records(&waiting(&mut events));
+    assert!(
+        matches!(told.as_slice(), [record] if record.settings.profile == "renamed"),
+        "the rename is told once its name is served: {told:?}"
+    );
+    served.vision.store(false, Ordering::SeqCst);
+    handle.refit();
+    within(handle.status()).await.expect("status");
+    let told = records(&waiting(&mut events));
+    assert!(
+        matches!(told.as_slice(), [record] if record.profile.reads_images == Some(false)),
+        "what its profile serves is told as it changes: {told:?}"
+    );
+}
+
 /// On a session whose row its first turn writes, a level, a title and a pin set before then are
 /// answered and published with a record that has no row; the row the turn writes carries each, and
 /// its record is published before the turn's start.
@@ -4116,6 +4393,39 @@ async fn the_deadline_a_held_turn_left_does_not_stop_the_next_turn() {
     );
 }
 
+/// A fire handed to a session that is closing is answered that it is closed, and neither told nor
+/// opened on there: whoever handed it tells it, as a fire handed to nobody.
+#[tokio::test(start_paused = true)]
+async fn a_fire_handed_to_a_closing_session_is_answered_closed_and_told_nothing() {
+    let gate = CancellationToken::new();
+    let closing = Trap::at(Spot::RowsClose, Act::Hold);
+    let session = Setup::new(vec![held(&gate)])
+        .trapped(Arc::clone(&closing))
+        .open()
+        .await;
+    let row = session.row.expect("the row");
+    let mut events = watch(&session.handle).await;
+    within(session.handle.start(says("one")))
+        .await
+        .expect("admitted");
+    requests_reach(&session.provider, 1).await;
+    let released = session.handle.release(Undelivered::Stay);
+    // The stopped turn is held at its end, so the session is closing and still serving.
+    within(closing.reached.notified()).await;
+    let fire = fire_next(&session.store, row).await;
+    let told = within(session.handle.arrived(fire.item_id, fire.replaces)).await;
+    assert!(matches!(told, Err(MekaError::SessionClosed)), "{told:?}");
+    closing.open.notify_one();
+    within(released).await.expect("released");
+    let seen = until_closed(&mut events).await;
+    assert!(
+        !inbox_changes(&seen)
+            .iter()
+            .any(|(item, ..)| *item == fire.item_id),
+        "{seen:?}"
+    );
+}
+
 /// A setting and the tools asked of a session that is closing are answered that it is closed.
 #[tokio::test(start_paused = true)]
 async fn a_set_and_the_tools_asked_while_the_session_closes_are_answered_that_it_is_closed() {
@@ -4176,7 +4486,7 @@ async fn a_row_read_ahead_of_the_first_prompts_row_does_not_swallow_its_title() 
         Arc::new(OnceLock::new()),
         shown,
     );
-    session.read_the_title_told().await;
+    session.read_the_row_at_open().await;
     let mut reader = session.publisher.attach(ReadFrom::Now);
     // The store takes the turn's opening message.
     store
@@ -4714,6 +5024,48 @@ async fn the_items_a_turn_stopped_at_shutdown_did_not_read_wait_on() {
     assert_eq!(item(&session.store, id).await.state(), InboxState::Pending);
 }
 
+/// A turn on an item that somebody stopped, given up on when it outlives the grace of a release
+/// that follows, takes back what it was opened on as any stopped turn does: why it was stopped
+/// decides, not how its task ended.
+#[tokio::test(start_paused = true)]
+async fn the_items_of_a_stopped_turn_given_up_on_are_taken_back() {
+    let session = Setup::new(vec![vec![MockEvent::Stall { ms: 60_000 }]])
+        .open()
+        .await;
+    let row = session.row.expect("the row");
+    let id = left_for(
+        &session.store,
+        row,
+        meka_base::conversation::InboxClass::Followup,
+    )
+    .await;
+    let mut events = watch(&session.handle).await;
+    session.handle.wake();
+    requests_reach(&session.provider, 1).await;
+    within(session.handle.stop(None)).await.expect("stopped");
+    let released = within(
+        session
+            .handle
+            .release_within(Duration::from_secs(5), Undelivered::Stay),
+    )
+    .await
+    .expect("released");
+    assert!(released.abandoned, "the turn outlived the grace");
+    let (_, ended) = until_ended(&mut events).await;
+    assert_eq!(
+        (ended.ending.status, ended.ending.reason),
+        (TurnStatus::Canceled, Some(CancelReason::Client))
+    );
+    let taken = item(&session.store, id).await;
+    assert_eq!(
+        (taken.state(), taken.failure.as_deref()),
+        (
+            InboxState::Withdrawn,
+            Some("the turn opened on it was canceled")
+        )
+    );
+}
+
 /// The items a turn failed on, where waiting cannot help, are given up on at once with the
 /// failure as the reason; nothing opens again on them.
 #[tokio::test(start_paused = true)]
@@ -4815,6 +5167,100 @@ async fn the_items_of_a_turn_that_failed_for_now_are_put_off_until_the_ceiling()
         Some("no turn could deliver it in 3 attempt(s) within the retry ceiling of 1 minute"),
         "the third would land past the ceiling"
     );
+}
+
+/// Have the store refuse every write of `column` on an inbox item from here on, as a full disk
+/// refuses it, while every read and every other write goes on.
+async fn refuse_inbox_writes_of(store: &Store, column: &str) {
+    store
+        .run_sql_for_test(&format!(
+            "CREATE TRIGGER refuse_{column} BEFORE UPDATE OF {column} ON inbox_items \
+             BEGIN SELECT RAISE(ABORT, 'database or disk is full'); END;"
+        ))
+        .await;
+}
+
+async fn accept_inbox_writes_of(store: &Store, column: &str) {
+    store
+        .run_sql_for_test(&format!("DROP TRIGGER refuse_{column}"))
+        .await;
+}
+
+/// A turn on an item that failed for now, whose put-off the store refuses, opens no turn on the
+/// item again at once: the item waits, as it was, for a later wake.
+#[tokio::test(start_paused = true)]
+async fn an_item_whose_put_off_cannot_be_written_does_not_open_turn_after_turn() {
+    let session = Setup::new(vec![
+        vec![MockEvent::FailExhausted {
+            message: "down".to_string(),
+            resets_after_secs: None,
+        }],
+        text_round("read it"),
+    ])
+    .open()
+    .await;
+    let row = session.row.expect("the row");
+    let id = left_for(
+        &session.store,
+        row,
+        meka_base::conversation::InboxClass::Followup,
+    )
+    .await;
+    refuse_inbox_writes_of(&session.store, "attempts").await;
+    let mut events = watch(&session.handle).await;
+    session.handle.wake();
+    let (_, ended) = until_ended(&mut events).await;
+    assert_eq!(ended.ending.status, TurnStatus::Failed);
+    let status = within(session.handle.status()).await.expect("status");
+    assert_eq!(
+        status.state,
+        SessionState::Idle,
+        "no turn opened again on it"
+    );
+    assert_eq!(session.provider.streams().len(), 1, "one request was sent");
+    let waits = item(&session.store, id).await;
+    assert_eq!((waits.state(), waits.attempts), (InboxState::Pending, 0));
+    accept_inbox_writes_of(&session.store, "attempts").await;
+    session.handle.wake();
+    let (_, ended) = until_ended(&mut events).await;
+    assert_eq!(ended.ending.status, TurnStatus::Succeeded);
+    assert_eq!(
+        item(&session.store, id).await.state(),
+        InboxState::Delivered
+    );
+}
+
+/// A turn somebody stopped, whose item the store refuses to take back, opens no turn on the item
+/// again at once: a turn on it would undo the stop.
+#[tokio::test(start_paused = true)]
+async fn an_item_a_stopped_turn_cannot_take_back_does_not_open_the_next_turn() {
+    let gate = CancellationToken::new();
+    let session = Setup::new(vec![holding(&gate), text_round("read it")])
+        .open()
+        .await;
+    let row = session.row.expect("the row");
+    let id = left_for(
+        &session.store,
+        row,
+        meka_base::conversation::InboxClass::Followup,
+    )
+    .await;
+    let mut events = watch(&session.handle).await;
+    session.handle.wake();
+    requests_reach(&session.provider, 1).await;
+    refuse_inbox_writes_of(&session.store, "withdrawn_at").await;
+    within(session.handle.stop(None)).await.expect("stopped");
+    let (_, ended) = until_ended(&mut events).await;
+    assert_eq!(ended.ending.reason, Some(CancelReason::Client));
+    let status = within(session.handle.status()).await.expect("status");
+    assert_eq!(
+        status.state,
+        SessionState::Idle,
+        "no turn opened again on it"
+    );
+    assert_eq!(session.provider.streams().len(), 1, "one request was sent");
+    assert_eq!(item(&session.store, id).await.state(), InboxState::Pending);
+    accept_inbox_writes_of(&session.store, "withdrawn_at").await;
 }
 
 /// An item tried before that waited past the ceiling is given up on as the session wakes, and
@@ -5847,6 +6293,75 @@ async fn a_withdrawal_takes_back_what_waits_and_is_refused_for_the_rest() {
     assert_eq!(
         refused.err().map(|refused| refused.kind()),
         Some(meka_base::error::ErrorKind::InboxAppended)
+    );
+}
+
+/// A cancel of a task or of a schedule that is another session's is refused as not found, and the
+/// task runs on and the schedule stays: an id cannot reach across sessions.
+#[tokio::test(start_paused = true)]
+async fn a_cancel_of_another_session_s_task_or_schedule_is_refused_and_changes_nothing() {
+    let session = Setup::new(Vec::new()).serving_nothing().open().await;
+    let elsewhere = session
+        .store
+        .create_session(None, "test-profile".to_string())
+        .await
+        .expect("another session");
+    let task = meka_base::task::BackgroundTask {
+        id: Uuid::new_v4().to_string(),
+        session_id: elsewhere,
+        tool: "shell_execute".to_string(),
+        label: "a long build".to_string(),
+        status: meka_base::task::TaskStatus::Running,
+        outcome: None,
+        scratchpad_entry: None,
+        started_at: start_of_the_tests(),
+        finished_at: None,
+        announced_at: None,
+        delivered_at: None,
+        subagent_id: None,
+    };
+    let background = session.store.background_store();
+    background
+        .start_background_task(&task)
+        .await
+        .expect("started");
+    let refused = within(session.handle.cancel_run(task.id.clone())).await;
+    assert!(
+        matches!(&refused, Err(MekaError::TaskNotFound { task: named }) if *named == task.id),
+        "{refused:?}"
+    );
+    let running = background
+        .background_task_by_id(&task.id)
+        .await
+        .expect("the task reads")
+        .expect("the task");
+    assert_eq!(running.status, meka_base::task::TaskStatus::Running);
+    fire_next(&session.store, elsewhere).await;
+    let schedule = session
+        .store
+        .schedule_store()
+        .list_schedules(elsewhere)
+        .await
+        .expect("listed")
+        .into_iter()
+        .next()
+        .expect("a schedule")
+        .id;
+    let refused = within(session.handle.cancel_schedule(schedule.clone())).await;
+    assert!(
+        matches!(&refused, Err(MekaError::ScheduleNotFound { id }) if *id == schedule),
+        "{refused:?}"
+    );
+    assert_eq!(
+        session
+            .store
+            .schedule_store()
+            .list_schedules(elsewhere)
+            .await
+            .expect("listed")
+            .len(),
+        1,
+        "the schedule stays"
     );
 }
 
@@ -6998,9 +7513,10 @@ fn one_turn() -> RewindTo {
     RewindTo::Turns(std::num::NonZeroUsize::MIN)
 }
 
-/// An edit in flight shows the session busy with an edit and never with a turn: a start is
-/// refused as one in flight, a stop finds no turn, a setting that waits for idle is refused and
-/// one that does not is made; once it has ended the session is idle.
+/// An edit in flight shows the session busy with an edit and never with a turn: a start, a
+/// compaction and a setting that waits for idle are refused as an edit in flight, in words that
+/// name no cancel, a stop finds no turn, and a setting that does not wait is made; once the edit
+/// has ended the session is idle.
 #[tokio::test(start_paused = true)]
 async fn an_edit_in_flight_is_shown_busy_with_an_edit_and_never_as_a_turn() {
     let session = Setup::new(replies(&["one"])).open().await;
@@ -7015,25 +7531,39 @@ async fn an_edit_in_flight_is_shown_busy_with_an_edit_and_never_as_a_turn() {
         (live.state, live.turn),
         (SessionState::Busy(Work::Edit), None)
     );
-    let refused = within(session.handle.start(says("again"))).await;
-    assert!(
-        matches!(refused, Err(MekaError::TurnInFlight { .. })),
-        "{refused:?}"
+    let in_flight = |refused: Result<()>| {
+        assert!(
+            matches!(&refused, Err(MekaError::EditInFlight { .. })),
+            "{refused:?}"
+        );
+        assert!(
+            refused.is_err_and(|refused| !refused.to_string().contains("cancel")),
+            "no cancel is a remedy for an edit"
+        );
+    };
+    in_flight(within(session.handle.start(says("again"))).await.map(drop));
+    in_flight(
+        within(session.handle.compact(Compact {
+            instructions: None,
+            keep_recent: None,
+            unless_changed: None,
+        }))
+        .await
+        .map(drop),
     );
     let stopped = within(session.handle.stop(None)).await.expect("answered");
     assert_eq!(stopped.turn, None);
     within(session.handle.set(SettingChange::Approvals(true)))
         .await
         .expect("made while the edit runs");
-    let refused = within(
-        session
-            .handle
-            .set(SettingChange::Profile("other-profile".to_string())),
-    )
-    .await;
-    assert!(
-        matches!(refused, Err(MekaError::TurnInFlight { .. })),
-        "{refused:?}"
+    in_flight(
+        within(
+            session
+                .handle
+                .set(SettingChange::Profile("other-profile".to_string())),
+        )
+        .await
+        .map(drop),
     );
     drop(go_on);
     within(exported).await.expect("exported");
@@ -7631,6 +8161,68 @@ async fn a_delete_of_a_session_with_no_row_is_refused_and_lets_nothing_go() {
         .await
         .expect("it goes on serving");
     assert!(waiting(&mut events).is_empty(), "nothing is told");
+}
+
+/// A sub-agent of `session`'s, written, and its lock held as another holder holds it: an edit of
+/// it under way, here or in another process.
+async fn a_sub_agent_held_elsewhere(session: &Opened) -> (Uuid, meka_base::fs::FileLock) {
+    let (child, lock) = session
+        .store
+        .create_child_session_for_test(
+            session.row.expect("the row"),
+            None,
+            Vec::new(),
+            None,
+            "read".to_string(),
+            "test-profile".to_string(),
+        )
+        .await
+        .expect("a sub-agent's session");
+    (child, lock.expect("its lock"))
+}
+
+/// A delete of a resident session whose sub-agent another holder has open is refused as locked
+/// and deletes nothing: the delete takes every row of the tree, so it takes the lock of each first,
+/// as a delete of a session nobody holds does.
+#[tokio::test(start_paused = true)]
+async fn a_delete_whose_sub_agent_another_holds_is_refused_and_deletes_nothing() {
+    let session = Setup::new(Vec::new()).open().await;
+    let row = session.row.expect("the row");
+    let (child, held) = a_sub_agent_held_elsewhere(&session).await;
+    let refused = within(session.handle.delete()).await;
+    assert!(
+        matches!(refused, Err(MekaError::SessionLocked(locked)) if locked == child),
+        "{refused:?}"
+    );
+    for id in [row, child] {
+        assert!(
+            session.store.session_exists(id).await.expect("reads"),
+            "{id} stays"
+        );
+    }
+    drop(held);
+}
+
+/// A session let go for idleness whose sub-agent another holder has open is not deleted, nor is
+/// the sub-agent.
+#[tokio::test(start_paused = true)]
+async fn a_session_let_go_for_idleness_whose_sub_agent_another_holds_is_not_deleted() {
+    let session = Setup::new(Vec::new())
+        .idle_after(Duration::from_secs(60))
+        .deleting_when_idle()
+        .open()
+        .await;
+    let row = session.row.expect("the row");
+    let (child, held) = a_sub_agent_held_elsewhere(&session).await;
+    let mut events = watch(&session.handle).await;
+    until_closed(&mut events).await;
+    for id in [row, child] {
+        assert!(
+            session.store.session_exists(id).await.expect("reads"),
+            "{id} stays"
+        );
+    }
+    drop(held);
 }
 
 /// A rewind of more turns than a resident session's conversation holds is refused, naming how

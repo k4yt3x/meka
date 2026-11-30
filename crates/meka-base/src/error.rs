@@ -162,6 +162,15 @@ pub enum MekaError {
     #[error("cannot {doing} while a turn is in flight; cancel it first")]
     TurnInFlight { doing: &'static str },
 
+    /// A rewind, a fork or an export holds the session's conversation, and what the caller asked
+    /// for cannot share it. No stop reaches the edit, so the remedy is to wait for it, not to
+    /// cancel it; `doing` is the caller's verb phrase, as [`Self::TurnInFlight`]'s is.
+    #[error(
+        "cannot {doing} while the session is being rewound, forked or exported; try again once \
+         that ends"
+    )]
+    EditInFlight { doing: &'static str },
+
     /// A sub-agent's session at work refuses what waits for it to stand still, as the sub-agent
     /// decides it: nothing outside its parent's call can stop its turn, so the remedy is to wait
     /// for it, not to cancel it.
@@ -1286,7 +1295,9 @@ impl MekaError {
             Self::Interrupted => ErrorKind::TurnCanceled,
             Self::SessionLocked(_) => ErrorKind::SessionLocked,
             Self::SessionNotFound(_) => ErrorKind::SessionNotFound,
-            Self::TurnInFlight { .. } | Self::SubagentAtWork { .. } => ErrorKind::TurnInFlight,
+            Self::TurnInFlight { .. } | Self::EditInFlight { .. } | Self::SubagentAtWork { .. } => {
+                ErrorKind::TurnInFlight
+            }
             Self::TooManyTurns { .. } => ErrorKind::ConcurrencyLimit,
             Self::Leaving => ErrorKind::ShuttingDown,
             Self::TurnMismatch { .. } => ErrorKind::TurnMismatch,
@@ -1362,6 +1373,7 @@ impl MekaError {
             | Self::OutputCapTooLarge { .. }
             | Self::SessionNotFound(_)
             | Self::TurnInFlight { .. }
+            | Self::EditInFlight { .. }
             | Self::SubagentAtWork { .. }
             | Self::TooManyTurns { .. }
             | Self::Leaving

@@ -35,7 +35,7 @@ use super::{
     assembly::Assembly,
     catalog::whose,
     event::InboxChange,
-    handle::{SessionHandle, SessionStatus},
+    handle::{Pending, SessionHandle, SessionStatus},
     process::{ItemErrorText, Runtime, Serves, Tree, WeakRuntime},
     session::put_off_for_the_longest_wait,
     stream::{ProcessEvent, ProcessStream},
@@ -55,11 +55,14 @@ pub(crate) enum Waiting {
 }
 
 impl Waiting {
-    /// Tell the session behind `handle`.
-    fn tell(self, handle: &SessionHandle) {
+    /// Tell the session behind `handle`: for a fire, answered once the session has told it.
+    fn tell(self, handle: &SessionHandle) -> Option<Pending<()>> {
         match self {
-            Self::Fire(fire) => handle.arrived(fire.item_id, fire.replaces),
-            Self::Item | Self::Outcome => handle.wake(),
+            Self::Fire(fire) => Some(handle.arrived(fire.item_id, fire.replaces)),
+            Self::Item | Self::Outcome => {
+                handle.wake();
+                None
+            }
         }
     }
 }
@@ -199,11 +202,15 @@ type Openings = FuturesUnordered<
     Pin<Box<dyn Future<Output = (Uuid, Option<QueuedFire>, Result<SessionStatus>)> + Send>>,
 >;
 
+/// The fires handed to sessions resident here, each answered once its session told it: one whose
+/// session closed before it could is told by the watcher.
+type Handed =
+    FuturesUnordered<Pin<Box<dyn Future<Output = (Uuid, QueuedFire, Result<()>)> + Send>>>;
+
 /// What became of the work the watcher was told of.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Reached {
-    /// Handed to the session, resident here, which tells it.
-    Handed,
+    /// Handed to the session, resident here, which tells it, answered on what it holds for a fire.
+    Handed(Option<Pending<()>>),
     /// Handed to an opening the watcher started, which [`Watching::opened`] hears the end of.
     Opening,
     /// Handed to nobody: what waits is found again at the next pass.
@@ -222,6 +229,7 @@ async fn watch(
     // process's startup is not competing with it.
     ticker.tick().await;
     let mut openings = Openings::new();
+    let mut handed = Handed::new();
     loop {
         tokio::select! {
             _ = ticker.tick() => {
@@ -238,8 +246,21 @@ async fn watch(
                     .reach(&runtime, session, waiting, Due::Unasked, &mut openings)
                     .await;
                 // A fire is told as arrived once: by the session it was handed to, by `opened`
-                // for an opening that ends without one, and here for every other ending.
-                if let (Waiting::Fire(fire), Reached::Neither) = (waiting, reached) {
+                // for an opening that ends without one, below for a session that closed before it
+                // told it, and here for every other ending.
+                match (waiting, reached) {
+                    (Waiting::Fire(fire), Reached::Neither) => {
+                        watching.tell_arrived(session, fire).await;
+                    }
+                    (Waiting::Fire(fire), Reached::Handed(Some(told))) => {
+                        handed.push(Box::pin(async move { (session, fire, told.await) }));
+                    }
+                    _ => {}
+                }
+            }
+            Some((session, fire, told)) = handed.next(), if !handed.is_empty() => {
+                if let Err(error) = told {
+                    tracing::debug!("session {session} did not tell a fire: {error}");
                     watching.tell_arrived(session, fire).await;
                 }
             }
@@ -302,7 +323,8 @@ impl Watching {
     /// first, ahead of any probe: a fire that joined one waiting out a retry, or an item put off,
     /// opens nothing, and the poll finds it once it is due. Nothing for a session leaving or held:
     /// what waits is found again at the next pass. Answers what became of the work; the session it
-    /// is handed to tells a fire, and the caller tells one handed to nobody.
+    /// is handed to tells a fire, its answer handed back for the caller to tell it should the
+    /// session close first, and the caller tells one handed to nobody.
     async fn reach(
         &self,
         runtime: &Runtime,
@@ -316,8 +338,7 @@ impl Watching {
                 return Reached::Neither;
             }
             if let Some((handle, _)) = runtime.lookup_in(session, Tree::Roots) {
-                waiting.tell(&handle);
-                return Reached::Handed;
+                return Reached::Handed(waiting.tell(&handle));
             }
             if self.serves != Serves::Unheld || matches!(waiting, Waiting::Outcome) {
                 return Reached::Neither;
@@ -350,7 +371,8 @@ impl Watching {
             return Reached::Neither;
         }
         let handle = runtime.session(session);
-        waiting.tell(&handle);
+        // The opening's own answer says whether a fire was told: [`Self::opened`].
+        drop(waiting.tell(&handle));
         let fire = match waiting {
             Waiting::Fire(fire) => Some(fire),
             Waiting::Item | Waiting::Outcome => None,

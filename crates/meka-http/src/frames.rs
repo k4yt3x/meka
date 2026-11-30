@@ -504,6 +504,22 @@ impl Reader {
                 json!({ "compaction_id": id, "trigger": trigger.name() }),
                 None,
             )]),
+            // Told as its row would be: the store refused the row.
+            Event::Compaction(CompactionEvent::Failed {
+                id,
+                trigger,
+                error,
+                interrupted,
+            }) => frames(vec![self.said(
+                SseEventType::ContextCompactionFailed,
+                json!({
+                    "compaction_id": id,
+                    "trigger": trigger.name(),
+                    "error": error.sentence(api_wording),
+                    "interrupted": interrupted,
+                }),
+                None,
+            )]),
             Event::Inbox(change) => frames(
                 inbox_said(change, self.terms.relay_provider_errors)
                     .map(|said| self.said(said.event_type, said.frame, None))

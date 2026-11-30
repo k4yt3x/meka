@@ -1030,6 +1030,66 @@ async fn a_compaction_that_fails_is_published_as_history_reads_it_back() {
     );
 }
 
+/// A compaction that fails is ended once for its observers: by its row when the store records it,
+/// and in its row's place when the store refuses the row.
+#[tokio::test(start_paused = true)]
+async fn a_compaction_that_fails_is_ended_once_whether_or_not_its_row_is_written() {
+    for refused in [false, true] {
+        let mut harness = Harness::seeded(
+            vec![
+                vec![MockEvent::FailContextOverflow {
+                    message: "prompt is too long".to_string(),
+                }],
+                vec![MockEvent::Fail {
+                    message: "the summarizer is down".to_string(),
+                }],
+            ],
+            Vec::new(),
+            eight_messages(),
+        )
+        .await;
+        harness.agent = harness.agent.compacting_for_test();
+        if refused {
+            harness
+                .store
+                .run_sql_for_test(
+                    "CREATE TRIGGER refuse_compaction_failures BEFORE INSERT ON messages \
+                     WHEN NEW.kind = 'compaction_failed' \
+                     BEGIN SELECT RAISE(ABORT, 'database or disk is full'); END",
+                )
+                .await;
+        }
+        harness
+            .turn(prompt("summarize the log"))
+            .await
+            .expect_err("the turn fails with its compaction");
+        let started = harness
+            .stand
+            .published
+            .iter()
+            .find_map(|event| match event {
+                Event::Compaction(CompactionEvent::Started { id, .. }) => Some(id.clone()),
+                _ => None,
+            })
+            .expect("the compaction started");
+        let ended: Vec<&Event> = harness
+            .stand
+            .published
+            .iter()
+            .filter(|event| match event {
+                Event::Compaction(CompactionEvent::Failed { id, .. }) => *id == started,
+                Event::Recorded(Recorded {
+                    row: Row::CompactionFailed { .. },
+                    preview: Some(Preview::Compaction(id)),
+                    ..
+                }) => *id == started,
+                _ => false,
+            })
+            .collect();
+        assert_eq!(ended.len(), 1, "refused {refused}: {ended:?}");
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_reply_cut_by_a_stop_is_published_as_history_reads_it_back() {
     let gate = tokio_util::sync::CancellationToken::new();

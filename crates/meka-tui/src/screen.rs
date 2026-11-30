@@ -1605,7 +1605,8 @@ impl<'held> Screen<'held> {
             SessionEvent::Recorded(Recorded {
                 row: Row::Compaction { .. } | Row::CompactionFailed { .. },
                 ..
-            }) => self.compacting = false,
+            })
+            | SessionEvent::Compaction(CompactionEvent::Failed { .. }) => self.compacting = false,
             SessionEvent::Prompt(PromptEvent::Opened(prompt)) => self.prompt_opened(prompt.clone()),
             SessionEvent::Prompt(PromptEvent::Closed { id, outcome, .. }) => {
                 self.prompt_closed(*id, outcome);

@@ -217,6 +217,24 @@ impl Installation {
         tools: Vec<Arc<dyn meka_tools::Tool>>,
         more: &str,
     ) -> Self {
+        Self::open_in_on(
+            root,
+            provider,
+            tools,
+            more,
+            meka_base::clock::Clock::system(),
+        )
+        .await
+    }
+
+    /// [`Self::open_in`], its store on `clock`.
+    async fn open_in_on(
+        root: tempfile::TempDir,
+        provider: Arc<MockProvider>,
+        tools: Vec<Arc<dyn meka_tools::Tool>>,
+        more: &str,
+        clock: meka_base::clock::Clock,
+    ) -> Self {
         let config = root.path().join("config");
         std::fs::create_dir_all(&config).expect("the config directory");
         std::fs::create_dir_all(root.path().join("work")).expect("the work directory");
@@ -240,7 +258,7 @@ impl Installation {
         );
         let opened = Runtime::open(RuntimeSetup {
             config,
-            clock: meka_base::clock::Clock::system(),
+            clock,
             serves: Serves::Nothing,
             settings: RuntimeSettings {
                 idle_release: None,
@@ -1258,6 +1276,119 @@ async fn a_held_json_turn_nobody_attends_is_denied_its_call_with_one_notice() {
     assert_eq!(
         notice_count, 1,
         "blocking-mode deny must surface exactly one diagnostic Notice: {answer:#}"
+    );
+    installation.shut_down().await;
+}
+
+/// `POST /v1/sessions/{id}/responses/{request_id}` with `body`, from a caller the bearer layer
+/// admitted to write sessions.
+async fn responded(
+    state: &super::state::ServeState,
+    id: Uuid,
+    request_id: String,
+    body: &Value,
+) -> std::result::Result<axum::http::StatusCode, ProblemDetail> {
+    use axum::extract::FromRequestParts as _;
+    let (mut parts, ()) = axum::http::Request::builder()
+        .extension(crate::auth::Principal {
+            token_id: "writer".to_string(),
+            scopes: Arc::from(["sessions:w".to_string()]),
+        })
+        .body(())
+        .expect("a request")
+        .into_parts();
+    let writer = crate::scope::Scoped::from_request_parts(&mut parts, &())
+        .await
+        .expect("admitted");
+    super::responses::respond(
+        axum::extract::State(state.clone()),
+        writer,
+        axum::extract::Path((id, request_id)),
+        axum::body::Bytes::from(body.to_string()),
+    )
+    .await
+}
+
+/// An answer attends nothing: one that names no open prompt leaves the grace of the approval
+/// nobody attends running as it was, and the approval is let go once that grace has passed since
+/// the last observer that could answer it left.
+#[tokio::test(start_paused = true)]
+async fn an_answer_restarts_no_prompt_s_grace() {
+    let provider = Arc::new(MockProvider::from_rounds(vec![
+        tool_round(vec![call(
+            "tu_1",
+            "write_note",
+            serde_json::json!({"text": "x"}),
+        )]),
+        text_round("written"),
+    ]));
+    // A store whose clock follows tokio's holds the paused clock still while it answers.
+    let installation = Installation::open_in_on(
+        tempfile::tempdir().expect("a temporary directory"),
+        provider,
+        tools().all,
+        "",
+        meka_base::clock::Clock::following_tokio_for_test(
+            "2030-01-01T00:00:00Z".parse().expect("a time"),
+        ),
+    )
+    .await;
+    let (session, id) = installation.session(true, false).await;
+    let state = serving(
+        &installation.runtime,
+        crate::webhook::WebhookDispatcher::new(Vec::new()),
+    );
+    let mut watching = session
+        .attach(Observer {
+            holds_no_turn: true,
+            ..Observer::default()
+        })
+        .await
+        .expect("attaches");
+    let attending = session
+        .attach(Observer {
+            attends: Some(None),
+            holds_no_turn: true,
+            ..Observer::default()
+        })
+        .await
+        .expect("attaches");
+    session
+        .start(NewTurn {
+            held: false,
+            ..turn_of("write it")
+        })
+        .await
+        .expect("admitted");
+    while let Some(published) = watching.next().await {
+        if matches!(&*published.event, Event::Prompt(PromptEvent::Opened(_))) {
+            break;
+        }
+    }
+    drop(attending);
+    session.status().await.expect("its leave is served");
+    let left = tokio::time::Instant::now();
+    tokio::time::advance(Duration::from_secs(20)).await;
+    let refused = responded(
+        &state,
+        id,
+        format!("req_{}", Uuid::new_v4()),
+        &serde_json::json!({"outcome": "allow"}),
+    )
+    .await;
+    assert!(
+        refused.is_err_and(|problem| problem.status == 404),
+        "no prompt by that id"
+    );
+    while let Some(published) = watching.next().await {
+        if matches!(&*published.event, Event::Prompt(PromptEvent::Closed { .. })) {
+            break;
+        }
+    }
+    assert!(
+        left.elapsed() <= Duration::from_secs(30),
+        "let go {:?} after the last observer that could answer it left",
+        left.elapsed()
     );
     installation.shut_down().await;
 }

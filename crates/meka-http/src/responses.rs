@@ -1,18 +1,16 @@
-//! `POST /v1/sessions/{id}/responses/{request_id}`: a person's answer to a prompt
-//! the session has open, given by a short attachment that answers it and nothing else.
+//! `POST /v1/sessions/{id}/responses/{request_id}`: a person's answer to a prompt the session has
+//! open, given on the session's client's behalf: it attends nothing, so no prompt's grace or limit
+//! moves for it.
 
 use axum::{
     body::Bytes,
     extract::{Path, State},
     http::StatusCode,
 };
-use meka_base::{
-    error::MekaError,
-    ports::{APPROVAL_TIMEOUT, ElicitationResponse},
-};
+use meka_base::{error::MekaError, ports::ElicitationResponse};
 use meka_runtime::{
     event::{Answer, ApprovalAnswer, Event, PromptKind},
-    observer::{ElicitationKinds, Observer},
+    observer::Observer,
 };
 use serde::Deserialize;
 use utoipa::ToSchema;
@@ -72,10 +70,10 @@ pub(crate) async fn respond(
     else {
         return Err(not_found());
     };
-    let mut answerer = handle
+    // Attached to read what is open, and only to watch: the answer is the client's, given by
+    // request, which attends nothing.
+    let mut reading = handle
         .attach(Observer {
-            attends: Some(Some(APPROVAL_TIMEOUT)),
-            elicits: Some(ElicitationKinds::BOTH),
             holds_no_turn: true,
             ..Observer::default()
         })
@@ -84,7 +82,7 @@ pub(crate) async fn respond(
             tracing::debug!("an answer to session {session_id}'s prompt could not attach: {error}");
             not_found()
         })?;
-    let kind = match answerer.next().await.map(|published| published.event) {
+    let kind = match reading.next().await.map(|published| published.event) {
         Some(event) => match &*event {
             Event::Attached(snapshot) => snapshot
                 .prompts
@@ -110,7 +108,8 @@ pub(crate) async fn respond(
         }),
         Given::Elicitation(response) => Answer::Elicitation(response),
     };
-    match handle.answer(answerer.id(), prompt, answer).await {
+    drop(reading);
+    match handle.answer_for_the_client(prompt, answer).await {
         Ok(()) => Ok(StatusCode::NO_CONTENT),
         // Answered first by someone else, expired, or its work stopped.
         Err(MekaError::PromptGone { .. } | MekaError::SessionClosed) => Err(not_found()),

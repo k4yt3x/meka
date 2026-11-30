@@ -572,6 +572,26 @@ async fn start(session: &Opened, turn: crate::handle::NewTurn) -> Uuid {
 
 // Approvals.
 
+/// An approval answered on the session's client's behalf, by no observer, runs the call: what a
+/// client that answers by a request of its own, attending nothing, answers through.
+#[tokio::test(start_paused = true)]
+async fn an_approval_answered_for_the_client_by_no_observer_runs_the_call() {
+    let session = gated(deploying(), ON_RETURN).await;
+    let (mut events, _) = attach(&session.handle, Observer::default()).await;
+    start(&session, says("deploy")).await;
+    let prompt = opened(&mut events).await;
+    within(
+        session
+            .handle
+            .answer_for_the_client(prompt.id, approve(ApprovalAnswer::Allow)),
+    )
+    .await
+    .expect("answered");
+    let (seen, ended) = until_ended(&mut events).await;
+    assert_eq!(result_of(&seen, "call-1").as_deref(), Some(RAN));
+    assert_eq!(ended.ending.status, TurnStatus::Succeeded);
+}
+
 /// An approval answered allow runs the call; the prompt names the call that asked, the session and
 /// the turn, and closes as answered.
 #[tokio::test(start_paused = true)]

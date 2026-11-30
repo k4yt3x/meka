@@ -860,6 +860,39 @@ async fn a_fire_for_a_session_resident_here_is_told_arrived_once() {
     );
 }
 
+/// A fire handed to a session resident here that closes before it serves it is told as arrived
+/// once all the same: the watcher tells what the session could not.
+#[tokio::test(start_paused = true)]
+async fn a_fire_handed_to_a_session_that_closes_before_serving_it_is_told_arrived_once() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.open(&scripts, Serves::Held).await;
+    let store = runtime.store_for_test();
+    let id = stored(&install, &runtime).await;
+    let handle = resident(&runtime, id).await;
+    let mut process = runtime.subscribe(ReadFrom::Now);
+    // The release is ahead of the fire in its mailbox, and the session serves neither yet.
+    let go_on = handle.stall_for_test();
+    let released = handle.release(Undelivered::Stay);
+    let fire = queued_fire(&store, id).await;
+    runtime.tell(id, Waiting::Fire(fire));
+    // Until the watcher has handed the fire to the session, the only thing that can run.
+    wait(1).await;
+    drop(go_on);
+    within(released).await.expect("released");
+    wait(1).await;
+    let mut arrivals = 0;
+    while let Some(Some(published)) = futures::FutureExt::now_or_never(process.next()) {
+        if let ProcessEvent::Inbox { change, .. } = &*published.event
+            && change.item.id == fire.item_id
+            && change.was.is_none()
+        {
+            arrivals += 1;
+        }
+    }
+    assert_eq!(arrivals, 1, "arrived once");
+}
+
 /// The fire of `schedule`'s next occurrence, queued as the sweep queues it, by a door that tells no
 /// watcher: one joins the fire of the schedule still waiting.
 async fn fired(store: &Store, schedule: &Schedule) -> QueuedFire {

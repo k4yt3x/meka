@@ -413,8 +413,8 @@ async fn refuse_every_command(mut mailbox: mpsc::UnboundedReceiver<Command>, fai
             Command::CancelRun { answer, .. } => reply(answer, Err(failure.clone())),
             Command::StopRuns { answer } => reply(answer, Err(failure.clone())),
             Command::CancelSchedule { answer, .. } => reply(answer, Err(failure.clone())),
+            Command::Arrived { answer, .. } => reply(answer, Err(failure.clone())),
             Command::Wake
-            | Command::Arrived { .. }
             | Command::ToolsChanged
             | Command::InterruptsWaiting { .. }
             | Command::Renamed(_)
@@ -694,7 +694,7 @@ enum WakeOn {
     /// stopped. Outcomes that its failed save or its settle put back are ready again at once, and a
     /// turn on them would fail the same way with nothing to pace it; after a stop, a turn on what
     /// is ready would undo the stop; its own items are put off, given up on or taken back, so they
-    /// cannot open turn after turn.
+    /// cannot open turn after turn, and when the store refuses that write no wake is sent.
     Items,
 }
 
@@ -976,7 +976,7 @@ impl Session {
     /// nor its children's channel until its one turn has arrived and been admitted.
     async fn run(mut self) {
         self.follow_the_client().await;
-        self.read_the_title_told().await;
+        self.read_the_row_at_open().await;
         // Taken before anything is served: the first observer's snapshot holds what the opening
         // said, the checklist a stored conversation left among it, and not an event behind it.
         self.drain().await;
@@ -1091,7 +1091,11 @@ impl Session {
                 }
             }
             Command::Wake => self.wake(WakeOn::ItemsOrOutcomes).await,
-            Command::Arrived { item, replaces } => self.arrived(item, replaces).await,
+            Command::Arrived {
+                item,
+                replaces,
+                answer,
+            } => self.arrived(item, replaces, answer).await,
             Command::ToolsChanged => self.tools_changed(),
             Command::InterruptsWaiting { items } => self.interrupts_wait(&items),
             Command::Renamed(renaming) => self.renamed(renaming),
@@ -1329,9 +1333,21 @@ impl Session {
     /// The installation may have been served again: the record is told when what its profile
     /// serves is no longer what the last record handed out said, so a host that holds the record
     /// refuses an attachment by what is served now. A rename taken and not served yet is told
-    /// with its serving: until then the record would name a profile the process may not serve.
+    /// once a serving serves the name it holds, its own or a later one: until then the record
+    /// would name a profile the process may not serve.
     async fn refit(&mut self) {
-        if self.rename_untold || self.profiles.fit(&self.settings.profile) == self.fit_told {
+        if self.rename_untold {
+            // The configuration served now knows the name or not, whichever serving it came from.
+            let unserved = matches!(
+                self.profiles.resolve(&self.settings.profile).await,
+                Err(MekaError::ProfileNotConfigured { .. })
+            );
+            if !unserved {
+                self.renames_served().await;
+            }
+            return;
+        }
+        if self.profiles.fit(&self.settings.profile) == self.fit_told {
             return;
         }
         match self.record().await {
@@ -1475,13 +1491,17 @@ impl Session {
         }
     }
 
+    /// Answer `prompt` with `given`, as the observer `by`, or on the client's behalf for none.
     fn answer_prompt(
         &mut self,
-        by: ObserverId,
+        by: Option<ObserverId>,
         prompt: PromptId,
         given: PromptAnswer,
     ) -> Result<()> {
-        let (answered, closed) = self.prompts.answer(by, prompt, given, &self.observers);
+        let (answered, closed) = match by {
+            Some(by) => self.prompts.answer(by, prompt, given, &self.observers),
+            None => self.prompts.answer_for_the_client(prompt, given),
+        };
         if let Some(event) = closed {
             self.publish(event);
         }
@@ -1634,6 +1654,7 @@ impl Session {
         if matches!(self.state, State::Closing { .. }) {
             return Err(MekaError::SessionClosed);
         }
+        let id = owned_schedule(&self.store, self.id.get().copied(), id).await?;
         let _order = self.in_the_write_order().await;
         let canceled = self
             .store
@@ -1666,10 +1687,14 @@ impl Session {
 
     /// What the session refuses `doing` with while something is in flight: a sub-agent's, that it
     /// is at work, since nothing outside its parent's call can stop its turn and a cancel is no
-    /// remedy; any other's, the turn to stop first.
+    /// remedy; an edit, that it runs, since no stop reaches it either; a turn, that it is to be
+    /// stopped first.
     fn busy(&self, doing: &'static str) -> MekaError {
         match &self.parent_call {
             Some(call) => MekaError::SubagentAtWork { id: call.child },
+            None if matches!(&self.state, State::Busy { flight } if matches!(**flight, Flight::Edit(_))) => {
+                MekaError::EditInFlight { doing }
+            }
             None => MekaError::TurnInFlight { doing },
         }
     }
@@ -2112,19 +2137,27 @@ impl Session {
 
     /// The process queued the fire `item` for the session, in the place of the waiting fire
     /// `replaces`: told while it still waits, so a reader sees the fire ahead of the turn it opens,
-    /// then the wake. A busy session is only told: its turn takes the fire at its next pause, or
-    /// the wake at its end opens one on it.
-    async fn arrived(&mut self, item: Uuid, replaces: Option<Uuid>) {
+    /// then the wake, and `answer` says whether it was told. A busy session is only told: its turn
+    /// takes the fire at its next pause, or the wake at its end opens one on it. A closing session
+    /// tells nothing and wakes nothing: whoever sent it tells it, as a fire handed to nobody.
+    async fn arrived(&mut self, item: Uuid, replaces: Option<Uuid>, answer: Answer<()>) {
         if matches!(self.state, State::Closing { .. }) {
-            return;
+            return reply(answer, Err(MekaError::SessionClosed));
         }
         match self.store.inbox_store().get(item).await {
             Ok(Some(found)) if found.state() == InboxState::Pending => {
                 self.publish(Event::Inbox(InboxChange::arrived(found, replaces)));
+                reply(answer, Ok(()));
             }
             // A turn took it first, and told it as it did.
-            Ok(_) => tracing::debug!("inbox item {item} was taken before it was told"),
-            Err(error) => tracing::warn!("failed to read inbox item {item}: {error}"),
+            Ok(_) => {
+                tracing::debug!("inbox item {item} was taken before it was told");
+                reply(answer, Ok(()));
+            }
+            Err(error) => {
+                tracing::warn!("failed to read inbox item {item}: {error}");
+                reply(answer, Err(error));
+            }
         }
         self.wake(WakeOn::ItemsOrOutcomes).await;
     }
@@ -2161,46 +2194,53 @@ impl Session {
     /// so are the outcomes a turn claimed, which it puts back when it did not read them. Items a
     /// turn was opened on are delivered when it ended well, and untouched when it opened on
     /// nothing; what of them still waits is taken back when somebody stopped it, left for whoever
-    /// serves the session next when the stop was its holder going (`abandoned`: the turn was given
-    /// up on then), put off with a growing delay when it failed in a way waiting can help, and
-    /// given up on otherwise.
+    /// serves the session next when the stop was its holder going, whether the turn then ended on
+    /// the stop, failed or was given up on, put off with a growing delay when it failed in a way
+    /// waiting can help, and given up on otherwise. Answers whether the store took every write
+    /// this owed an item: an item whose write it refused still waits, due as it was, and a turn
+    /// opened on it at once would be the same turn again, with nothing to pace it or count it.
     async fn settle_work(
         &mut self,
         origin: Origin,
         ended: std::result::Result<(), &MekaError>,
         reason: Option<CancelReason>,
-        abandoned: bool,
-    ) {
+    ) -> bool {
         let Origin::Inbox { offered, taken } = origin else {
-            return;
+            return true;
         };
-        let holder_gone = reason.is_some_and(CancelReason::is_holder_gone);
         let error = match ended {
-            Ok(()) | Err(MekaError::EmptyPrompt) => return,
-            // Nobody asked for the work to stop: what still waits is left for whoever serves the
-            // session next, whether the turn ended on the stop or was given up on.
-            Err(MekaError::Interrupted) if holder_gone => return,
-            Err(_) if holder_gone && abandoned => return,
+            Ok(()) | Err(MekaError::EmptyPrompt) => return true,
             Err(error) => error,
         };
+        // A turn that was stopped is settled by why, however its task then ended: on the stop, on
+        // a failure on the way to it, or given up on and dead.
+        let stopped = match reason {
+            // Nobody asked for the work to stop: what still waits is left for whoever serves the
+            // session next.
+            Some(reason) if reason.is_holder_gone() => return true,
+            Some(_) => true,
+            None => matches!(error, MekaError::Interrupted),
+        };
         let Some(session) = self.id.get().copied() else {
-            return;
+            return true;
         };
         let waiting = self.waiting_of(session, &offered, &taken).await;
+        let mut written = true;
         // Taken back rather than tried again: a stop that ran the same items again would not be
         // one.
-        if matches!(error, MekaError::Interrupted) {
+        if stopped {
             for item in &waiting {
-                self.take_back(
-                    item.id,
-                    "the turn opened on it was canceled".to_string(),
-                    None,
-                    None,
-                    Withdrawal::TurnStopped,
-                )
-                .await;
+                written &= self
+                    .take_back(
+                        item.id,
+                        "the turn opened on it was canceled".to_string(),
+                        None,
+                        None,
+                        Withdrawal::TurnStopped,
+                    )
+                    .await;
             }
-            return;
+            return written;
         }
         if !inbox_retry_can_help(error) {
             let reason = format!(
@@ -2208,21 +2248,23 @@ impl Session {
                 self.worded(error)
             );
             for item in &waiting {
-                self.give_up(item, reason.clone(), Some(error)).await;
+                written &= self.give_up(item, reason.clone(), Some(error)).await;
             }
-            return;
+            return written;
         }
         let ceiling = self.inbox_retry_ceiling;
         let attempts = offered.iter().map(|item| item.attempts).max().unwrap_or(0);
         let delay = inbox_retry_delay(attempts, error.resumes_after());
         let not_before = self.store.clock().now() + chrono_duration(delay);
         let stated = self.stated(error);
-        let changes = put_off(&self.store, waiting, not_before, ceiling, stated).await;
+        let PutOff { changes, written } =
+            put_off(&self.store, waiting, not_before, ceiling, stated).await;
         #[cfg(any(test, feature = "testing"))]
         self.held_at(HeldAt::PutOff).await;
         for change in changes {
             self.publish(Event::Inbox(change.failed(error)));
         }
+        written
     }
 
     /// What of a turn's items still waits, as the store has them now: those its opening took, or
@@ -2263,12 +2305,18 @@ impl Session {
 
     /// Give up on `item` for `reason`, which `failure` caused when one did. It records the error
     /// as the process states one on an item, and otherwise what an earlier attempt recorded.
-    async fn give_up(&mut self, item: &InboxItem, reason: String, failure: Option<&MekaError>) {
+    /// Answers whether the store took the write, as [`Self::take_back`] does.
+    async fn give_up(
+        &mut self,
+        item: &InboxItem,
+        reason: String,
+        failure: Option<&MekaError>,
+    ) -> bool {
         let error = failure
             .and_then(|failure| self.stated(failure))
             .or_else(|| item.last_error.clone());
         self.take_back(item.id, reason, error, failure, Withdrawal::GivenUp)
-            .await;
+            .await
     }
 
     /// `error` as the process states an error on an item it puts off or gives up on: none when
@@ -2285,7 +2333,8 @@ impl Session {
 
     /// Withdraw the waiting item `id` for `reason`, recording `error` as why, and publish it when
     /// it was still waiting, as withdrawn for `withdrawal`, with `failure`, what caused it when
-    /// something failed.
+    /// something failed. Answers whether the store took the write: false when it refused it, the
+    /// item still waiting as it was.
     async fn take_back(
         &mut self,
         id: Uuid,
@@ -2293,7 +2342,7 @@ impl Session {
         error: Option<String>,
         failure: Option<&MekaError>,
         withdrawal: Withdrawal,
-    ) {
+    ) -> bool {
         match self
             .store
             .inbox_store()
@@ -2306,22 +2355,28 @@ impl Session {
                     Some(failure) => change.failed(failure),
                     None => change,
                 }));
+                true
             }
-            Ok(_) => {}
-            Err(error) => tracing::warn!("failed to withdraw inbox item {id}: {error}"),
+            Ok(_) => true,
+            Err(error) => {
+                tracing::warn!("failed to withdraw inbox item {id}: {error}");
+                false
+            }
         }
     }
 
     // The settings.
 
-    /// Change settings, all or none, in this order: check every one, write them to the row in one
-    /// write when there is one, store each into what a turn reads in the order given, hold them,
-    /// and publish one record. A refusal of any refuses all before anything is written, and
-    /// nothing a turn reads moves before the write has landed, so a write the store refuses is a
-    /// refused change with nothing applied, and no tool acts on a level that is then taken back.
-    /// Changes to what the session already holds write and publish nothing. No step emits or
-    /// writes through the sink, whose channel only this task reads, so all of it runs on this
-    /// task.
+    /// Change settings, all or none, in this order: check every one, compare them with what the
+    /// session holds, its labels as its row has them, write them to the row in one write when
+    /// there is one, store each into what a turn reads in the order given, hold them, and publish
+    /// one record. A refusal of any refuses all before anything is written, and nothing a turn
+    /// reads moves before the write has landed, so a write the store refuses is a refused change
+    /// with nothing applied, and no tool acts on a level that is then taken back. A write that
+    /// lands is a change made, applied whatever the read of the row after it answers: a record
+    /// whose row could not be read is handed over without one. Changes to what the session
+    /// already holds write and publish nothing. No step emits or writes through the sink, whose
+    /// channel only this task reads, so all of it runs on this task.
     async fn change(&mut self, changes: Vec<SettingChange>) -> Result<SessionRecord> {
         if matches!(self.state, State::Closing { .. }) {
             return Err(MekaError::SessionClosed);
@@ -2330,12 +2385,34 @@ impl Session {
         for change in changes {
             checked.push(self.check(change).await?);
         }
+        // A label is the row's: another process sets one on a session held here without its
+        // lock, so a change is compared with the labels the row has, which the session holds from
+        // here on.
+        let before = self.row().await?;
+        if let Some(row) = &before {
+            let labels = settings_of(row, &self.config);
+            self.settings.title = labels.title;
+            self.settings.pinned = labels.pinned;
+            self.show();
+        }
         let settings = Checked::held_all(&checked, &self.settings);
         if settings == self.settings {
-            return self.record().await;
+            return Ok(SessionRecord {
+                settings: self.settings.clone(),
+                row: before,
+                profile: self.fit(),
+            });
         }
         let row = match self.id.get().copied() {
-            Some(id) => Some(self.write(id, Checked::patch_all(&checked)).await?),
+            Some(id) => {
+                self.store
+                    .update_session(id, Checked::patch_all(&checked))
+                    .await?;
+                self.row().await.unwrap_or_else(|error| {
+                    tracing::warn!("failed to read the session's row after a change: {error}");
+                    None
+                })
+            }
             // Held: the engine writes the row from the cells at the first turn, and the title and
             // the pin once it has ([`Self::row_written`]).
             None => None,
@@ -2361,7 +2438,8 @@ impl Session {
     }
 
     /// `change`, checked by the rule a dormant session's is checked by, against what this session
-    /// holds: refused while a turn runs for a setting that waits for idle.
+    /// holds: refused while anything is in flight for a setting that waits for idle, in the words
+    /// of what is in flight ([`Self::busy`]).
     async fn check(&self, change: SettingChange) -> Result<Checked> {
         check_change(change, Checking {
             idle: matches!(self.state, State::Idle { .. }),
@@ -2372,14 +2450,10 @@ impl Session {
             session: self.id.get().copied(),
         })
         .await
-    }
-
-    /// Write `patch` to the row and read the row back, as one step: a record handed over after a
-    /// change holds the row as the store has it then. A read that fails after the write leaves the
-    /// row ahead of the session, which the same change sent again puts in step.
-    async fn write(&mut self, id: Uuid, patch: SessionPatch) -> Result<SessionSummary> {
-        self.store.update_session(id, patch).await?;
-        self.row().await?.ok_or(MekaError::SessionNotFound(id))
+        .map_err(|refused| match refused {
+            MekaError::TurnInFlight { doing } => self.busy(doing),
+            refused => refused,
+        })
     }
 
     /// The session's row as the store has it now, or none before it is written.
@@ -2438,20 +2512,97 @@ impl Session {
         }
     }
 
-    /// What has been told of the title starts from the row, read before anything is served. The
-    /// conversation in memory cannot say: after a compaction it can hold none of the words the
-    /// row's title is drawn from.
-    async fn read_the_title_told(&mut self) {
-        self.title_told = match self.row().await {
-            Ok(row) => row.is_some_and(|row| !row.title.is_empty()),
+    /// What the row says as the session opens, read before anything is served. What has been told
+    /// of the title starts from it: the conversation in memory cannot say, since after a
+    /// compaction it can hold none of the words the row's title is drawn from. And so does the
+    /// last turn's end a late observer is handed ([`Self::keep_the_recorded_end`]).
+    async fn read_the_row_at_open(&mut self) {
+        let row = match self.row().await {
+            Ok(row) => row,
             Err(error) => {
                 tracing::warn!(
-                    "failed to read the session's row for its title; it is told at the next \
-                     prompt: {error}"
+                    "failed to read the session's row as it opens; its title is told at the next \
+                     prompt, and its last turn's end to nobody who missed it: {error}"
                 );
-                false
+                None
             }
         };
+        self.title_told = row.as_ref().is_some_and(|row| !row.title.is_empty());
+        if let Some(turn) = row.and_then(|row| row.last_turn) {
+            self.keep_the_recorded_end(turn).await;
+        }
+    }
+
+    /// Keep how the latest turn ended, as its row records it, for an observer that missed its end
+    /// before the session was let go or its process ended: kept under the id before the first this
+    /// opening issues, so a reader resuming from an id of an earlier opening is handed it, and one
+    /// resuming from it is not handed it again. What only the live end knows is not on record: the
+    /// error's own text, a refusal's words, and what the tree spent beside the turn, for which the
+    /// turn's own spend stands. Whether its prompt was taken back is whether the context holds no
+    /// row of the turn, which is what a reader that shows the context goes by. A turn its row
+    /// leaves open has no end to keep.
+    async fn keep_the_recorded_end(&mut self, turn: meka_base::turn::TurnRecord) {
+        let (Some(status), Some(ended_at)) = (turn.status, turn.ended_at.as_deref()) else {
+            return;
+        };
+        let ended_at = match DateTime::parse_from_rfc3339(ended_at) {
+            Ok(ended_at) => ended_at.with_timezone(&Utc),
+            Err(error) => {
+                tracing::warn!("turn {} records an end Meka cannot read: {error}", turn.id);
+                return;
+            }
+        };
+        let prompt_withdrawn = if status == TurnStatus::Succeeded
+            || turn.source == TurnSource::Compaction
+        {
+            false
+        } else {
+            match self.context_holds(turn.id).await {
+                Ok(holds) => !holds,
+                Err(error) => {
+                    tracing::warn!(
+                        "failed to read the context for turn {}; its end is handed to nobody who \
+                         missed it: {error}",
+                        turn.id
+                    );
+                    return;
+                }
+            }
+        };
+        let ending = TurnEnding {
+            status,
+            stop_reason: turn.stop_reason,
+            error: turn.error,
+            reason: turn.reason,
+            profile: turn.profile,
+            usage: turn.usage,
+        };
+        self.last_turn = Some(Numbered {
+            id: self.publisher.last_issued(),
+            event: TurnClosing {
+                turn_id: turn.id,
+                ended_at,
+                tree_usage: ending.usage,
+                ending,
+                refusal_text: None,
+                prompt_withdrawn,
+                source: turn.source,
+                position: self.intake.published_through(),
+                failure: None,
+            },
+        });
+    }
+
+    /// Whether the context as the store has it holds a row of `turn`'s.
+    async fn context_holds(&self, turn: Uuid) -> Result<bool> {
+        let Some(session) = self.id.get().copied() else {
+            return Ok(false);
+        };
+        let events = self.store.load_view_events_with_stamps(session).await?;
+        Ok(meka_base::conversation::materialize_annotated(&events)
+            .stamps
+            .iter()
+            .any(|stamp| stamp.turn_id == Some(turn)))
     }
 
     /// The store derives the title of a session no person titled from its first prompt, so one
@@ -2629,11 +2780,6 @@ impl Session {
         given_up
     }
 
-    /// Whether the release the session closes for says its turn was given up on.
-    fn abandoned(&self) -> bool {
-        matches!(&self.state, State::Closing { release, .. } if release.abandoned)
-    }
-
     // The background runs.
 
     /// Serve what the engine asks of the session's runs. A slot or a run that reaches a session
@@ -2714,6 +2860,8 @@ impl Session {
     /// reacting to the stop does not record a failure, then its run told to stop, and the record
     /// told. One whose row had finished is answered so, and nothing is told to stop.
     async fn cancel_run(&mut self, task: String) -> Result<Canceled> {
+        let session = self.id.get().copied();
+        let task = owned_task(&self.store, session, task).await?;
         let background = self.store.background_store();
         let moved = background
             .stop_background_tasks(vec![task.clone()], TaskStatus::Canceled)
@@ -3484,7 +3632,6 @@ impl Session {
         let origin = std::mem::replace(&mut flight.turn.origin, Origin::Person);
         let compacted = flight.turn.compacted.take();
         let reason = flight.turn.cancellation.reason();
-        let abandoned = self.abandoned();
         // What a sub-agent's call is answered with as the session closes, once this turn is its
         // last.
         let called =
@@ -3512,8 +3659,7 @@ impl Session {
             };
             // A refused turn opened on work that waited deals with it as a failed one does; what
             // still waits is opened by a later wake, so a refusal cannot spin on it.
-            self.settle_work(origin, Err(&refusal), reason, abandoned)
-                .await;
+            self.settle_work(origin, Err(&refusal), reason).await;
             let admitted = self
                 .take_flight(conversation)
                 .and_then(|flight| match *flight {
@@ -3554,12 +3700,14 @@ impl Session {
             Outcome::Returned(Err(error)) => Err(error),
             Outcome::Died { .. } => Err(&died),
         };
-        self.settle_work(origin, ended, reason, abandoned).await;
+        let settled = self.settle_work(origin, ended, reason).await;
         // A stop that is not the holder going took back what the turn was opened on, so what else
         // waits opens at once, as after a failure, and the outcomes that are ready wait for a later
         // wake, since a turn on them would undo the stop. The holder going leaves it all for
-        // whoever serves the session next.
+        // whoever serves the session next, and so does a settle the store refused a write of: the
+        // watcher's next look for inbox work finds what still waits, paced by its poll.
         let wakes = match &outcome {
+            _ if !settled => None,
             Outcome::Returned(Err(MekaError::Interrupted))
                 if reason.is_some_and(CancelReason::is_holder_gone) =>
             {
@@ -3942,26 +4090,38 @@ pub(crate) async fn put_off_for_the_longest_wait(
     error: Option<String>,
 ) -> Vec<InboxChange> {
     let not_before = store.clock().now() + chrono_duration(INBOX_RETRY_LONGEST_WAIT);
-    put_off(store, items.to_vec(), not_before, ceiling, error).await
+    put_off(store, items.to_vec(), not_before, ceiling, error)
+        .await
+        .changes
+}
+
+/// What a put-off of items did.
+struct PutOff {
+    /// Each change, the items given up on first.
+    changes: Vec<InboxChange>,
+    /// Whether the store took every write: false when it refused one, its items still waiting as
+    /// they were, due as they were.
+    written: bool,
 }
 
 /// Put `items` off until `not_before`, counting the attempt, each only while it is still as its
 /// caller read it, giving up first on each whose next attempt would land past `ceiling`, so
-/// whoever waits for it hears at once. Answers each change, the items given up on first. Each
-/// records `error`, the error as the process states it; with none stated, an item given up on
-/// keeps what an earlier attempt recorded, and one put off records nothing.
+/// whoever waits for it hears at once. Each records `error`, the error as the process states it;
+/// with none stated, an item given up on keeps what an earlier attempt recorded, and one put off
+/// records nothing.
 async fn put_off(
     store: &Store,
     items: Vec<InboxItem>,
     not_before: DateTime<Utc>,
     ceiling: Duration,
     error: Option<String>,
-) -> Vec<InboxChange> {
+) -> PutOff {
     let inbox = store.inbox_store();
     let (hopeless, retried): (Vec<_>, Vec<_>) = items
         .into_iter()
         .partition(|item| past_ceiling(not_before, item, ceiling));
     let mut changes = Vec::new();
+    let mut written = true;
     for item in &hopeless {
         let reason = ceiling_reason(item.attempts + 1, ceiling);
         let recorded = error.clone().or_else(|| item.last_error.clone());
@@ -3970,7 +4130,10 @@ async fn put_off(
                 changes.push(InboxChange::withdrawn(*withdrawn, Withdrawal::GivenUp));
             }
             Ok(_) => {}
-            Err(error) => tracing::warn!("failed to withdraw inbox item {}: {error}", item.id),
+            Err(error) => {
+                tracing::warn!("failed to withdraw inbox item {}: {error}", item.id);
+                written = false;
+            }
         }
     }
     // As read: the items of a session nobody holds are written without its lock, so another
@@ -3980,9 +4143,12 @@ async fn put_off(
         .await
     {
         Ok(deferred) => changes.extend(deferred.into_iter().map(InboxChange::from)),
-        Err(error) => tracing::warn!("failed to put off inbox items: {error}"),
+        Err(error) => {
+            tracing::warn!("failed to put off inbox items: {error}");
+            written = false;
+        }
     }
-    changes
+    PutOff { changes, written }
 }
 
 /// Delete the session `id` let go for idleness, when nothing in its tree is pinned, scheduled or
@@ -3998,6 +4164,11 @@ async fn delete_if_expirable(store: &Store, id: Uuid, tee: &Tee) {
             );
         }
         Ok(false) => {}
+        // Another holder has a sub-agent of it open: the tree is in use, which a delete never
+        // takes from under it.
+        Err(MekaError::SessionLocked(held)) => {
+            tracing::debug!("session {id}, let go for idleness, stays: {held} is open elsewhere");
+        }
         Err(error) => {
             tracing::warn!("failed to delete session {id}, let go for idleness: {error}");
         }
@@ -4018,7 +4189,8 @@ pub(super) async fn tree_ids(store: &Store, id: Uuid) -> Vec<Uuid> {
 
 /// Delete session `id`, which this session holds, with every row of its tree, each told deleted
 /// as the write lands: through the owner's door, since the session holds the lock the other door
-/// takes.
+/// takes; it takes the lock of each sub-agent, so one another holder has open refuses the delete
+/// as locked, and nothing is deleted.
 async fn delete_tree(store: &Store, id: Uuid, tee: &Tee) -> Result<()> {
     let removed = tree_ids(store, id).await;
     if !store.delete_session(id).await? {
@@ -4063,6 +4235,30 @@ pub(super) async fn owned_item(store: &Store, session: Uuid, item: Uuid) -> Resu
     match store.inbox_store().get(item).await? {
         Some(found) if found.session_id == session => Ok(()),
         _ => Err(MekaError::InboxItemNotOpen { item }),
+    }
+}
+
+/// `task`, refused as [`MekaError::TaskNotFound`] unless it is session `session`'s, so an id cannot
+/// reach across sessions: read ahead of the cancel, since the store stops any session's task.
+async fn owned_task(store: &Store, session: Option<Uuid>, task: String) -> Result<String> {
+    match store
+        .background_store()
+        .background_task_by_id(&task)
+        .await?
+    {
+        Some(found) if Some(found.session_id) == session => Ok(task),
+        _ => Err(MekaError::TaskNotFound { task }),
+    }
+}
+
+/// `schedule`, refused as [`MekaError::ScheduleNotFound`] unless it is session `session`'s, so an
+/// id cannot reach across sessions: read ahead of the cancel, since the store deletes any
+/// session's schedule.
+async fn owned_schedule(store: &Store, session: Option<Uuid>, schedule: String) -> Result<String> {
+    let owner = store.schedule_store().schedule_session(&schedule).await?;
+    match owner.and_then(|owner| Uuid::parse_str(&owner).ok()) {
+        Some(owner) if Some(owner) == session => Ok(schedule),
+        _ => Err(MekaError::ScheduleNotFound { id: schedule }),
     }
 }
 

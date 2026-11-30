@@ -528,7 +528,7 @@ struct Drafts {
     /// The ref each call's result was published under, by the call's id, for the turn: what a row
     /// holding the result finds its ref by.
     answered: HashMap<String, MessageRef>,
-    /// The compaction in progress, by the id its events carry.
+    /// The compaction in progress, by the id its events carry, until its row is written.
     compaction: Option<String>,
     /// Each running command's output held back, by its call's id, and when the last event of it
     /// was sent ([`OUTPUT_INTERVAL`]).
@@ -909,8 +909,24 @@ impl Drafts {
                 })));
             }
             // Its row was written before it and paired with the compaction then.
-            EngineEvent::Compacted { .. } | EngineEvent::CompactionFailed { .. } => {
-                self.compaction = None;
+            EngineEvent::Compacted { .. } => self.compaction = None,
+            // Its row, when the store took it, was written before it and paired with the
+            // compaction then; one the store refused leaves the compaction open, and its end is
+            // told here in the row's place.
+            EngineEvent::CompactionFailed {
+                id,
+                trigger,
+                error,
+                interrupted,
+            } => {
+                if self.compaction.take().is_some() {
+                    out.push(Report::event(Event::Compaction(CompactionEvent::Failed {
+                        id,
+                        trigger,
+                        error,
+                        interrupted,
+                    })));
+                }
             }
         }
         out
@@ -937,8 +953,9 @@ impl Drafts {
                 let preview = match event {
                     LogEvent::Append(_) if *kept => None,
                     LogEvent::Append(message) => self.pair(message),
+                    // A compaction has the one row, which ends it.
                     LogEvent::CompactBoundary { .. } | LogEvent::CompactionFailed(_) => {
-                        self.compaction.clone().map(Preview::Compaction)
+                        self.compaction.take().map(Preview::Compaction)
                     }
                     LogEvent::Repair { .. } | LogEvent::Redact { .. } | LogEvent::Unsign => None,
                 };

@@ -5643,21 +5643,26 @@ impl Store {
             .map_err(|error| MekaError::Database(format!("failed to clear messages: {error}")))
     }
 
-    /// Delete a session this caller already owns.
+    /// Delete a session this caller already owns, with every sub-agent under it, refusing with
+    /// [`MekaError::SessionLocked`] while another holder has any of the sub-agents open.
     ///
-    /// Deliberately does *not* consult the session lock, because every caller here is holding it
-    /// already or is acting on a row nothing can have locked: the HTTP handler evicting its own
-    /// entry, the GC dropping a session it served. Taking the lock in those cases would *refuse*
-    /// the caller its own session (`flock` is per open file description rather than per process,
-    /// so a second descriptor contends with the first), and `try_write` is non-blocking, so what
-    /// it produces is a spurious [`MekaError::SessionLocked`] rather than a hang.
+    /// Deliberately does *not* consult the session's own lock, because every caller here is
+    /// holding it already or is acting on a row nothing can have locked: the HTTP handler evicting
+    /// its own entry, the GC dropping a session it served. Taking the lock in those cases would
+    /// *refuse* the caller its own session (`flock` is per open file description rather than per
+    /// process, so a second descriptor contends with the first), and `try_write` is non-blocking,
+    /// so what it produces is a spurious [`MekaError::SessionLocked`] rather than a hang. The
+    /// sub-agents are not the caller's: the cascade takes them, so each is locked first, as
+    /// [`Self::delete_session_unless_attached`] locks them.
     ///
     /// A caller acting on a session it has never met wants
     /// [`Self::delete_session_unless_attached`] instead. A sub-agent tool is not an owner either:
     /// the child it created may be running in the background under its own lock, and so may a
     /// sub-agent of that child.
     pub async fn delete_session(&self, session_id: Uuid) -> Result<bool> {
+        let held = self.lock_sub_agents(session_id).await?;
         let deleted = self.delete_session_row(session_id).await?;
+        drop(held);
         self.prune_orphan_lock_files().await;
         Ok(deleted)
     }
@@ -5665,8 +5670,10 @@ impl Store {
     /// Delete a root session whose tree is [`EXPIRABLE`], and nothing else: what an idle server
     /// may take from under nobody, by the rule the retention sweep follows, so a pin, a schedule or
     /// an open inbox item anywhere in the tree keeps it. `false` when the row was spared or is
-    /// gone.
+    /// gone. The caller holds the root's lock; the sub-agents' are taken as
+    /// [`Self::delete_session`] takes them.
     pub async fn delete_session_if_expirable(&self, session_id: Uuid) -> Result<bool> {
+        let held = self.lock_sub_agents(session_id).await?;
         let deleted = self
             .connection
             .call(move |connection| -> rusqlite::Result<_> {
@@ -5681,6 +5688,7 @@ impl Store {
             })
             .await
             .map_err(|error| MekaError::Database(format!("failed to delete session: {error}")))?;
+        drop(held);
         self.prune_orphan_lock_files().await;
         Ok(deleted)
     }
@@ -5737,6 +5745,18 @@ impl Store {
         // the process writing it holds its lock.
         for row in self.load_tree(root, "1").await? {
             held.push(self.lock_session(row.id)?);
+        }
+        Ok(held)
+    }
+
+    /// The locks on every sub-agent under `root`, the root's own excepted, which its caller holds:
+    /// [`Self::lock_tree`] for an owner.
+    async fn lock_sub_agents(&self, root: Uuid) -> Result<Vec<FileLock>> {
+        let mut held = Vec::new();
+        for row in self.load_tree(root, "1").await? {
+            if row.id != root {
+                held.push(self.lock_session(row.id)?);
+            }
         }
         Ok(held)
     }

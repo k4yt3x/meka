@@ -58,9 +58,10 @@ pub(super) enum Command {
         reason: CancelReason,
         answer: Answer<Stopped>,
     },
-    /// The observer `by` answers the prompt `prompt` with `given`.
+    /// The observer `by`, or the session's client, answers the prompt `prompt` with `given`.
     Answer {
-        by: ObserverId,
+        /// The observer that answers; none for an answer on the session's client's behalf.
+        by: Option<ObserverId>,
         prompt: PromptId,
         given: PromptAnswer,
         answer: Answer<()>,
@@ -115,10 +116,13 @@ pub(super) enum Command {
     /// Work may wait for the session: open a turn for it if it may.
     Wake,
     /// The process queued the fire `item` for the session, which took the place of the waiting
-    /// fire `replaces`: tell it, then wake.
+    /// fire `replaces`: tell it, then wake. Answered once it is told, or found taken already; a
+    /// session that closes before it tells it answers why, or drops the answer, and the sender
+    /// tells it then.
     Arrived {
         item: Uuid,
         replaces: Option<Uuid>,
+        answer: Answer<()>,
     },
     /// The registry's stage holds a server's listing, staged where the client told it: an idle
     /// session takes it, a busy one leaves it for the engine or the flight's end. No answer.
@@ -136,7 +140,7 @@ pub(super) enum Command {
     /// answer.
     RenamesServed,
     /// The installation may have been served again: the session tells its record when what its
-    /// profile serves changed. No answer.
+    /// profile serves changed, or a rename it took is served now. No answer.
     Refit,
     /// A retention sweep the process ran took rows of the session's history: the session tells
     /// its observers. No answer.
@@ -402,7 +406,20 @@ impl SessionHandle {
     /// [`MekaError::AnswerMismatch`] for an answer of the other kind.
     pub fn answer(&self, by: ObserverId, prompt: PromptId, answer: PromptAnswer) -> Pending<()> {
         self.send(|reply| Command::Answer {
-            by,
+            by: Some(by),
+            prompt,
+            given: answer,
+            answer: reply,
+        })
+    }
+
+    /// Answer a prompt the session has open on its client's behalf, by no observer: what a host
+    /// whose client answers by a request of its own, which the host has admitted, answers through.
+    /// It attends nothing, so no prompt's grace or limit moves for it and nothing is asked of it.
+    /// Refused as [`Self::answer`] is but for the observer.
+    pub fn answer_for_the_client(&self, prompt: PromptId, answer: PromptAnswer) -> Pending<()> {
+        self.send(|reply| Command::Answer {
+            by: None,
             prompt,
             given: answer,
             answer: reply,
@@ -521,15 +538,14 @@ impl SessionHandle {
 
     /// [`Self::wake`], for a fire the process queued for the session, `item`, which took the place
     /// of the waiting fire `replaces`: the session tells it while it still waits, ahead of the turn
-    /// it opens.
-    pub(super) fn arrived(&self, item: Uuid, replaces: Option<Uuid>) {
-        if self
-            .mailbox
-            .send(Command::Arrived { item, replaces })
-            .is_err()
-        {
-            tracing::debug!("a fire reached a session that is gone");
-        }
+    /// it opens. Answered once the session has told it, or found it taken; refused when the
+    /// session closed before it could, which leaves it to the caller to tell.
+    pub(super) fn arrived(&self, item: Uuid, replaces: Option<Uuid>) -> Pending<()> {
+        self.send(|answer| Command::Arrived {
+            item,
+            replaces,
+            answer,
+        })
     }
 
     /// Tell the session that `renaming` was made in the installation and on the rows, which it
@@ -550,8 +566,8 @@ impl SessionHandle {
     }
 
     /// Tell the session that the installation may have been served again, so it tells its record
-    /// when what its profile serves changed: what an edit of the installation sends once it has
-    /// run, and waits on nothing.
+    /// when what its profile serves changed, or a rename it took is served now: what an edit of the
+    /// installation sends once it has run, and waits on nothing.
     pub(super) fn refit(&self) {
         if self.mailbox.send(Command::Refit).is_err() {
             tracing::debug!("a refit reached a session that is gone");

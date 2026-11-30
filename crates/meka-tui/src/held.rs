@@ -392,18 +392,20 @@ impl Held {
             let _owed = Owed::done(&post);
             match started.await {
                 Ok(admitted) => post(Posted::Admitted(admitted.turn_id)),
-                // The session opened a turn of its own an instant earlier, on what waited: words go
-                // where words typed during a turn go.
-                Err(MekaError::TurnInFlight { .. }) => match if_busy {
-                    IfBusy::Queue(words) => {
-                        let queued = session.enqueue(item_typed(InboxClass::Followup, words));
-                        say_queued(queued.await, &post);
+                // The session opened a turn of its own an instant earlier, on what waited, or an
+                // edit of it runs: words go where words typed during a turn go.
+                Err(MekaError::TurnInFlight { .. } | MekaError::EditInFlight { .. }) => {
+                    match if_busy {
+                        IfBusy::Queue(words) => {
+                            let queued = session.enqueue(item_typed(InboxClass::Followup, words));
+                            say_queued(queued.await, &post);
+                        }
+                        IfBusy::Refuse(refused) => {
+                            post(Posted::StartRefused);
+                            post(Posted::Reply(refused.sentence(None)));
+                        }
                     }
-                    IfBusy::Refuse(refused) => {
-                        post(Posted::StartRefused);
-                        post(Posted::Reply(refused.sentence(None)));
-                    }
-                },
+                }
                 Err(error) => {
                     post(Posted::StartRefused);
                     if let Some(sentence) = refusal(&error, "") {

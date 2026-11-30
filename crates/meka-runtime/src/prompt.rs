@@ -854,6 +854,27 @@ impl Prompts {
         answer: PromptAnswer,
         observers: &HashMap<ObserverId, Observer>,
     ) -> (Result<()>, Option<Event>) {
+        self.answer_as(Some((by, observers)), id, answer)
+    }
+
+    /// [`Self::answer`] on the session's client's behalf, by no observer: an answer its host
+    /// admitted, which attends nothing, so no prompt's grace or limit moves for it.
+    pub(crate) fn answer_for_the_client(
+        &mut self,
+        id: PromptId,
+        answer: PromptAnswer,
+    ) -> (Result<()>, Option<Event>) {
+        self.answer_as(None, id, answer)
+    }
+
+    /// [`Self::answer`], from the observer `by` among `observers`, or on the client's behalf for
+    /// none.
+    fn answer_as(
+        &mut self,
+        by: Option<(ObserverId, &HashMap<ObserverId, Observer>)>,
+        id: PromptId,
+        answer: PromptAnswer,
+    ) -> (Result<()>, Option<Event>) {
         let prompt = id.0;
         let Some((at, open)) = self
             .open
@@ -874,9 +895,10 @@ impl Prompts {
             return (Err(MekaError::PromptGone { prompt }), closed);
         }
         let kind = &open.prompt.kind;
-        if !observers
-            .get(&by)
-            .is_some_and(|observer| answers(observer, kind))
+        if let Some((by, observers)) = by
+            && !observers
+                .get(&by)
+                .is_some_and(|observer| answers(observer, kind))
         {
             return (Err(MekaError::NotAnAnswerer { prompt }), None);
         }
