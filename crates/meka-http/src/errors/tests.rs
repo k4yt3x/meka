@@ -544,3 +544,40 @@ fn a_spent_login_is_recorded_as_its_refusal_for_each_surface_to_word() {
         assert_eq!(read, failure);
     }
 }
+
+/// A reconnect that did not connect is answered with a sentence that sends the operator to the
+/// log for the reason, so the reason is in the log at its default level, `warn`, as the answer is
+/// made, and not in the answer.
+#[test]
+fn the_reason_a_failed_reconnect_sends_the_operator_to_is_logged_as_it_is_answered() {
+    let logs = meka_base::streams::capture::capture_logs(tracing::Level::WARN);
+    for (refusal, reason) in [
+        (
+            MekaError::McpReconnectFailed {
+                name: "remote".to_string(),
+                was: "failed",
+                cause: Box::new(MekaError::Internal("connection refused".to_string())),
+            },
+            "connection refused",
+        ),
+        (
+            MekaError::McpServerDisabled {
+                name: "remote".to_string(),
+            },
+            "is disabled in config",
+        ),
+    ] {
+        let problem = ProblemDetail::for_error(&refusal, false);
+        let detail = problem.detail.clone().unwrap_or_default();
+        assert!(
+            detail.ends_with("the reason is in the Meka log"),
+            "{detail}"
+        );
+        assert!(!detail.contains(reason), "{detail}");
+        let logged = logs.logged();
+        assert!(
+            logged.contains(reason),
+            "the reason is in the log: {logged}"
+        );
+    }
+}

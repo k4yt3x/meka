@@ -301,6 +301,10 @@ pub(crate) fn log_failure(error: &MekaError) {
             tracing::warn!("context overflow over the output cap: {message}");
         }
         MekaError::McpTurnGated { .. } => tracing::warn!("mcp gate declined a turn: {error}"),
+        // Their sentence sends the operator here for the reason, which the error's own words are.
+        MekaError::McpServerDisabled { .. } | MekaError::McpReconnectFailed { .. } => {
+            tracing::warn!("{error}");
+        }
         MekaError::Installation(message) => tracing::error!("installation error: {message}"),
         other if kind == ErrorKind::Internal => {
             tracing::error!("unhandled agent error mapped to 500: {other}");

@@ -206,3 +206,45 @@ fn a_request_on_a_session_closed_meanwhile_or_a_process_leaving_is_invalid_param
         );
     }
 }
+
+/// A reconnect that did not connect is answered with a sentence that sends the operator to the
+/// log for the reason, so the reason is in the log at its default level, `warn`, as the answer is
+/// made, and the answer carries the sentence alone, whether or not the operator relays upstream
+/// text.
+#[test]
+fn the_reason_a_failed_reconnect_sends_the_operator_to_is_logged_as_it_is_answered() {
+    let logs = meka_base::streams::capture::capture_logs(tracing::Level::WARN);
+    let refusal = MekaError::McpReconnectFailed {
+        name: "remote".to_string(),
+        was: "failed",
+        cause: Box::new(MekaError::Internal("connection refused".to_string())),
+    };
+    for relay in [false, true] {
+        let reported = acp_error_for(&refusal, relay);
+        assert_eq!(
+            reported.data,
+            Some(serde_json::Value::String(refusal.sentence())),
+            "relaying {relay}"
+        );
+    }
+    let logged = logs.logged();
+    assert!(
+        logged.contains("connection refused"),
+        "the reason is in the log: {logged}"
+    );
+}
+
+/// A failure with nothing from upstream to relay is answered with its sentence as it is, relaying
+/// or not: nothing is appended to it.
+#[test]
+fn a_failure_with_no_upstream_text_is_answered_with_its_sentence_alone_when_relaying() {
+    let failed = MekaError::McpToolsFailed {
+        name: "remote".to_string(),
+        reason: "spawn failed: /opt/servers/remote".to_string(),
+    };
+    let reported = acp_error_for(&failed, true);
+    assert_eq!(
+        reported.data,
+        Some(serde_json::Value::String(failed.sentence()))
+    );
+}

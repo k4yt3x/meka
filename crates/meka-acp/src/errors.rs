@@ -53,7 +53,8 @@ pub(super) fn acp_error_for(
     // identical either way, so a client reading only the message is unaffected by the switch.
     let withhold_or_relay = |sentence: &str, upstream: &str| {
         tracing::warn!("{sentence}: {upstream}");
-        if relay_provider_errors {
+        // With nothing from upstream there is nothing to relay, and the sentence ends as it is.
+        if relay_provider_errors && !upstream.is_empty() {
             format!(
                 "{sentence}: {}",
                 meka_base::error::bounded_upstream_body(upstream)
@@ -65,6 +66,12 @@ pub(super) fn acp_error_for(
     // Ahead of the kind match, whose refusal arm sends the `Display`, upstream quote and all.
     if let MekaError::AccountLoginSpent { message, .. } = error {
         return invalid_params_error(withhold_or_relay(&error.sentence(), message));
+    }
+    // Its sentence sends the operator to the log for the reason, which is the error's own words:
+    // a connector's text, which does not travel.
+    if let MekaError::McpReconnectFailed { .. } = error {
+        tracing::warn!("{error}");
+        return internal_error(error.sentence());
     }
     // Classified by the kind every surface reads, so a refusal added to `MekaError` lands where
     // its kind says rather than in a catch-all here.
