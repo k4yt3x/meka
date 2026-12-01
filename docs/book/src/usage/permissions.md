@@ -258,7 +258,11 @@ carrying that capability. Its consequences:
   a file, overwrite, append to or truncate one, rename one in place, or change its attributes.
   Measured on Windows 11 build 26300. The AppContainer backend refuses every one of these, and so
   does `read` under the restricted token, where Low integrity is what holds, so this is a second
-  respect in which `workspace` confines less than `read` there.
+  respect in which `workspace` confines less than `read` there. To have a command refused rather
+  than run under the fallback, set
+  [`[shell].sandbox_backend`](../configuration/config-file.md#shellsandbox_backend) to
+  `"appcontainer"`: a configured backend is never replaced by another, and where it cannot be
+  used the shell refuses.
 - **Writes are restricted; nothing else is.** A `WRITE_RESTRICTED` token intersects write accesses
   only. Anything carrying an explicit `Everyone: Write` ACE stays writable even outside the
   workspace, which has no Unix analog.
