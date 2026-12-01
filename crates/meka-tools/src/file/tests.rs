@@ -4314,7 +4314,7 @@ async fn a_confined_read_refuses_a_file_outside_the_roots() {
 }
 
 /// `file_read` at `level` in the process's directory, for the tests of what a read takes.
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 fn a_reader_at(level: Permission) -> ReadFileTool {
     ReadFileTool {
         read_tracker: tracker_for_test(),
