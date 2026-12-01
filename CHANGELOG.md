@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.97.0] - 2026-12-01
+
 ### Added
 
 - `/pin [on|off]` pins or unpins the session on the screen.
@@ -3615,7 +3617,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - GitHub Actions workflows for documentation deployment and release builds.
 - MIT license.
 
-[Unreleased]: https://github.com/k4yt3x/meka/compare/0.96.2...HEAD
+[Unreleased]: https://github.com/k4yt3x/meka/compare/0.97.0...HEAD
+[0.97.0]: https://github.com/k4yt3x/meka/compare/0.96.2...0.97.0
 [0.96.2]: https://github.com/k4yt3x/meka/compare/0.96.1...0.96.2
 [0.96.1]: https://github.com/k4yt3x/meka/compare/0.96.0...0.96.1
 [0.96.0]: https://github.com/k4yt3x/meka/compare/0.95.0...0.96.0

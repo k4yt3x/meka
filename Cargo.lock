@@ -2432,7 +2432,7 @@ checksum = "47e1ffaa40ddd1f3ed91f717a33c8c0ee23fff369e3aa8772b9605cc1d22f4c3"
 
 [[package]]
 name = "meka"
-version = "0.96.2"
+version = "0.97.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2478,7 +2478,7 @@ dependencies = [
 
 [[package]]
 name = "meka-acp"
-version = "0.96.2"
+version = "0.97.0"
 dependencies = [
  "agent-client-protocol",
  "anyhow",
@@ -2504,7 +2504,7 @@ dependencies = [
 
 [[package]]
 name = "meka-agent"
-version = "0.96.2"
+version = "0.97.0"
 dependencies = [
  "async-trait",
  "chrono",
@@ -2526,7 +2526,7 @@ dependencies = [
 
 [[package]]
 name = "meka-base"
-version = "0.96.2"
+version = "0.97.0"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -2566,7 +2566,7 @@ dependencies = [
 
 [[package]]
 name = "meka-host"
-version = "0.96.2"
+version = "0.97.0"
 dependencies = [
  "ansi-to-tui",
  "anyhow",
@@ -2593,7 +2593,7 @@ dependencies = [
 
 [[package]]
 name = "meka-http"
-version = "0.96.2"
+version = "0.97.0"
 dependencies = [
  "anyhow",
  "async-stream",
@@ -2632,7 +2632,7 @@ dependencies = [
 
 [[package]]
 name = "meka-mcp"
-version = "0.96.2"
+version = "0.97.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -2657,7 +2657,7 @@ dependencies = [
 
 [[package]]
 name = "meka-provider"
-version = "0.96.2"
+version = "0.97.0"
 dependencies = [
  "async-stream",
  "async-trait",
@@ -2686,7 +2686,7 @@ dependencies = [
 
 [[package]]
 name = "meka-runtime"
-version = "0.96.2"
+version = "0.97.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2723,7 +2723,7 @@ dependencies = [
 
 [[package]]
 name = "meka-store"
-version = "0.96.2"
+version = "0.97.0"
 dependencies = [
  "base64 0.23.1",
  "chrono",
@@ -2741,7 +2741,7 @@ dependencies = [
 
 [[package]]
 name = "meka-tools"
-version = "0.96.2"
+version = "0.97.0"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -2778,7 +2778,7 @@ dependencies = [
 
 [[package]]
 name = "meka-tui"
-version = "0.96.2"
+version = "0.97.0"
 dependencies = [
  "anyhow",
  "arboard",
