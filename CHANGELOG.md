@@ -28,6 +28,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking:** A held turn whose client has left stops if the feed still reading it falls behind.
 - **Breaking:** Export answers 409 while the session is busy or another process holds it.
 - **Breaking:** Compacting at `max_concurrent_turns` is refused with 429.
+- **Breaking:** `POST …/inbox` accepts an item for a session that cannot be opened; it was a 422.
 - **Breaking:** `[skills] enabled = false` hides skills from the model only, not the API or editors.
 - **Breaking:** An approval an editor answers `cancelled` stops the turn, as ACP defines it.
 - **Breaking:** Over ACP, a skill named after one of Meka's own commands is no longer offered.
@@ -45,7 +46,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `PATCH /v1/sessions/{id}` sets a sub-agent's title and pin; its other settings stay refused.
 - Deleting a loaded session answers once its background work and sub-agents have stopped.
 - `inbox.delivered` and `inbox.deferred` name one item each, on the feed and to the webhooks.
-- A turn posted while a `PATCH` changes the session's directory waits for it instead of 409.
+- A turn or `PATCH` sent while a `PATCH` moves the directory, profile or project waits, not 409.
+- A `PATCH` of a session that cannot be opened is still made and answers 200, not 422.
+- A turn, compaction or edit sent while a session is being exported answers 409.
+- A held turn nobody listens to is stopped when the grace ends, not at its next round boundary.
+- On the server feed, a replayed session record is the session as it is at that moment.
+- An interrupt's message is announced before the notice of the answer it cut.
+- After a rewind, `checklist.updated` and `context.measured` follow `conversation.rewound`.
+- During shutdown, any route that reaches a session or the installation can answer 503.
 - A `stream: true` turn stopped for falling behind sends `turn.failed` once it has stopped.
 - A title set from a session's first prompt is announced with `session.updated`.
 - `inbox.deferred`, `inbox.failed` and `inbox.withdrawn` come before their turn's end and name it.
@@ -109,7 +117,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - Renaming an account while another Meka runs on it no longer leaves the account needing a login.
-- A Meka running on an account renamed or removed elsewhere refuses its turns until started again.
+- A Meka whose account is renamed or removed elsewhere refuses turns until restarted or reloaded.
 - A session is never created, imported or moved onto a project removed at that moment.
 - A screen at rest stayed behind on a full core when its terminal went away without a signal.
 - Over ACP, a prompt canceled as its turn completes answers `cancelled`, as the protocol requires.

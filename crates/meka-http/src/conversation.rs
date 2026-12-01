@@ -50,7 +50,7 @@ use crate::{
         (status = 422, description = "Invalid body, nothing to compact, or the id names a sub-agent's conversation (`/errors/session-not-drivable`), which no payload makes acceptable", body = ProblemDetail),
         (status = 429, description = "The server already runs `[serve] max_concurrent_turns` turns (`/errors/concurrency-limit`); the `Retry-After` header says when to try again", body = ProblemDetail),
         (status = 502, description = "The provider rejected or failed the summarizing turn. Read `type`: `/errors/provider-unavailable` is worth resending after a pause, `/errors/provider` covers everything Meka does not classify, and `/errors/context-overflow` here means the conversation will not fit even to summarize it", body = ProblemDetail),
-        (status = 503, description = "An MCP server the checkpoint turn needed was unavailable (`/errors/mcp-unavailable`)", body = ProblemDetail),
+        (status = 503, description = "An MCP server the checkpoint turn needed was unavailable (`/errors/mcp-unavailable`), or the server is shutting down (`/errors/shutting-down`)", body = ProblemDetail),
         (status = 500, description = "Internal server error", body = ProblemDetail),
     ),
     security(("bearerAuth" = ["sessions:w"]))

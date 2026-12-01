@@ -232,8 +232,9 @@ pub(crate) async fn list(
 /// without re-creating the session. Returns the updated metadata.
 ///
 /// A change of permission, approvals or working directory is written and then opens a session that
-/// is not loaded, which answers with its refusal when the session can no longer be opened; a
-/// title, a pin, a profile or a project is written to the session's record alone.
+/// is not loaded; one that can no longer be opened keeps the change and stays as it was, and its
+/// next turn answers why. A title, a pin, a profile or a project is written to the session's
+/// record alone.
 #[utoipa::path(
     patch,
     path = "/v1/sessions/{id}",
@@ -303,7 +304,11 @@ pub(crate) async fn patch(
         MekaError::SessionLocked(_) if !opens => repin_held_elsewhere(id),
         error => agent_build_problem(id, "failed to change the session", error),
     })?;
-    opened.map_err(|error| agent_build_problem(id, "failed to open the session", error))?;
+    // The change is made and told: answering the opening's refusal would say nothing was changed.
+    // The session's next turn answers it.
+    if let Err(error) = opened {
+        tracing::warn!("changed session {id}, which then failed to open: {error}");
+    }
     shown(&state, id).await.map(Json)
 }
 

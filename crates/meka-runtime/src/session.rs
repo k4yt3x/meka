@@ -4261,10 +4261,13 @@ async fn delete_if_expirable(store: &Store, id: Uuid, tee: &Tee) {
 }
 
 /// The rows a deletion of session `id` takes, its tree's, read ahead of it, since afterwards
-/// nothing can say which they were: its own alone when the tree cannot be read.
+/// nothing can say which they were: its own alone when the tree cannot be read. In the order they
+/// are told deleted, a sub-agent ahead of the session that spawned it, so a reader keeping the
+/// tree never holds a row whose parent is gone.
 pub(super) async fn tree_ids(store: &Store, id: Uuid) -> Vec<Uuid> {
     match store.load_session_tree(id).await {
-        Ok(tree) => tree.into_iter().map(|row| row.id).collect(),
+        // The store answers root first, then by depth.
+        Ok(tree) => tree.into_iter().rev().map(|row| row.id).collect(),
         Err(error) => {
             tracing::warn!("failed to read the sub-agents of {id} ahead of its deletion: {error}");
             vec![id]

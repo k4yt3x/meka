@@ -4561,7 +4561,7 @@ async fn a_delete_under_a_sub_agent_at_work_ends_it_before_the_tree_s_rows_go() 
         .collect();
     assert_eq!(
         deleted.iter().map(|(_, id)| *id).collect::<Vec<_>>(),
-        vec![root_id, child],
+        vec![child, root_id],
         "{told:?}"
     );
     let first = deleted[0].0;

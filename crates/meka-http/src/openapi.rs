@@ -210,7 +210,7 @@ use crate::{
         crate::info::LiveResponse,
         crate::info::ReadyResponse,
     )),
-    modifiers(&SecurityAddon),
+    modifiers(&SecurityAddon, &ShuttingDownAddon),
     tags(
         (name = "sessions", description = "Session CRUD"),
         (name = "turn", description = "Turn lifecycle (submit / re-attach / cancel / mid-turn responses)"),
@@ -247,6 +247,63 @@ impl Modify for SecurityAddon {
                     .build(),
             ),
         );
+    }
+}
+
+/// The `503` every route that reaches a session or the installation can answer once the server has
+/// begun shutting down (`/errors/shutting-down`): said here once, since the refusal is the
+/// runtime's and no route's own, on each such operation that states no `503` of its own.
+struct ShuttingDownAddon;
+
+impl ShuttingDownAddon {
+    /// Whether `method` on `path` reaches a session or the installation through the runtime: the
+    /// writes under these routes, and the two reads that hold a session while they answer.
+    fn reaches_the_runtime(method: &str, path: &str) -> bool {
+        const ROUTES: [&str; 9] = [
+            "/v1/sessions",
+            "/v1/schedules",
+            "/v1/tasks",
+            "/v1/accounts",
+            "/v1/profiles",
+            "/v1/projects",
+            "/v1/mcp",
+            "/v1/config",
+            "/v1/instructions",
+        ];
+        let under = ROUTES
+            .iter()
+            .any(|route| path == *route || path.starts_with(&format!("{route}/")));
+        under && (method != "get" || path.ends_with("/export") || path.ends_with("/feed"))
+    }
+}
+
+impl Modify for ShuttingDownAddon {
+    fn modify(&self, openapi: &mut utoipa::openapi::OpenApi) {
+        for (path, item) in &mut openapi.paths.paths {
+            let operations = [
+                ("get", &mut item.get),
+                ("put", &mut item.put),
+                ("post", &mut item.post),
+                ("delete", &mut item.delete),
+                ("patch", &mut item.patch),
+            ];
+            for (method, operation) in operations {
+                let Some(operation) = operation else {
+                    continue;
+                };
+                let responses = &mut operation.responses.responses;
+                if !Self::reaches_the_runtime(method, path) || responses.contains_key("503") {
+                    continue;
+                }
+                // The body every refusal has, taken from the `500` each operation lists.
+                if let Some(utoipa::openapi::RefOr::T(listed)) = responses.get("500") {
+                    let mut shutting_down = listed.clone();
+                    shutting_down.description =
+                        "The server is shutting down (`/errors/shutting-down`)".to_string();
+                    responses.insert("503".to_string(), utoipa::openapi::RefOr::T(shutting_down));
+                }
+            }
+        }
     }
 }
 

@@ -67,3 +67,55 @@ fn a_route_any_read_scope_opens_lists_each_as_an_alternative() {
         "{security}"
     );
 }
+
+/// Once the server has begun shutting down, a write that reaches a session or the installation,
+/// and a read that holds a session while it answers, can be answered `503`: each such operation
+/// lists it, and a plain read lists none it cannot give.
+#[test]
+fn an_operation_that_reaches_the_runtime_lists_the_shutdown_s_503() {
+    let document = ApiDoc::openapi();
+    let listed = |path: &str, method: &str| {
+        let item = document.paths.paths.get(path).expect(path);
+        let operation = match method {
+            "get" => item.get.as_ref(),
+            "post" => item.post.as_ref(),
+            "patch" => item.patch.as_ref(),
+            "delete" => item.delete.as_ref(),
+            _ => item.put.as_ref(),
+        };
+        operation
+            .unwrap_or_else(|| panic!("{method} {path}"))
+            .responses
+            .responses
+            .contains_key("503")
+    };
+    for (path, method) in [
+        ("/v1/sessions", "post"),
+        ("/v1/sessions/{id}", "patch"),
+        ("/v1/sessions/{id}", "delete"),
+        ("/v1/sessions/{id}/fork", "post"),
+        ("/v1/sessions/{id}/rewind", "post"),
+        ("/v1/sessions/{id}/compact", "post"),
+        ("/v1/sessions/{id}/inbox", "post"),
+        ("/v1/sessions/{id}/turns", "post"),
+        ("/v1/sessions/{id}/export", "get"),
+        ("/v1/sessions/{id}/feed", "get"),
+        ("/v1/profiles/{name}", "patch"),
+        ("/v1/accounts", "post"),
+        ("/v1/config/reload", "post"),
+    ] {
+        assert!(listed(path, method), "{method} {path} lists no 503");
+    }
+    for (path, method) in [
+        ("/v1/sessions", "get"),
+        ("/v1/sessions/{id}", "get"),
+        ("/v1/sessions/{id}/history", "get"),
+        ("/v1/info", "get"),
+        ("/v1/skills/{name}", "put"),
+    ] {
+        assert!(
+            !listed(path, method),
+            "{method} {path} lists a 503 it cannot give"
+        );
+    }
+}

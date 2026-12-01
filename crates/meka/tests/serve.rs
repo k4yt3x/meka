@@ -23424,8 +23424,8 @@ fn the_server_feed_announces_a_sub_agents_run() {
         .collect();
     assert_eq!(
         gone,
-        vec![parent.clone(), worker.to_string()],
-        "the parent's deletion is announced, ahead of its worker's: {rest}"
+        vec![worker.to_string(), parent.clone()],
+        "the worker's deletion is announced ahead of its parent's: {rest}"
     );
 }
 
@@ -30375,4 +30375,63 @@ fn an_inbox_turn_stopped_by_the_drain_is_not_opened_again_before_the_server_exit
         )
         .expect("read the item");
     assert!(!delivered && !withdrawn, "the item still waits");
+}
+
+/// A level changed on a session that is not loaded and can no longer be opened, its profile gone
+/// from the configuration, is answered as the change it is: the record with the new level, which a
+/// read then shows too. A refusal there would say nothing had changed. The session's next turn is
+/// what answers why it cannot be opened.
+#[test]
+fn a_change_made_to_a_session_that_cannot_be_opened_is_answered_as_made() {
+    let harness = ServeTestHarness::spawn("idle_timeout = \"1s\"\n", mock_turns(2));
+    let id = session_with_one_turn(&harness);
+    harness.wait_until_evicted(&id);
+    let before: serde_json::Value = harness
+        .request(reqwest::Method::GET, &format!("/v1/sessions/{id}"))
+        .send()
+        .expect("send")
+        .json()
+        .expect("parse");
+    let store = rusqlite::Connection::open(harness.install.database()).expect("open the store");
+    store
+        .execute("UPDATE sessions SET profile = 'retired' WHERE id = ?1", [
+            &id,
+        ])
+        .expect("the profile the row names is one the configuration lacks");
+    let wanted = if before["permission"] == "workspace" {
+        "read"
+    } else {
+        "workspace"
+    };
+    let patched = harness
+        .request(reqwest::Method::PATCH, &format!("/v1/sessions/{id}"))
+        .json(&serde_json::json!({"permission": wanted}))
+        .send()
+        .expect("send");
+    let status = patched.status().as_u16();
+    let body: serde_json::Value = patched.json().expect("parse");
+    assert_eq!(status, 200, "the change was made: {body}");
+    assert_eq!(body["permission"], wanted, "{body}");
+    let after: serde_json::Value = harness
+        .request(reqwest::Method::GET, &format!("/v1/sessions/{id}"))
+        .send()
+        .expect("send")
+        .json()
+        .expect("parse");
+    assert_eq!(after["permission"], wanted, "{after}");
+
+    let turn = harness
+        .request(reqwest::Method::POST, &format!("/v1/sessions/{id}/turns"))
+        .json(&serde_json::json!({"message": "hello"}))
+        .send()
+        .expect("send");
+    let status = turn.status().as_u16();
+    let refusal: serde_json::Value = turn.json().expect("parse");
+    assert_eq!(status, 422, "{refusal}");
+    assert!(
+        refusal["detail"]
+            .as_str()
+            .is_some_and(|detail| detail.contains("retired")),
+        "the turn names the profile the session cannot run on: {refusal}"
+    );
 }

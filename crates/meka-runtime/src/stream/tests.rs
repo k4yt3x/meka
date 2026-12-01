@@ -1009,6 +1009,7 @@ async fn a_session_deleted_for_idleness_is_told_deleted_row_by_row_then_released
         .await
         .expect("the tree")
         .iter()
+        .rev()
         .map(|row| format!("deleted {}", row.id))
         .collect();
     assert!(tree.contains(&format!("deleted {child}")), "{tree:?}");

@@ -43,7 +43,9 @@ set. Meka refuses a `config.toml` that still sets it, naming its line: delete th
 turn's stream is larger than the one before it, but numbers are skipped. A client that found missed
 events by subtracting ids reads `feed.gap` instead, the one sign that events were missed. Its
 `dropped` counts the ids skipped, which can be more than the events lost. Resuming with
-`Last-Event-ID` works as before.
+`Last-Event-ID` works as before; on the server feed a replayed `session.created` or
+`session.updated` now carries the record as it is at that moment, and those of a session deleted
+since are left out.
 
 **A `stream: true` turn refused at its start is answered with the refusal.** A
 `POST /v1/sessions/{id}/turns` that cannot start, because a required MCP server is down or the
@@ -60,7 +62,15 @@ with `reason: "sse_lag"`. Read the feed promptly, or send `detach: true` for a t
 
 **Export is refused while the session is busy.** `GET /v1/sessions/{id}/export` answers `409`
 `turn-in-flight` while a turn or a compaction runs, and `409` `session-locked` while another Meka
-process holds the session. Export it once it is at rest.
+process holds the session. Export it once it is at rest. The export in turn holds the session
+while it reads: a turn, a compaction or an edit posted meanwhile answers `409` `turn-in-flight`.
+
+**An inbox item for a session that cannot be opened is accepted.** `POST /v1/sessions/{id}/inbox`
+no longer loads the session. For one that is not loaded it answers `202` even when the session
+cannot be brought up, its profile gone from `config.toml` for one, where it answered that refusal
+as a `422`. The item is put off five minutes at a time with the reason in its `last_error`, and
+given up with `inbox.failed` once `inbox_retry_ceiling` passes. A client that took the `422` as
+its sign reads `GET /v1/sessions/{id}/inbox`, or the `inbox.deferred` and `inbox.failed` events.
 
 **A sub-agent at work answers `turn-in-flight`, not `session-locked`.** A `DELETE`, fork, rewind
 or export of a sub-agent its parent is running on this server is refused with `409`

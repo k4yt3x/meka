@@ -3270,8 +3270,8 @@ async fn a_resident_delete_closes_the_session_after_its_rows() {
     assert!(!registered(&runtime, id), "gone from the registry");
     assert!(store.lock_session(id).is_ok(), "its lock given up");
     assert_eq!(deletions(&told(&mut process)), [
-        format!("deleted {id}"),
         format!("deleted {child}"),
+        format!("deleted {id}"),
         format!("released {id}"),
     ]);
     for gone in [id, child] {
@@ -3352,8 +3352,8 @@ async fn a_dormant_delete_takes_its_tree_and_tells_each_row_deleted() {
 
     within(runtime.catalog().delete(id)).await.expect("deleted");
     assert_eq!(deletions(&told(&mut process)), [
-        format!("deleted {id}"),
         format!("deleted {child}"),
+        format!("deleted {id}"),
     ]);
     for gone in [id, child] {
         assert!(!store.session_exists(gone).await.expect("reads"), "deleted");

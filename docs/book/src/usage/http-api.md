@@ -276,21 +276,22 @@ a turn; see [Permission levels over HTTP](#permission-levels-over-http).
 
 A `PATCH` naming a profile moves the session to that profile, and the profile is the whole story:
 the model, the account and every model-tied setting come from it, so there is nothing else on the
-row to reconcile. The row is also the billing record, so a profile the store cannot record fails the
-request; `permission`, `approvals` and `working_directory` still apply to the live session when their row write
-fails, and the failure is logged.
+row to reconcile. The row is the record every change is written to first: a change the store
+cannot record fails the request, and nothing of it is applied.
 
 If you run more than one `meka` on the same store, send the `PATCH` to whichever process has the
-session. A body naming only a profile is the one `PATCH` that works on a session this server has
-not loaded, and it takes the session lock to do it, so a session another process is running answers
-`409` `session-locked` rather than moving a row that process would go on ignoring. Only the host
-holding a session may change what it runs on. A `PATCH` whose body is refused leaves a session this
-server has not loaded as it was: nothing is loaded, and its lock stays free.
+session. A session this server has not loaded is changed on its row, every field checked before
+anything is written and the row written under the session's lock, so a session another process is
+running answers `409` `session-locked` rather than moving a row that process would go on ignoring
+(a `title` or a `pinned` alone takes no lock). Only the host holding a session may change what it
+runs on. A `PATCH` whose body is refused leaves a session this server has not loaded as it was:
+nothing is loaded, and its lock stays free. A body naming `permission`, `approvals` or
+`working_directory` then loads the session; one that can no longer be loaded keeps the change all
+the same, answered `200`, and its next turn says why it cannot run.
 
-A body naming **only** `profile` is also the rescue for a session whose profile has left
-`config.toml`: it moves the row without building an agent, so it works on a session that cannot
-currently run. Adding `permission` or `working_directory` to the same body loses that, because those need a loaded
-session and loading one is exactly what fails; send the profile on its own first.
+A body naming `profile` is also the rescue for a session whose profile has left `config.toml`: it
+moves the row without building an agent, so it works on a session that cannot currently run, alone
+or beside the other fields.
 
 The `working_directory` field is validated on create, fork and patch, by the same rule the screen's `/cd` and ACP
 apply:
@@ -460,13 +461,13 @@ Requires `sessions:r`.
 Session responses carry `turn_in_flight`, a boolean saying whether a turn is running right now. It
 exists so a client whose connection dropped can tell "my turn is still running" from "my turn died"
 without submitting a speculative turn and reading the `409`. A dropped connection does not cancel
-the turn at once: a held turn runs until its next round boundary after the grace, a detached one to
+the turn at once: a held turn runs until the grace is out, a detached one to
 its end, and resubmitting would duplicate a reply the user is about to receive. Poll
 `GET /v1/sessions/{id}` and wait for it to go `false` rather than retrying blind.
 
 The same holds for a held JSON turn whose client gives up: a request timeout on your side does not
-stop the turn until the grace is out, and a turn with a single round that is already under way ends
-as it would have. Read what completed from `GET /v1/sessions/{id}/history`, and the turn's ending
+stop the turn until the grace is out. It is then stopped where it stands, as `POST /cancel` stops
+one, so a round under way is cut short. Read what completed from `GET /v1/sessions/{id}/history`, and the turn's ending
 from `GET /v1/sessions/{id}/turns/{turn_id}`. A client whose timeout is shorter than its longest
 turn sends `detach: true` instead; see [Holding a turn](#holding-a-turn).
 
@@ -503,7 +504,7 @@ The turn request body accepts six fields:
 
 ### Holding a turn
 
-`stream` and `detach` are independent. `stream` says how the response is encoded. `detach` says whether the request holds the turn: a held turn's response ends with the turn, and the turn is stopped at its next round boundary once nobody has been listening for [`[serve] stream_reattach_grace`](../configuration/config-file.md#servestream_reattach_grace), 30 seconds by default. A detached turn's request is only the trigger: the turn runs for the session like an inbox turn, and only `POST /cancel`, a shutdown or its own failure ends it early.
+`stream` and `detach` are independent. `stream` says how the response is encoded. `detach` says whether the request holds the turn: a held turn's response ends with the turn, and the turn is stopped once nobody has been listening for [`[serve] stream_reattach_grace`](../configuration/config-file.md#servestream_reattach_grace), 30 seconds by default. A detached turn's request is only the trigger: the turn runs for the session like an inbox turn, and only `POST /cancel`, a shutdown or its own failure ends it early.
 
 | | `detach: false` (held) | `detach: true` |
 |---|---|---|
@@ -557,7 +558,7 @@ An item is `pending` until its text is in the conversation, `appended` until the
 
 `Idempotency-Key` works here as on `POST /turns`: the same key with another `message` or `class` is refused with `409` `idempotency`. One difference matters to a bridge: the key is recorded on the row rather than in memory, so a retry that lands after a Meka restart still finds its earlier item and answers it with `replayed: true`, and the key stays bound to that item for the session's life, withdrawn or delivered. The item is durable before the `202`; a session evicted for idleness is revived to run it, and a process that restarts finds it waiting.
 
-A turn opened on inbox items that fails before anything from the model reached the conversation withdraws its prompt and offers the items again, when waiting can change the answer: the upstream could not serve the profile (an outage, a dropped stream, a quota or billing rejection), a required MCP server was not ready, or Meka's own store or disk refused (a lock another process holds, a full disk). Any other failure, a rejected credential, a request the upstream judged wrong, a profile that cannot read the session's images, gives the item up at once, since every attempt would fail the same way. A retry waits 10 seconds, then twice that per attempt, up to five minutes between attempts, or less when the upstream said it would be back sooner (`Retry-After`, a quota reset); a stated time never makes it wait longer, since an account topped up early is noticed at the next attempt. Each deferral posts `inbox.deferred` on the feed and the webhook with the time of the next attempt and the error, and the item shows `not_before` and `last_error`, the same error as a Problem Detail (`type`, `title`, `status`, `detail`, never the upstream's text), while it waits. When the store refuses the deferral itself (a full disk), the item waits as it was, neither counted nor put off, and is tried again when the server next looks for inbox work, every [`[schedule].poll_interval`](../configuration/config-file.md#schedule). Retrying ends at `retry_until`, the item's enqueue plus [`[serve] inbox_retry_ceiling`](../configuration/config-file.md#serveinbox_retry_ceiling), an hour by default: the item is given up on, withdrawn, with `inbox.failed` on the feed and the webhook carrying the reason and the last error, so whoever is waiting is told rather than left with silence, and the item keeps that `failure` and `last_error` for a replayed key to answer; a canceled turn or a client's `DELETE` withdraws an item with no error on it, since none decided it; `"0s"` gives an item up on its first failure. An item a tool round already carried into the conversation is not retried: it is history, and the next turn of any kind delivers it. A session that cannot be brought up for the turn, such as one whose profile left `config.toml`, puts its items off five minutes at a time, each wait counting as an attempt, and says why in the server's log alone. An item on a session another process holds (a screen open on it, say) is that process's: its next turn carries it, or the turn it opens for it when the session is idle, and `meka serve` neither puts the item off nor counts an attempt on it while the holder has the session.
+A turn opened on inbox items that fails before anything from the model reached the conversation withdraws its prompt and offers the items again, when waiting can change the answer: the upstream could not serve the profile (an outage, a dropped stream, a quota or billing rejection), a required MCP server was not ready, or Meka's own store or disk refused (a lock another process holds, a full disk). Any other failure, a rejected credential, a request the upstream judged wrong, a profile that cannot read the session's images, gives the item up at once, since every attempt would fail the same way. A retry waits 10 seconds, then twice that per attempt, up to five minutes between attempts, or less when the upstream said it would be back sooner (`Retry-After`, a quota reset); a stated time never makes it wait longer, since an account topped up early is noticed at the next attempt. Each deferral posts `inbox.deferred` on the feed and the webhook with the time of the next attempt and the error, and the item shows `not_before` and `last_error`, the same error as a Problem Detail (`type`, `title`, `status`, `detail`, never the upstream's text), while it waits. When the store refuses the deferral itself (a full disk), the item waits as it was, neither counted nor put off, and is tried again when the server next looks for inbox work, every [`[schedule].poll_interval`](../configuration/config-file.md#schedule). Retrying ends at `retry_until`, the item's enqueue plus [`[serve] inbox_retry_ceiling`](../configuration/config-file.md#serveinbox_retry_ceiling), an hour by default: the item is given up on, withdrawn, with `inbox.failed` on the feed and the webhook carrying the reason and the last error, so whoever is waiting is told rather than left with silence, and the item keeps that `failure` and `last_error` for a replayed key to answer; a canceled turn or a client's `DELETE` withdraws an item with no error on it, since none decided it; `"0s"` gives an item up on its first failure. An item a tool round already carried into the conversation is not retried: it is history, and the next turn of any kind delivers it. A session that cannot be brought up for the turn, such as one whose profile left `config.toml`, puts its items off five minutes at a time, each wait counting as an attempt, with the reason in the item's `last_error`; the door does not open the session, so `POST /inbox` accepts an item for such a session with `202` all the same. An item on a session another process holds (a screen open on it, say) is that process's: its next turn carries it, or the turn it opens for it when the session is idle, and `meka serve` neither puts the item off nor counts an attempt on it while the holder has the session.
 
 `DELETE` withdraws only a `pending` item: on one that is already in the conversation it answers `409` `inbox-appended`, since only a turn can answer it now, and a delivered or withdrawn one is `404`. A `DELETE` that lands in the instant between a turn reading the item and writing it may still be read by the model, and the item is then `delivered`; when it takes every item a turn the server was opening had read, that turn opens on nothing and the feed closes it with `turn.canceled`, `reason` `client`, and no webhook. Canceling a turn the inbox opened, with `POST /cancel`, withdraws the items it opened on, the way a canceled client turn loses its prompt, and the feed reports each as `inbox.withdrawn`. The endpoint refuses a sub-agent's session exactly as `POST /turns` does: a worker's inbox is its parent's, written with the `agent_steer` tool. No images in this release.
 
@@ -1028,7 +1029,7 @@ Three limits, all deliberate:
 
 - **The replay buffer is bounded** by `[serve] stream_replay_events` (default 256). If your `Last-Event-ID` is older than the oldest retained event, the stream opens with a `feed.gap` rather than a transcript that silently skips; see [Falling behind](#falling-behind). Read `GET /history?after=<the last position held>` to fill it.
 - **Only the most recent turn's terminal is retained** past the ring. Everything else a late client needs is in `GET /history`.
-- **A held turn is not canceled immediately when its client disconnects.** It keeps running for `[serve] stream_reattach_grace` (default 30s) waiting for a listener to come back; after that the agent loop stops at its next round boundary, since nobody is listening, and the turn ends with `turn.canceled` and `reason: "abandoned"`. Set `"0s"` to stop it at the first boundary after the drop. The rule is only for turns a request holds, `POST /turns` without `detach` in either encoding: a detached turn, or one the server started for a fire, an outcome or an inbox item, runs for the session and is never stopped for want of a reader. A feed subscriber is a listener, so a held turn with one attached runs on.
+- **A held turn is not canceled immediately when its client disconnects.** It keeps running for `[serve] stream_reattach_grace` (default 30s) waiting for a listener to come back; after that the turn is stopped where it stands, as a cancel stops one, since nobody is listening, and ends with `turn.canceled` and `reason: "abandoned"`. Set `"0s"` to stop it as soon as its last listener drops. The rule is only for turns a request holds, `POST /turns` without `detach` in either encoding: a detached turn, or one the server started for a fire, an outcome or an inbox item, runs for the session and is never stopped for want of a reader. A feed subscriber is a listener, so a held turn with one attached runs on.
 
 A session with a live feed subscriber whose token holds `sessions:w` is not idle, so the [idle timeout](#idle-timeout) leaves it resident. Opening the feed with that scope loads the session if it was not, exactly as submitting a turn does, and the route answers `409` `session-locked` where `POST /turns` would. A `sessions:r` token reads the feed of a session this server holds and loads nothing: on any other the route answers `409` `session-not-loaded`. A sub-agent's id is the one id the route never loads: it is the sub-agent's own feed while its parent runs it, below.
 
@@ -1067,7 +1068,9 @@ feed is for. A client keeping a list of sessions keeps it current from this and 
 own feed only for the one it is looking at. It needs `sessions:r`, numbers its events on its own,
 and replays from `Last-Event-ID` (or `?last_event_id=`) out of a ring of its own, with the same
 `feed.gap` when the ring no longer reaches back far enough and the same catch-up for a reader that
-falls behind.
+falls behind. A record is read as its frame is sent, so a replayed `session.created` or
+`session.updated` carries the session as it is now, and those of a session deleted since are left
+out.
 
 | Event | Payload | When |
 |-------|---------|------|
