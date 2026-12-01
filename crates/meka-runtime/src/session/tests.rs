@@ -3596,6 +3596,13 @@ async fn a_change_to_the_value_held_is_written_where_the_row_records_another() {
         .expect("status")
         .record
         .settings;
+    // The directory in its canonical spelling, which a change to it takes, and changed first, so
+    // every record after it holds that spelling: the fixture's is the temporary directory as the
+    // environment spells it, which on some hosts is a short name.
+    let held = SessionSettings {
+        directory: meka_base::workspace::canonical_for_test(&held.directory),
+        ..held
+    };
     written_elsewhere(&session, meka_store::SessionPatch {
         profile: Some("other-profile".to_string()),
         permission: Some(Permission::Workspace),
@@ -3606,16 +3613,16 @@ async fn a_change_to_the_value_held_is_written_where_the_row_records_another() {
     let mut events = watch(&session.handle).await;
     type Holds = fn(&meka_store::SessionSummary, &SessionSettings) -> bool;
     let changes: [(SettingChange, Holds); 3] = [
+        (
+            SettingChange::Directory(held.directory.clone()),
+            |row, held| row.cwd.as_ref() == Some(&held.directory),
+        ),
         (SettingChange::Profile(held.profile.clone()), |row, held| {
             row.profile == held.profile
         }),
         (SettingChange::Level(held.level), |row, held| {
             row.permission == Some(held.level)
         }),
-        (
-            SettingChange::Directory(held.directory.clone()),
-            |row, held| row.cwd.as_ref() == Some(&held.directory),
-        ),
     ];
     for (change, holds) in changes {
         let record = within(session.handle.set(change.clone()))
