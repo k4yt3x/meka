@@ -603,7 +603,7 @@ fn the_ledger_is_append_only() {
         ),
         (
             "recorded_directories_take_their_canonical_spelling",
-            3275884790256240174_u64,
+            1761115063058857175_u64,
         ),
     ];
     /// Every column-zero item of `production` that a step can name, by a call, as a value or
@@ -7845,6 +7845,30 @@ fn a_project_shaped_store_that_lost_its_version_replays_to_head_unchanged() {
     assert_eq!(
         schema_fingerprint(&connection).expect("fingerprint"),
         HEAD_SCHEMA_FINGERPRINT
+    );
+}
+
+/// The step records a drive's verbatim path and a share's as 0.97 holds a directory: without the
+/// prefix, every component kept.
+#[cfg(windows)]
+#[test]
+fn a_verbatim_path_is_recorded_without_its_prefix() {
+    let recorded = |path: &str| {
+        super::without_verbatim_prefix_0_97(std::path::PathBuf::from(path))
+            .to_str()
+            .map(str::to_string)
+    };
+    assert_eq!(
+        recorded(r"\\?\C:\Users\a b\ws").as_deref(),
+        Some(r"C:\Users\a b\ws")
+    );
+    assert_eq!(
+        recorded(r"\\?\UNC\server\share\ws\sub").as_deref(),
+        Some(r"\\server\share\ws\sub")
+    );
+    assert_eq!(
+        recorded(r"\\server\share\ws").as_deref(),
+        Some(r"\\server\share\ws")
     );
 }
 

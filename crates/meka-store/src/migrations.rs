@@ -779,18 +779,33 @@ fn passes_through_a_link_0_97(path: &std::path::Path) -> bool {
     })
 }
 
-/// `path` without the `\\?\` prefix Windows' `canonicalize` puts ahead of a drive path, rebuilt
-/// from its components, the drive's letter as text and the rest as they are; any other path as it
-/// is, a share's verbatim path among them, which 0.97 records as `canonicalize` gives it.
+/// `path` without the verbatim prefix Windows' `canonicalize` puts ahead of a drive path
+/// (`\\?\C:\ws` is `C:\ws`) or a share's (`\\?\UNC\server\share\ws` is `\\server\share\ws`),
+/// rebuilt from its components, the drive's letter as text and the rest as they are; any other path
+/// as it is. 0.97 records a directory in that spelling.
 fn without_verbatim_prefix_0_97(path: std::path::PathBuf) -> std::path::PathBuf {
     #[cfg(windows)]
     {
         use std::path::{Component, Prefix};
         let mut components = path.components();
-        if let Some(Component::Prefix(prefix)) = components.next()
-            && let Prefix::VerbatimDisk(letter) = prefix.kind()
-        {
-            let mut rebuilt = std::path::PathBuf::from(format!("{}:", letter as char));
+        let designator = match components.next() {
+            Some(Component::Prefix(prefix)) => match prefix.kind() {
+                Prefix::VerbatimDisk(letter) => {
+                    Some(std::ffi::OsString::from(format!("{}:", letter as char)))
+                }
+                Prefix::VerbatimUNC(server, share) => {
+                    let mut designator = std::ffi::OsString::from(r"\\");
+                    designator.push(server);
+                    designator.push(r"\");
+                    designator.push(share);
+                    Some(designator)
+                }
+                _ => None,
+            },
+            _ => None,
+        };
+        if let Some(designator) = designator {
+            let mut rebuilt = std::path::PathBuf::from(designator);
             rebuilt.extend(components);
             return rebuilt;
         }

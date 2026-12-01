@@ -1306,6 +1306,35 @@ fn writable_roots_follow_the_cwd_when_it_moves() {
     );
 }
 
+/// A share's verbatim path is held as the share's own, every component kept, and a path that is
+/// no drive's and no share's verbatim one is left as it is.
+#[test]
+#[cfg(windows)]
+fn a_share_s_verbatim_path_is_held_as_the_share_s_own() {
+    let held = |path: &str| strip_verbatim(PathBuf::from(path));
+    assert_eq!(
+        held(r"\\?\UNC\server\share\ws\a b\f.txt").to_str(),
+        Some(r"\\server\share\ws\a b\f.txt")
+    );
+    assert_eq!(
+        held(r"\\?\UNC\server\share\").to_str(),
+        Some(r"\\server\share\")
+    );
+    assert_eq!(
+        held(r"\\server\share\ws").to_str(),
+        Some(r"\\server\share\ws")
+    );
+    assert_eq!(
+        held(r"\\?\GLOBALROOT\Device\x").to_str(),
+        Some(r"\\?\GLOBALROOT\Device\x")
+    );
+    // A path inside a root held that way is inside it, however the path was spelled.
+    let root = held(r"\\?\UNC\server\share\ws");
+    assert!(held(r"\\?\UNC\server\share\ws\f.txt").starts_with(&root));
+    assert!(std::path::Path::new(r"\\server\share\ws\f.txt").starts_with(&root));
+    assert!(!std::path::Path::new(r"\\server\other\ws\f.txt").starts_with(&root));
+}
+
 /// A canonical root and an as-spelled target inside it agree, despite Windows' verbatim prefix.
 ///
 /// Invisible to every Linux test: `canonicalize` hands back `\\?\C:\ws`, the fence checks a

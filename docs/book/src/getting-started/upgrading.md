@@ -26,7 +26,12 @@ directory they started in as the shell spelled it, which on Windows can keep a d
 name in the case you typed it, an 8.3 short name, or a `subst` or mapped drive, and its ACP server
 recorded an editor's additional directories as the editor sent them. The store's migration
 rewrites each such directory to its canonical spelling, so the session resumes with its workspace
-as before. Two kinds are left as recorded: a directory that does not resolve when the store
+as before. A directory on a network share is held at the share's own path, `\\server\share\...`,
+whether the session started there or on a drive mapped to it. `cmd.exe` takes no share as its
+current directory and starts in the Windows directory instead, so a command that goes through
+`cmd.exe`, which 0.96 ran on the mapped drive at `unrestricted`, has to name the drive itself
+(`cmd /c "cd /d Z:\proj && ..."`); PowerShell itself runs in the share. Two kinds are left as
+recorded: a directory that does not resolve when the store
 migrates, on a drive that is not connected for one, and a spelling that passes through a symbolic
 link or a junction, since where a link leads now need not be where it led when the session was
 recorded. A session that records one resumes with that directory left out and a warning naming it:

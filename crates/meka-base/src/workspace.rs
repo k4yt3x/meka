@@ -1616,8 +1616,11 @@ pub(crate) static RUNTIME_DIR_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex:
 /// prefix-matches the latter, so without this the fence would refuse every write inside the
 /// workspace while still refusing the ones outside it.
 ///
-/// Verbatim UNC paths are deliberately left alone: a network share cannot be a workspace root
-/// anyway, because Meka has to own the directory to grant on it.
+/// A share's verbatim path, `\\?\UNC\server\share\ws`, becomes `\\server\share\ws` for that reason
+/// and for what runs in the directory: PowerShell resolves no relative path against a verbatim
+/// location, and a glob matches nothing beneath one, so a session held at the verbatim spelling
+/// would read and search an empty directory. A mapped drive canonicalizes to its share, so it is
+/// held the same way.
 ///
 /// `pub(crate)` because the tools canonicalize too, for the file they are about to open. This is
 /// the tree's one answer to what shape a path is in, so everything that produces one goes through
@@ -1627,16 +1630,29 @@ pub fn strip_verbatim(path: PathBuf) -> PathBuf {
     {
         use std::path::{Component, Prefix};
         let mut components = path.components();
-        if let Some(Component::Prefix(prefix)) = components.next()
-            && let Prefix::VerbatimDisk(letter) = prefix.kind()
-        {
-            // Rebuilt from the remaining components rather than by trimming the rendered string. A
-            // path is a sequence of `OsStr`s, not text: `to_string_lossy` would replace any
-            // unpaired surrogate in a Windows filename with U+FFFD, and comparing a boundary
-            // against a path that has silently changed is exactly the class of bug this function
-            // exists to fix. `VerbatimDisk` carries an ASCII drive letter by construction, so the
-            // designator is the one part that can safely be built as text.
-            let mut rebuilt = PathBuf::from(format!("{}:", letter as char));
+        // Rebuilt from the remaining components rather than by trimming the rendered string. A
+        // path is a sequence of `OsStr`s, not text: `to_string_lossy` would replace any unpaired
+        // surrogate in a Windows filename with U+FFFD, and comparing a boundary against a path
+        // that has silently changed is exactly the class of bug this function exists to fix.
+        let designator = match components.next() {
+            Some(Component::Prefix(prefix)) => match prefix.kind() {
+                // An ASCII drive letter by construction, so this part can be built as text.
+                Prefix::VerbatimDisk(letter) => {
+                    Some(std::ffi::OsString::from(format!("{}:", letter as char)))
+                }
+                Prefix::VerbatimUNC(server, share) => {
+                    let mut designator = std::ffi::OsString::from(r"\\");
+                    designator.push(server);
+                    designator.push(r"\");
+                    designator.push(share);
+                    Some(designator)
+                }
+                _ => None,
+            },
+            _ => None,
+        };
+        if let Some(designator) = designator {
+            let mut rebuilt = PathBuf::from(designator);
             rebuilt.extend(components);
             return rebuilt;
         }
