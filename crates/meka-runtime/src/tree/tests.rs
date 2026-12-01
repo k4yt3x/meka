@@ -2068,6 +2068,72 @@ async fn a_spawn_rolled_back_at_its_handoff_is_told_deleted_after_it_was_told_cr
     );
 }
 
+/// A spawn whose call's future is dropped between its row's write and its handoff, as the turn
+/// running the call being aborted drops it, leaves no row: no step of it fails and no handoff
+/// runs, and a row left there is a sub-agent with no turn. Told to nobody: it was not told
+/// created.
+#[tokio::test(start_paused = true)]
+async fn a_spawn_whose_call_is_dropped_before_its_handoff_leaves_no_row() {
+    use crate::stream::ProcessEvent;
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let built = Arc::new(Held::default());
+    runtime.hold_children_for_test(ChildHolds {
+        built: Some(Arc::clone(&built)),
+        ..ChildHolds::default()
+    });
+    let (root, root_id) = a_root(&install, &scripts, &runtime, vec![
+        tool_round(vec![spawning("s1", "look around", false)]),
+        text_round("never"),
+    ])
+    .await;
+    let mut events = watch(&root).await;
+    let mut stream = runtime.subscribe(ReadFrom::Now);
+    within(root.start(says("delegate")))
+        .await
+        .expect("admitted");
+    within(built.reached.notified()).await;
+    let store = runtime.store_for_test();
+    let [child] = crate::session::tree_ids(&store, root_id)
+        .await
+        .into_iter()
+        .filter(|id| *id != root_id)
+        .collect::<Vec<_>>()[..]
+    else {
+        panic!("one sub-agent's row is written");
+    };
+
+    root.abort_turn_for_test();
+    until_ended(&mut events).await;
+    // Taken back on a task of its own, which the dropped call does not wait for.
+    for _ in 0..100 {
+        if !store.session_exists(child).await.expect("reads") {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert!(
+        !store.session_exists(child).await.expect("reads"),
+        "the row is taken back"
+    );
+    assert!(lock_is_free(&store, child).await);
+    assert!(!runtime.is_registered(child), "its place is given up");
+
+    let mut told = Vec::new();
+    while let Some(Some(published)) = stream.next().now_or_never() {
+        told.push(published.event);
+    }
+    assert!(
+        !told.iter().any(|event| match &**event {
+            ProcessEvent::SessionCreated(record) => record.id() == Some(child),
+            ProcessEvent::SessionDeleted { id } => *id == child,
+            _ => false,
+        }),
+        "{told:?}"
+    );
+}
+
 /// A reply that streams its start and holds the rest until `gate`, ending at once on a stop.
 pub(crate) fn held_until(gate: &tokio_util::sync::CancellationToken) -> Vec<MockEvent> {
     vec![

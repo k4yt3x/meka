@@ -103,31 +103,6 @@ pub(super) async fn create_worker_session(
     Ok((sub_session_id, sub_session_lock))
 }
 
-/// What `step`, a step of starting the spawned worker on the row `sub_session_id`, answered, or the
-/// error it failed with once that row is rolled back ([`roll_back`]): asked of each step from the
-/// row's write to the worker's parts being made (the build, the reads its session opens on), each
-/// made while the caller holds the worker's lock, so nothing takes the row in between. A handoff
-/// that fails rolls back itself, since it has a deletion to tell.
-pub(super) async fn unless_started<T>(
-    store: &meka_store::Store,
-    sub_session_id: Uuid,
-    step: Result<T>,
-) -> Result<T> {
-    // A failure before the worker's session runs leaves a row on disk with no turn, a session
-    // that `agent_list` advertises and `agent_followup` would resume into an empty conversation.
-    //
-    // Deliberately *not* extended to the worker's turn, which comes after: once the worker has
-    // started, a provider error or a cancellation leaves a real conversation the parent may still
-    // want to read or follow up on, and deleting that would discard work.
-    match step {
-        Ok(done) => Ok(done),
-        Err(error) => {
-            roll_back(store, sub_session_id).await;
-            Err(error)
-        }
-    }
-}
-
 /// Remove the row of the spawned worker `sub_session_id`, which did not start: whether the row
 /// went, for a caller that has told it created to tell it deleted.
 pub(super) async fn roll_back(store: &meka_store::Store, sub_session_id: Uuid) -> bool {

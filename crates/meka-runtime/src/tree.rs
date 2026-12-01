@@ -62,8 +62,7 @@ use super::{
     arrivals::SessionArrivals,
     children::{
         WorkerPlacement, build_worker, create_worker_session, encoded_spec, follow_up_turn,
-        lock_worker, pinned_profile, record_follow_up, roll_back, spawn_turn, unless_started,
-        worker_conversation,
+        lock_worker, pinned_profile, record_follow_up, roll_back, spawn_turn, worker_conversation,
     },
     event::{InboxChange, OpenedOn},
     handle::{
@@ -1031,7 +1030,7 @@ impl SessionChildren {
             running,
             conversation,
             turn,
-            spawned,
+            mut unstarted,
         } = built;
         #[cfg(any(test, feature = "testing"))]
         let holds = runtime.child_holds_for_test();
@@ -1041,14 +1040,26 @@ impl SessionChildren {
         }
         let store = &runtime.assembly().store;
         // Read while the lock is still this call's, so a spawn's row is rolled back under it.
-        let read = async {
+        let read: Result<_> = async {
             let intake = Intake::open(store.clone(), Some(child)).await?;
             let row = super::process::session_row(store, child).await?;
             Ok((intake, row))
         }
         .await;
-        let (intake, row) = unless_opened(store, child, spawned, read).await?;
-        *meka_base::sync::lock(&agent.cells().session_lock) = lock;
+        let (intake, row) = match read {
+            Ok(read) => read,
+            Err(error) => {
+                if let Some(unstarted) = unstarted {
+                    unstarted.roll_back().await;
+                }
+                return Err(error);
+            }
+        };
+        let spawned = unstarted.is_some();
+        *meka_base::sync::lock(&agent.cells().session_lock) = match &mut unstarted {
+            Some(unstarted) => unstarted.told_created(),
+            None => lock,
+        };
         let (send_turn, sent) = oneshot::channel();
         let parent_call = ParentCall::new(
             parent_session,
@@ -1095,11 +1106,14 @@ impl SessionChildren {
             // Its session is gone without them, and they hold its lock until dropped. They told
             // a spawn created as they were made, so the row rolled back is told deleted, ahead of
             // the release their drop tells: a reader of the stream holds no session that is gone.
-            if spawned && roll_back(store, child).await {
-                runtime.announce(ProcessEvent::SessionDeleted { id: child });
+            if let Some(unstarted) = unstarted {
+                unstarted.roll_back().await;
             }
             drop(parts);
             return Err(edit_died(RUNNING_ITS_TURN));
+        }
+        if let Some(unstarted) = unstarted {
+            unstarted.started();
         }
         let hold = ChildHold {
             turn: Some(send_turn),
@@ -1177,9 +1191,10 @@ impl ChildSessions for SessionChildren {
         let (child, lock) =
             create_worker_session(parent, parent_session, &terms, spec_json, &binding, told)
                 .await?;
+        let store = &parent.materials.store;
+        let unstarted = Unstarted::new(store, &self.runtime, child, lock);
         #[cfg(any(test, feature = "testing"))]
         let binding = runtime.child_script_for_test(child, binding);
-        let store = &parent.materials.store;
         let wiring = self.wiring(child, store);
         let built = Self::build(
             parent,
@@ -1195,18 +1210,24 @@ impl ChildSessions for SessionChildren {
             &wiring,
         )
         .await;
-        let agent = unless_started(store, child, built).await?;
+        let agent = match built {
+            Ok(agent) => agent,
+            Err(error) => {
+                unstarted.roll_back().await;
+                return Err(error);
+            }
+        };
         // What `agent_list` reads to say the child is running.
         let running = parent.materials.core.running_subagents.run(child);
         let built = Built {
             child,
             agent,
             wiring,
-            lock,
+            lock: None,
             running,
             conversation: Conversation::new(),
             turn,
-            spawned: true,
+            unstarted: Some(unstarted),
         };
         self.open(&runtime, place, parent_session, built, call)
             .await
@@ -1262,7 +1283,7 @@ impl ChildSessions for SessionChildren {
             running,
             conversation,
             turn,
-            spawned: false,
+            unstarted: None,
         };
         self.open(&runtime, place, parent_session, built, call)
             .await
@@ -1356,22 +1377,110 @@ struct Built {
     child: Uuid,
     agent: Agent,
     wiring: Wiring,
-    /// Its lock, which a spawn's row may have been written without.
+    /// A followed-up child's lock; a spawn's is its row's guard's until its engine takes it.
     lock: Option<meka_base::fs::FileLock>,
     running: RunningGuard,
     conversation: Conversation,
     turn: meka_agent::TurnInput,
-    /// A spawn's, whose row was written now.
-    spawned: bool,
+    /// A spawn's row, written now, and its lock: none for a follow-up, whose row holds its
+    /// conversation, and stays whatever becomes of the call.
+    unstarted: Option<Unstarted>,
 }
 
-/// `step` of opening `child`, a spawn's row rolled back when it failed ([`unless_started`]): a
-/// followed-up child's row holds its conversation, and stays.
-async fn unless_opened<T>(store: &Store, child: Uuid, spawned: bool, step: Result<T>) -> Result<T> {
-    if spawned {
-        unless_started(store, child, step).await
-    } else {
-        step
+/// A spawned child's row from its write to its handoff: taken back unless the child's session
+/// takes its parts, since a row left behind is a sub-agent with no turn, which `agent_list`
+/// advertises and `agent_followup` would resume into an empty conversation. Taken back where a
+/// step in between fails ([`Self::roll_back`]) and where the call's future is dropped in between,
+/// as the turn or the run that holds the call being aborted drops it: neither the step's failure
+/// nor the handoff then runs.
+///
+/// Not held past the handoff: once the worker has started, a provider error or a cancellation
+/// leaves a conversation its parent may still read or follow up on.
+struct Unstarted(Option<UnstartedRow>);
+
+/// What taking a spawned child's row back needs.
+struct UnstartedRow {
+    store: Store,
+    runtime: WeakRuntime,
+    child: Uuid,
+    /// The child's lock, which its row may have been written without, until its engine takes it:
+    /// the row is taken back under it, so nothing takes the row in between.
+    lock: Option<meka_base::fs::FileLock>,
+    /// Whether the row was told created, as it is once its session's parts are made: taken back
+    /// from then on, it is told deleted.
+    told_created: bool,
+}
+
+impl Unstarted {
+    /// The row of `child`, just written under `lock` in `store`, told on `runtime`'s stream.
+    fn new(
+        store: &Store,
+        runtime: &WeakRuntime,
+        child: Uuid,
+        lock: Option<meka_base::fs::FileLock>,
+    ) -> Self {
+        Self(Some(UnstartedRow {
+            store: store.clone(),
+            runtime: runtime.clone(),
+            child,
+            lock,
+            told_created: false,
+        }))
+    }
+
+    /// The child's lock, for its engine, as its session's parts are made, which tell the row
+    /// created: what holds the parts holds the lock from here on.
+    fn told_created(&mut self) -> Option<meka_base::fs::FileLock> {
+        let row = self.0.as_mut()?;
+        row.told_created = true;
+        row.lock.take()
+    }
+
+    /// Take the row back now, for a step that failed, and wait for it: on a task of its own, so
+    /// it runs to its end, the row told deleted when it was told created, though the call's
+    /// future is dropped meanwhile.
+    async fn roll_back(mut self) {
+        if let Some(row) = self.0.take()
+            && let Err(died) = tokio::spawn(row.take_back()).await
+        {
+            tracing::warn!("the task taking back a sub-agent's row ended before it did: {died}");
+        }
+    }
+
+    /// The child's session took its parts: the row is its session's.
+    fn started(mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for Unstarted {
+    fn drop(&mut self) {
+        let Some(row) = self.0.take() else {
+            return;
+        };
+        match tokio::runtime::Handle::try_current() {
+            Ok(runtime) => {
+                runtime.spawn(row.take_back());
+            }
+            Err(_) => tracing::warn!(
+                "failed to take back the row of sub-agent {}, which never started, outside the \
+                 runtime",
+                row.child
+            ),
+        }
+    }
+}
+
+impl UnstartedRow {
+    /// Remove the row, under the child's lock where this still holds it, and tell it deleted when
+    /// it was told created and went.
+    async fn take_back(self) {
+        if roll_back(&self.store, self.child).await
+            && self.told_created
+            && let Some(runtime) = self.runtime.upgrade()
+        {
+            runtime.announce(ProcessEvent::SessionDeleted { id: self.child });
+        }
     }
 }
 

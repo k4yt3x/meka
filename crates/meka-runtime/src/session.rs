@@ -1371,7 +1371,9 @@ impl Session {
     /// once a serving serves the name it holds, its own or a later one: until then the record
     /// would name a profile the process may not serve. A name a rename gave the session is unserved
     /// only until a serving knows it, whether or not a turn ran since: lost after that, it is not
-    /// configured, which reading the file again does not change.
+    /// configured, which reading the file again does not change. A name the session holds that the
+    /// configuration lost to a rename another process made is replaced by the one its row holds
+    /// ([`Self::take_the_name_its_row_holds`]), and the record told.
     async fn refit(&mut self) {
         if self.rename_untold || self.profile_unserved {
             // The configuration served now knows the name or not, whichever serving it came from.
@@ -1389,7 +1391,8 @@ impl Session {
                 return;
             }
         }
-        if self.profiles.fit(&self.settings.profile) == self.fit_told {
+        let renamed = self.take_the_name_its_row_holds().await;
+        if !renamed && self.profiles.fit(&self.settings.profile) == self.fit_told {
             return;
         }
         match self.record().await {
@@ -1398,6 +1401,43 @@ impl Session {
                 tracing::warn!("failed to read the session's row after a serving: {error}")
             }
         }
+    }
+
+    /// Take the name the session's row holds for its profile, where the configuration served now
+    /// has that one and not the one the session holds: another process renamed the profile, which
+    /// moves the rows and tells no session here, and this process has read the file since. Taken
+    /// as a rename made here is ([`Self::renamed`]), in the settings and wherever the engine's
+    /// cell holds the old name, so the turn in flight keeps the provider it was admitted on and
+    /// the next admission resolves the name both now hold. Whether it took one.
+    ///
+    /// Never for a name a rename made here gave the session: its row holds that name too, and a
+    /// serving that does not know it yet is no sign the row moved.
+    async fn take_the_name_its_row_holds(&mut self) -> bool {
+        let serves = |fit: ProfileFit| fit.reads_images.is_some();
+        if self.profile_unserved || serves(self.profiles.fit(&self.settings.profile)) {
+            return false;
+        }
+        let Some(id) = self.id.get().copied() else {
+            return false;
+        };
+        let recorded = match self.store.recorded_profile(id).await {
+            Ok(Some(recorded)) => recorded,
+            Ok(None) => return false,
+            Err(error) => {
+                tracing::warn!("failed to read the profile session {id}'s row names: {error}");
+                return false;
+            }
+        };
+        if recorded == self.settings.profile || !serves(self.profiles.fit(&recorded)) {
+            return false;
+        }
+        self.agent
+            .cells()
+            .profile
+            .rename_profile(&self.settings.profile, &recorded);
+        self.settings.profile = recorded;
+        self.show();
+        true
     }
 
     /// A retention sweep the process ran took rows of the session's history: told to the
@@ -2427,8 +2467,8 @@ impl Session {
     /// lands is a change made, applied whatever the read of the row after it answers: a record
     /// whose row could not be read is handed over without one, and told again with its row once
     /// the row reads ([`Self::tell_the_record_owed`]). Changes to what the session already holds
-    /// write and publish nothing. No step emits or writes through the sink, whose channel only
-    /// this task reads, so all of it runs on this task.
+    /// and its row already records write and publish nothing. No step emits or writes through the
+    /// sink, whose channel only this task reads, so all of it runs on this task.
     async fn change(&mut self, changes: Vec<SettingChange>) -> Result<SessionRecord> {
         if matches!(self.state, State::Closing { .. }) {
             return Err(MekaError::SessionClosed);
@@ -2448,7 +2488,14 @@ impl Session {
             self.show();
         }
         let settings = Checked::held_all(&checked, &self.settings);
-        if settings == self.settings {
+        // The session can hold what its row does not record: a name a rename gave it and not the
+        // row, a level or a directory its opening took and could not write, the stand-in for a
+        // recorded level the configuration excludes. A change to what it holds is then still a
+        // change of the row, which is what the next opening and every other process read.
+        let recorded = before
+            .as_ref()
+            .is_none_or(|row| Checked::recorded_all(&checked, row));
+        if settings == self.settings && recorded {
             return Ok(SessionRecord {
                 settings: self.settings.clone(),
                 row: before,
@@ -4523,6 +4570,30 @@ impl Checked {
         checked.iter().fold(settings.clone(), |settings, checked| {
             checked.held(&settings)
         })
+    }
+
+    /// Whether `row` records each of `checked` already, the later change of a setting standing for
+    /// it: asked of the row's own columns, never of the settings read from it, which give a row
+    /// that records no level, or one the configuration excludes, the level a session would run at.
+    pub(super) fn recorded_all(checked: &[Self], row: &SessionSummary) -> bool {
+        let SessionPatch {
+            permission,
+            approvals,
+            cwd,
+            profile,
+            project,
+            // No change of a setting names the roots.
+            roots: _,
+            title,
+            pinned,
+        } = Self::patch_all(checked);
+        permission.is_none_or(|level| row.permission == Some(level))
+            && approvals.is_none_or(|approvals| row.approvals == approvals)
+            && cwd.is_none_or(|directory| row.cwd.as_ref() == Some(&directory))
+            && profile.is_none_or(|profile| row.profile == profile)
+            && project.is_none_or(|project| row.project == project)
+            && title.is_none_or(|title| row.title_set.then(|| row.title.clone()) == title)
+            && pinned.is_none_or(|pinned| row.pinned_at.is_some() == pinned)
     }
 
     /// What the row is written with for each of `checked`, in one write: a later change of a

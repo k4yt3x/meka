@@ -3616,6 +3616,56 @@ async fn a_change_to_the_value_held_writes_and_publishes_nothing() {
     assert!(records(&waiting(&mut events)).is_empty());
 }
 
+/// A change to a value the session holds is written, applied and told all the same where its row
+/// records another: the row is what the session's next turn, its next opening and every other
+/// process read, and a session can hold a profile, a level or a directory its row does not record.
+#[tokio::test(start_paused = true)]
+async fn a_change_to_the_value_held_is_written_where_the_row_records_another() {
+    let session = Setup::new(Vec::new()).open().await;
+    let elsewhere = tempfile::tempdir().expect("a directory");
+    let held = within(session.handle.status())
+        .await
+        .expect("status")
+        .record
+        .settings;
+    written_elsewhere(&session, meka_store::SessionPatch {
+        profile: Some("other-profile".to_string()),
+        permission: Some(Permission::Workspace),
+        cwd: Some(elsewhere.path().to_path_buf()),
+        ..Default::default()
+    })
+    .await;
+    let mut events = watch(&session.handle).await;
+    type Holds = fn(&meka_store::SessionSummary, &SessionSettings) -> bool;
+    let changes: [(SettingChange, Holds); 3] = [
+        (SettingChange::Profile(held.profile.clone()), |row, held| {
+            row.profile == held.profile
+        }),
+        (SettingChange::Level(held.level), |row, held| {
+            row.permission == Some(held.level)
+        }),
+        (
+            SettingChange::Directory(held.directory.clone()),
+            |row, held| row.cwd.as_ref() == Some(&held.directory),
+        ),
+    ];
+    for (change, holds) in changes {
+        let record = within(session.handle.set(change.clone()))
+            .await
+            .unwrap_or_else(|refused| panic!("{change:?}: {refused}"));
+        assert_eq!(record.settings, held, "{change:?}");
+        assert!(
+            holds(&stored_row(&session).await, &held),
+            "{change:?} is written to the row"
+        );
+        assert_eq!(
+            records(&waiting(&mut events)).len(),
+            1,
+            "{change:?} is told once"
+        );
+    }
+}
+
 /// Write `patch` to the row of `session` as another process writes a label: without the
 /// session's lock, while this one holds it.
 async fn written_elsewhere(session: &Opened, patch: meka_store::SessionPatch) {

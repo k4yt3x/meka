@@ -1415,6 +1415,34 @@ async fn a_dormant_session_s_change_to_what_its_row_holds_writes_nothing() {
     assert_eq!(row(&store, id).await.updated_at, before.updated_at);
 }
 
+/// A dormant session's change to the level it would run at is written where its row records
+/// none: the settings read from such a row give it the configured level, which the row does not
+/// say, so the change is one of the row.
+#[tokio::test(start_paused = true)]
+async fn a_dormant_session_s_change_to_the_level_its_row_does_not_record_is_written() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let store = runtime.store_for_test();
+    let id = stored(&install, &runtime).await;
+    store
+        .erase_recorded_permission(id)
+        .await
+        .expect("the level is erased");
+    assert_eq!(row(&store, id).await.permission, None);
+    let stands_in = within(runtime.catalog().show(id))
+        .await
+        .expect("shown")
+        .record
+        .settings
+        .level;
+    let record = within(runtime.catalog().set(id, SettingChange::Level(stands_in)))
+        .await
+        .expect("set");
+    assert_eq!(record.settings.level, stands_in);
+    assert_eq!(row(&store, id).await.permission, Some(stands_in));
+}
+
 /// How many records `subscription` holds now, read without waiting.
 fn records_told(subscription: &mut Subscription) -> usize {
     std::iter::from_fn(|| subscription.next().now_or_never().flatten())

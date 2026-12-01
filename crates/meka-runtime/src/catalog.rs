@@ -1018,8 +1018,9 @@ impl Catalog {
         if !labels {
             claim.hold(lock_dormant(store, id).await?);
         }
-        let settings = settings_of(&session_row(store, id).await?, config);
-        let changes = Checked::held_all(&checked, &settings) != settings;
+        // Asked of the row's own columns, as a resident session asks it of its row: the settings
+        // read from a row give one that records no level the level it would run at.
+        let changes = !Checked::recorded_all(&checked, &session_row(store, id).await?);
         if changes {
             store
                 .update_session(id, Checked::patch_all(&checked))

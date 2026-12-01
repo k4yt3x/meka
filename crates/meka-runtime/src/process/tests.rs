@@ -3045,6 +3045,71 @@ async fn a_rename_made_from_a_shell_is_taken_by_a_resident_session_once_the_file
     );
 }
 
+/// A profile renamed from a shell and read again here is the name a session resident here holds,
+/// shows and tells from then on, ahead of any turn: its row is the carrier, and the name it held
+/// is one the configuration no longer has.
+#[tokio::test(start_paused = true)]
+async fn a_rename_made_from_a_shell_is_what_a_resident_session_shows_once_the_file_is_read_again() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let id = stored(&install, &runtime).await;
+    let handle = runtime.session(id);
+    let mut events = within(handle.attach(Observer::default()))
+        .await
+        .expect("attached");
+    let config = install
+        .config_file()
+        .parent()
+        .expect("the config directory")
+        .to_path_buf();
+    let data = config
+        .parent()
+        .expect("the installation's root")
+        .join("data");
+    let shell = Directories::new(Some(config), Some(data));
+    within(crate::installation::profile::rename_profile(
+        "test-profile",
+        "renamed",
+        &runtime.store_for_test(),
+        &shell,
+    ))
+    .await
+    .expect("renamed from a shell");
+    within(handle.status()).await.expect("serves");
+    let before: Vec<Arc<Event>> = told(&mut events);
+    assert!(
+        !before
+            .iter()
+            .any(|event| matches!(&**event, Event::Session(record) if record.settings.profile == "renamed")),
+        "nothing here is told of the rename before the file is read again: {before:?}"
+    );
+
+    within(runtime.apply(crate::apply::InstallationEdit::Reload))
+        .await
+        .expect("read again");
+    // Behind the refit the reload sent.
+    let status = within(handle.status()).await.expect("serves");
+    assert_eq!(status.record.settings.profile, "renamed");
+    assert!(
+        status.record.profile.reads_images.is_some(),
+        "the profile it names is one the configuration has"
+    );
+    let (_, live) = runtime.lookup(id).expect("resident");
+    assert_eq!(
+        live.settings.map(|settings| settings.profile).as_deref(),
+        Some("renamed")
+    );
+    let records: Vec<String> = told(&mut events)
+        .iter()
+        .filter_map(|event| match &**event {
+            Event::Session(record) => Some(record.settings.profile.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(records, ["renamed"], "its record is told once, renamed");
+}
+
 /// Move resident session `id`'s row onto a profile the configuration has not, as another process
 /// may.
 pub(crate) async fn lose_its_profile(store: &Store, id: Uuid) {
