@@ -773,6 +773,17 @@ pub struct LoadedConversation {
     pub repair: Option<meka_base::conversation::Event>,
 }
 
+/// What a write of the conversation stamped beside its rows: the inbox items its message carries,
+/// each as the stamp left it, and the background tasks whose report it carries, each as its
+/// delivery left it.
+#[derive(Debug, Default)]
+pub struct Stamped {
+    /// The items stamped appended.
+    pub items: Vec<super::inbox::ChangedItem>,
+    /// The tasks stamped delivered.
+    pub tasks: Vec<meka_base::task::BackgroundTask>,
+}
+
 /// Where [`Store::save_compaction`] wrote each row, by what the row is.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CompactionRows {
@@ -1588,6 +1599,17 @@ const VIEW_FLOOR_SQL: &str =
 /// before turns were recorded is dated.
 const ROW_AGE_SQL: &str = "COALESCE((SELECT COALESCE(t.ended_at, t.started_at) FROM turns t WHERE \
                            t.id = m.turn_id), m.created_at)";
+
+/// The refusal of a write that was to carry the inbox items `ids`, taken back since its writer
+/// read them ([`super::inbox::taken_back_among`]).
+fn taken_back(ids: Vec<String>) -> MekaError {
+    MekaError::InboxItemsWithdrawn {
+        items: ids
+            .iter()
+            .filter_map(|id| Uuid::parse_str(id).ok())
+            .collect(),
+    }
+}
 
 fn stored_row_with_id(row: &rusqlite::Row<'_>) -> rusqlite::Result<(i64, StoredMessage)> {
     Ok((row.get(0)?, StoredMessage {
@@ -3017,6 +3039,11 @@ impl Store {
     /// transaction. The message carries their text, so the two facts have to land together: a
     /// stamp without the row would claim the model was shown words it never saw, and a row without
     /// the stamp would show them twice. Answers the row's id and each item it stamped.
+    ///
+    /// Refused as [`MekaError::InboxItemsWithdrawn`], naming them, with nothing written, when any
+    /// of `inbox_items` was taken back since its caller read it: the event was built on that read,
+    /// and what was taken back is not carried into the conversation. The caller writes again
+    /// without them.
     pub async fn save_event_marking_inbox(
         &self,
         session_id: Uuid,
@@ -3024,9 +3051,33 @@ impl Store {
         inbox_items: &[Uuid],
         turn: Option<Uuid>,
     ) -> Result<(i64, Vec<super::inbox::ChangedItem>)> {
-        let appended = inbox_items.iter().map(Uuid::to_string).collect();
-        self.save_row(session_id, PreparedEvent::from_event(event), appended, turn)
+        self.save_event_carrying(session_id, event, inbox_items, &[], turn)
             .await
+            .map(|(position, stamped)| (position, stamped.items))
+    }
+
+    /// [`Self::save_event_marking_inbox`] for a message that also carries the report of the
+    /// background tasks `outcomes`, stamping each delivered in the same transaction: an outcome is
+    /// delivered by the write of the message that reports it and by nothing ahead of it, so a
+    /// process that dies on either side of the write leaves the two agreeing, the report in the
+    /// conversation and its task delivered, or neither. Answers the row's id and what it stamped.
+    pub async fn save_event_carrying(
+        &self,
+        session_id: Uuid,
+        event: &meka_base::conversation::Event,
+        inbox_items: &[Uuid],
+        outcomes: &[String],
+        turn: Option<Uuid>,
+    ) -> Result<(i64, Stamped)> {
+        let appended = inbox_items.iter().map(Uuid::to_string).collect();
+        self.save_row(
+            session_id,
+            PreparedEvent::from_event(event),
+            appended,
+            outcomes.to_vec(),
+            turn,
+        )
+        .await
     }
 
     /// Persist the withdrawal of a prompt and offer the inbox items it carried again, in one
@@ -3074,7 +3125,8 @@ impl Store {
     ///
     /// An empty batch is a no-op. `updated_at` is bumped once at the end of the batch rather than
     /// once per row, so the row reflects the batch's commit time. Answers the rows' ids, in the
-    /// batch's order, and each item it stamped.
+    /// batch's order, and each item it stamped. Refused as [`Self::save_event_marking_inbox`] is
+    /// when an item was taken back since its caller read it.
     pub async fn save_events_atomic_marking_inbox(
         &self,
         session_id: Uuid,
@@ -3082,11 +3134,28 @@ impl Store {
         inbox_items: &[Uuid],
         turn: Option<Uuid>,
     ) -> Result<(Vec<i64>, Vec<super::inbox::ChangedItem>)> {
+        self.save_events_atomic_carrying(session_id, events, inbox_items, &[], turn)
+            .await
+            .map(|(positions, stamped)| (positions, stamped.items))
+    }
+
+    /// [`Self::save_events_atomic_marking_inbox`] for a batch whose message also carries the
+    /// report of the background tasks `outcomes`, each stamped delivered in the batch's
+    /// transaction for the reason [`Self::save_event_carrying`] gives. Answers the rows' ids and
+    /// what the batch stamped.
+    pub async fn save_events_atomic_carrying(
+        &self,
+        session_id: Uuid,
+        events: Vec<impl Into<RecordedEvent>>,
+        inbox_items: &[Uuid],
+        outcomes: &[String],
+        turn: Option<Uuid>,
+    ) -> Result<(Vec<i64>, Stamped)> {
         let prepared: Vec<PreparedEvent> = events
             .into_iter()
             .map(|event| PreparedEvent::from_recorded(&event.into()))
             .collect();
-        self.save_prepared_atomic(session_id, prepared, inbox_items, turn)
+        self.save_prepared_atomic(session_id, prepared, inbox_items, outcomes, turn)
             .await
     }
 
@@ -3102,14 +3171,31 @@ impl Store {
         kept: &[meka_base::conversation::Message],
         turn: Option<Uuid>,
     ) -> Result<CompactionRows> {
+        self.save_compaction_carrying(session_id, boundary, kept, &[], turn)
+            .await
+            .map(|(rows, _)| rows)
+    }
+
+    /// [`Self::save_compaction`] for a compaction that carries to disk, in its summary or among
+    /// what it kept, a message no write of its own had saved, which reports the background tasks
+    /// `outcomes`: each is stamped delivered in the compaction's transaction, for the reason
+    /// [`Self::save_event_carrying`] gives. Answers the rows and each task it stamped.
+    pub async fn save_compaction_carrying(
+        &self,
+        session_id: Uuid,
+        boundary: &meka_base::conversation::Event,
+        kept: &[meka_base::conversation::Message],
+        outcomes: &[String],
+        turn: Option<Uuid>,
+    ) -> Result<(CompactionRows, Vec<meka_base::task::BackgroundTask>)> {
         let prepared: Vec<PreparedEvent> = std::iter::once(PreparedEvent::from_event(boundary))
             .chain(kept.iter().map(|message| {
                 PreparedEvent::from_event(&meka_base::conversation::Event::Append(message.clone()))
                     .kept()
             }))
             .collect();
-        let (positions, _) = self
-            .save_prepared_atomic(session_id, prepared, &[], turn)
+        let (positions, stamped) = self
+            .save_prepared_atomic(session_id, prepared, &[], outcomes, turn)
             .await?;
         // In the order written: `link_kept_copies` puts its repair after the last copy.
         let mut positions = positions.into_iter();
@@ -3117,11 +3203,14 @@ impl Store {
             MekaError::Internal("a compaction's write answered no boundary".to_string())
         })?;
         let copies = positions.by_ref().take(kept.len()).collect();
-        Ok(CompactionRows {
-            boundary,
-            copies,
-            repair: positions.next(),
-        })
+        Ok((
+            CompactionRows {
+                boundary,
+                copies,
+                repair: positions.next(),
+            },
+            stamped.tasks,
+        ))
     }
 
     /// The one transaction both doors above write through.
@@ -3130,12 +3219,14 @@ impl Store {
         session_id: Uuid,
         prepared: Vec<PreparedEvent>,
         inbox_items: &[Uuid],
+        outcomes: &[String],
         turn: Option<Uuid>,
-    ) -> Result<(Vec<i64>, Vec<super::inbox::ChangedItem>)> {
+    ) -> Result<(Vec<i64>, Stamped)> {
         if prepared.is_empty() {
-            return Ok((Vec::new(), Vec::new()));
+            return Ok((Vec::new(), Stamped::default()));
         }
         let appended: Vec<String> = inbox_items.iter().map(Uuid::to_string).collect();
+        let outcomes = outcomes.to_vec();
         let now = self.clock.now().to_rfc3339();
         let session_id_str = session_id.to_string();
         let turn = turn.map(|turn| turn.to_string());
@@ -3148,6 +3239,10 @@ impl Store {
                 // when another process holds the write lock.
                 let transaction = connection
                     .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+                let taken_back = super::inbox::taken_back_among(&transaction, &appended)?;
+                if !taken_back.is_empty() {
+                    return Ok(Err(taken_back));
+                }
                 link_kept_copies(&transaction, &session_id_str, &mut prepared)?;
                 let mut positions = Vec::with_capacity(prepared.len());
                 for prepared in &prepared {
@@ -3159,18 +3254,24 @@ impl Store {
                         turn.as_deref(),
                     )?);
                 }
-                let stamped = super::inbox::stamp_appended(&transaction, &appended, &now)?;
+                let items = super::inbox::stamp_appended(&transaction, &appended, &now)?;
+                let tasks = super::background::stamp_delivered_in(&transaction, &outcomes, &now)?;
                 transaction.execute(
                     "UPDATE sessions SET updated_at = ?1 WHERE id = ?2",
                     rusqlite::params![now, session_id_str],
                 )?;
                 transaction.commit()?;
-                Ok((positions, stamped))
+                Ok(Ok((positions, items, tasks)))
             })
             .await
             .map_err(|error| {
                 MekaError::Database(format!("failed to save event batch atomically: {error}"))
+            })?
+            .map(|(positions, items, tasks)| {
+                let tasks = super::background::decoded(tasks);
+                (positions, Stamped { items, tasks })
             })
+            .map_err(taken_back)
     }
 
     /// Persist a set of imported sessions (a root plus its sub-agent descendants): the `sessions`
@@ -3742,8 +3843,9 @@ impl Store {
         session_id: Uuid,
         prepared: PreparedEvent,
         appended_inbox_items: Vec<String>,
+        reported_outcomes: Vec<String>,
         turn: Option<Uuid>,
-    ) -> Result<(i64, Vec<super::inbox::ChangedItem>)> {
+    ) -> Result<(i64, Stamped)> {
         let now = self.clock.now().to_rfc3339();
         let turn = turn.map(|turn| turn.to_string());
         self.connection
@@ -3752,6 +3854,11 @@ impl Store {
                 // without its session's `updated_at` moving is ordered wrong in every listing and
                 // judged expired by the retention sweep despite the turn that wrote it.
                 let transaction = connection.transaction()?;
+                let taken_back =
+                    super::inbox::taken_back_among(&transaction, &appended_inbox_items)?;
+                if !taken_back.is_empty() {
+                    return Ok(Err(taken_back));
+                }
                 let position = insert_event(
                     &transaction,
                     &session_id.to_string(),
@@ -3759,17 +3866,24 @@ impl Store {
                     &now,
                     turn.as_deref(),
                 )?;
-                let stamped =
+                let items =
                     super::inbox::stamp_appended(&transaction, &appended_inbox_items, &now)?;
+                let tasks =
+                    super::background::stamp_delivered_in(&transaction, &reported_outcomes, &now)?;
                 transaction.execute(
                     "UPDATE sessions SET updated_at = ?1 WHERE id = ?2",
                     rusqlite::params![now, session_id.to_string()],
                 )?;
                 transaction.commit()?;
-                Ok((position, stamped))
+                Ok(Ok((position, items, tasks)))
             })
             .await
-            .map_err(|error| MekaError::Database(format!("failed to save message: {error}")))
+            .map_err(|error| MekaError::Database(format!("failed to save message: {error}")))?
+            .map(|(position, items, tasks)| {
+                let tasks = super::background::decoded(tasks);
+                (position, Stamped { items, tasks })
+            })
+            .map_err(taken_back)
     }
 
     /// Persist the cumulative `/status` counters onto the session row so they survive resume. The

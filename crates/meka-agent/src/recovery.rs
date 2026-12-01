@@ -133,8 +133,9 @@ pub(super) struct TurnRecovery {
     pub(super) prompt_only_events: usize,
     /// What becomes of the prompt if the turn ends unanswered: the input's own answer at open,
     /// and [`meka_base::conversation::PromptRetention::Keep`] once an interrupt has landed a
-    /// background outcome on the prompt, since the row is stamped delivered and the message is
-    /// the report's only copy. The one place the answer is held, read where the turn ends.
+    /// background outcome on the prompt, since the save that joined it stamped the row delivered
+    /// and the message is the report's only copy. The one place the answer is held, read where
+    /// the turn ends.
     pub(super) retention: meka_base::conversation::PromptRetention,
     /// Bounds the emergency compact-and-retry on a [`MekaError::ContextOverflow`] so a request
     /// that stays too large after one compaction fails cleanly instead of looping.
@@ -605,9 +606,8 @@ impl TurnRecovery {
         if self.user_saved {
             return Ok(());
         }
-        let event = meka_base::conversation::Event::Append(prompt.clone());
         agent
-            .save_event_marking_inbox(session_id, &event, &self.inbox_ids)
+            .save_unsaved_prompt(session_id, prompt, &self.inbox_ids)
             .await?;
         self.user_saved = true;
         agent.in_ledger(crate::ledger::TurnLedger::prompt_saved);
@@ -703,22 +703,30 @@ impl TurnRecovery {
         text: String,
         said: Option<meka_base::ports::Notice>,
     ) -> Result<()> {
-        let mut nudge = Message::nudge_message(kind, text.clone());
-        let arrivals = agent.take_arrivals(session_id, &self.inbox_ids).await;
-        nudge.content.extend(arrivals.blocks());
-        agent
-            .save_carrying(
-                session_id,
-                vec![
-                    meka_store::RecordedEvent {
-                        event: meka_base::conversation::Event::Append(reply.message.clone()),
-                        reply: reply.reply.clone(),
-                    },
-                    meka_base::conversation::Event::Append(nudge.clone()).into(),
-                ],
-                &arrivals,
-            )
-            .await?;
+        let mut arrivals = agent.take_arrivals(session_id, &self.inbox_ids).await;
+        // Built again without an item taken back between the boundary's read and the save, which
+        // the save refuses to carry: the nudge stands whatever rides behind it.
+        let nudge = loop {
+            let mut nudge = Message::nudge_message(kind, text.clone());
+            nudge.content.extend(arrivals.blocks());
+            let carried = agent
+                .save_carrying(
+                    session_id,
+                    vec![
+                        meka_store::RecordedEvent {
+                            event: meka_base::conversation::Event::Append(reply.message.clone()),
+                            reply: reply.reply.clone(),
+                        },
+                        meka_base::conversation::Event::Append(nudge.clone()).into(),
+                    ],
+                    &arrivals,
+                )
+                .await?;
+            match carried {
+                super::turn::Carried::Saved => break nudge,
+                super::turn::Carried::TakenBack(taken_back) => arrivals.without(&taken_back)?,
+            }
+        };
         messages.append(reply.message.clone());
         messages.append(nudge);
         agent

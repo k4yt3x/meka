@@ -49,7 +49,7 @@ use tokio::{
 use uuid::Uuid;
 
 use super::{
-    arrivals::{PutBack, SessionArrivals, Take},
+    arrivals::{SessionArrivals, Take},
     assembly::{refuse_a_spawned_session, release_what_the_deleted_held},
     edits::{self, Compact, Compacted, Fork, ForkedCopy, RewindTo, Rewound, Transcript},
     event::{
@@ -660,10 +660,12 @@ impl Drop for Task {
 /// and the turn's result.
 type Ran = (Option<Conversation>, Result<TurnOutcome>);
 
-/// What the settle of a dead turn answers: what it recorded, and the conversation read again.
+/// What the settle of a dead turn answers: what it recorded, the conversation read again, and the
+/// outcomes the turn's last write delivered with nobody told.
 struct Settled {
     settlement: Option<TurnSettlement>,
     conversation: Result<Conversation>,
+    delivered: Vec<BackgroundTask>,
 }
 
 /// What a turn was opened for, which its end settles.
@@ -676,7 +678,8 @@ enum Origin {
         offered: Vec<InboxItem>,
         taken: InboxTaken,
     },
-    /// Outcomes that were ready, which its task claims: the engine puts back what it did not read.
+    /// Outcomes that were ready, which its task reads: those no message of the turn carried stay
+    /// ready.
     Outcomes,
     /// A compaction its caller asked for between turns, answered as it ends: nothing waits on it.
     Compaction,
@@ -688,7 +691,7 @@ enum Origin {
 enum Prepared {
     /// An input built already, which the outcomes ready to ride with it join on the task.
     Input(meka_agent::TurnInput),
-    /// The outcomes ready, claimed on the task, as a turn of their own.
+    /// The outcomes ready, read on the task, as a turn of their own.
     Outcomes,
     /// A compaction between turns, as a turn of its own.
     Compaction(Compact),
@@ -1009,7 +1012,7 @@ impl Session {
         {
             // Not read while a turn waits for the engine's admission, so commands are served in the
             // order they were sent and nobody is shown a turn the engine may still refuse. What
-            // bounds the wait is the claim of the outcomes that ride with the turn, then the
+            // bounds the wait is the read of the outcomes that ride with the turn, then the
             // engine's admission (the catch-up after a failed save, the MCP grace, the session's
             // row and the turn's), and for a turn whose task died meanwhile, the settle of it.
             let serving = self.mailbox_open && !self.awaits_the_engine() && !self.awaits_its_turn();
@@ -1978,8 +1981,8 @@ impl Session {
     }
 
     /// A round's boundary asks what has arrived: the steers and interrupts waiting now, but what
-    /// the turn carries, and, when it asks, the outcomes ready, claimed as every claim of the
-    /// session's is ([`Self::claim_ready_outcomes`]). Read on this task, behind everything the
+    /// the turn carries, and, when it asks, the outcomes ready ([`Self::ready_outcomes`]), which
+    /// the turn holds from here. Read on this task, behind everything the
     /// engine said before asking; it changes no row. The interrupts the cell held are let go as
     /// the take begins, whatever the read then answers, so a cut that found nothing, or a read
     /// that failed, is not made again for the same one: what still waits is a later boundary's,
@@ -2026,7 +2029,7 @@ impl Session {
                 }
             }
             if outcomes {
-                arrived.outcomes = self.claim_ready_outcomes().await;
+                arrived.outcomes = self.ready_outcomes().await;
             }
         }
         if answer.send(arrived).is_err() {
@@ -2037,76 +2040,72 @@ impl Session {
     }
 
     /// A turn's opening asks for the outcomes ready to ride with it, as its task asks the engine's
-    /// readiness first: claimed as a boundary's take claims them.
+    /// readiness first: read as a boundary's take reads them.
     async fn answer_claim(&mut self, answer: oneshot::Sender<Vec<BackgroundTask>>) {
-        let claimed = self.claim_ready_outcomes().await;
-        send_back(answer, claimed);
+        let ready = self.ready_outcomes().await;
+        send_back(answer, ready);
         #[cfg(any(test, feature = "testing"))]
         self.abort_after_the_take_if_asked();
     }
 
-    /// Claim the session's outcomes ready: listed, stamped, written into the ledger of the turn in
-    /// flight, so a turn whose task dies before it reads the answer has them put back, and each
-    /// row the stamp answered told, ahead of the row that will carry it. What the stamp won, as it
-    /// left the rows. Every claim the session makes is this one, so each is told once, as made;
-    /// one made while the session closes leaves out the tasks a release stopped.
-    async fn claim_ready_outcomes(&mut self) -> Vec<BackgroundTask> {
+    /// The session's outcomes ready, as their rows stand, for the turn in flight to carry: one
+    /// read while the session closes leaves out the tasks a release stopped. The read writes
+    /// nothing and tells nothing. An outcome is delivered by the save of the message that carries
+    /// its report, in that save's transaction, so a turn that ends before then, refused, failed,
+    /// stopped or dead with its process, leaves the outcome ready as it was; until then the turn
+    /// holds it in its ledger, where only this process, which holds the session's lock, reads.
+    async fn ready_outcomes(&self) -> Vec<BackgroundTask> {
         let leaving_out = match &self.state {
-            State::Closing { release, .. } => release.stopped_tasks.clone(),
-            _ => Vec::new(),
+            State::Closing { release, .. } => release.stopped_tasks.as_slice(),
+            _ => &[],
         };
         let Some(session) = self.id.get().copied() else {
             return Vec::new();
         };
-        let background = self.store.background_store();
-        let ready = match background.list_undelivered_background_tasks(session).await {
-            Ok(ready) => ready,
+        match self
+            .store
+            .background_store()
+            .list_undelivered_background_tasks(session)
+            .await
+        {
+            Ok(mut ready) => {
+                ready.retain(|task| !leaving_out.contains(&task.id));
+                ready
+            }
             Err(error) => {
                 tracing::warn!("failed to load background task outcomes: {error}");
-                return Vec::new();
+                Vec::new()
             }
-        };
-        let ids: Vec<String> = ready
+        }
+    }
+
+    /// Hand the session's outcomes ready back to whoever let the session go, which shows them
+    /// itself: listed, stamped delivered with no message carrying them, and each row the stamp
+    /// answered told. What the stamp won, as it left the rows; the tasks a release stopped are
+    /// left out.
+    async fn hand_back_ready_outcomes(&mut self) -> Vec<BackgroundTask> {
+        let ids: Vec<String> = self
+            .ready_outcomes()
+            .await
             .into_iter()
             .map(|task| task.id)
-            .filter(|id| !leaving_out.contains(id))
             .collect();
-        let claimed = match background.mark_background_tasks_delivered(&ids).await {
-            Ok(claimed) => claimed,
+        let delivered = match self
+            .store
+            .background_store()
+            .mark_background_tasks_delivered(&ids)
+            .await
+        {
+            Ok(delivered) => delivered,
             Err(error) => {
                 tracing::warn!("failed to stamp background outcomes as delivered: {error}");
                 return Vec::new();
             }
         };
-        if let Some(flight) = self.turn_flight() {
-            flight.turn.ledger.claim(&claimed);
-        }
-        for row in &claimed {
+        for row in &delivered {
             self.told(row.clone());
         }
-        claimed
-    }
-
-    /// The turn in flight, or the settle of its dead task, puts back the outcomes `put` names,
-    /// claimed for a message that will not carry them: released, and each row the release
-    /// answered told, before the answer.
-    async fn put_back(&mut self, put: PutBack) {
-        let PutBack { outcomes, answer } = put;
-        let ids: Vec<String> = outcomes.into_iter().map(|task| task.id).collect();
-        match self
-            .store
-            .background_store()
-            .release_background_tasks(&ids)
-            .await
-        {
-            Ok(released) => {
-                for row in released {
-                    self.told(row);
-                }
-            }
-            Err(error) => tracing::warn!("failed to put background outcomes back: {error}"),
-        }
-        send_back(answer, ());
+        delivered
     }
 
     /// Abort the running turn's task when a test asked for that once the next take or opening's
@@ -2282,8 +2281,8 @@ impl Session {
 
     /// What becomes of the work a turn was opened for, now that it `ended`: one policy for every
     /// origin, by what that origin holds. A person's prompt is the engine's, by its retention, and
-    /// so are the outcomes a turn claimed, which it puts back when it did not read them. Items a
-    /// turn was opened on are delivered when it ended well, and untouched when it opened on
+    /// so are the outcomes a turn held, which stay ready when no message of it carried them. Items
+    /// a turn was opened on are delivered when it ended well, and untouched when it opened on
     /// nothing; what of them still waits is taken back when somebody stopped it, left for whoever
     /// serves the session next when the stop was its holder going, whether the turn then ended on
     /// the stop, failed or was given up on, put off with a growing delay when it failed in a way
@@ -3026,7 +3025,7 @@ impl Session {
     }
 
     /// Keep on the release what the closing session stopped, however it came to: `told` runs told
-    /// to stop and the tasks `recorded` stopped, of which no claim takes one.
+    /// to stop and the tasks `recorded` stopped, of which no read takes one.
     fn stopped_while_closing(&mut self, told: usize, recorded: &[String]) {
         if let State::Closing { release, .. } = &mut self.state {
             release.runs_stopped += told;
@@ -3394,14 +3393,14 @@ impl Session {
                 asked: Asked::of(&prompt.kind),
             }));
         }
-        // Claimed here, once the runs have ended, and whatever ended the turn, unlike the claim a
-        // turn makes: nothing starts after this, so a turn that could not start now is no reason
-        // to hold them. What was ready when the release was asked is claimed, and what a stopped
-        // turn put back since; a task a release stopped is not, its outcome left for the session's
-        // next opening to report. No claim is made ahead of the close, so none is lost to a release
-        // that does not reach it. Told ahead of the close.
+        // Handed back here, once the runs have ended, and whatever ended the turn, unlike the
+        // read a turn makes: nothing starts after this, so a turn that could not start now is no
+        // reason to hold them. What was ready when the release was asked is handed back, and what
+        // a stopped turn held and no message of its carried; a task a release stopped is not, its
+        // outcome left for the session's next opening to report. Nothing is stamped ahead of the
+        // close, so none is lost to a release that does not reach it. Told ahead of the close.
         let outcomes = if undelivered == Undelivered::HandBack && self.agent.background_enabled() {
-            self.claim_ready_outcomes().await
+            self.hand_back_ready_outcomes().await
         } else {
             Vec::new()
         };
@@ -3504,7 +3503,7 @@ impl Session {
                 Taken::Ask(ask) => self.asked(*ask),
                 Taken::Take(take) => self.answer_take(*take).await,
                 Taken::Claim(answer) => self.answer_claim(answer).await,
-                Taken::PutBack(put) => self.put_back(*put).await,
+                Taken::Task(row) => self.told(*row),
                 Taken::Run(request) => self.run_request(*request).await,
             }
         }
@@ -3692,7 +3691,11 @@ impl Session {
                     Ok(Settled {
                         settlement,
                         conversation,
+                        delivered,
                     }) => {
+                        for row in delivered {
+                            self.told(row);
+                        }
                         let conversation = conversation
                             .inspect_err(|error| {
                                 tracing::warn!(
@@ -3729,12 +3732,14 @@ impl Session {
     fn settle(&mut self, died: &JoinError, given_up: bool) {
         tracing::warn!("the turn's task died: {died}; the turn is settled from its ledger");
         let agent = Arc::clone(&self.agent);
+        let store = self.store.clone();
         let Some(flight) = self.turn_flight() else {
             return;
         };
         let stopped_for = flight.turn.cancellation.reason().filter(|_| given_up);
         let task = tokio::spawn(settle_dead(
             agent,
+            store,
             flight.turn.ledger.clone(),
             task_died(),
             stopped_for,
@@ -4409,8 +4414,8 @@ pub(super) async fn take_back_item(store: &Store, item: Uuid) -> Result<InboxIte
     }
 }
 
-/// Send the engine `answered` for what it asked of the session: of its runs, the outcomes a turn's
-/// opening claims, or a put-back. An engine that stopped waiting has stopped what asked.
+/// Send the engine `answered` for what it asked of the session: of its runs, or the outcomes a
+/// turn's opening reads. An engine that stopped waiting has stopped what asked.
 fn send_back<T>(answer: tokio::sync::oneshot::Sender<T>, answered: T) {
     if answer.send(answered).is_err() {
         tracing::debug!("the engine stopped waiting for what it asked of the session");
@@ -4670,7 +4675,7 @@ struct Begun {
 }
 
 /// A turn's task: the conversation read first when the last turn's death left it unread, the
-/// outcomes ready claimed, then the turn, whose first act is the engine's own admission.
+/// outcomes ready read, then the turn, whose first act is the engine's own admission.
 async fn run_turn(
     agent: Arc<Agent>,
     arrivals: Arc<SessionArrivals>,
@@ -4703,8 +4708,8 @@ async fn run_turn(
         }
         Prepared::Outcomes => {
             let (outcomes, waited) = claim_outcomes(&agent, &arrivals, cancellation.token()).await;
-            // Another claimer, a turn's pause or another process, took them first, or a turn
-            // cannot start now: they wait for one that can.
+            // A turn's pause delivered them first, or a turn cannot start now: they wait for one
+            // that can.
             if outcomes.is_empty() {
                 return (Some(conversation), Err(MekaError::EmptyPrompt));
             }
@@ -4728,8 +4733,8 @@ async fn run_turn(
             return (Some(conversation), compacted);
         }
     };
-    // In the ledger before the first await after the claim, so a turn whose task dies from here
-    // on has the outcomes it claimed put back.
+    // In the ledger before the first await after the read, so the settle of a turn whose task
+    // dies from here on knows which outcomes it held.
     let input = input.identified(id).ledger(ledger);
     let stop = cancellation.token().clone();
     let turn = agent.run_turn(&mut conversation, input, cancellation);
@@ -4768,12 +4773,13 @@ async fn compact_between_turns(
     Ok(TurnOutcome::of(record.last_stop()))
 }
 
-/// The session's outcomes not delivered yet, claimed for a turn to carry when one can: none when
-/// the session runs no background work, has no row, or a turn could not start now, so that a
-/// claim, which is one-way, is not made for nothing. The session makes the claim, asked through
-/// `arrivals`, and tells it. Beside them, the turn's MCP grace when the question waited it out, so
-/// the turn does not wait it again. A `stop` ends the wait with nothing claimed and no grace handed
-/// on: a turn of outcomes alone then opens on nothing, and any other goes on to its own admission,
+/// The session's outcomes not delivered yet, read for a turn to carry when one can: none when the
+/// session runs no background work, has no row, or a turn could not start now, so that a turn of
+/// outcomes alone does not open to be refused. The session reads them, asked through `arrivals`;
+/// the save of the turn's opening delivers them. Beside them, the turn's MCP grace when the
+/// question waited it out, so the turn does not wait it again. A `stop` ends the wait with nothing
+/// read and no grace handed on: a turn of outcomes alone then opens on nothing, and any other goes
+/// on to its own admission,
 /// which refuses it while a server still connects and otherwise opens it, to stop at the top of
 /// its first round.
 async fn claim_outcomes(
@@ -4797,17 +4803,40 @@ async fn claim_outcomes(
 }
 
 /// Settle a turn whose task died, then read the conversation again, which died with the task.
+///
+/// A task that dies inside the save of a message carrying outcomes may leave the message written,
+/// and the outcomes delivered with it, before the write was reported to the session. What the
+/// turn held for a message it had not seen saved is read as the store holds it, and what that
+/// write delivered is answered for the session to tell. Read ahead of the settle, whose own save
+/// of the turn's opening reports what it delivers like any write: read after it, those would be
+/// told twice.
 async fn settle_dead(
     agent: Arc<Agent>,
+    store: Store,
     ledger: TurnLedger,
     failure: MekaError,
     stopped_for: Option<CancelReason>,
 ) -> Settled {
+    let mut delivered = Vec::new();
+    for outcome in ledger.claimed() {
+        match store
+            .background_store()
+            .background_task_by_id(&outcome.id)
+            .await
+        {
+            Ok(Some(row)) if row.delivered_at.is_some() => delivered.push(row),
+            Ok(_) => {}
+            Err(error) => {
+                tracing::warn!("failed to read background task {}: {error}", outcome.id);
+            }
+        }
+    }
     let settlement = agent.settle_dead_turn(&ledger, &failure, stopped_for).await;
     let conversation = read_again(&agent).await;
     Settled {
         settlement,
         conversation,
+        delivered,
     }
 }
 

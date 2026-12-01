@@ -231,6 +231,12 @@ pub enum MekaError {
     #[error("inbox item {item} is already in the conversation; only a turn can answer it now")]
     InboxItemAppended { item: uuid::Uuid },
 
+    /// Inbox items a write was to carry into the conversation were taken back since its writer
+    /// read them: nothing was written, and the writer makes the write again without them. The
+    /// store's answer to the engine, which no caller of either is told.
+    #[error("{} inbox item(s) were taken back ahead of the write that carried them", items.len())]
+    InboxItemsWithdrawn { items: Vec<uuid::Uuid> },
+
     /// No turn of the session has this id: none began on it, or it is another session's.
     #[error("no turn {turn} began on this session")]
     TurnNotFound { turn: uuid::Uuid },
@@ -1340,6 +1346,7 @@ impl MekaError {
             | Self::ToolExecution { .. }
             | Self::ToolRegistration { .. }
             | Self::Internal(_)
+            | Self::InboxItemsWithdrawn { .. }
             | Self::OpensNoSession
             | Self::McpConnection { .. }
             | Self::McpToolExecution { .. }
@@ -1482,6 +1489,7 @@ impl MekaError {
             | Self::ToolExecution { .. }
             | Self::ToolRegistration { .. }
             | Self::Internal(_)
+            | Self::InboxItemsWithdrawn { .. }
             | Self::OpensNoSession
             | Self::McpConnection { .. }
             | Self::McpToolExecution { .. }

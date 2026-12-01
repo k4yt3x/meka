@@ -211,12 +211,12 @@ impl BackgroundStore {
     /// A session's finished-but-unreported tasks, oldest first. The delivery poll's query; served
     /// by `idx_background_tasks_session_id_status`.
     ///
-    /// This and [`Self::mark_background_tasks_delivered`] are two statements, not one transaction,
-    /// so two processes that both list before either marks would each render the same outcome. That
-    /// is currently unreachable (delivery only happens inside a session, and a session is held by
-    /// one process at a time from the moment its row exists), so the pair rests on the session
-    /// lock rather than on its own atomicity. Anything that ever lets two hosts open one
-    /// session at once has to make this a transaction first.
+    /// What a turn reads here it holds in memory until the save of the message that carries the
+    /// report stamps the row ([`stamp_delivered_in`]), so two readers of one session would each
+    /// render the same outcome. Delivery only happens inside a session, and a session is held by
+    /// one process at a time from the moment its row exists, so the read rests on the session
+    /// lock. Anything that ever lets two hosts open one session at once has to give the read a
+    /// claim in the store first.
     pub async fn list_undelivered_background_tasks(
         &self,
         session_id: Uuid,
@@ -231,103 +231,36 @@ impl BackgroundStore {
         .await
     }
 
-    /// Stamp outcomes as delivered, answering each row the stamp won as the stamp left it, in the
-    /// order of `ids`: a row another claimer stamped first is not answered.
-    ///
-    /// Called *before* the turn runs: an outcome that reliably wedges the process would otherwise
-    /// be redelivered on every restart, turning one bad result into a boot loop. Losing one report
-    /// is the cheaper failure.
-    ///
-    /// A schedule's occurrence is spent only once its fire is in the inbox
-    /// ([`crate::schedule::ScheduleStore::queue_fire`]), because a lease plus an attempt
-    /// ceiling gives it the same boot-loop protection without paying an occurrence for every
-    /// crash. A background outcome has no lease to hold, so it keeps the cruder rule.
+    /// Stamp outcomes as delivered with no message of the conversation carrying them, answering
+    /// each row the stamp won as the stamp left it, in the order of `ids`: a row stamped already
+    /// is not answered. For a session let go by a run that shows the outcomes itself; an outcome a
+    /// turn reports is stamped by the save of the message that carries it
+    /// ([`crate::Store::save_event_carrying`]), and by nothing ahead of it.
     pub async fn mark_background_tasks_delivered(
         &self,
         ids: &[String],
-    ) -> meka_base::error::Result<Vec<BackgroundTask>> {
-        let delivered_at = self.clock.now().to_rfc3339();
-        // One transaction, so a failure part-way cannot leave half a batch stamped. The caller
-        // renders every one of these into a single turn, and stamping only some of them would
-        // repeat the rest alongside it on the next tick.
-        self.stamp_delivered(
-            ids,
-            "UPDATE background_tasks SET delivered_at = ?2 WHERE id = ?1 AND delivered_at IS NULL",
-            Some(delivered_at),
-            "failed to mark tasks delivered",
-        )
-        .await
-    }
-
-    /// Put claimed outcomes back in the undelivered pool, for a claimer whose save of the message
-    /// carrying them failed: a later turn then reads them, where otherwise nothing would. Answers
-    /// each row it put back as it left it, in the order of `ids`: one that was not delivered is
-    /// not answered. A crash releases nothing, which keeps the rule
-    /// [`Self::mark_background_tasks_delivered`] gives.
-    pub async fn release_background_tasks(
-        &self,
-        ids: &[String],
-    ) -> meka_base::error::Result<Vec<BackgroundTask>> {
-        self.stamp_delivered(
-            ids,
-            "UPDATE background_tasks SET delivered_at = ?2 \
-             WHERE id = ?1 AND delivered_at IS NOT NULL",
-            None,
-            "failed to release background outcomes",
-        )
-        .await
-    }
-
-    /// Run `update`, which sets `delivered_at` to `?2` on the row `?1` when it moves it, over each
-    /// of `ids` in one transaction, and read each row it moved in that transaction, after its
-    /// update: the rows as the write left them, which no other writer can change before the
-    /// commit. A row that moved and does not decode is said and left out. `failed` words the
-    /// error.
-    async fn stamp_delivered(
-        &self,
-        ids: &[String],
-        update: &'static str,
-        delivered_at: Option<String>,
-        failed: &'static str,
     ) -> meka_base::error::Result<Vec<BackgroundTask>> {
         if ids.is_empty() {
             return Ok(Vec::new());
         }
         let ids = ids.to_vec();
+        let delivered_at = self.clock.now().to_rfc3339();
         let rows = self
             .connection
             .call(move |connection| -> rusqlite::Result<_> {
+                // One transaction, so a failure part-way cannot leave half a batch stamped: the
+                // caller shows every one of these at once, and stamping only some of them would
+                // have the rest reported beside it later.
                 let transaction = connection.transaction()?;
-                let mut moved = Vec::new();
-                {
-                    let mut stamp = transaction.prepare(update)?;
-                    let mut read = transaction.prepare(
-                        "SELECT id, session_id, tool, label, status, outcome, scratchpad_entry, \
-                         started_at, finished_at, announced_at, delivered_at, subagent_id \
-                         FROM background_tasks WHERE id = ?1",
-                    )?;
-                    for id in &ids {
-                        if stamp.execute(rusqlite::params![id, delivered_at])? == 1 {
-                            moved.push(read.query_row([id], BackgroundTaskRow::read)?);
-                        }
-                    }
-                }
+                let stamped = stamp_delivered_in(&transaction, &ids, &delivered_at)?;
                 transaction.commit()?;
-                Ok(moved)
+                Ok(stamped)
             })
             .await
-            .map_err(|error| MekaError::Database(format!("{failed}: {error}")))?;
-        Ok(rows
-            .into_iter()
-            .filter_map(|row| {
-                let id = row.id.clone();
-                row.decode()
-                    .inspect_err(|error| {
-                        tracing::warn!("skipping unreadable background task {id}: {error}");
-                    })
-                    .ok()
-            })
-            .collect())
+            .map_err(|error| {
+                MekaError::Database(format!("failed to mark tasks delivered: {error}"))
+            })?;
+        Ok(decoded(rows))
     }
 
     /// A session's finished-but-unannounced tasks, oldest first.
@@ -356,8 +289,8 @@ impl BackgroundStore {
         .await
     }
 
-    /// Stamp a batch announced. One transaction, for the reason
-    /// [`Self::mark_background_tasks_delivered`] gives.
+    /// Stamp a batch announced. One transaction, so a failure part-way cannot leave half a batch
+    /// stamped.
     pub async fn mark_background_tasks_announced(
         &self,
         ids: &[String],
@@ -590,6 +523,51 @@ impl BackgroundStore {
             .collect())
     }
 }
+
+/// Stamp each of `ids` delivered at `now`, inside `transaction`, and read each row the stamp moved
+/// after its update: the rows as the write leaves them, which no other writer can change before
+/// the commit. A row stamped already is not moved, and not answered. The one statement that
+/// delivers an outcome: the save of the message that carries its report runs it in its own
+/// transaction, so the stamp and the message land together or not at all.
+pub(crate) fn stamp_delivered_in(
+    transaction: &rusqlite::Transaction<'_>,
+    ids: &[String],
+    now: &str,
+) -> rusqlite::Result<Vec<BackgroundTaskRow>> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut stamp = transaction.prepare_cached(
+        "UPDATE background_tasks SET delivered_at = ?2 WHERE id = ?1 AND delivered_at IS NULL",
+    )?;
+    let mut read = transaction.prepare_cached(
+        "SELECT id, session_id, tool, label, status, outcome, scratchpad_entry, \
+         started_at, finished_at, announced_at, delivered_at, subagent_id \
+         FROM background_tasks WHERE id = ?1",
+    )?;
+    let mut moved = Vec::new();
+    for id in ids {
+        if stamp.execute(rusqlite::params![id, now])? == 1 {
+            moved.push(read.query_row([id], BackgroundTaskRow::read)?);
+        }
+    }
+    Ok(moved)
+}
+
+/// The tasks `rows` decode to: one that does not decode is said and left out.
+pub(crate) fn decoded(rows: Vec<BackgroundTaskRow>) -> Vec<BackgroundTask> {
+    rows.into_iter()
+        .filter_map(|row| {
+            let id = row.id.clone();
+            row.decode()
+                .inspect_err(|error| {
+                    tracing::warn!("skipping unreadable background task {id}: {error}");
+                })
+                .ok()
+        })
+        .collect()
+}
+
 /// Raw `background_tasks` row, decoded outside the database closure so a parse failure can be
 /// logged and skipped individually.
 pub(crate) struct BackgroundTaskRow {

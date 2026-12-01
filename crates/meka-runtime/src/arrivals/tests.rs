@@ -773,10 +773,10 @@ async fn the_reads_for_turns_in_flight_end_at_a_shutdown_and_with_the_process() 
 
 // The outcomes.
 
-/// An outcome a boundary claimed for a turn whose task dies before it reads the answer is put back:
-/// the claim is in the turn's ledger before the session answers.
+/// An outcome a boundary read for a turn whose task dies before it reads the answer stays ready:
+/// the read writes nothing.
 #[tokio::test(start_paused = true)]
-async fn an_outcome_claimed_for_a_turn_that_dies_before_it_reads_the_answer_is_put_back() {
+async fn an_outcome_read_for_a_turn_that_dies_before_it_reads_the_answer_stays_ready() {
     let install = Install::new();
     let scripts = Scripts::new();
     let runtime = install.open(&scripts, Serves::Held).await;

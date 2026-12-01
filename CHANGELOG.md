@@ -121,6 +121,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- An inbox item withdrawn as a turn was reading it is no longer carried into the conversation.
+- A background task's result is marked delivered by the save of the message that reports it.
+- A process killed as a turn opened no longer leaves a task's result reported by no message.
 - Renaming an account while another Meka runs on it no longer leaves the account needing a login.
 - A Meka whose account is renamed or removed elsewhere refuses turns until restarted or reloaded.
 - A session is never created, imported or moved onto a project removed at that moment.

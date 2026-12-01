@@ -24,13 +24,12 @@ pub trait Arrivals: Send + Sync {
     async fn interrupt(&self, session: Uuid, carried: &[Uuid]);
 
     /// What a round's boundary takes: the steers and interrupts waiting for `session` now, oldest
-    /// first, but `carried`; and, when `outcomes`, the background outcomes ready, claimed. Nothing
-    /// when it cannot be read: what waits is taken at the next boundary.
+    /// first, but `carried`; and, when `outcomes`, the background outcomes ready, as their rows
+    /// stand. Reading an outcome writes nothing: it is ready until the save of a message that
+    /// carries its report delivers it, so the turn that reads it holds it in its ledger, and is
+    /// handed it again by a read made before that save. Nothing when it cannot be read: what waits
+    /// is taken at the next boundary.
     async fn take(&self, session: Uuid, carried: &[Uuid], outcomes: bool) -> Arrived;
-
-    /// Put `outcomes`, claimed for a message that will not carry them after all, back among the
-    /// outcomes ready, for a later turn to read.
-    async fn put_back(&self, outcomes: &[BackgroundTask]);
 }
 
 /// What a round's boundary took.
@@ -38,7 +37,7 @@ pub trait Arrivals: Send + Sync {
 pub struct Arrived {
     /// Steers and interrupts, a schedule's fires among them, oldest first.
     pub items: Vec<InboxItem>,
-    /// The outcomes claimed, which the turn holds until the message that carries them is saved.
+    /// The outcomes ready, which the turn holds until the message that carries them is saved.
     pub outcomes: Vec<BackgroundTask>,
 }
 
@@ -102,22 +101,17 @@ impl Arrivals for StoreArrivals {
             }
         };
         let outcomes = if outcomes {
-            meka_tools::background::claim_outcomes_now(&self.store, session).await
+            self.store
+                .background_store()
+                .list_undelivered_background_tasks(session)
+                .await
+                .unwrap_or_else(|error| {
+                    tracing::warn!("failed to load background task outcomes: {error}");
+                    Vec::new()
+                })
         } else {
             Vec::new()
         };
         Arrived { items, outcomes }
-    }
-
-    async fn put_back(&self, outcomes: &[BackgroundTask]) {
-        let ids: Vec<String> = outcomes.iter().map(|task| task.id.clone()).collect();
-        if let Err(error) = self
-            .store
-            .background_store()
-            .release_background_tasks(&ids)
-            .await
-        {
-            tracing::warn!("failed to put background outcomes back: {error}");
-        }
     }
 }

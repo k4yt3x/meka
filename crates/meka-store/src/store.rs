@@ -86,7 +86,7 @@ pub use self::{
         CompactionRows, ForkOverrides, HistoryEdge, HistoryEntry, HistoryKind, HistoryReply,
         ImportSessionRecord, LoadedConversation, LogRow, RecordedEvent, Rewound, Said, SaidStamp,
         SessionFilter, SessionMetaRow, SessionPatch, SessionReach, SessionSummary, SessionSweep,
-        SourceLock, SpawnTerms, SubAgentLocks, TurnSweep, is_rewound, normalize_title,
+        SourceLock, SpawnTerms, Stamped, SubAgentLocks, TurnSweep, is_rewound, normalize_title,
     },
 };
 

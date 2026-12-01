@@ -1187,3 +1187,99 @@ async fn a_row_that_cannot_be_read_is_left_out_of_a_writes_answer_and_the_write_
         "the write stands for the row it could not read"
     );
 }
+
+/// A write that would carry an item taken back since its writer read it writes nothing and names
+/// the item, through the door for one row and the door for a round alike, and the item stays as
+/// its withdrawal left it; made again without it, the write carries the rest. An item withdrawn
+/// once its words were in the conversation refuses no write: its stamp is there already.
+#[tokio::test]
+async fn a_write_carries_no_item_taken_back_since_it_was_read() {
+    use meka_base::conversation::{Event, Message};
+    let (store, session_id) = store_with_session().await;
+    let inbox = store.inbox_store();
+    let enqueue = async |body: &str| {
+        inbox
+            .enqueue(item(session_id, InboxClass::Steer, body))
+            .await
+            .expect("enqueue")
+            .id
+    };
+    let (stays, taken_back) = (enqueue("stays").await, enqueue("taken back").await);
+    // Both read as pending by a turn, which builds its message on them; then one is taken back.
+    let read = inbox
+        .take_pending(session_id, &[], Utc::now())
+        .await
+        .expect("read");
+    assert_eq!(read.len(), 2);
+    assert!(matches!(
+        inbox
+            .withdraw(taken_back, None, None)
+            .await
+            .expect("withdraw"),
+        Withdrawal::Withdrawn(Some(_))
+    ));
+    let rows = async || store.last_log_row(session_id).await.expect("the log reads");
+    let before = rows().await;
+    let carrying = Event::Append(Message::user_turn("", "both items", Vec::new()));
+
+    let refused = store
+        .save_event_marking_inbox(session_id, &carrying, &[stays, taken_back], None)
+        .await;
+    assert!(
+        matches!(&refused, Err(MekaError::InboxItemsWithdrawn { items }) if items == &[taken_back]),
+        "{refused:?}"
+    );
+    let refused = store
+        .save_events_atomic_marking_inbox(
+            session_id,
+            vec![carrying.clone()],
+            &[stays, taken_back],
+            None,
+        )
+        .await;
+    assert!(
+        matches!(&refused, Err(MekaError::InboxItemsWithdrawn { items }) if items == &[taken_back]),
+        "{refused:?}"
+    );
+    assert_eq!(rows().await, before, "a refused write wrote no row");
+    let state = async |id| inbox.get(id).await.expect("get").expect("row");
+    assert_eq!(state(stays).await.state(), InboxState::Pending);
+    let withdrawn = state(taken_back).await;
+    assert_eq!(
+        (withdrawn.state(), withdrawn.appended_at),
+        (InboxState::Withdrawn, None)
+    );
+
+    let (_, stamped) = store
+        .save_event_marking_inbox(
+            session_id,
+            &Event::Append(Message::user_turn("", "the one that stays", Vec::new())),
+            &[stays],
+            None,
+        )
+        .await
+        .expect("written without it");
+    assert_eq!(ids(&stamped), vec![stays]);
+    // A rewrite that carried a message to disk stamps what still waits, and never the other.
+    let stamped = inbox
+        .stamp_appended_after_rewrite(&[stays, taken_back])
+        .await
+        .expect("stamp");
+    assert!(stamped.is_empty(), "{stamped:?}");
+    assert_eq!(state(taken_back).await.appended_at, None);
+    assert!(inbox.mark_delivered(session_id).await.is_ok());
+    assert_eq!(state(taken_back).await.state(), InboxState::Withdrawn);
+
+    // The words of `stays` are in the conversation: a stamp by its id touches nothing from here
+    // on, withdrawn or not, and a write that names it is no write of an item taken back.
+    store
+        .run_sql_for_test(&format!(
+            "UPDATE inbox_items SET withdrawn_at = '{}' WHERE id = '{stays}'",
+            Utc::now().to_rfc3339()
+        ))
+        .await;
+    store
+        .save_event_marking_inbox(session_id, &carrying, &[stays], None)
+        .await
+        .expect("an item in the conversation already refuses nothing");
+}

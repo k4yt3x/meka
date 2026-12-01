@@ -84,7 +84,8 @@ pub struct TurnInput {
     prompt: Prompt,
     images: Vec<ImageSource>,
     retention: PromptRetention,
-    /// Finished background work folded in ahead of the prompt, already claimed.
+    /// Finished background work folded in ahead of the prompt, which the turn holds until the
+    /// save of its opening delivers it.
     riding: Vec<meka_base::task::BackgroundTask>,
     /// Inbox items carried after the words. Empty from every host door, and the turn then reads
     /// what is waiting for itself once it knows its session, so no door can forget; a driver
@@ -221,9 +222,9 @@ impl TurnInput {
         })
     }
 
-    /// A batch of outcomes that earned a turn of its own. Always kept: the rows are stamped
-    /// delivered before the turn starts, and handed out again only if the turn is refused before
-    /// it opens or cannot store them.
+    /// A batch of outcomes that earned a turn of its own. Always kept: the save of the opening
+    /// stamps the rows delivered, and they are handed out again only if the turn is refused
+    /// before it opens or cannot store them.
     pub fn outcomes(outcomes: Vec<meka_base::task::BackgroundTask>) -> Self {
         Self {
             prompt: Prompt::Outcomes(outcomes),
@@ -259,8 +260,9 @@ impl TurnInput {
         self
     }
 
-    /// Fold claimed outcomes in ahead of the prompt. A prompt carrying outcomes is kept whatever
-    /// its own retention says, because the rows exist nowhere else once stamped.
+    /// Fold outcomes in ahead of the prompt. A prompt carrying outcomes is kept whatever its own
+    /// retention says, because its save stamps the rows delivered and the report then exists
+    /// nowhere else.
     pub fn riding(mut self, outcomes: Vec<meka_base::task::BackgroundTask>) -> Self {
         self.retention = meka_tools::background::retention_carrying(&outcomes, self.retention);
         self.riding = outcomes;
@@ -285,7 +287,7 @@ impl TurnInput {
 
     /// Tell the ledger the turn and the outcomes it starts out holding, as soon as the input
     /// knows them: a turn whose future is dropped before it is first polled never reaches its own
-    /// start, and the outcomes riding it are the ledger's to put back all the same.
+    /// start, and the outcomes riding it are the ledger's to let go of all the same.
     fn begin_the_ledger(&self) {
         self.ledger.begin(self.turn_id, self.outcome_rows());
     }
@@ -764,23 +766,102 @@ impl Agent {
         session_id: Uuid,
         event: &meka_base::conversation::Event,
     ) -> Result<()> {
-        self.save_event_marking_inbox(session_id, event, &[]).await
+        self.note_save(
+            self.journal
+                .save_event(session_id, event, &[], &[], self.current_turn())
+                .await
+                .map(drop),
+        )
     }
 
-    /// [`crate::Journal::save_event`] stamping `inbox_items`, naming the turn this agent is
-    /// running.
+    /// [`crate::Journal::save_event`] stamping `inbox_items` and delivering `outcomes`, naming the
+    /// turn this agent is running: the save of a message built on a read of those items, which
+    /// carries the report of those outcomes. An item taken back since is no failure of the save:
+    /// nothing was written, and the caller builds the message again without what
+    /// [`Carried::TakenBack`] names.
     pub(super) async fn save_event_marking_inbox(
         &self,
         session_id: Uuid,
         event: &meka_base::conversation::Event,
         inbox_items: &[Uuid],
+        outcomes: &[String],
+    ) -> Result<Carried> {
+        let saved = self
+            .journal
+            .save_event(
+                session_id,
+                event,
+                inbox_items,
+                outcomes,
+                self.current_turn(),
+            )
+            .await;
+        match saved {
+            Err(MekaError::InboxItemsWithdrawn { items }) => Ok(Carried::TakenBack(items)),
+            saved => self.note_save(saved).map(|_| Carried::Saved),
+        }
+    }
+
+    /// Save `prompt`, a turn's opening, as it stands, under `turn`, stamping what of `inbox_items`
+    /// still waits and delivering `outcomes`, whose report it carries: the save of an opening its
+    /// turn could not save as it was built. The message has gone to a provider since, or was the
+    /// last a dead turn held, so it is written as it reads; an item taken back meanwhile is left
+    /// as its withdrawal left it, and no request is taken to have delivered it.
+    pub(crate) async fn save_prompt_as_it_stands(
+        &self,
+        session_id: Uuid,
+        prompt: &Message,
+        inbox_items: &[Uuid],
+        outcomes: &[String],
+        turn: Option<Uuid>,
     ) -> Result<()> {
-        self.note_save(
-            self.journal
-                .save_event(session_id, event, inbox_items, self.current_turn())
-                .await
-                .map(drop),
-        )
+        let event = meka_base::conversation::Event::Append(prompt.clone());
+        let mut stamped = inbox_items.to_vec();
+        loop {
+            let saved = self
+                .journal
+                .save_event(session_id, &event, &stamped, outcomes, turn)
+                .await;
+            let Err(MekaError::InboxItemsWithdrawn { items }) = saved else {
+                return saved.map(drop);
+            };
+            let before = stamped.len();
+            stamped.retain(|id| !items.contains(id));
+            if stamped.len() == before {
+                return Err(taken_back_unnamed());
+            }
+        }
+    }
+
+    /// [`Self::save_prompt_as_it_stands`] for the turn this agent is running, whose eager save of
+    /// its opening failed: the outcomes it delivers are those the turn's ledger says the opening
+    /// carries.
+    pub(super) async fn save_unsaved_prompt(
+        &self,
+        session_id: Uuid,
+        prompt: &Message,
+        inbox_items: &[Uuid],
+    ) -> Result<()> {
+        let outcomes = self.outcomes_of_the_unsaved_prompt();
+        let saved = self
+            .save_prompt_as_it_stands(
+                session_id,
+                prompt,
+                inbox_items,
+                &outcomes,
+                self.current_turn(),
+            )
+            .await;
+        self.note_save(saved)
+    }
+
+    /// The outcomes the running turn's opening carries that no save has delivered: none once the
+    /// opening is on disk, or while no turn runs.
+    pub(super) fn outcomes_of_the_unsaved_prompt(&self) -> Vec<String> {
+        self.turn_ledger()
+            .and_then(|ledger| ledger.prompt())
+            .map(|prompt| prompt.outcomes)
+            .unwrap_or_default()
     }
 
     /// [`crate::Journal::save_event_resetting_inbox`] naming the turn this agent is running.
@@ -838,6 +919,7 @@ impl Agent {
                     session_id,
                     events.into_iter().map(Into::into).collect(),
                     &[],
+                    &[],
                     self.current_turn(),
                 )
                 .await
@@ -845,54 +927,78 @@ impl Agent {
         )
     }
 
-    /// Save a round that carries `arrivals`, its items stamped with the round: the one door for
-    /// a round [`Self::take_arrivals`] read for. The outcomes among them were claimed on reading,
-    /// so a save that fails puts them back, where nothing else would offer them again; an item
-    /// is unstamped then and is offered again the same way. A session that stays loaded may then
-    /// read either twice, once from the round its memory kept and once from the next turn, which
-    /// is the side to fail on: a restart reads the store, which lacks the round.
+    /// Save a round that carries `arrivals`, its items stamped and its outcomes delivered with the
+    /// round, in the one write: the one door for a round [`Self::take_arrivals`] read for. A save
+    /// that fails stamped neither, so the turn lets the outcomes go and an item is offered again
+    /// the same way. A session that stays loaded may then read either twice, once from the round
+    /// its memory kept and once from the next turn, which is the side to fail on: a restart reads
+    /// the store, which lacks the round.
+    ///
+    /// An item taken back since the boundary read it is no failure of the save: nothing was
+    /// written, the outcomes stay the turn's, and the caller builds the round again on what
+    /// [`BoundaryArrivals::without`] leaves of `arrivals`.
     pub(super) async fn save_carrying(
         &self,
         session_id: Uuid,
         events: Vec<impl Into<meka_store::RecordedEvent>>,
         arrivals: &BoundaryArrivals,
-    ) -> Result<()> {
-        let saved = self.note_save(
-            self.journal
-                .save_events(
-                    session_id,
-                    events.into_iter().map(Into::into).collect(),
-                    &arrivals.item_ids(),
-                    self.current_turn(),
-                )
-                .await
-                .map(drop),
-        );
-        match &saved {
-            Ok(()) => self.in_ledger(|ledger| ledger.unclaim(arrivals.outcomes())),
-            Err(_) => self.put_back(arrivals.outcomes()).await,
+    ) -> Result<Carried> {
+        let saved = self
+            .journal
+            .save_events(
+                session_id,
+                events.into_iter().map(Into::into).collect(),
+                &arrivals.item_ids(),
+                &arrivals.outcome_ids(),
+                self.current_turn(),
+            )
+            .await;
+        if let Err(MekaError::InboxItemsWithdrawn { items }) = saved {
+            return Ok(Carried::TakenBack(items));
         }
-        saved
+        let saved = self.note_save(saved);
+        // Saved, a message carries them; not saved, they are ready for a later read. Either way
+        // the turn holds them no longer.
+        self.put_back(arrivals.outcomes());
+        saved.map(|_| Carried::Saved)
     }
 
-    /// Put `outcomes`, claimed for a message that will not carry them after all, back in the
-    /// undelivered pool: a later turn then reads them, where otherwise nothing would. The running
-    /// turn holds them no longer once they are back: a turn whose task dies before then leaves
-    /// them in its ledger, for its settle to put back.
-    pub(super) async fn put_back(&self, outcomes: &[meka_base::task::BackgroundTask]) {
+    /// Let go of `outcomes`, which the running turn holds for a message to carry: the message was
+    /// saved, which delivered them, or will not carry them after all, and they are ready still,
+    /// for this turn's next boundary or a later turn to read. Nothing is written: an outcome is
+    /// delivered by the save of the message that reports it, and until then the hold is the
+    /// turn's own, in its ledger.
+    pub(super) fn put_back(&self, outcomes: &[meka_base::task::BackgroundTask]) {
         if outcomes.is_empty() {
             return;
         }
-        self.arrivals.put_back(outcomes).await;
         self.in_ledger(|ledger| ledger.unclaim(outcomes));
     }
 }
 
+/// What a save of a message built on a read of inbox items answered.
+pub(super) enum Carried {
+    /// Written, each item it carries stamped with it.
+    Saved,
+    /// Not written: these items were taken back since they were read, by this process or
+    /// another, and the store carries none of them into the conversation. The message is built
+    /// again without them.
+    TakenBack(Vec<Uuid>),
+}
+
+/// What a save refused for items taken back is failed with when it names none of the items it was
+/// asked to stamp: built again, the message would be refused again, with nothing to leave out.
+fn taken_back_unnamed() -> MekaError {
+    MekaError::Internal(
+        "the store refused to carry inbox items it did not name among those read".to_string(),
+    )
+}
+
 /// What a round boundary carries behind the round's own blocks, as [`Agent::take_arrivals`] read
 /// it: the finished background outcomes first, then the inbox items, so the person's words come
-/// last. The outcomes are claimed already, by the compare-and-swap every claimer makes, and
-/// rendered once, so the text the conversation holds is the text every host shows; the items are
-/// stamped with the round's save ([`Agent::save_carrying`]).
+/// last. The outcomes are the turn's, held in its ledger, and rendered once, so the text the
+/// conversation holds is the text every host shows; they are delivered, and the items stamped,
+/// with the round's save ([`Agent::save_carrying`]).
 pub(super) struct BoundaryArrivals {
     items: Vec<meka_base::inbox::InboxItem>,
     outcomes: Vec<meka_base::task::BackgroundTask>,
@@ -925,8 +1031,23 @@ impl BoundaryArrivals {
         self.items.iter().map(|item| item.id).collect()
     }
 
-    /// The outcomes among the blocks: each row is stamped, so the message that holds them is
-    /// their only copy.
+    pub(super) fn outcome_ids(&self) -> Vec<String> {
+        self.outcomes.iter().map(|task| task.id.clone()).collect()
+    }
+
+    /// Leave out the items `taken_back` names, which a save refused to carry
+    /// ([`Carried::TakenBack`]): refused as a fault of the store's when it names none of them,
+    /// since a round built again on the same items would be refused the same way.
+    pub(super) fn without(&mut self, taken_back: &[Uuid]) -> Result<()> {
+        let before = self.items.len();
+        self.items.retain(|item| !taken_back.contains(&item.id));
+        if self.items.len() == before {
+            return Err(taken_back_unnamed());
+        }
+        Ok(())
+    }
+
+    /// The outcomes among the blocks, which the save of the message that holds them delivers.
     pub(super) fn outcomes(&self) -> &[meka_base::task::BackgroundTask] {
         &self.outcomes
     }
@@ -1230,9 +1351,10 @@ impl Agent {
     /// servers checked.
     ///
     /// [`Self::run_turn`] gates on this itself, deliberately before it touches the conversation, so
-    /// a refused turn leaves no trace and puts back the outcomes it was to carry. A claimer asks it
-    /// first so as not to claim a batch only for it to go back, which is why the answer is public,
-    /// and hands the turn the [`GraceWaited`] it answers, so the turn waits its grace once.
+    /// a refused turn leaves no trace and lets go of the outcomes it was to carry. Whoever reads
+    /// the outcomes for a turn asks it first, so as not to open a turn of them only for it to be
+    /// refused, which is why the answer is public, and hands the turn the [`GraceWaited`] it
+    /// answers, so the turn waits its grace once.
     pub async fn ensure_ready_for_turn(&self, stop: &CancellationToken) -> Readiness {
         if self.wait_out_the_grace(stop).await.is_err() {
             return Readiness::Stopped;
@@ -1419,7 +1541,7 @@ impl Agent {
                 .match_the_store_after_a_failed_save(session_id, messages)
                 .await
         {
-            self.put_back(&outcomes).await;
+            self.put_back(&outcomes);
             return Err(error);
         }
         // Admitted BEFORE touching session state / message history so a refused turn leaves no
@@ -1429,7 +1551,7 @@ impl Agent {
             .admit_turn(messages, &input, cancellation.token())
             .await
         {
-            self.put_back(&outcomes).await;
+            self.put_back(&outcomes);
             return Err(refused);
         }
         // What the servers listed up to here, those that connected in the grace among them, is
@@ -1448,7 +1570,7 @@ impl Agent {
             None => match self.create_session_for_turn().await {
                 Ok(session_id) => session_id,
                 Err(error) => {
-                    self.put_back(&outcomes).await;
+                    self.put_back(&outcomes);
                     return Err(error);
                 }
             },
@@ -1532,7 +1654,7 @@ impl Agent {
             Err(error) => {
                 self.close_from_ledger(&ledger, Err(&error), None, self.serving_fallback())
                     .await;
-                self.put_back(&ledger.claimed()).await;
+                self.put_back(&ledger.claimed());
                 return Err(error);
             }
         };
@@ -1800,7 +1922,7 @@ impl Agent {
         // for the id it was handed would open on nothing for as long as that goes on. The items
         // handed in are also the fallback for a read that fails.
         let handed_in = inbox;
-        let inbox = match self
+        let mut inbox = match self
             .store
             .inbox_store()
             .take_pending(session_id, &[], self.store.clock().now())
@@ -1817,69 +1939,105 @@ impl Agent {
                 handed_in
             }
         };
-        if spoken.is_empty() && images.is_empty() && inbox.is_empty() && report.is_none() {
-            // Everything this turn was opened on was withdrawn while it was starting. Nothing
-            // to say, and a message that says nothing is not sent; the world-state snapshot
-            // rendered for it goes back to what the model has actually seen, as a withdrawn
-            // prompt's does.
-            *self.last_rendered_world.write().await = world_state_rollback;
-            if resumed {
-                messages.restore_resumed_notice();
-            }
-            return Err(MekaError::EmptyPrompt);
-        }
-        // Build the user message once (context block, a report, the words, any input images) and
-        // reuse it for both the in-memory append and every persist path below, so attached images
-        // survive resume. The report ahead of the words: finished background work is what the
-        // words that follow may be about, and a report the model has just read is the one it
-        // answers.
-        let mut user_message = Message::turn_opening(
+        let says_nothing_else = spoken.is_empty() && images.is_empty() && report.is_none();
+        // What the message says beside the items, built once (context block, a report, the words,
+        // any input images) and reused for the in-memory append and every persist path below, so
+        // attached images survive resume. The report ahead of the words: finished background work
+        // is what the words that follow may be about, and a report the model has just read is the
+        // one it answers.
+        let said = Message::turn_opening(
             context_block,
             report.into_iter().chain(spoken).collect(),
             images,
         );
-        // The items' blocks follow everything the message holds so far.
-        let late = late_fires(&inbox, user_message.content.len());
-        // After the words, one block each: an item is somebody else's message, and joined to the
-        // words it would read as part of them.
-        user_message
-            .content
-            .extend(inbox.iter().map(|item| inbox_block(item, false)));
-        let inbox_ids: Vec<Uuid> = inbox.iter().map(|item| item.id).collect();
-        // Captured around the append rather than in the `TurnRecovery` literal, which is built
-        // after a proactive compaction may have moved the conversation under both. See their
-        // field documentation for what each one is measured against. The compaction, if it runs,
-        // then replaces this with `SUSPECT_FLOOR_AFTER_REWRITE`.
-        let suspect_floor = messages.len();
-        messages.append(user_message.clone());
-        let prompt_only_events = messages.events_len();
-        ledger.open_prompt(
-            user_message.clone(),
-            &outcomes,
-            inbox_ids.clone(),
-            retention,
-            messages.len(),
-        );
-        // Persist the user message eagerly, before the first provider call, or a crash during the
-        // provider round trip would lose it from disk. On a transient database failure the lazy
-        // save path retries; `user_eagerly_saved` suppresses double-writes on the happy path.
-        let user_event = meka_base::conversation::Event::Append(user_message.clone());
-        let user_eagerly_saved = match self
-            .save_event_marking_inbox(session_id, &user_event, &inbox_ids)
-            .await
-        {
-            Ok(()) => {
-                ledger.prompt_saved();
-                true
+        // The message is built on the read above and saved in a write of its own, and an item
+        // can be taken back between the two, by this process or another: the save then refuses to
+        // carry it, and the message is built again without it.
+        let opened = loop {
+            if says_nothing_else && inbox.is_empty() {
+                break Err(MekaError::EmptyPrompt);
             }
-            Err(error) => {
-                tracing::warn!(
-                    "failed to persist the user message; retrying on the first provider \
-                     response: {error}"
-                );
-                false
-            }
+            let mut user_message = said.clone();
+            // The items' blocks follow everything the message holds so far.
+            let late = late_fires(&inbox, user_message.content.len());
+            // After the words, one block each: an item is somebody else's message, and joined to
+            // the words it would read as part of them.
+            user_message
+                .content
+                .extend(inbox.iter().map(|item| inbox_block(item, false)));
+            let inbox_ids: Vec<Uuid> = inbox.iter().map(|item| item.id).collect();
+            // Captured around the append rather than in the `TurnRecovery` literal, which is
+            // built after a proactive compaction may have moved the conversation under both. See
+            // their field documentation for what each one is measured against. The compaction, if
+            // it runs, then replaces this with `SUSPECT_FLOOR_AFTER_REWRITE`.
+            let suspect_floor = messages.len();
+            messages.append(user_message.clone());
+            let prompt_only_events = messages.events_len();
+            ledger.open_prompt(
+                user_message.clone(),
+                &outcomes,
+                inbox_ids.clone(),
+                retention,
+                messages.len(),
+            );
+            // Persist the user message eagerly, before the first provider call, or a crash during
+            // the provider round trip would lose it from disk. On a transient database failure
+            // the lazy save path retries; `user_eagerly_saved` suppresses double-writes on the
+            // happy path.
+            let user_event = meka_base::conversation::Event::Append(user_message.clone());
+            let reported: Vec<String> = outcomes.iter().map(|task| task.id.clone()).collect();
+            let user_eagerly_saved = match self
+                .save_event_marking_inbox(session_id, &user_event, &inbox_ids, &reported)
+                .await
+            {
+                Ok(Carried::Saved) => {
+                    ledger.prompt_saved();
+                    true
+                }
+                // Nothing was written: the message leaves memory and the ledger as it leaves no
+                // row, and what is left of the items opens the turn.
+                Ok(Carried::TakenBack(taken_back)) => {
+                    messages.pop_unsaved();
+                    ledger.forget_prompt();
+                    let read = inbox.len();
+                    inbox.retain(|item| !taken_back.contains(&item.id));
+                    if inbox.len() == read {
+                        break Err(taken_back_unnamed());
+                    }
+                    continue;
+                }
+                Err(error) => {
+                    tracing::warn!(
+                        "failed to persist the user message; retrying on the first provider \
+                         response: {error}"
+                    );
+                    false
+                }
+            };
+            break Ok((
+                user_message,
+                inbox_ids,
+                late,
+                suspect_floor,
+                prompt_only_events,
+                user_eagerly_saved,
+            ));
         };
+        let (user_message, inbox_ids, late, suspect_floor, prompt_only_events, user_eagerly_saved) =
+            match opened {
+                Ok(opened) => opened,
+                Err(unopened) => {
+                    // Everything this turn was opened on was withdrawn while it was starting.
+                    // Nothing to say, and a message that says nothing is not sent; the world-state
+                    // snapshot rendered for it goes back to what the model has actually seen, as a
+                    // withdrawn prompt's does.
+                    *self.last_rendered_world.write().await = world_state_rollback;
+                    if resumed {
+                        messages.restore_resumed_notice();
+                    }
+                    return Err(unopened);
+                }
+            };
         opened_on.record(&inbox_ids);
         self.cells
             .events
@@ -2359,9 +2517,10 @@ impl Agent {
                     let arrivals = self
                         .take_arrivals(session_id, &run.recovery.inbox_ids)
                         .await;
-                    if !arrivals.is_empty() {
-                        self.append_reply_arrivals(session_id, messages, round_events, arrivals)
-                            .await?;
+                    if self
+                        .append_reply_arrivals(session_id, messages, &round_events, arrivals)
+                        .await?
+                    {
                         continue;
                     }
                 }
@@ -2471,11 +2630,21 @@ impl Agent {
         // Only where the switch is on: a worker, and a session on a host that turned it off, has
         // no task to report and pays no query per round. The turn is running, so the readiness
         // question the hosts' claim asks first is answered.
-        let Arrived { items, outcomes } = self
+        let Arrived {
+            items,
+            mut outcomes,
+        } = self
             .arrivals
             .take(session_id, carried, self.background_enabled())
             .await;
-        // Held by the turn until the message that carries them is saved, or they are put back.
+        // An outcome is ready until a save delivers it, so one the turn holds already, for a
+        // message not saved yet, is read here again: left out, since that message carries it.
+        let held = self
+            .turn_ledger()
+            .map(|ledger| ledger.claimed())
+            .unwrap_or_default();
+        outcomes.retain(|outcome| !held.iter().any(|held| held.id == outcome.id));
+        // Held by the turn until the message that carries them is saved, or they are let go.
         self.in_ledger(|ledger| ledger.claim(&outcomes));
         BoundaryArrivals::new(items, outcomes)
     }
@@ -2715,7 +2884,7 @@ impl Agent {
         run: &mut TurnRun,
         assistant_message: &Message,
         loaded: &[String],
-        mut round_events: Vec<meka_store::RecordedEvent>,
+        round_events: Vec<meka_store::RecordedEvent>,
     ) -> Result<()> {
         let session_id = run.session_id;
         let (mut tool_results, tool_durations, inline_results, completions) = self
@@ -2761,40 +2930,49 @@ impl Agent {
         // results, in the same user message, which every wire accepts and which keeps the cache
         // prefix ahead of it intact. Read here, and the items stamped with the round below, so
         // their text and their stamp are one write.
-        let arrivals = self
+        let mut arrivals = self
             .take_arrivals(session_id, &run.recovery.inbox_ids)
             .await;
-        tool_results.extend(arrivals.blocks());
-
-        let result_message = Message {
-            role: Role::User,
-            content: tool_results,
-            provider_fields: None,
-        };
 
         // Save assistant + tool-results together in one transaction. Both rows commit or neither
         // does: no dangling assistant-with-tool_use that the provider would reject on the next
-        // iteration.
-        //
-        // The results reach memory *before* the save is judged, for the same reason. The tools have
+        // iteration. An item taken back between the boundary's read and the save is not carried:
+        // the results message is built again without it, and keeps its results.
+        let (result_message, saved) = loop {
+            let mut content = tool_results.clone();
+            content.extend(arrivals.blocks());
+            let result_message = Message {
+                role: Role::User,
+                content,
+                provider_fields: None,
+            };
+            let mut events = round_events.clone();
+            events.push(meka_base::conversation::Event::Append(result_message.clone()).into());
+            match self.save_carrying(session_id, events, &arrivals).await {
+                Ok(Carried::TakenBack(taken_back)) => {
+                    if let Err(error) = arrivals.without(&taken_back) {
+                        break (result_message, Err(error));
+                    }
+                }
+                saved => break (result_message, saved.map(drop)),
+            }
+        };
+        // The results reach memory whatever the save answered, for the same reason. The tools have
         // run, so the only conversation that describes what happened is one that ends on their
         // results; breaking out with the assistant's calls still unanswered left the session
         // rejected by the provider on every later turn until a `/rewind`. A store that cannot take
         // the round leaves disk one round behind memory until the next turn, which starts from what
         // the store holds, as a resume does: a prompt with no reply, never a half round, since the
         // pair is written as one unit or not at all.
-        round_events.push(meka_base::conversation::Event::Append(result_message.clone()).into());
         let tool_calls = result_message.content.len();
         messages.append(result_message);
-        self.save_carrying(session_id, round_events, &arrivals)
-            .await
-            .map_err(|error| {
-                tracing::warn!(
-                    "failed to persist a tool round ({tool_calls} tool call(s)); a resume will \
-                     not carry it: {error}"
-                );
-                error
-            })?;
+        saved.map_err(|error| {
+            tracing::warn!(
+                "failed to persist a tool round ({tool_calls} tool call(s)); a resume will not \
+                 carry it: {error}"
+            );
+            error
+        })?;
         arrivals.announce(&self.cells.events).await;
         Ok(())
     }
@@ -2963,18 +3141,17 @@ impl Agent {
             )
             .await;
         }
-        // What no saved message carries is the turn's to hand back: the outcomes of a prompt no
+        // What no saved message carries is the turn's to let go of: the outcomes of a prompt no
         // save took, as a round's failed save does ([`Agent::save_carrying`]), on the same terms:
-        // a session that stays loaded may read them twice. Every claim a round made was saved or
-        // put back as it was made, so a prompt on disk leaves the turn holding nothing, and a
-        // site that saves without telling the ledger fails here rather than handing a delivered
-        // outcome out again.
+        // a session that stays loaded may read them twice. Every outcome a round held was saved
+        // or let go as the round was, so a prompt on disk leaves the turn holding nothing, and a
+        // site that saves without telling the ledger fails here.
         let claimed = ledger.claimed();
         debug_assert!(
             claimed.is_empty() || ledger.prompt().is_some_and(|prompt| !prompt.saved),
             "a turn whose prompt is on disk holds no outcome claimed: {claimed:?}"
         );
-        self.put_back(&claimed).await;
+        self.put_back(&claimed);
 
         // The sweeper for a request the tool loop's own drain never reached: a turn that parked
         // one and then failed before that drain. Dropped rather than acted on, since that turn has
@@ -3035,9 +3212,8 @@ impl Agent {
                 }
             }
             Err(MekaError::Interrupted) if !prompt.saved => {
-                let user_event = meka_base::conversation::Event::Append(prompt.message.clone());
                 match self
-                    .save_event_marking_inbox(session_id, &user_event, &prompt.inbox_ids)
+                    .save_unsaved_prompt(session_id, &prompt.message, &prompt.inbox_ids)
                     .await
                 {
                     Ok(()) => ledger.prompt_saved(),
@@ -3047,9 +3223,9 @@ impl Agent {
                 }
             }
             // Saved rather than popped, because `Keep` means the prompt carries something that
-            // exists nowhere else. This arm is reached only when the eager persist failed, so
-            // popping would take a delivered background outcome out of the conversation as well
-            // as off disk, and its row is already stamped and never handed out again.
+            // exists nowhere else: a person's words, or the report of an outcome the model has
+            // read by now. This arm is reached only when the eager persist failed, and the save
+            // made here delivers the outcomes the prompt carries, as the eager one would have.
             //
             // Reached by dropping `messages` under a live connection; see
             // `a_kept_prompt_survives_a_turn_whose_store_could_not_persist_it`.
@@ -3058,9 +3234,8 @@ impl Agent {
                     && !prompt.saved
                     && prompt.retention == PromptRetention::Keep =>
             {
-                let user_event = meka_base::conversation::Event::Append(prompt.message.clone());
                 match self
-                    .save_event_marking_inbox(session_id, &user_event, &prompt.inbox_ids)
+                    .save_unsaved_prompt(session_id, &prompt.message, &prompt.inbox_ids)
                     .await
                 {
                     Ok(()) => ledger.prompt_saved(),
@@ -3173,31 +3348,41 @@ impl Agent {
         }
     }
 
-    /// Answer a reply that ended the turn with what arrived while it was written: the reply and
-    /// the arrivals behind it saved as one unit, the items stamped with it, so the next request
-    /// carries them and the turn goes on.
+    /// Answer a reply that ended the turn with what arrived while it was written: the reply, in
+    /// `round_events`, and the arrivals behind it saved as one unit, the items stamped with it, so
+    /// the next request carries them and the turn goes on. Whether it does: with nothing arrived,
+    /// or every item of it taken back before the save and no outcome beside them, nothing is
+    /// written, and the reply is its caller's to save and end the turn on.
     async fn append_reply_arrivals(
         &self,
         session_id: Uuid,
         messages: &mut Conversation,
-        mut round_events: Vec<meka_store::RecordedEvent>,
-        arrivals: BoundaryArrivals,
-    ) -> Result<()> {
-        let arrived = Message {
-            role: Role::User,
-            content: arrivals.blocks(),
-            provider_fields: None,
+        round_events: &[meka_store::RecordedEvent],
+        mut arrivals: BoundaryArrivals,
+    ) -> Result<bool> {
+        let arrived = loop {
+            if arrivals.is_empty() {
+                return Ok(false);
+            }
+            let arrived = Message {
+                role: Role::User,
+                content: arrivals.blocks(),
+                provider_fields: None,
+            };
+            let mut events = round_events.to_vec();
+            events.push(meka_base::conversation::Event::Append(arrived.clone()).into());
+            match self.save_carrying(session_id, events, &arrivals).await? {
+                Carried::Saved => break arrived,
+                Carried::TakenBack(taken_back) => arrivals.without(&taken_back)?,
+            }
         };
-        round_events.push(meka_base::conversation::Event::Append(arrived.clone()).into());
-        self.save_carrying(session_id, round_events, &arrivals)
-            .await?;
         messages.append(arrived.clone());
         tracing::info!(
             "{count} item(s) arrived while the reply was written; the turn continues",
             count = arrivals.items().len() + arrivals.outcomes().len()
         );
         self.announce_arrived(arrived, &arrivals).await;
-        Ok(())
+        Ok(true)
     }
 
     /// Announce the message an interrupt appended whole, as the opening is announced. Items that
@@ -3243,7 +3428,7 @@ impl Agent {
 
         // The cut is spent either way: with nothing to carry, the request is repeated as it stood,
         // and what arrived of the reply is recorded and left out of the context.
-        let arrivals = self.take_arrivals(session_id, &recovery.inbox_ids).await;
+        let mut arrivals = self.take_arrivals(session_id, &recovery.inbox_ids).await;
         if arrivals.is_empty() {
             if let Some((reply, record)) = partial {
                 self.record_cut_reply(session_id, messages, recovery, prompt, reply, record, false)
@@ -3252,11 +3437,12 @@ impl Agent {
             return Ok(());
         }
         if let Err(error) = recovery.ensure_prompt_saved(self, session_id, prompt).await {
-            self.put_back(arrivals.outcomes()).await;
+            self.put_back(arrivals.outcomes());
             return Err(error);
         }
-        let ids = arrivals.item_ids();
-        let blocks = arrivals.blocks();
+        // What streamed, as it arrived, for a cut left with nothing to carry after all: every
+        // item it read taken back ahead of its save.
+        let streamed = partial.clone();
         let partial = partial.and_then(|(reply, record)| {
             cut_reply_rows(&reply, record, true).map(|(rows, view)| (reply, rows, view))
         });
@@ -3283,47 +3469,91 @@ impl Agent {
             .as_slice()
             .last()
             .is_some_and(|last| last.role == Role::User);
+        // The message that carries what arrived, saved with the rows of what streamed ahead of
+        // it: appended whole, or the trailing user message with the items joined onto it. Built
+        // again without an item taken back between the read and the save, which the save refuses
+        // to carry; memory moves only once a save has taken it.
+        let (carrying, ids) = loop {
+            let ids = arrivals.item_ids();
+            let blocks = arrivals.blocks();
+            let (rows, carrying) = match (&partial, tail_is_user) {
+                (Some((_, rows, _)), _) => {
+                    let arrived = Message {
+                        role: Role::User,
+                        content: blocks,
+                        provider_fields: None,
+                    };
+                    let mut rows = rows.clone();
+                    rows.push(Event::Append(arrived.clone()).into());
+                    (rows, arrived)
+                }
+                (None, true) => {
+                    let mut joined =
+                        messages
+                            .as_slice()
+                            .last()
+                            .cloned()
+                            .unwrap_or_else(|| Message {
+                                role: Role::User,
+                                content: Vec::new(),
+                                provider_fields: None,
+                            });
+                    joined.content.extend(blocks);
+                    let mut rows = leading_rows.clone();
+                    rows.push(
+                        Event::Repair {
+                            replaced_count: 1,
+                            messages: Vec::new(),
+                        }
+                        .into(),
+                    );
+                    rows.push(Event::Append(joined.clone()).into());
+                    if prompt_stood_alone {
+                        self.in_ledger(|ledger| ledger.prompt_joining(ids.clone()));
+                    }
+                    (rows, joined)
+                }
+                (None, false) => {
+                    let arrived = Message {
+                        role: Role::User,
+                        content: blocks,
+                        provider_fields: None,
+                    };
+                    let mut rows = leading_rows.clone();
+                    rows.push(Event::Append(arrived.clone()).into());
+                    (rows, arrived)
+                }
+            };
+            match self.save_carrying(session_id, rows, &arrivals).await? {
+                Carried::Saved => break (carrying, ids),
+                Carried::TakenBack(taken_back) => {
+                    // The refused write joined nothing onto the prompt.
+                    self.in_ledger(|ledger| ledger.prompt_joining(Vec::new()));
+                    arrivals.without(&taken_back)?;
+                    if arrivals.is_empty() {
+                        if let Some((reply, record)) = streamed {
+                            self.record_cut_reply(
+                                session_id, messages, recovery, prompt, reply, record, false,
+                            )
+                            .await;
+                        }
+                        return Ok(());
+                    }
+                }
+            }
+        };
         // The message appended whole, announced after the notice of the cut, as the message it
         // carries is read after the reason for it; items joined onto the opening are announced
         // by the events that name blocks added to a message, below.
         let mut appended_whole: Option<Message> = None;
         match (partial, tail_is_user) {
-            (Some((reply, mut rows, view)), _) => {
-                let arrived = Message {
-                    role: Role::User,
-                    content: blocks,
-                    provider_fields: None,
-                };
-                rows.push(Event::Append(arrived.clone()).into());
-                self.save_carrying(session_id, rows, &arrivals).await?;
+            (Some((reply, _, view)), _) => {
                 apply_cut_reply(messages, reply, view);
-                messages.append(arrived.clone());
-                appended_whole = Some(arrived);
+                messages.append(carrying.clone());
+                appended_whole = Some(carrying);
             }
             (None, true) => {
-                let mut joined = messages
-                    .as_slice()
-                    .last()
-                    .cloned()
-                    .unwrap_or_else(|| Message {
-                        role: Role::User,
-                        content: Vec::new(),
-                        provider_fields: None,
-                    });
-                joined.content.extend(blocks);
-                let mut rows = leading_rows;
-                rows.push(
-                    Event::Repair {
-                        replaced_count: 1,
-                        messages: Vec::new(),
-                    }
-                    .into(),
-                );
-                rows.push(Event::Append(joined.clone()).into());
-                if prompt_stood_alone {
-                    self.in_ledger(|ledger| ledger.prompt_joining(ids.clone()));
-                }
-                self.save_carrying(session_id, rows, &arrivals).await?;
+                let joined = carrying;
                 let joined_the_prompt = prompt_stood_alone.then(|| (joined.clone(), ids.clone()));
                 apply_leading(messages);
                 messages.replace_tail(1, Vec::new());
@@ -3345,17 +3575,9 @@ impl Agent {
                 self.in_ledger(|ledger| ledger.prompt_joined(joined_the_prompt, retention));
             }
             (None, false) => {
-                let arrived = Message {
-                    role: Role::User,
-                    content: blocks,
-                    provider_fields: None,
-                };
-                let mut rows = leading_rows;
-                rows.push(Event::Append(arrived.clone()).into());
-                self.save_carrying(session_id, rows, &arrivals).await?;
                 apply_leading(messages);
-                messages.append(arrived.clone());
-                appended_whole = Some(arrived);
+                messages.append(carrying.clone());
+                appended_whole = Some(carrying);
             }
         }
         let count = arrivals.items().len();

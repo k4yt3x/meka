@@ -746,8 +746,12 @@ impl Agent {
         session_id: Uuid,
         repair: &meka_base::conversation::Event,
     ) -> Result<()> {
-        self.note_save(self.journal.save_event(session_id, repair, &[], None).await)
-            .map(drop)
+        self.note_save(
+            self.journal
+                .save_event(session_id, repair, &[], &[], None)
+                .await,
+        )
+        .map(drop)
     }
 
     /// Replace `conversation` with what the store holds of session `session_id` when the two views

@@ -711,6 +711,11 @@ impl InboxStore {
 /// `pub(super)` rather than a method, because the transaction belongs to the sessions store: the
 /// two writes have to commit together or not at all, and that is only possible from inside its
 /// call. Answers each item it stamped.
+///
+/// An item taken back while it waited is never stamped: whoever took it back was answered that it
+/// is withdrawn, and a stamp beside the withdrawal would have the next accepted request tell it
+/// delivered. A writer that read its items before this transaction asks [`taken_back_among`]
+/// first, and carries none it names.
 pub(super) fn stamp_appended(
     transaction: &rusqlite::Transaction<'_>,
     ids: &[String],
@@ -719,7 +724,7 @@ pub(super) fn stamp_appended(
     let ((), stamped) = changing(transaction, ids, || {
         let mut statement = transaction.prepare(
             "UPDATE inbox_items SET appended_at = ?2, not_before = NULL, last_error = NULL \
-             WHERE id = ?1 AND appended_at IS NULL",
+             WHERE id = ?1 AND appended_at IS NULL AND withdrawn_at IS NULL",
         )?;
         for id in ids {
             statement.execute(rusqlite::params![id, now])?;
@@ -727,6 +732,42 @@ pub(super) fn stamp_appended(
         Ok(())
     })?;
     Ok(stamped)
+}
+
+/// The items among `ids` that were taken back while they waited, withdrawn with their words in no
+/// conversation, in the order named: what a write that would carry `ids` into the conversation
+/// asks inside its own transaction, ahead of its rows, since its writer read them pending before
+/// it and a withdrawal lands whenever it lands, from this process or another. Such a write
+/// carries none of them: it writes nothing, and its writer makes it again without them. An item
+/// withdrawn once its words were in the conversation is not one: its stamp is there already.
+///
+/// The transaction must hold the write lock, for the reason [`changing`] gives, so that nothing
+/// is taken back between this answer and the stamp.
+pub(super) fn taken_back_among(
+    transaction: &rusqlite::Transaction<'_>,
+    ids: &[String],
+) -> rusqlite::Result<Vec<String>> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    if transaction.transaction_state(Some(rusqlite::MAIN_DB))? != rusqlite::TransactionState::Write
+    {
+        return Err(rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_MISUSE),
+            Some("an inbox write read its rows without holding the write lock".to_string()),
+        ));
+    }
+    let mut statement = transaction.prepare_cached(
+        "SELECT 1 FROM inbox_items \
+         WHERE id = ?1 AND appended_at IS NULL AND withdrawn_at IS NOT NULL",
+    )?;
+    let mut taken_back = Vec::new();
+    for id in ids {
+        if statement.exists([id])? && !taken_back.contains(id) {
+            taken_back.push(id.clone());
+        }
+    }
+    Ok(taken_back)
 }
 
 /// Make `write` inside `transaction` and answer, beside what it answers, each row of `ids` it

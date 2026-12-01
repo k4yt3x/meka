@@ -948,7 +948,7 @@ impl SessionChildren {
         let shows_reasoning = Arc::new(AtomicBool::new(false));
         let asking = Arc::new(self.asking.for_child(child));
         let (interrupts, waiting) = watch::channel(Vec::new());
-        let arrivals = Arc::new(SessionArrivals::new(waiting, sender.clone(), store.clone()));
+        let arrivals = Arc::new(SessionArrivals::new(waiting, sender.clone()));
         let (news, heard) = mpsc::unbounded_channel();
         let children = Arc::new(Self::new(self.runtime.clone(), Arc::clone(&asking), news));
         let sink = Sink::on(store.clone(), sender, Arc::clone(&shows_reasoning));
@@ -1000,9 +1000,8 @@ impl SessionChildren {
             Arc::clone(&wiring.asking) as Arc<dyn Asks>,
             Arc::clone(&wiring.asking) as Arc<dyn Files>,
             Arc::clone(&wiring.children) as Arc<dyn ChildSessions>,
-            // A worker's registry leaves background off, so its turn claims no outcome and puts
-            // none back, and no task row names it: its session is asked for steers and interrupts
-            // alone.
+            // A worker's registry leaves background off, so its turn reads no outcome and no
+            // task row names it: its session is asked for steers and interrupts alone.
             meka_agent::AgentPorts {
                 journal: Arc::clone(&wiring.sink) as Arc<dyn meka_agent::Journal>,
                 arrivals: Arc::clone(&wiring.arrivals) as Arc<dyn meka_agent::Arrivals>,

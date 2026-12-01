@@ -19,6 +19,7 @@
 
 use chrono::Utc;
 use meka_base::task::BackgroundTask;
+#[cfg(any(test, feature = "testing"))]
 use uuid::Uuid;
 
 /// Live handles for the tasks a test's agent started: the registry its detached calls run in, which
@@ -220,59 +221,6 @@ pub const OUTCOME_INLINE_BYTES_FOR_TEST: usize = OUTCOME_INLINE_BYTES;
 /// Longest task label shown in the `[Background]` index and in delivered headers.
 pub const LABEL_MAX_CHARS: usize = 80;
 
-/// Keep only the outcomes a stamp actually won, as they were read: `claimed` is what the stamp
-/// answered.
-///
-/// The stamps are compare-and-swaps that return the rows they took, and every caller must report
-/// against that rather than against the snapshot it chose from: two claimers reading the same row
-/// as unclaimed is the ordinary case, and acting on the read is how the same outcome reaches the
-/// model twice.
-pub(crate) fn only_what_was_won(
-    ready: Vec<BackgroundTask>,
-    claimed: &[BackgroundTask],
-) -> Vec<BackgroundTask> {
-    ready
-        .into_iter()
-        .filter(|task| claimed.iter().any(|won| won.id == task.id))
-        .collect()
-}
-
-/// Claim every undelivered outcome of `session_id`: list, stamp, keep what the stamp won.
-///
-/// For a caller that puts the batch into the conversation at once: a turn at its round boundary,
-/// a host folding it into the prompt it is about to run, the one-shot's post-turn report. The
-/// stamp is undone only by the turn that carries the batch, when it is refused before it opens or
-/// cannot store the message that carries it, so a caller that might not run a turn after all asks
-/// the host layer's gated form, which first asks whether one can start.
-pub async fn claim_outcomes_now(
-    store: &meka_store::Store,
-    session_id: Uuid,
-) -> Vec<BackgroundTask> {
-    let store = store.background_store();
-    let ready = match store.list_undelivered_background_tasks(session_id).await {
-        Ok(ready) => ready,
-        Err(error) => {
-            tracing::warn!("failed to load background task outcomes: {error}");
-            return Vec::new();
-        }
-    };
-    if ready.is_empty() {
-        return ready;
-    }
-    let ids: Vec<String> = ready.iter().map(|task| task.id.clone()).collect();
-    let claimed = match store.mark_background_tasks_delivered(&ids).await {
-        Ok(claimed) => claimed,
-        Err(error) => {
-            tracing::warn!("failed to stamp background outcomes as delivered: {error}");
-            return Vec::new();
-        }
-    };
-    // Only what this caller won. Listing and stamping are two statements, and a poller can claim
-    // the same row in the gap: whoever the `WHERE delivered_at IS NULL` refuses reports nothing,
-    // rather than both of them reporting it.
-    only_what_was_won(ready, &claimed)
-}
-
 /// How a call that went to the background is answered: the task it became and what it runs. The
 /// directions the dispatcher adds after it are the model's.
 pub fn started_notice(short_id: &str, label: &str) -> String {
@@ -343,10 +291,10 @@ pub fn report_direction(tasks: &[BackgroundTask]) -> String {
 ///
 /// A recurring schedule asks for [`meka_base::conversation::PromptRetention::Withdraw`] because its
 /// next occurrence regenerates the prompt, so a failed copy carries nothing worth keeping. That
-/// stops being true the moment an outcome joins it: the row is stamped delivered when it is claimed
-/// and is never handed out again, so withdrawing the message loses the only copy. Three hosts fold
-/// an outcome into a fired schedule's prompt, and an interrupt lands one on the prompt of a turn in
-/// flight; all four ask this, rather than each remembering.
+/// stops being true the moment an outcome joins it: the save of the message stamps the row
+/// delivered, and a delivered row is never handed out again, so withdrawing the message loses the
+/// only copy. Three hosts fold an outcome into a fired schedule's prompt, and an interrupt lands
+/// one on the prompt of a turn in flight; all four ask this, rather than each remembering.
 pub fn retention_carrying(
     riding: &[BackgroundTask],
     schedule: meka_base::conversation::PromptRetention,

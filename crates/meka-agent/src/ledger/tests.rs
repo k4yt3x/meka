@@ -229,7 +229,7 @@ async fn read_again(agent: &Agent, session_id: Uuid) -> Conversation {
     conversation
 }
 
-/// A finished task's outcome, claimed for a turn to carry, as a host claims one.
+/// A finished task's outcome, read for a turn to carry, as a session reads the outcomes ready.
 async fn claimed_outcome(store: &Store, session_id: Uuid) -> Vec<meka_base::task::BackgroundTask> {
     let task = meka_base::task::BackgroundTask {
         id: Uuid::new_v4().to_string(),
@@ -259,9 +259,13 @@ async fn claimed_outcome(store: &Store, session_id: Uuid) -> Vec<meka_base::task
         )
         .await
         .expect("finish");
-    let claimed = meka_tools::background::claim_outcomes_now(store, session_id).await;
-    assert_eq!(claimed.len(), 1, "claimed");
-    claimed
+    let mut ready = background
+        .list_undelivered_background_tasks(session_id)
+        .await
+        .expect("the outcomes ready");
+    ready.retain(|ready| ready.id == task.id);
+    assert_eq!(ready.len(), 1, "ready");
+    ready
 }
 
 async fn undelivered(store: &Store, session_id: Uuid) -> usize {
@@ -710,17 +714,14 @@ async fn a_turn_whose_task_dies_with_its_prompt_unsaved_puts_back_the_outcomes_r
     );
     signaling.arrived.notified().await;
     kill(turn).await;
-    assert_eq!(
-        undelivered(&store, session_id).await,
-        0,
-        "precondition: claimed"
-    );
+    assert_eq!(ledger.claimed().len(), 1, "precondition: held by the turn");
 
     let settled = agent
         .settle_dead_turn(&ledger, &died(), None)
         .await
         .expect("an announced turn is settled");
     assert_eq!(settled.ending.status, TurnStatus::Failed);
+    assert!(ledger.claimed().is_empty(), "the turn holds it no longer");
     assert_eq!(
         undelivered(&store, session_id).await,
         1,
@@ -1059,11 +1060,12 @@ impl Journal for Dying {
         session_id: Uuid,
         event: &Event,
         marking: &[Uuid],
+        outcomes: &[String],
         turn: Option<Uuid>,
     ) -> Result<i64> {
         let saved = self
             .journal
-            .save_event(session_id, event, marking, turn)
+            .save_event(session_id, event, marking, outcomes, turn)
             .await;
         if self.dies(DiesIn::FirstSave) {
             return self.never().await;
@@ -1089,11 +1091,12 @@ impl Journal for Dying {
         session_id: Uuid,
         events: Vec<RecordedEvent>,
         marking: &[Uuid],
+        outcomes: &[String],
         turn: Option<Uuid>,
     ) -> Result<Vec<i64>> {
         let saved = self
             .journal
-            .save_events(session_id, events, marking, turn)
+            .save_events(session_id, events, marking, outcomes, turn)
             .await;
         if self.dies(DiesIn::RowsSave) {
             return self.never().await;
@@ -1106,10 +1109,11 @@ impl Journal for Dying {
         session_id: Uuid,
         boundary: &Event,
         kept: &[Message],
+        outcomes: &[String],
         turn: Option<Uuid>,
     ) -> Result<meka_store::CompactionRows> {
         self.journal
-            .save_compaction(session_id, boundary, kept, turn)
+            .save_compaction(session_id, boundary, kept, outcomes, turn)
             .await
     }
 
@@ -1321,7 +1325,7 @@ async fn a_dead_turn_whose_close_had_begun_settles_to_the_ending_it_holds_counti
 
 /// A turn whose future is dropped before it is first polled never reaches its own start; the
 /// ledger the input was handed knows the turn and the outcomes riding it all the same, whichever
-/// builder came last, and puts them back.
+/// builder came last, and lets them go, ready as they were.
 #[tokio::test]
 async fn a_turn_dropped_before_its_first_poll_puts_back_the_outcomes_riding_it() {
     let (agent, _provider, store, session_id, _recorder) = agent_with_session(Vec::new()).await;
@@ -1350,13 +1354,8 @@ async fn a_turn_dropped_before_its_first_poll_puts_back_the_outcomes_riding_it()
         Some(turn_id),
         "the id it runs under"
     );
-    assert_eq!(
-        undelivered(&store, session_id).await,
-        0,
-        "precondition: claimed"
-    );
-
     for ledger in [&ridden_then_ledgered, &ledgered_then_ridden] {
+        assert_eq!(ledger.claimed().len(), 1, "precondition: held by the turn");
         assert!(
             agent
                 .settle_dead_turn(ledger, &died(), None)
@@ -1364,6 +1363,7 @@ async fn a_turn_dropped_before_its_first_poll_puts_back_the_outcomes_riding_it()
                 .is_none(),
             "nothing was announced"
         );
+        assert!(ledger.claimed().is_empty(), "the turn holds it no longer");
     }
     assert_eq!(
         undelivered(&store, session_id).await,

@@ -58,8 +58,8 @@ const RULE: &str = "A turn cannot end while an item is pending or in progress: f
 /// rule on items deferred on one: what the turn's end holds the model to, and what every list it
 /// reads shows. Delivery is the fact, not exit: a task that has ended but not reported has told
 /// the model nothing, and reopening the item then would have the model close it on the nudge's
-/// word rather than on the result. A report is stamped delivered when it is claimed for the
-/// conversation, at a round boundary of a running turn or ahead of a turn of its own. Read only
+/// word rather than on the result. A report is stamped delivered by the save of the message that
+/// carries it, at a round boundary of a running turn or as a turn of its own opens. Read only
 /// when an item names a task, so a session that never defers on one never pays the query; a
 /// failed read leaves such items deferred, which is the safe side.
 pub async fn reported_tasks(

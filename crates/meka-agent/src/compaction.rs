@@ -1037,9 +1037,19 @@ impl Agent {
         // a tail write that then fails leaves the database holding a valid boundary with a
         // truncated tail, which puts those messages permanently outside the materialized view of
         // every future load.
+        //
+        // An opening no save of its own took reaches the disk here, in the summary or among what
+        // is kept, and with it the report of the outcomes it carries: delivered in this write.
+        let reported = self.outcomes_of_the_unsaved_prompt();
         if let Err(error) = self
             .journal
-            .save_compaction(session_id, &boundary_event, &to_keep, self.current_turn())
+            .save_compaction(
+                session_id,
+                &boundary_event,
+                &to_keep,
+                &reported,
+                self.current_turn(),
+            )
             .await
         {
             // Put the conversation back: the rewrite above already happened in memory, so without

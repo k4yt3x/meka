@@ -154,7 +154,7 @@ impl Stand {
                 Taken::Publish(event) => self.publish(*event),
                 Taken::Fact(fact) => self.facts.push(fact),
                 Taken::Ask(ask) => panic!("the stand-in asks nothing: {ask:?}"),
-                Taken::Take(_) | Taken::Claim(_) | Taken::PutBack(_) => {
+                Taken::Take(_) | Taken::Claim(_) | Taken::Task(_) => {
                     panic!("the stand-in takes nothing")
                 }
                 Taken::Run(request) => panic!("the stand-in runs nothing: {request:?}"),
@@ -490,7 +490,7 @@ fn published_of(taken: &Taken) -> Option<&Event> {
         | Taken::Ask(_)
         | Taken::Take(_)
         | Taken::Claim(_)
-        | Taken::PutBack(_)
+        | Taken::Task(_)
         | Taken::Run(_) => None,
     }
 }
@@ -1465,6 +1465,7 @@ async fn a_reply_after_one_cut_and_left_out_stands_under_its_own_ref() {
             taking_one_back().into(),
         ],
         &[],
+        &[],
         Some(turn),
     )
     .await
@@ -1474,6 +1475,7 @@ async fn a_reply_after_one_cut_and_left_out_stands_under_its_own_ref() {
     sink.save_events(
         session,
         vec![LogEvent::Append(Message::assistant_text("the answer")).into()],
+        &[],
         &[],
         Some(turn),
     )
@@ -1569,6 +1571,7 @@ async fn results_an_interrupt_writes_again_joined_stand_under_the_ref_they_were_
             LogEvent::Append(results).into(),
         ],
         &[],
+        &[],
         Some(turn),
     )
     .await
@@ -1595,6 +1598,7 @@ async fn results_an_interrupt_writes_again_joined_stand_under_the_ref_they_were_
             })
             .into(),
         ],
+        &[],
         &[],
         Some(turn),
     )
@@ -1924,6 +1928,7 @@ fn wrote(session: Uuid, position: i64, takes_back: bool) -> Report {
             takes_back,
         }],
         items: Vec::new(),
+        tasks: Vec::new(),
     })
 }
 
@@ -1938,7 +1943,7 @@ fn said(taken: &[Taken]) -> Vec<String> {
             | Taken::Ask(_)
             | Taken::Take(_)
             | Taken::Claim(_)
-            | Taken::PutBack(_)
+            | Taken::Task(_)
             | Taken::Run(_) => None,
         })
         .collect()
@@ -2175,7 +2180,7 @@ async fn a_compaction_s_report_names_every_row_it_wrote_the_repair_included() {
     let (sink, mut reports) = Sink::for_test(store.clone(), Arc::new(AtomicBool::new(false)));
 
     let written = sink
-        .save_compaction(session, &boundary, &[rewritten], Some(turn))
+        .save_compaction(session, &boundary, &[rewritten], &[], Some(turn))
         .await
         .expect("the compaction is written");
 
@@ -2195,6 +2200,89 @@ async fn a_compaction_s_report_names_every_row_it_wrote_the_repair_included() {
         .expect("the log's end")
         .expect("a row");
     assert_eq!(reported.last(), Some(&end));
+}
+
+/// A write that delivers a background task's outcome reports the task as the write left it,
+/// through each door that writes the conversation, and the session's side hands it over ahead of
+/// the rows the write wrote: the session tells every change of a task's row, and tells this one
+/// before the row that reports the task is published.
+#[tokio::test(start_paused = true)]
+async fn a_write_reports_each_task_it_delivered_ahead_of_its_rows() {
+    let store = store().await;
+    let (session, turn) = session_with_a_turn(&store).await;
+    let mut tasks = Vec::new();
+    for label in ["one row", "a round", "a compaction"] {
+        let task = meka_store::background::testing::task_fixture(&store, session, label).await;
+        store
+            .background_store()
+            .finish_background_task(&task.id, TaskStatus::Completed, None, None)
+            .await
+            .expect("finished");
+        tasks.push(task.id);
+    }
+    let boundary = LogEvent::CompactBoundary {
+        summary: Message::user("the summary"),
+        replaced_count: 2,
+        record: meka_base::conversation::CompactionRecord::for_test(),
+        loaded_tools_snapshot: Default::default(),
+        checklist_snapshot: Default::default(),
+    };
+    let (sink, mut reports) = Sink::for_test(store.clone(), Arc::new(AtomicBool::new(false)));
+    let mut intake = Intake::open(store.clone(), Some(session))
+        .await
+        .expect("the intake opens");
+
+    sink.save_event(
+        session,
+        &user(&["the first report"]),
+        &[],
+        &tasks[..1],
+        Some(turn),
+    )
+    .await
+    .expect("one row");
+    sink.save_events(
+        session,
+        vec![user(&["the second report"]).into()],
+        &[],
+        &tasks[1..2],
+        Some(turn),
+    )
+    .await
+    .expect("a round");
+    sink.save_compaction(session, &boundary, &[], &tasks[2..], Some(turn))
+        .await
+        .expect("a compaction");
+
+    let mut told = Vec::new();
+    while let Ok(report) = reports.try_recv() {
+        let taken = intake.take(report).await;
+        let delivered: Vec<(String, bool)> = taken
+            .iter()
+            .filter_map(|taken| match taken {
+                Taken::Task(task) => Some((task.id.clone(), task.delivered_at.is_some())),
+                _ => None,
+            })
+            .collect();
+        let first_row = taken
+            .iter()
+            .position(|taken| matches!(taken, Taken::Publish(_)))
+            .expect("the write's row is published");
+        let last_task = taken
+            .iter()
+            .rposition(|taken| matches!(taken, Taken::Task(_)))
+            .expect("the write's task is handed over");
+        assert!(last_task < first_row, "ahead of the rows: {taken:?}");
+        told.extend(delivered);
+    }
+    assert_eq!(
+        told,
+        tasks
+            .iter()
+            .map(|task| (task.clone(), true))
+            .collect::<Vec<_>>(),
+        "each told once, as delivered"
+    );
 }
 
 /// An agent that reads its session again and drops a call a crash left unanswered writes the
@@ -2367,6 +2455,7 @@ async fn a_write_of_more_rows_than_one_read_holds_is_read_back_whole() {
             })
             .collect(),
         items: Vec::new(),
+        tasks: Vec::new(),
     });
     assert_eq!(said(&intake.take(report).await).len(), count);
 }
@@ -2401,7 +2490,7 @@ fn reported(reports: &[Report]) -> Vec<String> {
             Report::Asked(_) => "asked".to_string(),
             Report::Take(_) => "take".to_string(),
             Report::Claim(_) => "claim".to_string(),
-            Report::PutBack(_) => "put back".to_string(),
+            Report::Delivered { .. } => "delivered".to_string(),
             Report::Run(_) => "run".to_string(),
         })
         .collect()
@@ -2860,6 +2949,7 @@ async fn a_user_role_message_announces_nothing_and_its_row_stands_under_no_previ
             LogEvent::Append(Message::assistant_text("so far")).into(),
             LogEvent::Append(nudge.clone()).into(),
         ],
+        &[],
         &[],
         Some(turn),
     )

@@ -2325,7 +2325,7 @@ impl Opening {
         let shows_reasoning = Arc::new(AtomicBool::new(false));
         let (sender, reports) = Sink::channel();
         let (interrupts, waiting) = watch::channel(Vec::new());
-        let arrivals = Arc::new(SessionArrivals::new(waiting, sender.clone(), store.clone()));
+        let arrivals = Arc::new(SessionArrivals::new(waiting, sender.clone()));
         let desk = Arc::new(Desk::default());
         let asking = Arc::new(Asking::new(sender.clone(), answers, Arc::clone(&desk)));
         let (news, heard) = mpsc::unbounded_channel();

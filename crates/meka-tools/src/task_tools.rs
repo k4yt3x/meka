@@ -188,10 +188,10 @@ impl Tool for TaskListTool {
                     )
                     .to_string(),
                     // An excerpt for anything already finished. Outcomes are delivered as their
-                    // own turn, but that delivery is stamped before the turn runs, so a turn that
-                    // fails (a provider error, an interrupt) consumes the report. Without this the
-                    // result would be reachable only by reading the database by hand, which for
-                    // the agent means not at all.
+                    // own turn, but that delivery is stamped as the turn's opening is saved, ahead
+                    // of its first request, so a turn that then fails (a provider error, an
+                    // interrupt) consumes the report. Without this the result would be reachable
+                    // only by reading the database by hand, which for the agent means not at all.
                     match (&task.outcome, &task.scratchpad_entry) {
                         (_, Some(name)) => format!("in scratchpad entry '{name}'"),
                         // Sanitized as the task's report sanitizes it: a command's or a

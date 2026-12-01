@@ -735,7 +735,7 @@ async fn a_run_that_ends_while_a_turn_runs_is_carried_by_that_turn() {
     assert_eq!(status.state, SessionState::Idle, "no turn of its own");
 }
 
-// A run's outcome claimed or put back around its end.
+// A run's outcome delivered, or left waiting, around its end.
 
 /// Hold each run `session` detaches from here on once its outcome is recorded, until the answer
 /// lets it go: a run whose row has ended and whose end the session has not heard.
@@ -774,11 +774,11 @@ fn builds_then_gated(words: &str) -> (Arc<Gate>, Vec<Vec<MockEvent>>) {
     (gate, rounds)
 }
 
-/// A run whose outcome a round's boundary claims before its session has heard the run end is told
-/// once as ended: the claim is told as the run's record, and its end, which reads the same, tells
-/// nothing more.
+/// A run whose outcome a round's boundary takes before its session has heard the run end is told
+/// once as ended: the save that delivers it tells the run's record, and its end, which reads the
+/// same, tells nothing more.
 #[tokio::test(start_paused = true)]
-async fn a_run_claimed_before_its_end_is_heard_is_told_once() {
+async fn a_run_delivered_before_its_end_is_heard_is_told_once() {
     let run = Build::new(true);
     let (gate, rounds) = builds_then_gated("done");
     let session = with_runs(
@@ -797,7 +797,7 @@ async fn a_run_claimed_before_its_end_is_heard_is_told_once() {
     within(run.reached.notified()).await;
     run.open.notify_one();
     within(held.reached.notified()).await;
-    // The run's row has ended and its session has not heard: the boundary claims the outcome.
+    // The run's row has ended and its session has not heard: the boundary takes the outcome.
     gate.open.notify_one();
     let (mut seen, ended) = until_ended(&mut events).await;
     assert!(ended.failure.is_none(), "{ended:?}");
@@ -817,14 +817,14 @@ async fn a_run_claimed_before_its_end_is_heard_is_told_once() {
             .map(|told| told.delivered_at.is_some())
             .collect::<Vec<_>>(),
         vec![true],
-        "told once as ended, as claimed: {ended:?}"
+        "told once as ended, as delivered: {ended:?}"
     );
 }
 
-/// A put-back made after the session heard the run end is told last: the run's record ends on its
-/// outcome waiting again, not on the claim that was put back.
+/// A round that carries a run's outcome and is refused its save, after the session heard the run
+/// end, changes nothing of the run's record: the last told says its outcome waits.
 #[tokio::test(start_paused = true)]
-async fn a_put_back_after_the_run_end_was_heard_is_told_last() {
+async fn a_round_refused_after_the_run_end_was_heard_leaves_the_run_told_as_waiting() {
     let run = Build::new(true);
     let (gate, rounds) = builds_then_gated("never");
     // The first round's save passes; the second's, which carries the outcome, is held and refused.
@@ -851,7 +851,7 @@ async fn a_put_back_after_the_run_end_was_heard_is_told_last() {
     run.open.notify_one();
     within(held.reached.notified()).await;
     gate.open.notify_one();
-    // The round that carries the claimed outcome is held in its save while the run's end is heard.
+    // The round that carries the outcome is held in its save while the run's end is heard.
     within(saves.reached.notified()).await;
     held.open.notify_one();
     until_every_run_end_is_heard(&session).await;
@@ -867,7 +867,7 @@ async fn a_put_back_after_the_run_end_was_heard_is_told_last() {
     assert_eq!(
         (last.status, last.delivered_at),
         (TaskStatus::Completed, None),
-        "the last record says it waits again: {told:?}"
+        "the last record says it waits: {told:?}"
     );
     assert!(row(&session.store, &task.id).await.delivered_at.is_none());
 }

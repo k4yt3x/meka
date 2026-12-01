@@ -3288,7 +3288,7 @@ async fn an_interrupt_that_cannot_save_its_prompt_puts_its_outcomes_back() {
     assert_eq!(undelivered.len(), 1, "the outcome is offered again");
 }
 
-/// A finished task's row, claimed for a turn to carry, as a host claims one.
+/// A finished task's outcome, read for a turn to carry, as a session reads the outcomes ready.
 async fn claimed_outcome(store: &Store, session_id: Uuid) -> Vec<meka_base::task::BackgroundTask> {
     let task = meka_base::task::BackgroundTask {
         id: uuid::Uuid::new_v4().to_string(),
@@ -3318,9 +3318,13 @@ async fn claimed_outcome(store: &Store, session_id: Uuid) -> Vec<meka_base::task
         )
         .await
         .expect("finish");
-    let claimed = meka_tools::background::claim_outcomes_now(store, session_id).await;
-    assert_eq!(claimed.len(), 1, "claimed");
-    claimed
+    let mut ready = background
+        .list_undelivered_background_tasks(session_id)
+        .await
+        .expect("the outcomes ready");
+    ready.retain(|ready| ready.id == task.id);
+    assert_eq!(ready.len(), 1, "ready");
+    ready
 }
 
 /// A turn refused before it opens, here for a history holding an image on a profile without
@@ -4086,10 +4090,9 @@ async fn a_kept_prompt_survives_a_failed_turn() {
 /// A `Keep` prompt survives a failed turn whose *store* failed too.
 ///
 /// This is the arm the sibling above cannot reach: `pop_unsaved` runs only when the eager
-/// persist failed, so a healthy store never gets there, and popping would take a delivered
-/// background outcome out of the conversation as well as off disk, its row already stamped and
-/// never handed out again. `SQLITE_BUSY` with a second Meka on the store is the ordinary way
-/// in.
+/// persist failed, so a healthy store never gets there, and popping would take out of the
+/// conversation a report the model has read by then. `SQLITE_BUSY` with a second Meka on the
+/// store is the ordinary way in.
 ///
 /// The store is broken by dropping the table under a live connection, the same way
 /// `a_turn_whose_store_breaks_does_not_announce_every_memory_as_deleted` does it: a real
@@ -4330,6 +4333,96 @@ async fn a_compaction_inside_the_turn_counts_as_the_prompts_persist() {
         messages.as_slice().len(),
         "a replay of the store is the conversation in memory: {:?}",
         messages.as_slice()
+    );
+}
+
+/// A compaction that runs inside the turn carries an opening no save of its own took to disk,
+/// and with it the report the opening holds: the compaction's write delivers those outcomes, so
+/// nothing reports them a second time.
+#[tokio::test]
+async fn a_compaction_that_carries_an_unsaved_opening_delivers_the_outcomes_it_reports() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let path = temp.path().join("meka.db");
+    let provider = Arc::new(MockProvider::from_rounds(vec![
+        // The summarizer, slowed so the store is back before the rewrite is persisted.
+        vec![MockEvent::Sleep { ms: 300 }, MockEvent::Text {
+            text: "summary".to_string(),
+        }],
+        vec![MockEvent::Text {
+            text: "the answer".to_string(),
+        }],
+    ]));
+    let (mut agent, store) =
+        agent_at_for_test(Arc::clone(&provider) as Arc<dyn Provider>, &path).await;
+    agent.options.auto_compact = true;
+    // Two prior messages of ~1000 estimated tokens each overrun 80% of this window, so the
+    // proactive projection compacts before the first request.
+    agent.set_context_window_for_test(2_000);
+    let session_id = store
+        .create_session(None, "test-profile".to_string())
+        .await
+        .expect("create session");
+    agent.cells().session_id.set(session_id);
+    let mut messages = Conversation::new();
+    let body = "x".repeat(4_000);
+    messages.append(Message::user(format!("earlier {body}")));
+    messages.append(Message {
+        role: Role::Assistant,
+        content: vec![meka_base::conversation::ContentBlock::Text {
+            text: format!("earlier answer {body}"),
+            provider_fields: None,
+        }],
+        provider_fields: None,
+    });
+    let riding = claimed_outcome(&store, session_id).await;
+    let task = riding[0].id.clone();
+
+    hide_messages_table(&path, true);
+    // Back once the round has been asked for: the eager prompt save has failed by then, and
+    // the round's sleep holds the window open.
+    let restore = tokio::spawn({
+        let path = path.clone();
+        let provider = Arc::clone(&provider);
+        async move {
+            provider_asked(&provider, 1).await;
+            hide_messages_table(&path, false);
+        }
+    });
+
+    agent
+        .run_turn(
+            &mut messages,
+            crate::TurnInput::from_parts("the prompt".to_string(), Vec::new())
+                .expect("a prompt")
+                .riding(riding),
+            crate::TurnCancellation::new(),
+        )
+        .await
+        .expect("the turn succeeds once the store is back");
+    restore.await.expect("the table was restored");
+
+    let events = store.load_events(session_id).await.expect("load");
+    assert!(
+        events.iter().any(|event| matches!(
+            event,
+            meka_base::conversation::Event::CompactBoundary { .. }
+        )),
+        "precondition: the proactive compaction ran: {events:?}"
+    );
+    let row = store
+        .background_store()
+        .background_task_by_id(&task)
+        .await
+        .expect("read")
+        .expect("the task");
+    assert!(
+        row.delivered_at.is_some(),
+        "delivered by the write that carried its report to disk: {row:?}"
+    );
+    assert_eq!(
+        provider.streams().len() + provider.completions().len(),
+        2,
+        "the summarizer and one answer: nothing was reported a second time"
     );
 }
 

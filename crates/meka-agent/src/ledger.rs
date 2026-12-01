@@ -1,7 +1,7 @@
 //! A turn's ledger: what a turn has done that its ending must account for, kept outside the
 //! turn's task. The engine writes it as the turn goes and settles every ending it reaches from it;
 //! a turn whose task was aborted, dropped or panicked is settled from the same record by
-//! [`Agent::settle_dead_turn`], since what the turn spent, the outcomes it claimed and the fate of
+//! [`Agent::settle_dead_turn`], since what the turn spent, the outcomes it held and the fate of
 //! its prompt otherwise die with the task.
 
 use std::sync::Arc;
@@ -35,8 +35,9 @@ struct Entries {
     rounds: TokenUsage,
     /// What the compactions the turn ran spent.
     compactions: TokenUsage,
-    /// Outcomes the turn holds claimed that no saved message carries yet: put back if the turn
-    /// ends without saving them.
+    /// Outcomes the turn holds that no saved message carries yet. The hold is this record and
+    /// nothing in the store: the save of the message that carries an outcome delivers it, and one
+    /// the turn ends without saving is let go, ready as it was.
     claimed: Vec<BackgroundTask>,
     prompt: Option<LedgerPrompt>,
     /// The fallback that served the turn, when one did, for the row of a turn that died: written
@@ -71,8 +72,9 @@ enum Row {
 #[derive(Clone)]
 pub(crate) struct LedgerPrompt {
     pub(crate) message: Message,
-    /// The ids of the claimed outcomes the message carries, which its save delivers.
-    outcomes: Vec<String>,
+    /// The ids of the outcomes the message carries that no save has delivered yet: its save
+    /// delivers them.
+    pub(crate) outcomes: Vec<String>,
     pub(crate) inbox_ids: Vec<Uuid>,
     /// Items a join is writing onto the prompt, from just before its write until the engine sees
     /// it return: the stored prompt carries them once the store has taken the write, which a task
@@ -165,7 +167,7 @@ impl TurnLedger {
         self.entries().compactions.add(usage);
     }
 
-    /// The turn claimed `outcomes`, once each: whoever claimed them for the turn may say so too.
+    /// The turn holds `outcomes`, once each: whoever read them for the turn may say so too.
     pub fn claim(&self, outcomes: &[BackgroundTask]) {
         let mut entries = self.entries();
         for outcome in outcomes {
@@ -175,13 +177,13 @@ impl TurnLedger {
         }
     }
 
-    /// `outcomes` are no longer the turn's to put back: a saved message carries them, or they were
-    /// put back.
+    /// `outcomes` are no longer the turn's: a saved message carries them, which delivered them, or
+    /// no message of the turn will, and they are ready for a later read.
     pub(crate) fn unclaim(&self, outcomes: &[BackgroundTask]) {
         let mut entries = self.entries();
-        // Only what the turn claimed is the turn's to let go of: a claim that never reached the
-        // ledger fails here, under every test whose round carries an outcome, rather than in a
-        // dead turn that would leave it delivered to nobody.
+        // Only what the turn holds is the turn's to let go of: an outcome carried that never
+        // reached the ledger fails here, under every test whose round carries an outcome, rather
+        // than in a turn that reads it a second time.
         debug_assert!(
             outcomes
                 .iter()
@@ -193,11 +195,12 @@ impl TurnLedger {
             .retain(|held| !outcomes.iter().any(|outcome| outcome.id == held.id));
     }
 
-    pub(crate) fn claimed(&self) -> Vec<BackgroundTask> {
+    /// The outcomes the turn holds for a message it has not seen saved.
+    pub fn claimed(&self) -> Vec<BackgroundTask> {
         self.entries().claimed.clone()
     }
 
-    /// The turn appended its prompt, carrying `outcomes` of those it claimed, which made the view
+    /// The turn appended its prompt, carrying `outcomes` of those it holds, which made the view
     /// `view_len` messages long.
     pub(crate) fn open_prompt(
         &self,
@@ -217,6 +220,12 @@ impl TurnLedger {
             view_len,
             rewritten: false,
         });
+    }
+
+    /// The prompt the turn appended left memory unsaved, to be built again: the turn holds none
+    /// until it appends one.
+    pub(crate) fn forget_prompt(&self) {
+        self.entries().prompt = None;
     }
 
     /// The prompt is on disk, and with it the outcomes it carries.
@@ -426,20 +435,19 @@ impl Agent {
     /// the row closed as `failure` with what the turn had spent, as stopped for `stopped_for`
     /// where its task was ended for not heeding that stop, or with the ending a close the task
     /// never finished had decided; the counters written; the prompt dealt with as
-    /// [`Self::settle_dead_prompt`] says; the outcomes the turn still held claimed put back; and
-    /// the turn's request for a compaction dropped. `None`, and nothing written, for a turn the
-    /// engine saw to its own end, and for one that never began writing its row, which nothing
-    /// announced; the outcomes the latter held are put back all the same, a turn whose future was
-    /// dropped before it was first polled included.
+    /// [`Self::settle_dead_prompt`] says; the outcomes the turn still held let go; and the turn's
+    /// request for a compaction dropped. `None`, and nothing written, for a turn the engine saw
+    /// to its own end, and for one that never began writing its row, which nothing announced; the
+    /// outcomes the latter held are let go all the same, a turn whose future was dropped before
+    /// it was first polled included.
     ///
     /// Called only once the turn's task has ended: aborted and awaited, or panicked. The end of
     /// the task is what clears the turn's scope and records the profile that served it; a task
     /// still unwinding would clear the scope of whichever turn runs by then.
     ///
-    /// Two windows stay open, since closing them would trade a duplicate for a loss or needs a
-    /// fact the store does not keep: a task that dies inside the store call that claims a round
-    /// boundary's outcomes loses them, and one that dies inside a round's save may have that
-    /// round's outcomes read twice.
+    /// An outcome the turn held is delivered exactly when a message of the turn that carries it
+    /// reached the store, whichever side of that write the task died on: the stamp is made in the
+    /// write's transaction, and holding an outcome writes nothing.
     ///
     /// The conversation died with the task. Before the session runs another turn its caller reads
     /// it again and resets what this agent keeps against it, with these two calls in this order:
@@ -485,9 +493,9 @@ impl Agent {
             }
             _ => false,
         };
-        let claimed = ledger.claimed();
-        self.put_back(&claimed).await;
-        ledger.unclaim(&claimed);
+        // What the turn held for a message no save took is ready still: nothing was written for
+        // the hold, which is let go with the turn.
+        ledger.unclaim(&ledger.claimed());
         // The turn's own request for a compaction, which no turn after it may act on.
         drop(meka_base::sync::lock(&self.cells.pending_compaction).take());
         ledger.mark_settled();
@@ -509,8 +517,9 @@ impl Agent {
     /// whatever the ledger's own flag says, since that is written an await after the save; the
     /// flag answers only when the read fails, and a read that fails takes nothing back. Not on
     /// disk, a prompt to be withdrawn has only its items to offer again, and a kept one is saved,
-    /// as a stopped turn's is; one that cannot be leaves its outcomes claimed, for the caller to
-    /// put back. On disk, the outcomes it carries are delivered with it, and a prompt to be
+    /// as a stopped turn's is, which delivers the outcomes it carries; one that cannot be leaves
+    /// them held, for the caller to let go. On disk, the outcomes it carries were delivered by
+    /// the write that put it there, and a prompt to be
     /// withdrawn is taken back, its items and those a join was writing onto it offered again, only
     /// when no request of the turn was accepted and the stored log still ends on a turn's opening
     /// ([`Conversation::ends_on_a_turn_opening`], which the stopped turn asks of the log in
@@ -564,13 +573,17 @@ impl Agent {
                     true
                 }
                 PromptRetention::Keep => {
-                    let event = meka_base::conversation::Event::Append(prompt.message);
                     match self
-                        .journal
-                        .save_event(session_id, &event, &prompt.inbox_ids, Some(turn_id))
+                        .save_prompt_as_it_stands(
+                            session_id,
+                            &prompt.message,
+                            &prompt.inbox_ids,
+                            &prompt.outcomes,
+                            Some(turn_id),
+                        )
                         .await
                     {
-                        Ok(_) => ledger.prompt_saved(),
+                        Ok(()) => ledger.prompt_saved(),
                         Err(error) => {
                             tracing::warn!("failed to save a dead turn's prompt: {error}");
                         }

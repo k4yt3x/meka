@@ -352,43 +352,11 @@ fn only_a_cancellation_waits_for_a_turn_that_was_happening_anyway() {
     );
 }
 
-/// A caller reports what the stamp gave it, not what it read a moment earlier.
-///
-/// Two claimers reading the same row as unclaimed is ordinary, the compare-and-swap picks one,
-/// and a loser that reports its snapshot anyway delivers the outcome a second time.
-#[test]
-fn a_report_carries_only_the_outcomes_the_stamp_won() {
-    // Distinct ids: the shared fixture hands out a fixed one, and a filter keyed on id cannot
-    // be tested with two rows that carry the same one.
-    let mut won = task(TaskStatus::Completed, Some("built"));
-    won.id = "11111111-0000-0000-0000-000000000000".to_string();
-    let mut lost = task(TaskStatus::Canceled, None);
-    lost.id = "22222222-0000-0000-0000-000000000000".to_string();
-    let read = vec![won.clone(), lost.clone()];
-
-    let reported = only_what_was_won(read.clone(), std::slice::from_ref(&won));
-    assert_eq!(
-        reported.iter().map(|task| &task.id).collect::<Vec<_>>(),
-        vec![&won.id],
-        "the row this caller lost must not be reported by it"
-    );
-    assert!(
-        only_what_was_won(read.clone(), &[]).is_empty(),
-        "a caller that won nothing reports nothing"
-    );
-    assert_eq!(
-        only_what_was_won(read, &[won, lost]).len(),
-        2,
-        "and winning everything reports everything"
-    );
-}
-
 /// A prompt carrying an outcome is never withdrawn, whatever the schedule asked for.
 ///
 /// The branch only matters when a turn fails, so nothing that drives a successful turn can see
-/// it. Withdrawing a carrier prompt destroys the only copy of the outcome: the row was stamped
-/// delivered before the turn began and `list_undelivered_background_tasks` never returns it
-/// again.
+/// it. Withdrawing a carrier prompt destroys the only copy of the outcome: the prompt's save
+/// stamped the row delivered and `list_undelivered_background_tasks` never returns it again.
 #[test]
 fn a_prompt_carrying_an_outcome_is_never_withdrawn() {
     let carried = [task(TaskStatus::Canceled, None)];
@@ -508,12 +476,26 @@ fn the_mid_turn_form_tells_the_model_to_carry_on() {
     );
 }
 
-/// Two claimers, one row, exactly one winner.
+/// Hand every outcome ready for `session_id` back to a caller that shows it itself: listed, then
+/// stamped delivered, answering what the stamp won, as a release that hands outcomes back does.
+async fn hand_back(store: &Store, session_id: Uuid) -> Vec<BackgroundTask> {
+    let background = store.background_store();
+    let ready = background
+        .list_undelivered_background_tasks(session_id)
+        .await
+        .expect("list undelivered");
+    let ids: Vec<String> = ready.into_iter().map(|task| task.id).collect();
+    background
+        .mark_background_tasks_delivered(&ids)
+        .await
+        .expect("stamp")
+}
+
+/// Two stampers, one row, exactly one winner.
 ///
-/// Listing and stamping are two statements, and there are now two claimers per host: a poller
-/// and whichever turn the user sends. Both can read the same row as undelivered before either
-/// writes, so the `WHERE delivered_at IS NULL` on the stamp is the only arbiter -- without it
-/// both render the same outcome and the model is told twice.
+/// Listing and stamping are two statements. Two callers can read the same row as undelivered
+/// before either writes, so the `WHERE delivered_at IS NULL` on the stamp is the only arbiter:
+/// without it both are answered the same outcome and it is shown twice.
 ///
 /// Two managers over one file on disk, not two clones of one store: a clone shares an
 /// `Arc<Connection>` and therefore one worker thread, so the two claims cannot interleave and
@@ -553,11 +535,11 @@ async fn only_one_of_two_racing_claimers_takes_each_outcome() {
 
     let first = {
         let store = store.clone();
-        tokio::spawn(async move { crate::background::claim_outcomes_now(&store, session_id).await })
+        tokio::spawn(async move { hand_back(&store, session_id).await })
     };
     let second = {
         let store = rival;
-        tokio::spawn(async move { crate::background::claim_outcomes_now(&store, session_id).await })
+        tokio::spawn(async move { hand_back(&store, session_id).await })
     };
     let (first, second) = (first.await.expect("join"), second.await.expect("join"));
 
@@ -622,7 +604,7 @@ async fn a_task_finishing_between_the_two_queries_is_still_announced() {
         .finish_background_task(&task.id, meka_base::task::TaskStatus::Completed, None, None)
         .await
         .expect("finish");
-    let claimed = crate::background::claim_outcomes_now(&store, session_id).await;
+    let claimed = hand_back(&store, session_id).await;
     assert_eq!(claimed.len(), 1, "the delivery pass claims it");
     assert!(
         claimed[0].announced_at.is_none(),

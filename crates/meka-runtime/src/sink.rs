@@ -38,7 +38,7 @@ use tokio::sync::{mpsc, oneshot};
 use uuid::Uuid;
 
 use super::{
-    arrivals::{PutBack, Take},
+    arrivals::Take,
     event::{
         CheckpointCall, CompactionEvent, Event, HistoryChange, InboxChange, LiveExtras, MessageRef,
         Notice, NoticeKind, PartDelta, PartEvent, PartKind, PartRef, Preview, Recorded, Row,
@@ -81,6 +81,8 @@ pub(crate) enum Report {
     Items { items: Vec<ChangedItem> },
     /// Rows the journal wrote.
     Wrote(Written),
+    /// Background tasks a write delivered whose rows go unreported.
+    Delivered { tasks: Vec<BackgroundTask> },
     /// The session's row was written.
     SessionCreated { session: Uuid },
     /// A turn sweep deleted rows of the session.
@@ -93,8 +95,6 @@ pub(crate) enum Report {
     Take(Box<Take>),
     /// The outcomes ready for a turn's opening, asked of the session by the turn's task.
     Claim(oneshot::Sender<Vec<BackgroundTask>>),
-    /// Outcomes a turn claimed, put back.
-    PutBack(Box<PutBack>),
     /// What the engine asks of the session's background runs, behind what it said before.
     Run(Box<RunRequest>),
 }
@@ -103,6 +103,23 @@ impl Report {
     fn event(event: Event) -> Self {
         Self::Event(Box::new(event))
     }
+
+    /// This report of a write, with the background `tasks` the write delivered.
+    fn delivering(mut self, tasks: Vec<BackgroundTask>) -> Self {
+        if let Self::Wrote(written) = &mut self {
+            written.tasks = tasks;
+        }
+        self
+    }
+}
+
+/// `saved`, a write of the conversation, answered as the sink's ordered write takes it: what it
+/// wrote with the background tasks it delivered, beside the inbox items it changed.
+async fn delivering<Wrote>(
+    saved: impl Future<Output = Result<(Wrote, meka_store::Stamped)>>,
+) -> Result<((Wrote, Vec<BackgroundTask>), Vec<ChangedItem>)> {
+    let (wrote, stamped) = saved.await?;
+    Ok(((wrote, stamped.tasks), stamped.items))
 }
 
 /// What the engine says that the session says in its own words: the turn's start and end are the
@@ -139,13 +156,15 @@ pub(crate) enum EngineFact {
     TurnRowClosed,
 }
 
-/// One write of the conversation: its rows, in the order written, and the inbox items it changed
-/// with them, each as the write answered it.
+/// One write of the conversation: its rows, in the order written, and what it stamped with them,
+/// each as the write answered it: the inbox items it changed, and the background tasks it
+/// delivered, whose report a row of it carries.
 #[derive(Debug)]
 pub(crate) struct Written {
     session: Uuid,
     rows: Vec<WrittenRow>,
     items: Vec<ChangedItem>,
+    tasks: Vec<BackgroundTask>,
 }
 
 /// One row a write wrote, and what the turn's side pairs it with.
@@ -358,15 +377,21 @@ impl Journal for Sink {
         session_id: Uuid,
         event: &LogEvent,
         marking: &[Uuid],
+        outcomes: &[String],
         turn: Option<Uuid>,
     ) -> Result<i64> {
         let saved = self
             .store
-            .save_event_marking_inbox(session_id, event, marking, turn);
-        self.in_order(saved, |drafts, position, items| {
-            Some(drafts.wrote(session_id, &[(event, false)], &[*position], items))
+            .save_event_carrying(session_id, event, marking, outcomes, turn);
+        self.in_order(delivering(saved), |drafts, (position, tasks), items| {
+            Some(
+                drafts
+                    .wrote(session_id, &[(event, false)], &[*position], items)
+                    .delivering(tasks.clone()),
+            )
         })
         .await
+        .map(|(position, _)| position)
     }
 
     async fn save_event_resetting_inbox(
@@ -391,17 +416,23 @@ impl Journal for Sink {
         session_id: Uuid,
         events: Vec<RecordedEvent>,
         marking: &[Uuid],
+        outcomes: &[String],
         turn: Option<Uuid>,
     ) -> Result<Vec<i64>> {
         let written: Vec<LogEvent> = events.iter().map(|event| event.event.clone()).collect();
         let saved = self
             .store
-            .save_events_atomic_marking_inbox(session_id, events, marking, turn);
-        self.in_order(saved, |drafts, positions, items| {
+            .save_events_atomic_carrying(session_id, events, marking, outcomes, turn);
+        self.in_order(delivering(saved), |drafts, (positions, tasks), items| {
             let rows: Vec<(&LogEvent, bool)> = written.iter().map(|event| (event, false)).collect();
-            Some(drafts.wrote(session_id, &rows, positions, items))
+            Some(
+                drafts
+                    .wrote(session_id, &rows, positions, items)
+                    .delivering(tasks.clone()),
+            )
         })
         .await
+        .map(|(positions, _)| positions)
     }
 
     async fn save_compaction(
@@ -409,11 +440,12 @@ impl Journal for Sink {
         session_id: Uuid,
         boundary: &LogEvent,
         kept: &[Message],
+        outcomes: &[String],
         turn: Option<Uuid>,
     ) -> Result<CompactionRows> {
-        let written = self
-            .journal
-            .save_compaction(session_id, boundary, kept, turn)
+        let (written, delivered) = self
+            .store
+            .save_compaction_carrying(session_id, boundary, kept, outcomes, turn)
             .await?;
         // Told against the wrong rows, a copy would stand under another's preview; left
         // unreported, the next write's report reads it back.
@@ -424,6 +456,8 @@ impl Journal for Sink {
                 copies = written.copies.len(),
                 count = kept.len()
             );
+            self.send(|_| vec![Report::Delivered { tasks: delivered }])
+                .await;
             return Ok(written);
         }
         let copies: Vec<LogEvent> = kept
@@ -443,7 +477,11 @@ impl Journal for Sink {
                 .chain(copies.iter().map(|copy| (copy, true)))
                 .chain(repair.iter().map(|repair| (repair, false)))
                 .collect();
-            vec![drafts.wrote(session_id, &rows, &positions, Vec::new())]
+            vec![
+                drafts
+                    .wrote(session_id, &rows, &positions, Vec::new())
+                    .delivering(delivered),
+            ]
         })
         .await;
         Ok(written)
@@ -970,6 +1008,7 @@ impl Drafts {
             session,
             rows,
             items,
+            tasks: Vec::new(),
         })
     }
 
@@ -1009,7 +1048,7 @@ fn part_event(event: PartEvent) -> Report {
 
 /// What the session's side answers for a report: an event to publish, a fact of the engine's for
 /// the session to fold into its own, a question for the session's prompts, what a turn asks of
-/// what arrives for it (a take, a claim, a put-back), or a request of its runs.
+/// what arrives for it (a take, a claim), a task a write delivered, or a request of its runs.
 #[derive(Debug)]
 pub(crate) enum Taken {
     Publish(Box<Event>),
@@ -1017,7 +1056,9 @@ pub(crate) enum Taken {
     Ask(Box<Ask>),
     Take(Box<Take>),
     Claim(oneshot::Sender<Vec<BackgroundTask>>),
-    PutBack(Box<PutBack>),
+    /// A background task's record as a write of the conversation left it, delivered: told by the
+    /// session, which tells every change of a task's row.
+    Task(Box<BackgroundTask>),
     Run(Box<RunRequest>),
 }
 
@@ -1144,7 +1185,7 @@ impl Intake {
             Report::Asked(ask) => out.push(Taken::Ask(ask)),
             Report::Take(take) => out.push(Taken::Take(take)),
             Report::Claim(answer) => out.push(Taken::Claim(answer)),
-            Report::PutBack(put) => out.push(Taken::PutBack(put)),
+            Report::Delivered { tasks } => delivered(tasks, &mut out),
             Report::Run(request) => out.push(Taken::Run(request)),
         }
         out
@@ -1186,7 +1227,7 @@ impl Intake {
                 | Taken::Ask(_)
                 | Taken::Take(_)
                 | Taken::Claim(_)
-                | Taken::PutBack(_)
+                | Taken::Task(_)
                 | Taken::Run(_) => None,
             })
             .collect();
@@ -1225,9 +1266,11 @@ impl Intake {
             session,
             rows,
             items,
+            tasks,
         } = written;
         self.session = Some(session);
         changed(items, out);
+        delivered(tasks, out);
         let Some(last) = rows.last().cloned() else {
             return;
         };
@@ -1330,7 +1373,7 @@ impl Intake {
 
     /// Publish `entry`, with what it was paired with, and with `HistoryChanged` behind it when it
     /// changes what earlier rows mean. The tasks a report in it names were told by the session as
-    /// it claimed them, before the turn could write the row.
+    /// the write that carried the row delivered them, ahead of the row.
     fn publish(&mut self, entry: Recorded, out: &mut Vec<Taken>) {
         self.published_through = self.published_through.max(entry.position);
         let preview = self
@@ -1360,6 +1403,12 @@ fn changed(items: Vec<ChangedItem>, out: &mut Vec<Taken>) {
             .filter_map(InboxChange::when_its_state_changed)
             .map(|change| Taken::publish(Event::Inbox(change))),
     );
+}
+
+/// Hand the session each task a write of the conversation delivered, as the write answered it,
+/// ahead of the rows that carry its report.
+fn delivered(tasks: Vec<BackgroundTask>, out: &mut Vec<Taken>) {
+    out.extend(tasks.into_iter().map(|task| Taken::Task(Box::new(task))));
 }
 
 /// Where a log read for the first time is settled, its last row, and whether that is an empty

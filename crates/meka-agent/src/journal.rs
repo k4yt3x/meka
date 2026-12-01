@@ -54,12 +54,14 @@ pub trait Journal: Send + Sync {
     /// Record how turn `turn_id` ended.
     async fn close_turn(&self, turn_id: Uuid, ending: &TurnEnding) -> Result<()>;
 
-    /// One row, stamping `marking` as appended in the same write.
+    /// One row, stamping `marking` as appended in the same write, and as delivered each
+    /// background task of `outcomes`, whose report the row carries.
     async fn save_event(
         &self,
         session_id: Uuid,
         event: &Event,
         marking: &[Uuid],
+        outcomes: &[String],
         turn: Option<Uuid>,
     ) -> Result<i64>;
 
@@ -73,22 +75,27 @@ pub trait Journal: Send + Sync {
         turn: Option<Uuid>,
     ) -> Result<i64>;
 
-    /// Rows that land together or not at all, stamping `marking` as appended with them.
+    /// Rows that land together or not at all, stamping `marking` as appended with them, and as
+    /// delivered each background task of `outcomes`, whose report a row of them carries.
     async fn save_events(
         &self,
         session_id: Uuid,
         events: Vec<RecordedEvent>,
         marking: &[Uuid],
+        outcomes: &[String],
         turn: Option<Uuid>,
     ) -> Result<Vec<i64>>;
 
     /// A compaction's boundary and the copies of what it kept, in one write, with the repair the
     /// store writes after them when the view had rewritten one: each row's position by what it is.
+    /// `outcomes` are the background tasks reported by a message the compaction carries to disk
+    /// that no write of its own had saved, each stamped delivered in the same write.
     async fn save_compaction(
         &self,
         session_id: Uuid,
         boundary: &Event,
         kept: &[Message],
+        outcomes: &[String],
         turn: Option<Uuid>,
     ) -> Result<CompactionRows>;
 
@@ -178,10 +185,11 @@ impl Journal for StoreJournal {
         session_id: Uuid,
         event: &Event,
         marking: &[Uuid],
+        outcomes: &[String],
         turn: Option<Uuid>,
     ) -> Result<i64> {
         self.store
-            .save_event_marking_inbox(session_id, event, marking, turn)
+            .save_event_carrying(session_id, event, marking, outcomes, turn)
             .await
             .map(|(position, _)| position)
     }
@@ -205,10 +213,11 @@ impl Journal for StoreJournal {
         session_id: Uuid,
         events: Vec<RecordedEvent>,
         marking: &[Uuid],
+        outcomes: &[String],
         turn: Option<Uuid>,
     ) -> Result<Vec<i64>> {
         self.store
-            .save_events_atomic_marking_inbox(session_id, events, marking, turn)
+            .save_events_atomic_carrying(session_id, events, marking, outcomes, turn)
             .await
             .map(|(positions, _)| positions)
     }
@@ -218,11 +227,13 @@ impl Journal for StoreJournal {
         session_id: Uuid,
         boundary: &Event,
         kept: &[Message],
+        outcomes: &[String],
         turn: Option<Uuid>,
     ) -> Result<CompactionRows> {
         self.store
-            .save_compaction(session_id, boundary, kept, turn)
+            .save_compaction_carrying(session_id, boundary, kept, outcomes, turn)
             .await
+            .map(|(rows, _)| rows)
     }
 
     async fn save_rewind(&self, session_id: Uuid, event: &Event) -> Result<i64> {
