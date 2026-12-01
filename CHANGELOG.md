@@ -96,6 +96,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - On the screen, `/task` and `/schedule` take `show` or `cancel` and one id; other words list.
 - Over ACP, `/status`, `/usage`, `/mcp`, `/task` and `/schedule` are answered while a turn runs.
 - Over ACP, a local command's answer is a paragraph of its own, a blank line on each side.
+- The restricted-token warning says a `workspace` command can delete outside the workspace.
 - Over ACP, `/compact`, `/rewind` and `/export` during a turn are refused naming what they ask.
 - On the screen, `/status`, `/usage`, `/import`, `/remove` and the `/mcp` verbs work during a turn.
 - On the screen, a fork whose copy cannot be opened leaves no copy behind.

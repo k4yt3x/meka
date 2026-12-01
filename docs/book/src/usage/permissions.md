@@ -177,7 +177,7 @@ Four limits, stated plainly because none of them is visible from the inside:
 | Linux | Landlock (fallback) | Yes: one path-beneath rule per workspace directory, or one per sibling where it contains Meka's directories | Yes: read and execute rules on the readable paths instead of on `/`; names and sizes outside stay visible to `stat` |
 | macOS | `sandbox-exec` | Yes: writable subpath per workspace directory | Yes: data reads and executable mappings per readable path instead of everywhere; existence and metadata stay global so paths resolve |
 | Windows | AppContainer (preferred) | Yes: a read-write grant per workspace directory in the environment, Meka's directories denied | Yes: read-only grants on the readable paths instead of on every drive; a path outside is neither readable nor listable |
-| Windows | restricted token (fallback) | Yes: writes are permitted only where a workspace capability has an ACE | No: the file tools hold the boundary, a command reads anywhere, and the fallback warning says so |
+| Windows | restricted token (fallback) | In part: a file is created or changed only where a workspace capability has an ACE, but a command can delete what you can delete, anywhere | No: the file tools hold the boundary, a command reads anywhere, and the fallback warning says so |
 
 Under Bubblewrap, `/tmp`, `/run` and `/var/tmp` are masked with a tmpfs, so paths there are not
 merely unwritable but invisible. A workspace directory under `/tmp` is bound after the mask and stays
@@ -226,7 +226,7 @@ The Windows restricted token works differently enough to be worth stating; none 
 under the AppContainer backend, where the environment grants the workspace directories and nothing
 is written to your ACLs. Meka mints a deterministic capability SID per workspace directory, adds an
 inheritable write ACE for it on that directory, and runs the shell under a `WRITE_RESTRICTED` token
-carrying that capability. Three consequences:
+carrying that capability. Its consequences:
 
 - **It writes to your directory's ACL.** The grant is real, standing state, visible in `icacls` as
   an `S-1-4-…` entry. Meka takes it back when the process exits, including on Ctrl+C, and logs how
@@ -243,6 +243,15 @@ carrying that capability. Three consequences:
   Under `meka serve` that means the ACE stands for the lifetime of the server.
 - **It needs you to own the directory.** Ownership supplies `WRITE_DAC` implicitly, which is what lets
   Meka grant without elevation. A network share or another user's folder cannot be a workspace directory.
+- **A command can delete outside the workspace.** A `WRITE_RESTRICTED` token intersects the
+  accesses that write a file, and Windows does not count the right to delete among them. A command
+  at `workspace` can therefore delete any file you can, remove a whole directory tree
+  (`rd /s /q`), and move a file out of its place into the workspace, outside the workspace and in
+  Meka's own config and data directories alike. What it cannot do outside the workspace is create
+  a file, overwrite, append to or truncate one, rename one in place, or change its attributes.
+  Measured on Windows 11 build 26300. The AppContainer backend refuses every one of these, and so
+  does `read` under the restricted token, where Low integrity is what holds, so this is a second
+  respect in which `workspace` confines less than `read` there.
 - **Writes are restricted; nothing else is.** A `WRITE_RESTRICTED` token intersects write accesses
   only. Anything carrying an explicit `Everyone: Write` ACE stays writable even outside the
   workspace, which has no Unix analog.
@@ -261,12 +270,12 @@ carrying that capability. Three consequences:
   A `workspace` child gets neither: a restricted token cannot create a console, only inherit one,
   and the integrity label is deliberately left alone so ordinary tooling keeps working. The child
   can therefore write to the terminal outside Meka's own rendering, and window messages between the
-  two are not blocked. It is confined on the filesystem, which is what the level promises, and it is
-  not isolated from the Meka process itself.
+  two are not blocked. It is confined on the filesystem as far as the first point above says, and
+  it is not isolated from the Meka process itself.
 
-- **A `workspace` command can read Meka's process memory, and a `read` command cannot.** This is
-  the one axis on which `workspace` is *weaker* than the level below it, so it is worth stating
-  plainly. `WRITE_RESTRICTED` intersects the restricting SIDs for write access only, and the
+- **A `workspace` command can read Meka's process memory, and a `read` command cannot.** With
+  deleting, this is an axis on which `workspace` is *weaker* than the level below it, so it is
+  worth stating plainly. `WRITE_RESTRICTED` intersects the restricting SIDs for write access only, and the
   integrity label is left alone, so nothing stops a `workspace` child calling `OpenProcess` with
   `PROCESS_VM_READ` against Meka and reading whatever the process is holding, **including your
   account credentials**. Measured on real hardware: a native probe run at `workspace` read a
@@ -275,8 +284,9 @@ carrying that capability. Three consequences:
   clean fix inside the current design. Dropping the `workspace` child to Low integrity would
   confine it to the Low-integrity surface and take the workspace write grant with it, and a deny
   ACE on Meka's own process would have to name a SID the child carries but Meka does not, which
-  the restricted token does not provide. Treat `workspace` on Windows as protecting your files
-  from the agent, not as protecting Meka's secrets from a command the agent runs.
+  the restricted token does not provide. Treat `workspace` under the restricted token as keeping
+  a command from creating and changing files outside the workspace, not as protecting Meka's
+  secrets from a command the agent runs.
 
 - **PowerShell runs in ConstrainedLanguage mode.** The restricted token triggers it, and `read` and
   `unrestricted` are unaffected (both report `FullLanguage`). Scripts that construct .NET types or
@@ -526,7 +536,7 @@ Two things the sandbox deliberately does **not** restrict, on every backend:
 - **Reads**, on a root session unless [`[permissions].confine_reads`](#the-read-boundary) is on. A sandboxed command can otherwise read anything your user can, including `~/.ssh` and `~/.aws/credentials`, and on Windows under the restricted token Meka's own store. `read` protects the machine from being *changed*, not from being *read*. A sub-agent's reads are confined to its scope whatever the switch says.
 - **The network**, unless [`[permissions].network`](../configuration/config-file.md#permissions) narrows it: `none` cuts a command off, which Bubblewrap, Landlock, `sandbox-exec` and the Windows AppContainer hold and the Windows restricted token cannot; `remote` keeps it off this machine alone, which the AppContainer holds and the others hold as `none`, cutting the command off whole. Open, a command at `read` can still send what it read. Provider API keys are scrubbed from the child's environment, but that is one vector, not a boundary.
 
-On Windows under the restricted token, `workspace` extends that first point to Meka's own process. Its `WRITE_RESTRICTED` token restricts writes only, and unlike `read` it deliberately leaves the integrity label at the parent's level, so a confined command can open Meka with `PROCESS_VM_READ` and read its memory. Measured on Windows 11: `OpenProcess` succeeds and `ReadProcessMemory` returns data. This is the one respect in which `workspace` confines less than `read`, whose Low-integrity token Windows blocks from opening a medium-integrity process at all. It grants nothing that reading `meka.db` would not, which a command at either level can already do, but it is worth knowing if you were treating `workspace` as strictly wider than `read` in every direction. They are not ordered that way; see the ladder note above.
+On Windows under the restricted token, `workspace` extends that first point to Meka's own process. Its `WRITE_RESTRICTED` token restricts writes only, and unlike `read` it deliberately leaves the integrity label at the parent's level, so a confined command can open Meka with `PROCESS_VM_READ` and read its memory. Measured on Windows 11: `OpenProcess` succeeds and `ReadProcessMemory` returns data. This is a respect in which `workspace` confines less than `read`, whose Low-integrity token Windows blocks from opening a medium-integrity process at all. It grants nothing that reading `meka.db` would not, which a command at either level can already do, but it is worth knowing if you were treating `workspace` as strictly wider than `read` in every direction. They are not ordered that way; see the ladder note above. Deleting is the other such respect: under the restricted token a `workspace` command can delete files outside the workspace, which a `read` command cannot; see [Per-platform enforcement](#per-platform-enforcement).
 
 If no sandbox backend is usable, shell commands at `read` **fail** rather than running unconfined. On Linux that means Bubblewrap (preferred whenever `bwrap` is installed) or Landlock at ABI v9 or newer. Landlock below v9 cannot refuse a `connect()` to a Unix socket on disk, so a "read-only" command could still reach D-Bus and `systemd-run --user` and have them act on its behalf, and Meka refuses it rather than promise a protection the kernel is not enforcing. Kernels below 7.1 therefore need `bwrap` installed for the shell at `read`; `meka` says so at startup.
 

@@ -168,12 +168,15 @@ impl SandboxedChild {
 /// The token variants are different mechanisms, not two settings of one. `LowIntegrity` drops
 /// the token's integrity label so it cannot touch anything above Low; `WriteRestricted` leaves
 /// integrity alone and instead intersects every *write* access against a restricting-SID list,
-/// granting back exactly the workspace roots. Neither can express the other's boundary.
+/// granting back exactly the workspace roots. Deleting is not a write access to that check, so a
+/// write-restricted child deletes whatever Meka's user can. Neither can express the other's
+/// boundary.
 /// `AppContainer` is the other backend: no token of Meka's making, a policy the OS enforces.
 pub enum WindowsConfinement {
     /// Reads everywhere, writes nowhere outside the Low-integrity surface.
     LowIntegrity,
-    /// Reads everywhere, writes only beneath these canonical roots.
+    /// Reads everywhere; creates and changes files only beneath these canonical roots; deletes
+    /// wherever the user can.
     WriteRestricted(Vec<std::path::PathBuf>),
     /// Reads, writes, denials and the network as the policy says, inside a process security
     /// environment created for this one command.
@@ -982,6 +985,10 @@ unsafe fn derive_confined_token(
         // one of those SIDs has a write ACE. The capability SIDs have one on their own workspace
         // root alone, which is what makes the boundary. The list is the logon session, Everyone and
         // one capability per root.
+        //
+        // The right to delete is not among the accesses intersected: measured on Windows 11 build
+        // 26300, a child deletes a file and removes a tree outside every root, where it cannot
+        // create, overwrite, append to, truncate or rename a file or set an attribute.
         let mut restricting: Vec<SID_AND_ATTRIBUTES> = Vec::new();
         let mut sid_guards: Vec<LocalFreeGuard> = Vec::new();
         // Held in this scope so the pointer handed to `CreateRestrictedToken` below stays valid

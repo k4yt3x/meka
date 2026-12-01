@@ -27,7 +27,9 @@
 //! backend but the restricted token. The boundary these enforce is "this command cannot change the
 //! machine", not "this command cannot send anything". Landlock alone also cannot stop a command
 //! changing a file's mode, owner, timestamps or extended attributes: no ABI has a right for those,
-//! and Bubblewrap's read-only bind is what refuses them.
+//! and Bubblewrap's read-only bind is what refuses them. The Windows restricted token at
+//! `workspace` cannot stop a command deleting what the user can delete, wherever it is: a
+//! `WRITE_RESTRICTED` token's restricting SIDs are not asked about the right to delete.
 
 pub mod appcontainer;
 #[cfg(target_os = "linux")]
@@ -426,8 +428,9 @@ pub enum SandboxCapability {
     SandboxExec,
     /// Windows: the child runs under a token derived from Meka's own, dropped to Low integrity at
     /// `read` and `WRITE_RESTRICTED` to the workspace roots at `workspace`. Blocks writes outside
-    /// those surfaces; it confines neither reads nor the network and cannot hide Meka's store,
-    /// which is what the startup warning says when it is the automatic choice.
+    /// those surfaces, though at `workspace` not a deletion; it confines neither reads nor the
+    /// network and cannot hide Meka's store, which is what the startup warning says when it is
+    /// the automatic choice.
     #[cfg(target_os = "windows")]
     RestrictedToken,
     /// Windows: the child runs inside a process security environment the OS enforces from a
@@ -645,8 +648,10 @@ fn fallback_warning(backend: SandboxBackend, fallback_from: Option<&PassedOver>)
         // Integrity levels stop a Low-integrity process writing up, not reading up, so the token
         // cannot hide Meka's own store from a command at `read` the way the AppContainer deny list
         // and the Bubblewrap and Seatbelt masks do, and it has no say over reads or the network.
-        let gives_up = "the token cannot hide Meka's store, confine a command's reads or cut a \
-                        command off the network";
+        // At `workspace` its write restriction does not reach the right to delete.
+        let gives_up = "the token cannot hide Meka's store, confine a command's reads, cut a \
+                        command off the network, or at `workspace` keep a command from deleting \
+                        files outside the workspace";
         Some(match fallback_from.map(|passed| &passed.probe) {
             Some(BackendProbe::Ok(SandboxCapability::AppContainer { minor })) => format!(
                 "sandboxing with the restricted token because this build's AppContainer speaks \
