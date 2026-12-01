@@ -413,6 +413,16 @@ fn building_then(then: Vec<MockEvent>) -> Vec<Vec<MockEvent>> {
     ]
 }
 
+/// Answer the start just asked of the session `held` holds only once its turn's first request is
+/// out. What the holder leaves on that answer, a followup, then arrives past the turn's opening:
+/// an opening takes whatever waits as it reads, so one left as the turn opens rides it or waits for
+/// the next turn as the two happen to run.
+async fn answer_the_start_past_its_opening(held: &Held, fixture: &Fixture) {
+    let go_on = held.session().stall_for_test();
+    within(fixture.provider.streams_reach(1)).await;
+    go_on.send(()).expect("the session is stalled");
+}
+
 fn words(text: &str) -> Typed {
     Typed::Words(text.to_string())
 }
@@ -698,10 +708,11 @@ async fn words_said_during_a_refused_switch_start_on_the_session_held() {
 }
 
 /// Two things said during a switch: the first is the turn, the second a followup left once the
-/// turn is admitted.
+/// turn is admitted, which the turn the session opens behind that one reads.
 #[tokio::test(start_paused = true)]
 async fn the_second_thing_said_during_a_switch_is_a_followup_of_the_first() {
-    let fixture = Fixture::new(vec![text_round("One.")], true).await;
+    let gate = CancellationToken::new();
+    let fixture = Fixture::new(vec![held_reply(&gate), text_round("Two.")], true).await;
     let (first, other) = (fixture.stored().await, fixture.stored().await);
     let (mut held, mut screen) = fixture.hold(Some(first)).await;
     let go_on = held.session().stall_for_test();
@@ -711,20 +722,22 @@ async fn the_second_thing_said_during_a_switch_is_a_followup_of_the_first() {
     go_on.send(()).expect("the session is stalled");
     let moved = screen.switch_ended().await;
     assert!(held.switch_ended(moved));
+    answer_the_start_past_its_opening(&held, &fixture).await;
     let admitted = screen.saw("admitted").await;
     assert!(admitted < screen.saw("queued").await, "{:#?}", screen.seen);
-    screen.saw("1: ended Succeeded").await;
-    // Left once the turn was admitted, the followup waited for it and rides on it from its opening.
+    gate.cancel();
+    screen.saw_times("1: ended Succeeded", 2).await;
     assert!(fixture.request(0).contains("the first"));
-    assert!(fixture.request(0).contains("the second"));
+    assert!(fixture.request(1).contains("the second"));
     assert!(fixture.waiting(other).await.is_empty());
 }
 
 /// Words said while an invocation renders ride behind it: the invocation is the turn, and the
-/// words, left once its start is admitted, a followup that turn reads.
+/// words, left once its start is admitted, a followup the turn the session opens behind it reads.
 #[tokio::test(start_paused = true)]
 async fn words_said_during_a_render_ride_behind_the_invocation() {
-    let fixture = Fixture::new(vec![text_round("Invoked.")], true).await;
+    let gate = CancellationToken::new();
+    let fixture = Fixture::new(vec![held_reply(&gate), text_round("Said.")], true).await;
     let first = fixture.stored().await;
     let (mut held, mut screen) = fixture.hold(Some(first)).await;
     let (render, rendering) = oneshot::channel::<()>();
@@ -742,12 +755,14 @@ async fn words_said_during_a_render_ride_behind_the_invocation() {
         _ => unreachable!("until hands back what it waited for"),
     };
     assert_eq!(held.rendered(rendered), RenderStarted::Invocation);
+    answer_the_start_past_its_opening(&held, &fixture).await;
     let admitted = screen.saw("admitted").await;
     assert!(admitted < screen.saw("queued").await, "{:#?}", screen.seen);
-    screen.saw("0: ended Succeeded").await;
+    gate.cancel();
+    screen.saw_times("0: ended Succeeded", 2).await;
     screen.saw_times("done", 2).await;
     assert!(fixture.request(0).contains("the invocation"));
-    assert!(fixture.request(0).contains("said meanwhile"));
+    assert!(fixture.request(1).contains("said meanwhile"));
     assert!(fixture.waiting(first).await.is_empty());
 }
 
