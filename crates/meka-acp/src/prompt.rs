@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use agent_client_protocol::v1::schema::{
-    AvailableCommand, AvailableCommandInput, AvailableCommandsUpdate, ContentBlock, ContentChunk,
+    AvailableCommand, AvailableCommandInput, AvailableCommandsUpdate, ContentBlock,
     EmbeddedResource, EmbeddedResourceResource, ImageContent, ResourceLink, SessionUpdate,
     StopReason, UnstructuredCommandInput, Usage,
 };
@@ -178,11 +178,10 @@ impl LocalAnswer {
 }
 
 /// A plain `line` of Meka's as the editor is shown it: what a local command did, live, and the
-/// same line where a replay reaches what it did.
+/// same line where a replay reaches what it did, a paragraph of its own beside whatever reply it
+/// lands in.
 pub(super) fn line_update(line: &str) -> SessionUpdate {
-    SessionUpdate::AgentMessageChunk(ContentChunk::new(ContentBlock::Text(
-        agent_client_protocol::v1::schema::TextContent::new(line),
-    )))
+    super::messages::own_paragraph(line)
 }
 /// The `/usage` output for an account's usage as it was `fetched`.
 pub(super) fn usage_text(
@@ -478,16 +477,14 @@ pub(super) async fn sent_prompt(
     }
     Ok((parts, images))
 }
-/// A local command's `output` as the editor is shown it.
+/// A local command's `output` as the editor is shown it, a block of its own beside whatever reply
+/// it lands in: a turn may be streaming one as the command is answered.
 pub(super) fn local_command_update(output: &str) -> SessionUpdate {
     // `agent_message_chunk` is rendered as Markdown, where a bare newline is a soft break (it
     // collapses to a space) and small indents are stripped. Wrap the preformatted table in a
     // fenced code block so the column alignment and line breaks survive, matching how
     // `shell_execute` output is rendered.
-    let body = format!("```\n{output}\n```");
-    SessionUpdate::AgentMessageChunk(ContentChunk::new(ContentBlock::Text(
-        agent_client_protocol::v1::schema::TextContent::new(body),
-    )))
+    super::messages::own_paragraph(&format!("```\n{output}\n```"))
 }
 /// The blocks a turn opens on once a slash command was `found` among `parts`: the invocation in
 /// their place, or `parts` as they are when none was meant; refused when a skill's body could not

@@ -23,11 +23,11 @@ pub(super) fn notice_update(
     notice: &meka_base::ports::Notice,
     client_renders_notices: bool,
 ) -> SessionUpdate {
-    // A stage direction lands between the reply it annotates and the reply that follows, in one
-    // agent message the editor builds from chunks, so it has to bring its own paragraph breaks or
-    // the two replies read as one sentence with a note in the middle.
     let text = match notice.kind {
-        meka_base::ports::NoticeKind::StageDirection => format!("\n\n({})\n\n", notice.text),
+        // Between the reply it annotates and the reply that follows.
+        meka_base::ports::NoticeKind::StageDirection => {
+            return own_paragraph(&format!("({})", notice.text));
+        }
         meka_base::ports::NoticeKind::Advisory if client_renders_notices => {
             let severity = match notice.level {
                 meka_base::ports::NoticeLevel::Info => NoticeSeverity::Info,
@@ -49,6 +49,16 @@ pub(super) fn notice_update(
     SessionUpdate::AgentMessageChunk(ContentChunk::new(ContentBlock::Text(
         agent_client_protocol::v1::schema::TextContent::new(text),
     )))
+}
+
+/// `text` of Meka's own as a paragraph of the agent message the editor builds from chunks. The
+/// protocol marks no boundary between chunks and one of Meka's can land between two of a reply's,
+/// so it brings its own paragraph breaks: without them it reads as part of the sentence around it,
+/// and a fence that opens no line is no fence.
+pub(super) fn own_paragraph(text: &str) -> SessionUpdate {
+    SessionUpdate::AgentMessageChunk(ContentChunk::new(ContentBlock::Text(TextContent::new(
+        format!("\n\n{text}\n\n"),
+    ))))
 }
 
 /// Convert Meka's checklist into ACP [`PlanEntry`] rows for [`SessionUpdate::Plan`]. A deferred

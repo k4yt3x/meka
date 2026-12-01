@@ -1061,14 +1061,18 @@ async fn a_local_command_sent_while_the_session_s_own_turn_runs_goes_to_its_door
         let listed = sent("/task").await.expect("the tasks are listed");
         assert_eq!(listed.stop_reason, StopReason::EndTurn);
         assert_eq!(listed.usage.map(|usage| usage.total_tokens), Some(0));
-        assert_eq!(replies(&mut editor.updates), [
+        // Each a paragraph of its own: the turn may be streaming its reply around it.
+        assert_eq!(replies(&mut editor.updates), [format!(
+            "\n\n{}\n\n",
             meka_host::render::task::no_tasks()
-        ]);
+        )]);
         let shown = sent("/status").await.expect("the status is shown");
         assert_eq!(shown.stop_reason, StopReason::EndTurn);
         let said = replies(&mut editor.updates);
         assert!(
-            said.iter().any(|said| said.contains("Session status")),
+            said.iter().any(|said| {
+                said.starts_with("\n\n```\nSession status") && said.ends_with("\n```\n\n")
+            }),
             "{said:?}"
         );
         let refused = sent("/rewind")

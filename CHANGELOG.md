@@ -53,6 +53,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - On the server feed, a replayed session record is the session as it is at that moment.
 - An interrupt's message is announced before the notice of the answer it cut.
 - After a rewind, `checklist.updated` and `context.measured` follow `conversation.rewound`.
+- A compaction's `context.measured` follows its `context.compacted`, where it came before it.
 - During shutdown, any route that reaches a session or the installation can answer 503.
 - A `stream: true` turn stopped for falling behind sends `turn.failed` once it has stopped.
 - A title set from a session's first prompt is announced with `session.updated`.
@@ -94,6 +95,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `meka schedule list --format json` gives `withheld` at each session's level, as `show` does.
 - On the screen, `/task` and `/schedule` take `show` or `cancel` and one id; other words list.
 - Over ACP, `/status`, `/usage`, `/mcp`, `/task` and `/schedule` are answered while a turn runs.
+- Over ACP, a local command's answer is a paragraph of its own, a blank line on each side.
 - Over ACP, `/compact`, `/rewind` and `/export` during a turn are refused naming what they ask.
 - On the screen, `/status`, `/usage`, `/import`, `/remove` and the `/mcp` verbs work during a turn.
 - On the screen, a fork whose copy cannot be opened leaves no copy behind.

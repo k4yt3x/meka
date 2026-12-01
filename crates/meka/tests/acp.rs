@@ -11457,8 +11457,8 @@ fn a_prompt_while_a_turn_runs_is_refused_and_a_local_command_goes_to_its_door() 
     assert_eq!(response["result"]["stopReason"], "end_turn", "{response}");
 }
 
-/// What the editor is told of `words` sent as a prompt on `session_id`: the reply's text, and the
-/// response.
+/// What the editor is told of `words`, a local command sent as a prompt on `session_id`: the
+/// answer, which is a paragraph of its own and is returned without its breaks, and the response.
 fn local_answer(
     harness: &mut AcpTestHarness,
     session_id: &str,
@@ -11466,7 +11466,12 @@ fn local_answer(
 ) -> (String, serde_json::Value) {
     let id = harness.prompt(session_id, words);
     let (updates, response) = harness.collect_updates(session_id, id);
-    (agent_text(&updates), response)
+    let said = agent_text(&updates);
+    let answer = said
+        .strip_prefix("\n\n")
+        .and_then(|said| said.strip_suffix("\n\n"))
+        .unwrap_or_else(|| panic!("a paragraph of its own: {said:?}"));
+    (answer.to_string(), response)
 }
 
 /// A task of `session_id` in `status` seeded straight into the store at `database`, finished
@@ -11543,7 +11548,7 @@ fn acp_offers_its_commands_in_the_place_of_skills_of_their_names() {
     let (updates, response) = harness.collect_updates(&session_id, id);
     assert_eq!(response["result"]["stopReason"], "end_turn", "{response}");
     assert_eq!(
-        agent_text(&updates),
+        agent_text(&updates).trim(),
         "No background tasks.",
         "Meka's command answered, not the skill"
     );
@@ -12114,8 +12119,8 @@ fn acp_rewind_takes_turns_back_and_says_so_live_and_on_a_load() {
         "the turn taken back is gone from what the model sees: {replayed}"
     );
     assert!(
-        replayed.ends_with("Rewound 1 turn"),
-        "said where it was: {replayed}"
+        replayed.ends_with("first answer\n\nRewound 1 turn\n\n"),
+        "said where it was, apart from the reply before it: {replayed:?}"
     );
 }
 

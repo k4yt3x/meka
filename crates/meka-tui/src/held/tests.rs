@@ -1074,20 +1074,14 @@ async fn a_start_refused_for_an_edit_under_way_names_the_edit() {
     });
     screen.saw_times("done", 2).await;
 
-    let image = format!("reply: {}", an_image_waits(Some(AN_EDIT)));
-    let invocation = format!(
-        "reply: {}",
-        SlashCommand::refusal_while("/skill demo", AN_EDIT)
-    );
     assert_eq!(screen.seen, [
         "start refused",
-        image.as_str(),
+        "reply: An image goes with the next prompt; wait for a rewind, fork or export to end",
         "done",
         "start refused",
-        invocation.as_str(),
+        "reply: `/skill` cannot run while a rewind, fork or export is under way",
         "done"
     ]);
-    assert!(!image.contains("turn"), "{image}");
     drop(go_on);
     within(exported).await.expect("exported");
 }

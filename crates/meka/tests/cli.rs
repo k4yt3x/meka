@@ -5065,8 +5065,9 @@ fn project_add_is_refused_a_case_variant_and_list_shows_the_counts() {
     );
 }
 
-/// `rename` moves the project's memories and sessions with the name; `remove` refuses while
-/// anything is on the project and names the counts, and removes the row once nothing is.
+/// `rename` moves the project's memories and sessions with the name and says at `-v` how many
+/// followed; `remove` refuses while anything is on the project and names the counts, and removes
+/// the row once nothing is.
 #[test]
 fn project_rename_moves_its_rows_and_remove_refuses_while_any_remain() {
     let install = Install::new();
@@ -5093,11 +5094,12 @@ fn project_rename_moves_its_rows_and_remove_refuses_while_any_remain() {
         String::from_utf8_lossy(&run.stderr)
     );
 
-    let renamed = run_isolated(&install, &["project", "rename", "alpha", "beta"]);
+    let renamed = run_isolated(&install, &["-v", "project", "rename", "alpha", "beta"]);
+    let said = String::from_utf8_lossy(&renamed.stderr);
+    assert!(renamed.status.success(), "{said}");
     assert!(
-        renamed.status.success(),
-        "{}",
-        String::from_utf8_lossy(&renamed.stderr)
+        said.contains("renamed project 'alpha' to 'beta'; 1 session(s) and 1 memor(ies) follow"),
+        "{said}"
     );
     let listed = run_isolated(&install, &["project", "list", "--format", "json"]);
     let json: serde_json::Value = serde_json::from_slice(&listed.stdout).expect("json");

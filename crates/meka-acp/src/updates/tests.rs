@@ -759,8 +759,9 @@ fn a_replay_of_rows_says_a_compaction_where_it_happened() {
     assert_eq!(said[3], "user third");
 }
 
-/// A replay says a rewind where it was, in the line the `/rewind` that made it said live, and a
-/// live run says nothing of the row: the command said it.
+/// A replay says a rewind where it was, in the line the `/rewind` that made it said live, a
+/// paragraph of its own behind the reply it follows, and a live run says nothing of the row: the
+/// command said it.
 #[test]
 fn a_replay_says_a_rewind_where_it_was_and_the_live_run_says_nothing_of_it() {
     let mut rewind = row(3, Role::User, Vec::new());
@@ -779,7 +780,7 @@ fn a_replay_says_a_rewind_where_it_was_and_the_live_run_says_nothing_of_it() {
         images: &HashMap::new(),
         tasks: &[],
     }));
-    assert_eq!(said, ["says Rewound 2 turns", "user again"]);
+    assert_eq!(said, ["says \n\nRewound 2 turns\n\n", "user again"]);
     assert!(translator().take(&Event::Recorded(rewind)).is_empty());
 }
 

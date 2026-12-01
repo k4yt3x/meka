@@ -33,7 +33,13 @@ pub(crate) async fn run(action: &ProjectAction, runtime: &Runtime) -> anyhow::Re
                     to: new_name.clone(),
                 })
                 .await?;
-            tracing::info!("renamed project '{name}' to '{new_name}'");
+            // Read for the line alone, so only when the line is said.
+            let followed = if tracing::enabled!(tracing::Level::INFO) {
+                followed(runtime, new_name).await
+            } else {
+                String::new()
+            };
+            tracing::info!("renamed project '{name}' to '{new_name}'{followed}");
         }
         ProjectAction::Remove { name } => {
             runtime
@@ -43,6 +49,28 @@ pub(crate) async fn run(action: &ProjectAction, runtime: &Runtime) -> anyhow::Re
         }
     }
     Ok(())
+}
+
+/// What followed a project to `name`, its new name, as the tail of the line that says the rename:
+/// what is on it now, since a rename takes a name no project has. Nothing when it cannot be read.
+async fn followed(runtime: &Runtime, name: &str) -> String {
+    let projects = match runtime.installation().projects().await {
+        Ok(projects) => projects,
+        Err(error) => {
+            tracing::debug!("failed to read what followed project '{name}': {error}");
+            return String::new();
+        }
+    };
+    projects
+        .into_iter()
+        .find(|project| project.name == name)
+        .map(|project| {
+            format!(
+                "; {} session(s) and {} memor(ies) follow",
+                project.sessions, project.memories
+            )
+        })
+        .unwrap_or_default()
 }
 
 async fn run_list(runtime: &Runtime, format: crate::cli::OutputFormat) -> anyhow::Result<()> {

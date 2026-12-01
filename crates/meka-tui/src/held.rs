@@ -59,7 +59,7 @@ pub(crate) fn an_image_waits(waited_on: Option<&str>) -> String {
 
 /// What a start that cannot wait is told to wait for when a rewind, fork or export holds the
 /// session and no turn runs.
-const AN_EDIT: &str = "the rewind, fork or export under way";
+const AN_EDIT: &str = "a rewind, fork or export";
 
 /// What the screen says of an answer to a prompt that had closed, whatever closed it: the turn's
 /// stop, the end of the run that asked, or the deadline of a form.
