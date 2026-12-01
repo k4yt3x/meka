@@ -165,6 +165,69 @@ async fn a_resolve_after_a_saved_credential_answers_a_rebuilt_provider() {
     );
 }
 
+/// An account whose credential is gone after this process built a provider from it was renamed
+/// or removed by another door, and is refused as that, with the remedy of reading the accounts
+/// again; one no provider was ever built for has no credential yet, and is told to log in. Once
+/// the catalog is replaced the first no longer holds: nothing was built from what is served now.
+#[tokio::test]
+async fn a_credential_gone_under_a_built_provider_is_an_account_renamed_or_removed() {
+    use meka_base::error::MekaError;
+
+    let store = meka_store::Store::for_test().await;
+    store
+        .token_store()
+        .save_account_credential(
+            "work",
+            &meka_store::AuthCredential::ApiKey("sk-test".to_string()),
+        )
+        .await
+        .expect("save");
+    let file: meka_base::config::ConfigFile = toml::from_str(
+        "[accounts.work]\nbackend = \"anthropic-messages\"\n\n[accounts.unused]\nbackend = \
+         \"anthropic-messages\"\n\n[profiles.p]\naccount = \"work\"\nmodel = \
+         \"m\"\n\n[profiles.q]\naccount = \"unused\"\nmodel = \"m\"\n",
+    )
+    .expect("a config");
+    let registry = crate::ProviderRegistry::for_test_over(
+        file.accounts.clone(),
+        file.profiles.clone(),
+        store.token_store(),
+    );
+    registry.resolve("p").await.expect("resolved");
+    store
+        .token_store()
+        .rename_account_credential("work", "work-renamed")
+        .await
+        .expect("renamed by another door");
+
+    let refused = async |profile: &str| match registry.resolve(profile).await {
+        Ok(_) => panic!("an account with no credential under its name must be refused"),
+        Err(error) => error,
+    };
+    assert!(
+        matches!(
+            refused("p").await,
+            MekaError::AccountCredentialGone { account } if account == "work"
+        ),
+        "the row was there when the provider was built"
+    );
+    assert!(
+        matches!(
+            refused("q").await,
+            MekaError::AccountLoginRequired { account } if account == "unused"
+        ),
+        "an account never logged in is told to log in"
+    );
+    registry.replace_catalog(&file);
+    assert!(
+        matches!(
+            refused("p").await,
+            MekaError::AccountLoginRequired { account } if account == "work"
+        ),
+        "nothing was built from the catalog served now"
+    );
+}
+
 /// An endpoint on a free loopback port that hands back the body of the one request it takes,
 /// then refuses it.
 async fn one_request_endpoint() -> (u16, tokio::sync::oneshot::Receiver<String>) {

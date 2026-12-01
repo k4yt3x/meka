@@ -831,10 +831,24 @@ impl ProviderRegistry {
     pub(super) async fn credential_for(&self, account: &str) -> Result<AuthCredential> {
         match self.token_store.load_account_credential(account).await? {
             Some(credential) => Ok(credential),
+            // A provider built for the account since the catalog was read says its row was there:
+            // gone now, the account was renamed or removed by another door, and a login under the
+            // name this process still serves is no remedy.
+            None if self.has_built_for(account) => Err(MekaError::AccountCredentialGone {
+                account: account.to_string(),
+            }),
             None => Err(MekaError::AccountLoginRequired {
                 account: account.to_string(),
             }),
         }
+    }
+
+    /// Whether a provider built from `account`'s credential is kept, which one is from its first
+    /// use until the catalog is replaced.
+    fn has_built_for(&self, account: &str) -> bool {
+        meka_base::sync::lock(&self.built)
+            .keys()
+            .any(|key| key.account == account)
     }
 
     /// Install a scripted provider in place of every profile's. Debug builds only.
