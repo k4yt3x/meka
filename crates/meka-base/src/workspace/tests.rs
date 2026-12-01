@@ -888,6 +888,64 @@ fn the_system_wide_proc_files_stay_readable_as_a_read_tool_asks() {
     }
 }
 
+/// Below `unrestricted` a reader takes no device's contents and no socket's: each is refused in a
+/// word for what it is, worded with the spelling the caller used. A regular file and a pipe are
+/// admitted, and a directory and a path that is not there are let through to the read's own
+/// error. `unrestricted` reads whatever opens.
+#[cfg(unix)]
+#[test]
+fn a_device_s_and_a_socket_s_contents_are_refused_below_unrestricted() {
+    use std::os::unix::ffi::OsStrExt;
+
+    use crate::permission::Permission;
+    let temp = tempfile::tempdir().expect("tempdir");
+    let base = canonical_for_test(temp.path());
+    let file = base.join("file");
+    std::fs::write(&file, "words").expect("a regular file");
+    let socket = base.join("socket");
+    let _listener = std::os::unix::net::UnixListener::bind(&socket).expect("a socket");
+    let pipe = base.join("pipe");
+    let name = std::ffi::CString::new(pipe.as_os_str().as_bytes()).expect("a path");
+    // SAFETY: a NUL-terminated path in a directory this test owns.
+    assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0, "a pipe");
+    let device = Path::new("/dev/null");
+    let installation = Directories::new(None, None);
+    let fence = ReadFence::at(Permission::Read, &installation);
+
+    for (refused, what) in [(socket.as_path(), "a socket"), (device, "a device")] {
+        let refusal = fence
+            .refusal_of_contents(Path::new("as-spelled"), refused)
+            .unwrap_or_else(|| panic!("the contents of {what} are refused"));
+        assert!(
+            refusal.contains(&format!("'as-spelled' is {what}"))
+                && refusal.contains("`unrestricted`"),
+            "{refusal}"
+        );
+    }
+    assert_eq!(
+        fence.refusal_of_contents(&pipe, &pipe),
+        None,
+        "a pipe is read, as a confined command reads one"
+    );
+    for admitted in [&file, &base, &base.join("missing")] {
+        assert_eq!(
+            fence.refusal_of_contents(admitted, admitted),
+            None,
+            "{} is the read's own to answer",
+            admitted.display()
+        );
+    }
+    let unrestricted = ReadFence::at(Permission::Unrestricted, &installation);
+    for read in [socket.as_path(), device] {
+        assert_eq!(
+            unrestricted.refusal_of_contents(read, read),
+            None,
+            "`unrestricted` reads {}",
+            read.display()
+        );
+    }
+}
+
 /// A process's own `/proc` entries are refused below `unrestricted` whether or not any of Meka's
 /// directories resolves, and read at `unrestricted` by either of the fence's two judgments.
 #[cfg(target_os = "linux")]
@@ -2323,5 +2381,73 @@ fn the_scope_lines_state_the_network_only_when_it_is_cut_off() {
     assert!(
         lines(Permission::Unrestricted, Network::Remote, Network::Host)
             .ends_with("Network: remote (web_fetch)\n")
+    );
+}
+
+/// A follow-up holds a sub-agent to the directories its spawn named. A worker that writes a
+/// directory above its working directory can put a link where that one stood: the recorded scope
+/// is then refused, naming the field, the directory and where it leads now, where the acceptor
+/// alone would hand the worker that place. A link that leads out of the parent's reach is refused
+/// in the acceptor's own words, which say neither where it leads nor whether anything is there.
+#[cfg(unix)]
+#[test]
+fn a_recorded_scope_is_held_to_the_directories_its_spawn_named() {
+    use crate::permission::Permission;
+    let temp = tempfile::tempdir().expect("tempdir");
+    let base = canonical_for_test(temp.path());
+    let project = base.join("project");
+    let granted = project.join("granted");
+    let task = granted.join("task");
+    let kept_back = project.join("kept-back");
+    let outside = base.join("outside");
+    for directory in [&task, &kept_back, &outside] {
+        std::fs::create_dir_all(directory).expect("dirs");
+    }
+    let cwd = SharedCwd::new(project.clone());
+    let roots = SharedRoots::default();
+    let reads = reads_for_test();
+    let parent = reach(Permission::Workspace, &cwd, &roots, &reads);
+
+    // The spawn: the worker works in `granted/task` and may write all of `granted`.
+    let recorded = accept_worker_scope(
+        &parent,
+        Permission::Workspace,
+        &scope(&task, std::slice::from_ref(&granted), &[]),
+    )
+    .expect("the spawn's scope is inside the parent's workspace");
+    assert_eq!(
+        accept_recorded_worker_scope(&parent, Permission::Workspace, &recorded)
+            .expect("a scope nothing has moved is the one a follow-up holds"),
+        recorded
+    );
+
+    // What a command of the worker can do inside `granted`, which it writes.
+    std::fs::remove_dir(&task).expect("remove");
+    std::os::unix::fs::symlink(&kept_back, &task).expect("the link");
+    assert_eq!(
+        accept_worker_scope(&parent, Permission::Workspace, &recorded)
+            .expect("the premise: the acceptor alone follows the link")
+            .working_directory,
+        kept_back
+    );
+    let refusal = accept_recorded_worker_scope(&parent, Permission::Workspace, &recorded)
+        .expect_err("the working directory no longer resolves to itself")
+        .to_string();
+    assert!(
+        refusal.contains("`working_directory`")
+            && refusal.contains(&format!("'{}'", task.display()))
+            && refusal.contains(&format!("'{}'", kept_back.display())),
+        "{refusal}"
+    );
+
+    std::fs::remove_file(&task).expect("remove the link");
+    std::os::unix::fs::symlink(&outside, &task).expect("a link out of the parent's reach");
+    let refusal = accept_recorded_worker_scope(&parent, Permission::Workspace, &recorded)
+        .expect_err("outside the parent's reach")
+        .to_string();
+    assert!(
+        refusal.contains("outside this session's workspace")
+            && !refusal.contains(&outside.display().to_string()),
+        "{refusal}"
     );
 }

@@ -4312,3 +4312,144 @@ async fn a_confined_read_refuses_a_file_outside_the_roots() {
         .expect("inside the roots");
     assert!(allowed.text_content().contains("inside"));
 }
+
+/// `file_read` at `level` in the process's directory, for the tests of what a read takes.
+#[cfg(unix)]
+fn a_reader_at(level: Permission) -> ReadFileTool {
+    ReadFileTool {
+        read_tracker: tracker_for_test(),
+        site: crate::session::ToolSite::for_test()
+            .with_cwd(meka_base::workspace::cwd_for_test())
+            .with_permission(meka_base::permission::SharedPermission::new(
+                level,
+                meka_base::permission::EnabledPermissions::ALL,
+            )),
+    }
+}
+
+/// Every sandbox refuses a confined command another terminal's pty, since reading it takes what
+/// is typed there, and `file_read` below `unrestricted` holds the same line. It refuses before it
+/// takes anything: the words typed are still there for `unrestricted` to read. The pty is the
+/// test's own.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn file_read_takes_nothing_typed_at_another_terminal_below_unrestricted() {
+    use std::os::fd::{AsRawFd, FromRawFd};
+
+    // SAFETY: plain libc calls on a descriptor this test opens and owns.
+    let (master, terminal) = unsafe {
+        let master = libc::posix_openpt(libc::O_RDWR | libc::O_NOCTTY);
+        assert!(master >= 0, "a pty");
+        assert_eq!(libc::grantpt(master), 0);
+        assert_eq!(libc::unlockpt(master), 0);
+        let mut name = [0 as libc::c_char; 128];
+        assert_eq!(libc::ptsname_r(master, name.as_mut_ptr(), name.len()), 0);
+        let terminal = std::ffi::CStr::from_ptr(name.as_ptr())
+            .to_string_lossy()
+            .into_owned();
+        (std::fs::File::from_raw_fd(master), terminal)
+    };
+    // What a person types at that terminal, then end of input, so a read that is let through
+    // returns instead of waiting for more.
+    let typed = b"typed-at-a-prompt\n\x04";
+    // SAFETY: the descriptor is open and the buffer is `typed`'s own.
+    let wrote = unsafe { libc::write(master.as_raw_fd(), typed.as_ptr().cast(), typed.len()) };
+    assert_eq!(wrote, typed.len() as isize);
+
+    let refused = a_reader_at(Permission::Read)
+        .execute(
+            serde_json::json!({"path": terminal}),
+            crate::ToolContext::for_test(CancellationToken::new()),
+        )
+        .await
+        .expect_err("a terminal is not read at `read`")
+        .to_string();
+    assert!(
+        refused.contains(&format!("'{terminal}' is a device"))
+            && refused.contains("`unrestricted`"),
+        "{refused}"
+    );
+
+    let read = a_reader_at(Permission::Unrestricted)
+        .execute(
+            serde_json::json!({"path": terminal}),
+            crate::ToolContext::for_test(CancellationToken::new()),
+        )
+        .await
+        .expect("`unrestricted` reads it");
+    assert!(
+        read.text_content().contains("typed-at-a-prompt"),
+        "the refusal took nothing, so the words are still there: {}",
+        read.text_content()
+    );
+}
+
+/// `file_edit` and `file_write` read a file before they write it, and hold `file_read`'s line on
+/// what that read takes: below `unrestricted` a socket in the workspace is refused in the same
+/// words, `force` or not, and is left as it is.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_edit_and_a_write_refuse_a_socket_below_unrestricted() {
+    use std::os::unix::fs::FileTypeExt;
+
+    let temp = tempfile::tempdir().expect("tempdir");
+    let work = meka_base::workspace::canonical_for_test(temp.path()).join("work");
+    std::fs::create_dir(&work).expect("work");
+    let socket = work.join("socket");
+    let _listener = std::os::unix::net::UnixListener::bind(&socket).expect("a socket");
+    let site = crate::session::ToolSite::for_test()
+        .with_cwd(meka_base::workspace::SharedCwd::new(work.clone()))
+        .with_permission(meka_base::permission::SharedPermission::new(
+            Permission::Workspace,
+            meka_base::permission::EnabledPermissions::ALL,
+        ));
+
+    let edit = EditFileTool {
+        scope: meka_base::workspace::WriteScope::confined(vec![work.clone()]),
+        read_tracker: tracker_for_test(),
+        site: site.clone(),
+    };
+    let edited = edit
+        .execute(
+            serde_json::json!({
+                "path": "socket",
+                "old_string": "a",
+                "new_string": "b",
+                "force": true,
+            }),
+            crate::ToolContext::for_test(CancellationToken::new()),
+        )
+        .await;
+    let edited = match edited {
+        Ok(output) => output.text_content(),
+        Err(error) => error.to_string(),
+    };
+    assert!(
+        edited.contains("is a socket") && edited.contains("`unrestricted`"),
+        "file_edit: {edited}"
+    );
+
+    let write = WriteFileTool {
+        scope: meka_base::workspace::WriteScope::confined(vec![work.clone()]),
+        read_tracker: tracker_for_test(),
+        site,
+    };
+    let written = write
+        .execute(
+            serde_json::json!({"path": "socket", "content": "words", "force": true}),
+            crate::ToolContext::for_test(CancellationToken::new()),
+        )
+        .await;
+    let written = match written {
+        Ok(output) => output.text_content(),
+        Err(error) => error.to_string(),
+    };
+    assert!(
+        written.contains("is a socket") && written.contains("`unrestricted`"),
+        "file_write: {written}"
+    );
+    assert!(
+        std::fs::symlink_metadata(&socket).is_ok_and(|entry| entry.file_type().is_socket()),
+        "the socket is left as it is"
+    );
+}

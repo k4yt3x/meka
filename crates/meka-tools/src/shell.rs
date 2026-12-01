@@ -118,12 +118,20 @@ fn bwrap_args(
         args.push(path.into());
     }
 
-    // The working directory, read-only, after the masks and before the writable binds.
+    // The working directory, read-only, after the masks and before the writable binds, and only
+    // where reads reach everywhere.
     //
     // Without it a session whose cwd is under a masked directory loses the directory entirely, and
     // bwrap's fallback is silent: `Command::current_dir` chdirs before `execve`, bwrap cannot
     // re-enter that path inside the new root, and it lands the child in `$HOME` instead, while
     // `file_read` and `file_search` run in-process and see the real files.
+    //
+    // Never where reads are confined. The readable paths are then all a command reads, and the
+    // loop above binds a working directory that is among them, after the masks. One that is not
+    // among them (a link stands where it was accepted, or a sub-agent's parent has moved away from
+    // it) gets no bind of its own, which would be a second reading of the boundary: the read fence
+    // refuses a file there, so a command reads none either, and `--chdir` below refuses to start
+    // it there.
     //
     // Read-only because a writable root that happens to be the cwd is bound read-write by the loop
     // below, and a later mount wins.
@@ -138,7 +146,7 @@ fn bwrap_args(
     // still exists inside the sandbox as the empty tmpfs, so the child lands there and sees what
     // the mask intends rather than being relocated to `$HOME`. A path merely under a mask
     // (`/tmp/work`) is not a masked root, so it still gets its bind and still works.
-    if !meka_base::workspace::is_masked_root(cwd, private) {
+    if readable.is_none() && !meka_base::workspace::is_masked_root(cwd, private) {
         args.push("--ro-bind-try".into());
         args.push(cwd.into());
         args.push(cwd.into());

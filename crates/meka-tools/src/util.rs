@@ -355,6 +355,10 @@ pub(super) fn compile_user_regex(pattern: &str, tool_name: &str) -> Result<regex
 /// where a link leads. Then on the canonical path, the one the I/O opens, so a link swapped in
 /// between the two resolutions is judged where it lands; worded with the same spelling for the same
 /// reason.
+///
+/// Then what the canonical path is: every caller reads its contents, and below `unrestricted`
+/// those are never a device's or a socket's
+/// ([`meka_base::workspace::ReadFence::refusal_of_contents`]), asked here, ahead of any open.
 pub(super) async fn admit_read(
     tool_name: &str,
     site: &crate::session::ToolSite,
@@ -371,6 +375,9 @@ pub(super) async fn admit_read(
     }
     let canonical = canonicalize_for_tool(tool_name, &resolved).await?;
     if let Some(message) = fence.refusal_shown(&resolved, &canonical) {
+        return Err(refuse(message));
+    }
+    if let Some(message) = fence.refusal_of_contents(&resolved, &canonical) {
         return Err(refuse(message));
     }
     Ok(canonical)

@@ -1809,6 +1809,34 @@ mod bubblewrap_boundary {
         );
     }
 
+    /// With reads confined the readable paths are every read-only bind there is: a working
+    /// directory outside them gets none of its own, and is still where the child is told to
+    /// start, so a command there is refused its start rather than moved.
+    #[test]
+    fn with_reads_confined_the_working_directory_gets_no_bind_of_its_own() {
+        let cwd = PathBuf::from("/home/someone/left-out");
+        let readable = [PathBuf::from("/usr"), PathBuf::from("/home/someone/work")];
+        let text = strings(&super::bwrap_args(
+            &[],
+            Some(&readable),
+            &cwd,
+            &[],
+            meka_base::config::Network::Host,
+        ));
+        let bound: Vec<&str> = text
+            .windows(2)
+            .filter(|pair| pair[0] == "--ro-bind-try")
+            .map(|pair| pair[1].as_str())
+            .collect();
+        assert_eq!(bound, ["/usr", "/home/someone/work"], "{text:?}");
+        let chdir = text.iter().position(|arg| arg == "--chdir");
+        assert_eq!(
+            chdir.and_then(|at| text.get(at + 1)).map(String::as_str),
+            Some("/home/someone/left-out"),
+            "{text:?}"
+        );
+    }
+
     #[test]
     fn every_workspace_bind_comes_after_every_mask() {
         let args = super::bwrap_args(
@@ -2459,6 +2487,149 @@ mod workspace_shell_boundary {
         assert!(
             open.contains("SECRET"),
             "unconfined, the same call reads it, so the refusal above is the boundary's: {open}"
+        );
+    }
+
+    /// Bubblewrap with no Landlock layer inside it, as a kernel without one runs it: there the
+    /// mounts alone hold the read boundary.
+    #[cfg(target_os = "linux")]
+    fn bubblewrap_without_the_layer() -> Option<meka_base::sandbox::SandboxCapability> {
+        Some(meka_base::sandbox::SandboxCapability::Bubblewrap {
+            bwrap_path: super::bubblewrap_boundary::on_path("bwrap")?,
+            landlock_abi: None,
+        })
+    }
+
+    /// A `workspace` site in `cwd` whose reads are confined, as `confine_reads` confines them.
+    #[cfg(target_os = "linux")]
+    fn a_site_with_confined_reads(cwd: &std::path::Path) -> crate::session::ToolSite {
+        crate::session::ToolSite::for_test()
+            .with_permission(meka_base::permission::SharedPermission::new(
+                Permission::Workspace,
+                meka_base::permission::EnabledPermissions::ALL,
+            ))
+            .with_cwd(meka_base::workspace::SharedCwd::new(cwd.to_path_buf()))
+            .with_read_boundary(meka_base::workspace::ReadBoundary::new(
+                true,
+                &[],
+                &[],
+                &meka_base::paths::Directories::new(None, None),
+            ))
+    }
+
+    /// The shell over `site` under `capability`, its write boundary the site's own, and what one
+    /// `command` through it answers.
+    #[cfg(target_os = "linux")]
+    async fn said_under(
+        capability: &meka_base::sandbox::SandboxCapability,
+        site: &crate::session::ToolSite,
+        command: &str,
+    ) -> String {
+        let tool = ExecuteCommandTool {
+            scope: site.write_scope(
+                meka_base::workspace::WriteLocks::default(),
+                &meka_base::paths::Directories::new(None, None),
+            ),
+            sandbox_capability: capability.clone(),
+            sandbox_backend: meka_base::config::SandboxBackend::Bubblewrap,
+            backend_probe: meka_base::sandbox::BackendProbe::Ok(capability.clone()),
+            sandbox_enabled: true,
+            site: site.clone(),
+        };
+        let result = tool
+            .execute(
+                serde_json::json!({"command": command}),
+                crate::ToolContext::for_test(CancellationToken::new()),
+            )
+            .await
+            .expect("the shell itself must run");
+        super::text_of(&result)
+    }
+
+    /// With reads confined, a working directory a link has replaced since it was accepted is
+    /// outside the read boundary: the read fence refuses a file under it, and under
+    /// Bubblewrap's mounts alone a command is not started there, so nothing is read through
+    /// the link.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn with_reads_confined_a_command_reads_nothing_through_a_link_at_its_working_directory() {
+        let Some(capability) = bubblewrap_without_the_layer() else {
+            eprintln!("skipping: bwrap is needed");
+            return;
+        };
+        let temp = tempfile::tempdir().expect("tempdir");
+        let base = meka_base::workspace::canonical_for_test(temp.path());
+        let work = base.join("work");
+        let elsewhere = base.join("elsewhere");
+        std::fs::create_dir(&work).expect("work");
+        std::fs::create_dir(&elsewhere).expect("elsewhere");
+        std::fs::write(elsewhere.join("secret.txt"), "SECRET-WORDS\n").expect("write");
+        let site = a_site_with_confined_reads(&work);
+        let probe = "echo STARTED; cat secret.txt";
+        let before = said_under(&capability, &site, probe).await;
+        assert!(
+            before.contains("STARTED"),
+            "the premise: a command starts in the directory while it is one: {before}"
+        );
+
+        std::fs::remove_dir(&work).expect("remove");
+        std::os::unix::fs::symlink(&elsewhere, &work).expect("the link");
+
+        assert!(
+            site.read_scope()
+                .fence(&site.cwd)
+                .refusal(&work.join("secret.txt"))
+                .is_some(),
+            "the premise: the read fence refuses what the link leads to"
+        );
+        let said = said_under(&capability, &site, probe).await;
+        assert!(
+            !said.contains("SECRET-WORDS") && !said.contains("STARTED"),
+            "a command read through the link the read boundary leaves out: {said}"
+        );
+    }
+
+    /// With reads confined, a sub-agent whose parent has moved to another directory reads its
+    /// own no longer: the read fence refuses a file there, and under Bubblewrap's mounts alone
+    /// its command is not started there either.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn with_reads_confined_a_sub_agent_s_command_narrows_with_its_parent_s_directory() {
+        let Some(capability) = bubblewrap_without_the_layer() else {
+            eprintln!("skipping: bwrap is needed");
+            return;
+        };
+        let temp = tempfile::tempdir().expect("tempdir");
+        let base = meka_base::workspace::canonical_for_test(temp.path());
+        let first = base.join("first");
+        let second = base.join("second");
+        std::fs::create_dir(&first).expect("first");
+        std::fs::create_dir(&second).expect("second");
+        std::fs::write(first.join("file.txt"), "FIRST-WORDS\n").expect("write");
+        let parent = a_site_with_confined_reads(&first);
+        let mut child = a_site_with_confined_reads(&first);
+        child.within = Some(Arc::new(parent.clone()));
+        let probe = "echo STARTED; cat file.txt";
+        let before = said_under(&capability, &child, probe).await;
+        assert!(
+            before.contains("STARTED") && before.contains("FIRST-WORDS"),
+            "the premise: the sub-agent reads its directory while its parent holds it: {before}"
+        );
+
+        parent.cwd.set(second);
+
+        assert!(
+            child
+                .read_scope()
+                .fence(&child.cwd)
+                .refusal(&first.join("file.txt"))
+                .is_some(),
+            "the premise: the read fence narrowed with the parent"
+        );
+        let said = said_under(&capability, &child, probe).await;
+        assert!(
+            !said.contains("FIRST-WORDS") && !said.contains("STARTED"),
+            "the sub-agent's command still reads the directory its parent left: {said}"
         );
     }
 

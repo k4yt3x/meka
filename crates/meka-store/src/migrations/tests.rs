@@ -603,7 +603,7 @@ fn the_ledger_is_append_only() {
         ),
         (
             "recorded_directories_take_their_canonical_spelling",
-            1761115063058857175_u64,
+            9278625792665302940_u64,
         ),
     ];
     /// Every column-zero item of `production` that a step can name, by a call, as a value or
@@ -8011,4 +8011,54 @@ fn recorded_directories_take_their_canonical_spelling_and_replay_as_a_no_op() {
     recorded_directories_take_their_canonical_spelling(&transaction).expect("a replay");
     transaction.commit().expect("commit");
     assert_eq!(recorded(&connection), expected);
+}
+
+/// A recorded spelling that names a link is left as recorded however it ends: a trailing
+/// separator, or a `.` after it, asks the filesystem for the directory the link leads to, and the
+/// step asks of the name instead, so it does not record where the link leads now.
+#[cfg(unix)]
+#[test]
+fn a_link_spelled_with_a_trailing_separator_or_a_dot_is_left_as_recorded() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let base = std::fs::canonicalize(temp.path()).expect("canonical");
+    std::fs::create_dir(base.join("elsewhere")).expect("where the link leads");
+    std::os::unix::fs::symlink(base.join("elsewhere"), base.join("link")).expect("the link");
+    let plain = base.join("link").display().to_string();
+    let spellings = [plain.clone(), format!("{plain}/"), format!("{plain}/.")];
+
+    let mut connection = store_as_0_42_left_it();
+    stopped_before(
+        &mut connection,
+        "recorded_directories_take_their_canonical_spelling",
+    );
+    for (id, spelling) in spellings.iter().enumerate() {
+        connection
+            .execute(
+                "INSERT INTO sessions (id, created_at, updated_at, working_directory, \
+                     additional_workspace_directories_json) VALUES (?1, 'then', 'then', ?2, ?3)",
+                rusqlite::params![
+                    id.to_string(),
+                    spelling,
+                    serde_json::json!([spelling]).to_string()
+                ],
+            )
+            .expect("a row as 0.96 recorded it");
+    }
+    let transaction = connection.transaction().expect("transaction");
+    recorded_directories_take_their_canonical_spelling(&transaction).expect("the step");
+    for (id, spelling) in spellings.iter().enumerate() {
+        let recorded: (String, String) = transaction
+            .query_row(
+                "SELECT working_directory, additional_workspace_directories_json FROM sessions \
+                 WHERE id = ?1",
+                [id.to_string()],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .expect("the row");
+        assert_eq!(
+            recorded,
+            (spelling.clone(), serde_json::json!([spelling]).to_string()),
+            "the link spelled '{spelling}' was followed"
+        );
+    }
 }

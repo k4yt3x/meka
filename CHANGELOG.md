@@ -97,6 +97,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Over ACP, `/status`, `/usage`, `/mcp`, `/task` and `/schedule` are answered while a turn runs.
 - Over ACP, a local command's answer is a paragraph of its own, a blank line on each side.
 - The restricted-token warning says a `workspace` command can delete outside the workspace.
+- Below `unrestricted`, the file tools read no device and no socket; a pipe is still read.
 - Over ACP, `/compact`, `/rewind` and `/export` during a turn are refused naming what they ask.
 - On the screen, `/status`, `/usage`, `/import`, `/remove` and the `/mcp` verbs work during a turn.
 - On the screen, a fork whose copy cannot be opened leaves no copy behind.
@@ -212,6 +213,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Meka's own directories are refused by any path, macOS's `/System/Volumes/Data/...` included.
 - A confined command could read Meka's own directories through a second mount of them on Linux.
 - A confined command could move the workspace boundary with a symlink at a workspace directory.
+- Below `unrestricted`, `file_read` could read another terminal and take what was typed there.
+- A follow-up could resume a sub-agent where a symlink at one of its directories led.
 - The read tools could read Meka's own directories under `$XDG_RUNTIME_DIR` below `unrestricted`.
 - A process's `/proc` entries were readable below `unrestricted` with no Meka directory present.
 - Over HTTP, a `config.toml` that fails to parse is named by line and key, never by a value.

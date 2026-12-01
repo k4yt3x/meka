@@ -7175,6 +7175,64 @@ async fn a_followup_on_a_shaped_worker_follows_what_the_parent_can_still_grant()
     );
 }
 
+/// A follow-up holds a shaped sub-agent to the directory its spawn named. With a link standing
+/// where that directory was, leading to another directory of its root's, the follow-up is
+/// refused, naming both, rather than resuming the sub-agent where the link leads; its
+/// conversation is left alone and nothing is written there.
+#[cfg(unix)]
+#[tokio::test(start_paused = true)]
+async fn a_followup_holds_a_shaped_worker_to_the_directory_its_spawn_named() {
+    let install = Install::new();
+    let places = places(&install);
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let store = runtime.store_for_test();
+    let spawned = a_root_after_a_spawn(
+        &install,
+        &scripts,
+        &runtime,
+        opening(Permission::Workspace, &places.work, Vec::new()),
+        serde_json::json!({"prompt": "wait", "working_directory": places.sub.to_string_lossy()}),
+        vec![
+            text_round("spawned"),
+            writing_at("w1", &places.sub.join("later.txt"), "later"),
+            text_round("wrote"),
+        ],
+        |child| vec![follow_up_round("f1", child), text_round("refused")],
+    )
+    .await;
+    let events_before = store
+        .load_events(spawned.child)
+        .await
+        .expect("events")
+        .len();
+
+    std::fs::remove_dir(&places.sub).expect("the sub-agent's directory, still empty");
+    std::os::unix::fs::symlink(&places.extra, &places.sub).expect("a link where it was");
+
+    let answers = answered_in_a_turn(&spawned.root).await;
+    let refusal = the_one(&answers);
+    assert!(
+        refusal.contains("can no longer grant")
+            && refusal.contains(&format!("'{}'", places.sub.display()))
+            && refusal.contains(&format!("'{}'", places.extra.display())),
+        "{refusal}"
+    );
+    assert!(
+        !places.extra.join("later.txt").exists(),
+        "the sub-agent wrote where the link leads"
+    );
+    assert_eq!(
+        store
+            .load_events(spawned.child)
+            .await
+            .expect("events")
+            .len(),
+        events_before,
+        "a refusal runs no turn"
+    );
+}
+
 /// The two follow-up doors judge a root's move the same way. A plain sub-agent keeps the directory
 /// it was spawned in, and once that directory lies outside its root's reach at `workspace` the
 /// follow-up is refused as a shaped one's is, rather than writing where the root itself no longer

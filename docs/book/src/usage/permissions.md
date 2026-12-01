@@ -122,6 +122,8 @@ parent's here either: every directory
 it is handed is admitted against what the parent can read, the working directory and the
 workspace list against what it can write when the sub-agent writes, and a follow-up re-admits the
 whole scope against the parent's reach at that moment, at the level the sub-agent runs at then.
+A follow-up also holds each of those directories to the one the spawn named: where a link has
+since replaced one, the follow-up is refused rather than resumed where the link leads.
 While it runs, its writes and its reads, through the file tools and its shell's confinement
 alike, land only where the parent's can as the parent stands: a parent lowered to `workspace`, or
 one that changes its working directory there, narrows the sub-agents it spawned at once, their
@@ -202,11 +204,14 @@ readers refuse a process's own `/proc` directory (`/proc/<pid>`, `/proc/self`,
 Meka's own environment and an MCP server's credential included, whether or not any of Meka's
 directories exists, and wherever procfs is mounted: a second mount of it, or a process's
 directory bound elsewhere, is refused the same way. The system-wide files beside them
-(`/proc/meminfo`, `/proc/cpuinfo`, `/proc/mounts`, `/proc/net/*`) stay readable. Landlock
-rules only add access, so Meka hides them there by never covering them: reading files is granted
-per sibling along the path to each, which keeps their names and sizes visible and their bytes
-not, and a workspace directory above them is split the same way, at the cost that a new file under
-such a directory can land only in one of its subdirectories. The Windows AppContainer denies both
+(`/proc/meminfo`, `/proc/cpuinfo`, `/proc/mounts`, `/proc/net/*`) stay readable. A confined
+command is held by its sandbox instead: under Bubblewrap it sees no other process, and under
+Landlock alone it sees them all, where Landlock keeps a process's `environ`, `mem` and what its
+`fd` entries lead to from the command but not its `cmdline`, `status` or `stat`. Landlock
+rules only add access, so Meka hides its own directories there by never covering them: reading
+files is granted per sibling along the path to each, which keeps their names and sizes visible and
+their bytes not, and a workspace directory above them is split the same way, at the cost that a new
+file under such a directory can land only in one of its subdirectories. The Windows AppContainer denies both
 directories outright, listing included, under a read-only grant above them and inside a workspace
 directory alike. The Windows restricted token cannot express the denial at all: under it a command
 at `read` can still read the config directory and the store, account credentials included, and a
@@ -221,6 +226,8 @@ Landlock leaves `/dev/pts`, `/dev/input`, the raw keyboard devices (`/dev/hidraw
 virtual consoles, their terminals (`/dev/tty0` and on) and screens (`/dev/vcs*`), out of what it
 grants, and `sandbox-exec` refuses `/dev/ttys*` but for a pty the command opened itself.
 A command Meka runs has no terminal to need: it starts in a session of its own with stdin closed.
+The file tools hold the same line: below `unrestricted` a device or a socket is refused before it
+is opened, so they read only a file or a pipe.
 
 The Windows restricted token works differently enough to be worth stating; none of this applies
 under the AppContainer backend, where the environment grants the workspace directories and nothing

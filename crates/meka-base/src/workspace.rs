@@ -191,18 +191,39 @@ pub(crate) fn usable_roots(
 /// refused with a warning rather than followed. One that does not resolve is not there (yet),
 /// and drops out silently.
 fn pinned_root(held: &Path) -> Option<PathBuf> {
-    let canonical = std::fs::canonicalize(held).ok().map(strip_verbatim)?;
-    let held = strip_verbatim(held.to_path_buf());
-    if canonical != held {
-        tracing::warn!(
-            "workspace directory '{held}' resolves to '{canonical}' since it was named; ignoring \
-             it until it is named again",
-            held = held.display(),
-            canonical = canonical.display()
-        );
-        return None;
+    match resolves_to_itself(held)? {
+        Ok(canonical) => Some(canonical),
+        Err(ResolvesElsewhere { held, resolved }) => {
+            tracing::warn!(
+                "workspace directory '{held}' resolves to '{canonical}' since it was named; \
+                 ignoring it until it is named again",
+                held = held.display(),
+                canonical = resolved.display()
+            );
+            None
+        }
     }
-    Some(canonical)
+}
+
+/// A directory held in the spelling it was accepted in that resolves elsewhere now: a link stands
+/// at it or above it. Both spellings are without Windows' verbatim prefix.
+struct ResolvesElsewhere {
+    held: PathBuf,
+    resolved: PathBuf,
+}
+
+/// Whether a directory held as `held`, the canonical spelling it was accepted in, still resolves
+/// to itself: its spelling when it does, where it leads when it does not, and `None` when it does
+/// not resolve at all. The one definition of the comparison, which [`pinned_root`] asks of a
+/// root and [`accept_recorded_worker_scope`] of a directory a sub-agent's spawn recorded.
+fn resolves_to_itself(held: &Path) -> Option<Result<PathBuf, ResolvesElsewhere>> {
+    let resolved = std::fs::canonicalize(held).ok().map(strip_verbatim)?;
+    let held = strip_verbatim(held.to_path_buf());
+    Some(if resolved == held {
+        Ok(resolved)
+    } else {
+        Err(ResolvesElsewhere { held, resolved })
+    })
 }
 
 /// A directory named before it is accepted anywhere else (an `--additional-workspace-directory`
@@ -521,7 +542,10 @@ impl DirectoryId {
     }
 
     /// See the Unix definition. The handle asks for no access, which is all the identity needs,
-    /// and carries the backup flag, without which a directory does not open.
+    /// and carries the backup flag, without which a directory does not open. None too for a file
+    /// index of zero, which is how a filesystem that numbers nothing answers: an identity the
+    /// filesystem cannot vouch for is no identity, or every directory of such a volume would read
+    /// as the one among them that is Meka's own.
     #[cfg(windows)]
     fn of(path: &Path) -> Option<Self> {
         use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
@@ -543,10 +567,11 @@ impl DirectoryId {
             (GetFileInformationByHandle(directory.as_raw_handle(), &mut information) != 0)
                 .then_some(information)
         }?;
-        (information.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY != 0).then(|| Self {
+        let file =
+            (u64::from(information.nFileIndexHigh) << 32) | u64::from(information.nFileIndexLow);
+        (file != 0 && information.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY != 0).then(|| Self {
             volume: u64::from(information.dwVolumeSerialNumber),
-            file: (u64::from(information.nFileIndexHigh) << 32)
-                | u64::from(information.nFileIndexLow),
+            file,
         })
     }
 }
@@ -731,12 +756,15 @@ fn procfs_mounts_in(mount_table: &[u8]) -> Vec<ProcMount> {
 ///
 /// The system-wide files stay readable, since they carry no secret: `meminfo` and `cpuinfo`, and
 /// `mounts` and `net/*`, which are links to the reading process's own `mounts` and `net`, so those
-/// two are let through in this process's directory and in no other. Every entry that does carry
-/// one is per process: `environ` holds what a process was given, which for an MCP server Meka
-/// spawned is its credential and for Meka itself every `${VAR}` `config.toml` names; `cmdline`,
-/// `fd`, `maps` and `mem` (readable for a child under the default ptrace scope) hold the rest. The
-/// sandboxed shell already sees no other process; this is the same line for the in-process
-/// readers.
+/// two are let through in this process's directory and in no other. Every entry that does carry one
+/// is per process: `environ` holds what a process was given, which for an MCP server Meka spawned
+/// is its credential and for Meka itself every `${VAR}` `config.toml` names; `cmdline`, `fd`,
+/// `maps` and `mem` (readable for a child under the default ptrace scope) hold the rest.
+///
+/// A confined command is held by its sandbox instead, and not to the same line everywhere. Under
+/// Bubblewrap it sees no other process. Under Landlock alone it sees them all, and Landlock's
+/// ptrace scoping keeps `environ`, `mem` and what each entry of `fd` leads to from it, but not
+/// `cmdline`, `status` or `stat`.
 fn is_process_proc_entry(target: &Path, procfs: &ProcMounts) -> bool {
     use std::path::Component;
     let Some(inside) = procfs.inside(target) else {
@@ -765,7 +793,8 @@ fn is_process_proc_entry(target: &Path, procfs: &ProcMounts) -> bool {
 
 /// What a read below `unrestricted` may not reach: Meka's own directories, less the part of them
 /// that stays readable, a process's own `/proc` entries, and, when reads are confined, anything
-/// outside the readable directories. None of it at `unrestricted`, so a walk there resolves
+/// outside the readable directories; and of what it may reach, the contents of a device or a
+/// socket ([`Self::refusal_of_contents`]). None of it at `unrestricted`, so a walk there resolves
 /// nothing.
 ///
 /// Built once per tool call by [`ReadScope::fence`] and asked once per path, so the roots are
@@ -877,6 +906,45 @@ impl ReadFence {
         Some(format!(
             "'{}' resolves outside the readable directories: below `unrestricted` {where_to}. Ask \
              for the directory if the task needs it.",
+            shown.display()
+        ))
+    }
+
+    /// Why the contents of `judged`, the resolved path of what the caller spelled `shown`, may
+    /// not be read, or `None` when they may: below `unrestricted` a reader takes the bytes of a
+    /// regular file or of a pipe, and of no device and no socket. Opening a device is not a read
+    /// of anything stored: another terminal's pty hands over what is typed there, which every
+    /// sandbox keeps from a confined command. A socket holds nothing an open reads. A pipe is
+    /// let through because a confined command reads one wherever its reads reach, so refusing it
+    /// here would keep nothing from the model.
+    ///
+    /// A directory, and a path that is not there or cannot be asked, are let through to the
+    /// read's own error. Apart from [`Self::refusal_shown`], which a walk asks of every entry it
+    /// lists: a device's name stays listed, and only a reader of contents asks this.
+    pub fn refusal_of_contents(&self, shown: &Path, judged: &Path) -> Option<String> {
+        if self.level == crate::permission::Permission::Unrestricted {
+            return None;
+        }
+        let kind = std::fs::metadata(judged).ok()?.file_type();
+        if kind.is_file() || kind.is_dir() {
+            return None;
+        }
+        #[cfg(unix)]
+        let what = {
+            use std::os::unix::fs::FileTypeExt;
+            if kind.is_fifo() {
+                return None;
+            }
+            if kind.is_socket() {
+                "a socket"
+            } else {
+                "a device"
+            }
+        };
+        #[cfg(not(unix))]
+        let what = "a special file";
+        Some(format!(
+            "'{}' is {what}, which only `unrestricted` reads.",
             shown.display()
         ))
     }
@@ -1948,6 +2016,56 @@ pub fn accept_worker_scope(
         additional_workspace_directories,
         additional_readable_directories,
     })
+}
+
+/// Admit the scope a sub-agent's spawn recorded, for a follow-up: [`accept_worker_scope`] at the
+/// level the sub-agent runs at now, with every recorded directory held to itself.
+///
+/// A spec records the scope its spawn settled, every directory canonical, and the acceptor
+/// resolves whatever it is handed. A worker that writes a directory above one it holds can put a
+/// link where that one stood, and the acceptor alone would then hand it where the link leads: a
+/// directory of its parent's that its spawn never named. So each recorded directory, the working
+/// directory and both lists, must still resolve to itself, by the comparison a root is pinned by
+/// ([`resolves_to_itself`]); one that resolves elsewhere is refused, naming its field and both
+/// paths, every such entry in one refusal.
+///
+/// The acceptor judges first, and that order is the point. What it refuses (a directory outside
+/// the parent's reach, one that is not there, one the sandbox masks) it refuses in words that say
+/// neither where a link leads nor whether anything is there. What it admits lies within the
+/// parent's reach in its canonical spelling, so naming where a recorded directory resolves now
+/// tells the parent nothing it cannot read for itself.
+pub fn accept_recorded_worker_scope(
+    parent: &ParentReach<'_>,
+    worker_level: crate::permission::Permission,
+    recorded: &WorkerScope,
+) -> crate::error::Result<WorkerScope> {
+    let accepted = accept_worker_scope(parent, worker_level, recorded)?;
+    let workspace = recorded
+        .additional_workspace_directories
+        .iter()
+        .map(|directory| ("additional_workspace_directories", directory));
+    let readable = recorded
+        .additional_readable_directories
+        .iter()
+        .map(|directory| ("additional_readable_directories", directory));
+    let refusals: Vec<String> = std::iter::once(("working_directory", &recorded.working_directory))
+        .chain(workspace)
+        .chain(readable)
+        .filter_map(|(field, directory)| {
+            let ResolvesElsewhere { held, resolved } =
+                resolves_to_itself(&resolve_against_cwd(parent.cwd, directory))?.err()?;
+            Some(format!(
+                "`{field}`: '{}' resolves to '{}' since the sub-agent was spawned, and a \
+                 follow-up holds a sub-agent to the directories its spawn named",
+                held.display(),
+                resolved.display()
+            ))
+        })
+        .collect();
+    if !refusals.is_empty() {
+        return Err(crate::error::MekaError::Usage(refusals.join("\n")));
+    }
+    Ok(accepted)
 }
 
 /// Admit a directory a sub-agent holds against its parent's reach *now*.

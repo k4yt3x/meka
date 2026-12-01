@@ -688,9 +688,10 @@ const MIGRATIONS: &[Migration] = &[
     },
 ];
 
-/// See the ledger entry. A sub-agent's spec is left as it is: the scope it records is judged again,
-/// canonical, by every follow-up that hands it back, so its spelling holds no directory. Safe to
-/// replay: a canonical spelling resolves to itself, so a second run writes nothing.
+/// See the ledger entry. A sub-agent's spec is left as it is: the scope it records is judged again
+/// by every follow-up that hands it back, which holds each directory to the spelling recorded and
+/// refuses one that resolves elsewhere now. Safe to replay: a canonical spelling resolves to
+/// itself, so a second run writes nothing.
 fn recorded_directories_take_their_canonical_spelling(
     transaction: &rusqlite::Transaction<'_>,
 ) -> rusqlite::Result<()> {
@@ -773,8 +774,12 @@ fn canonical_spelling_0_97(
 /// recorded, by a command the session ran among others: taking where it leads now would record a
 /// directory nobody named. Left as recorded, 0.97 leaves it out of the workspace with a warning
 /// until it is named again, as it does a link made from here on.
+///
+/// Asked of the path's components, not of its spelling: a link's name followed by a separator or by
+/// `.` asks the filesystem for the directory the link leads to, and would pass for no link.
 fn passes_through_a_link_0_97(path: &std::path::Path) -> bool {
-    path.ancestors().any(|part| {
+    let named: std::path::PathBuf = path.components().collect();
+    named.ancestors().any(|part| {
         std::fs::symlink_metadata(part).is_ok_and(|metadata| metadata.file_type().is_symlink())
     })
 }

@@ -1427,6 +1427,17 @@ impl Tool for EditFileTool {
             return Ok(ToolOutput::failed(refusal));
         }
 
+        // An edit reads the file before it writes it, and below `unrestricted` a read takes no
+        // device's contents and no socket's, as `file_read`'s does not.
+        if let Some(refusal) = self
+            .site
+            .read_scope()
+            .fence(&self.site.cwd)
+            .refusal_of_contents(&resolved, &canonical)
+        {
+            return Ok(ToolOutput::failed(refusal));
+        }
+
         // Serialize everything from here to the write against other writers of this same file.
         //
         // An edit is read → check-freshness → modify → write with `.await` at every step, and the
@@ -1714,6 +1725,22 @@ impl Tool for WriteFileTool {
             &context.cancellation,
         )
         .await?;
+
+        // A write reads what it replaces first, and below `unrestricted` a read takes no
+        // device's contents and no socket's, as `file_read`'s does not. Worded with the spelling
+        // the model used, as the write fence's refusals are.
+        let spelled = meka_base::workspace::resolve_against_cwd(&self.site.cwd, &path);
+        if let Some(refusal) = self
+            .site
+            .read_scope()
+            .fence(&self.site.cwd)
+            .refusal_of_contents(&spelled, &target)
+        {
+            return Err(MekaError::ToolExecution {
+                tool_name: "file_write".to_string(),
+                message: refusal,
+            });
+        }
 
         // Snapshot the existing content (if any) so hosts can render a proper diff. `None` means
         // the file did not exist (this is a create); we use the `not_found` ErrorKind to

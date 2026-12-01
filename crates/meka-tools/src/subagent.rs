@@ -9,8 +9,8 @@ use meka_base::{
     error::{MekaError, Result},
     permission::{EnabledPermissions, Permission, SharedPermission},
     workspace::{
-        ParentReach, SharedCwd, SharedRoots, WorkerScope, accept_worker_scope,
-        admit_within_parent_reach,
+        ParentReach, SharedCwd, SharedRoots, WorkerScope, accept_recorded_worker_scope,
+        accept_worker_scope, admit_within_parent_reach,
     },
 };
 use meka_provider::ToolDefinition;
@@ -1714,13 +1714,14 @@ impl crate::Detachable for AgentFollowupTool {
             .narrowest(self.tool_builder_params.cells.network);
         // The worker's own cwd, as recorded when it was spawned, not the parent's current one: a
         // `/cd` between the spawn and the follow-up must not move a worker mid-task. A worker
-        // with a stated scope takes its directory and roots off its spawn terms instead. Either
-        // way what it holds goes back through the acceptor against the parent's reach *now*, at
-        // the level the worker runs at now: a parent that has moved to a directory that no longer
-        // contains it is refused rather than resuming a writer it could not spawn today, the way
-        // `effective_permission` narrows the worker to what the parent currently holds. One rule
-        // for both doors, or a bare worker keeps writing under the very directory a shaped one is
-        // refused.
+        // with a stated scope takes its directory and roots off its spawn terms instead, each held
+        // to the directory those terms name rather than to where a link standing there now leads.
+        // Either way what it holds goes back through the acceptor against the parent's reach *now*,
+        // at the level the worker runs at now: a parent that has moved to a directory that no
+        // longer contains it is refused rather than resuming a writer it could not spawn today, the
+        // way `effective_permission` narrows the worker to what the parent currently holds. One
+        // rule for both doors, or a bare worker keeps writing under the very directory a shaped one
+        // is refused.
         let cells = &self.tool_builder_params.cells;
         let reads = cells.site().read_scope();
         let parent = ParentReach {
@@ -1760,14 +1761,16 @@ impl crate::Detachable for AgentFollowupTool {
                 worker_workspace(cells, None, cwd, network)
             }
             Some(recorded) => {
-                let accepted = accept_worker_scope(&parent, effective_permission, recorded)
-                    .map_err(|error| MekaError::ToolExecution {
-                        tool_name: "agent_followup".to_string(),
-                        message: format!(
-                            "sub-agent '{agent_id}' was spawned with a scope this session can no \
-                             longer grant: {error}"
-                        ),
-                    })?;
+                let accepted =
+                    accept_recorded_worker_scope(&parent, effective_permission, recorded).map_err(
+                        |error| MekaError::ToolExecution {
+                            tool_name: "agent_followup".to_string(),
+                            message: format!(
+                                "sub-agent '{agent_id}' was spawned with a scope this session can \
+                                 no longer grant: {error}"
+                            ),
+                        },
+                    )?;
                 let cwd = accepted.working_directory.clone();
                 worker_workspace(cells, Some(&accepted), cwd, network)
             }
