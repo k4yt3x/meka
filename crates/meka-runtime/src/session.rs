@@ -2956,8 +2956,9 @@ impl Session {
     }
 
     /// A run has ended: its call is taken out and its stop fired, its row told when it says what
-    /// was not told yet, and its end is activity. Unless the session is closing, the session then
-    /// opens what waits for it as a turn's end does: its outcome is what waits now.
+    /// was not told yet, as the run's end left it, and its end is activity. Unless the session is
+    /// closing, the session then opens what waits for it as a turn's end does: its outcome is
+    /// what waits now.
     async fn run_ended(&mut self, task: String) {
         let told = self.runs.ended(&task);
         match self
@@ -2966,7 +2967,16 @@ impl Session {
             .background_task_by_id(&task)
             .await
         {
-            Ok(Some(row)) if !says_the_same(told.as_ref(), &row) => self.publish(Event::Task(row)),
+            Ok(Some(row)) if !says_the_same(told.as_ref(), &row) => {
+                // A delivery the row shows that was not told yet is the doing of a write whose
+                // report is still to be taken, and the report tells it: told here too, the row
+                // read after that write and ahead of its report would be told delivered twice.
+                let delivered_at = told.and_then(|told| told.delivered_at);
+                self.publish(Event::Task(BackgroundTask {
+                    delivered_at,
+                    ..row
+                }));
+            }
             Ok(_) => {}
             Err(error) => tracing::warn!("failed to read background task {task}: {error}"),
         }
@@ -4162,7 +4172,7 @@ impl Session {
 
 /// How long after a change whose row could not be read once it was written the session reads the
 /// row again, and how long between two such reads while the store keeps refusing them.
-const ROW_READ_AGAIN: Duration = Duration::from_secs(1);
+pub(super) const ROW_READ_AGAIN: Duration = Duration::from_secs(1);
 
 // The rules for items a failed turn was opened on, as every host has them.
 

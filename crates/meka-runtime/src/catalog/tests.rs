@@ -1443,6 +1443,65 @@ async fn a_dormant_session_s_change_to_the_level_its_row_does_not_record_is_writ
     assert_eq!(row(&store, id).await.permission, Some(stands_in));
 }
 
+/// A dormant session's change whose row is written and cannot be read after the write is
+/// answered as the change it is, the settings as the change leaves them and no row, and is told
+/// on the process's stream once the row reads: answered as an error, it would be made again,
+/// found recorded and told to nobody. The row is made unreadable by its own write, through a
+/// trigger a second connection sets, and readable again by that connection.
+#[tokio::test(start_paused = true)]
+async fn a_dormant_change_whose_row_does_not_read_back_is_answered_as_made_and_told_once_it_reads()
+{
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let store = runtime.store_for_test();
+    let id = stored(&install, &runtime).await;
+    let wanted = match row(&store, id).await.permission {
+        Some(Permission::Workspace) => Permission::Read,
+        _ => Permission::Workspace,
+    };
+    let other = rusqlite::Connection::open(store.database_path()).expect("a second connection");
+    other
+        .execute_batch(
+            "CREATE TRIGGER unreadable AFTER UPDATE ON sessions \
+             BEGIN UPDATE sessions SET pinned_at = x'00' WHERE id = NEW.id; END;",
+        )
+        .expect("a row its own write leaves unreadable");
+    let mut process = runtime.subscribe(ReadFrom::Now);
+
+    let record = within(runtime.catalog().set(id, SettingChange::Level(wanted)))
+        .await
+        .expect("a change that was written is answered as made");
+    assert_eq!(record.settings.level, wanted);
+    assert!(record.row.is_none(), "the row did not read: {record:?}");
+    assert!(store.session_info(id).await.is_err(), "nor does it now");
+    assert_eq!(
+        records_announced(&mut process),
+        0,
+        "nothing is told while the row does not read"
+    );
+
+    other
+        .execute_batch("DROP TRIGGER unreadable; UPDATE sessions SET pinned_at = NULL;")
+        .expect("the row reads again");
+    let told = within(async {
+        loop {
+            let published = process.next().await.expect("the stream goes on");
+            if let ProcessEvent::Session(record) = &*published.event {
+                return record.clone();
+            }
+        }
+    })
+    .await;
+    assert_eq!(told.id(), Some(id));
+    assert_eq!(
+        told.row.as_ref().and_then(|row| row.permission),
+        Some(wanted),
+        "told with its row, which records the change"
+    );
+    assert_eq!(records_announced(&mut process), 0, "told once");
+}
+
 /// How many records `subscription` holds now, read without waiting.
 fn records_told(subscription: &mut Subscription) -> usize {
     std::iter::from_fn(|| subscription.next().now_or_never().flatten())

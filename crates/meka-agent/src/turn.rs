@@ -380,6 +380,37 @@ fn inbox_block(item: &meka_base::inbox::InboxItem, mid_turn: bool) -> ContentBlo
     }
 }
 
+/// `opening`, a turn's opening as it was appended, without the blocks of the items `taken_back`
+/// names: the opening carries the items `inbox_ids` as its last blocks, one each, in that order.
+/// None when nothing but its context block is left, which says nothing to answer.
+pub(super) fn opening_without_items(
+    opening: &Message,
+    inbox_ids: &[Uuid],
+    taken_back: &[Uuid],
+) -> Option<Message> {
+    let first = opening.content.len().saturating_sub(inbox_ids.len());
+    let content: Vec<ContentBlock> = opening
+        .content
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| {
+            index
+                .checked_sub(first)
+                .and_then(|item| inbox_ids.get(item))
+                .is_none_or(|id| !taken_back.contains(id))
+        })
+        .map(|(_, block)| block.clone())
+        .collect();
+    content
+        .iter()
+        .any(|block| !matches!(block, ContentBlock::TurnContext { .. }))
+        .then(|| Message {
+            role: opening.role,
+            content,
+            provider_fields: opening.provider_fields.clone(),
+        })
+}
+
 /// The fires among `items` whose lateness is worth saying, for the announcement of the blocks
 /// they are read in, where the items' blocks start at `first`.
 fn late_fires(
@@ -1668,15 +1699,20 @@ impl Agent {
         };
         // Not after a compaction the turn already attempted: one that failed would fail the same
         // way again, at the same cost, and one that worked has done what this one would.
+        let mut unopened = None;
         if !compacted_before_the_loop {
-            compacted_before_the_loop = self
+            match self
                 .compact_for_projection(
                     messages,
                     &system_prompt,
                     cancellation.token(),
                     &mut opening,
                 )
-                .await;
+                .await
+            {
+                Ok(attempted) => compacted_before_the_loop = attempted,
+                Err(nothing_left) => unopened = Some(nothing_left),
+            }
         }
 
         let mut run = TurnRun {
@@ -1717,7 +1753,12 @@ impl Agent {
         // log the cell has not read. The tools it called likewise.
         self.hydrate_checklist(messages).await;
         self.note_tools_called(messages.as_slice());
-        let result = self.run_rounds(messages, &mut run).await;
+        let result = match unopened {
+            // No request is made for an opening with nothing left to answer: the turn ends as
+            // every turn does, which takes the unsaved opening back out of memory.
+            Some(nothing_left) => Err(nothing_left),
+            None => self.run_rounds(messages, &mut run).await,
+        };
         self.settle_turn(messages, run, &opening, &result).await;
         result
     }
@@ -1865,9 +1906,10 @@ impl Agent {
 
     /// Open the turn: render the world state, read what arrived in the inbox, build the user
     /// message, append it and persist it. [`MekaError::EmptyPrompt`] when everything the turn was
-    /// opened on was withdrawn while it was starting, with the world snapshot rolled back to what
-    /// the model has seen. The prompt goes in `ledger` once it is appended, and as saved once it
-    /// is on disk.
+    /// opened on was withdrawn while it was starting, and the save's own failure when the opening
+    /// carries a report of background outcomes and nothing else and could not be saved; either
+    /// way with the world snapshot rolled back to what the model has seen. The prompt goes in
+    /// `ledger` once it is appended, and as saved once it is on disk.
     async fn open_turn(
         &self,
         messages: &mut Conversation,
@@ -1940,6 +1982,7 @@ impl Agent {
             }
         };
         let says_nothing_else = spoken.is_empty() && images.is_empty() && report.is_none();
+        let reports_alone = spoken.is_empty() && images.is_empty() && report.is_some();
         // What the message says beside the items, built once (context block, a report, the words,
         // any input images) and reused for the in-memory append and every persist path below, so
         // attached images survive resume. The report ahead of the words: finished background work
@@ -2006,6 +2049,16 @@ impl Agent {
                     }
                     continue;
                 }
+                // An opening on outcomes alone that no save takes ends here, ahead of the request.
+                // Unsaved, its outcomes are ready as they were, for a turn the store can record;
+                // sent, the request is answered into a store that takes no write, and made again
+                // at every wake that finds the outcomes ready. Words or an item beside the report
+                // are owed an answer, so such an opening goes on to the lazy save.
+                Err(error) if reports_alone && inbox.is_empty() => {
+                    messages.pop_unsaved();
+                    ledger.forget_prompt();
+                    break Err(error);
+                }
                 Err(error) => {
                     tracing::warn!(
                         "failed to persist the user message; retrying on the first provider \
@@ -2027,10 +2080,10 @@ impl Agent {
             match opened {
                 Ok(opened) => opened,
                 Err(unopened) => {
-                    // Everything this turn was opened on was withdrawn while it was starting.
-                    // Nothing to say, and a message that says nothing is not sent; the world-state
-                    // snapshot rendered for it goes back to what the model has actually seen, as a
-                    // withdrawn prompt's does.
+                    // Everything this turn was opened on was withdrawn while it was starting, or
+                    // its opening on outcomes alone could not be saved. No message is sent, so the
+                    // world-state snapshot rendered for it goes back to what the model has
+                    // actually seen, as a withdrawn prompt's does.
                     *self.last_rendered_world.write().await = world_state_rollback;
                     if resumed {
                         messages.restore_resumed_notice();
@@ -2065,7 +2118,9 @@ impl Agent {
         })
     }
 
-    /// Proactive pre-send compaction; whether one was attempted.
+    /// Proactive pre-send compaction; whether one was attempted. [`MekaError::EmptyPrompt`] when
+    /// the compaction found nothing left of an opening no save had taken, every item it read
+    /// taken back since: the turn has nothing to open on.
     ///
     /// The reactive check at the top of the turn reads the *previous* round's reported usage, so
     /// a turn whose own input jumps over the window (a huge paste, a large tool result carried in)
@@ -2079,17 +2134,17 @@ impl Agent {
         system_prompt: &str,
         cancellation: &CancellationToken,
         opening: &mut TurnOpening,
-    ) -> bool {
+    ) -> Result<bool> {
         let Some(ceiling) = self.auto_compact_ceiling() else {
-            return false;
+            return Ok(false);
         };
         if messages.len() <= 1 {
-            return false;
+            return Ok(false);
         }
         let projected = meka_base::tokens::estimate_messages(messages.as_slice())
             .saturating_add(meka_base::tokens::estimate_text(system_prompt));
         if projected <= ceiling {
-            return false;
+            return Ok(false);
         }
         let window = self.context_window();
         tracing::info!(
@@ -2126,9 +2181,10 @@ impl Agent {
                 }
                 opening.user_eagerly_saved = true;
             }
+            Err(nothing_left @ MekaError::EmptyPrompt) => return Err(nothing_left),
             Err(error) => warn_unless_interrupted("proactive compaction", &error),
         }
-        true
+        Ok(true)
     }
 
     /// The rounds of one turn: a request, its answer, and the tools it called, until the model
@@ -3229,8 +3285,12 @@ impl Agent {
             //
             // Reached by dropping `messages` under a live connection; see
             // `a_kept_prompt_survives_a_turn_whose_store_could_not_persist_it`.
+            //
+            // Never an opening its turn found nothing left of, every item it carried taken back:
+            // saved as it reads, it would carry them into the conversation, so it is popped below
+            // whatever its retention says.
             Err(error)
-                if !matches!(error, MekaError::Interrupted)
+                if !matches!(error, MekaError::Interrupted | MekaError::EmptyPrompt)
                     && !prompt.saved
                     && prompt.retention == PromptRetention::Keep =>
             {
@@ -3509,7 +3569,15 @@ impl Agent {
                     );
                     rows.push(Event::Append(joined.clone()).into());
                     if prompt_stood_alone {
-                        self.in_ledger(|ledger| ledger.prompt_joining(ids.clone()));
+                        // Told ahead of the write what the join makes of the prompt: a task that
+                        // dies inside the write leaves the settle of its turn nothing else to
+                        // judge the stored prompt by, and one the write joined a report onto is
+                        // that report's only copy.
+                        let retention = meka_tools::background::retention_carrying(
+                            arrivals.outcomes(),
+                            recovery.retention,
+                        );
+                        self.in_ledger(|ledger| ledger.prompt_joining(ids.clone(), retention));
                     }
                     (rows, joined)
                 }
@@ -3528,7 +3596,7 @@ impl Agent {
                 Carried::Saved => break (carrying, ids),
                 Carried::TakenBack(taken_back) => {
                     // The refused write joined nothing onto the prompt.
-                    self.in_ledger(|ledger| ledger.prompt_joining(Vec::new()));
+                    self.in_ledger(crate::ledger::TurnLedger::prompt_not_joined);
                     arrivals.without(&taken_back)?;
                     if arrivals.is_empty() {
                         if let Some((reply, record)) = streamed {

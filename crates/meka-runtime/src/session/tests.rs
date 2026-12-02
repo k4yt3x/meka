@@ -1180,13 +1180,21 @@ impl Journal for Trapped {
         outcomes: &[String],
         turn: Option<Uuid>,
     ) -> Result<Vec<i64>> {
-        match self.trap.sprung(Spot::RoundsSave) {
+        let act = self.trap.sprung(Spot::RoundsSave);
+        match act {
             Some(Act::WriteThenDie) => {
                 self.store
                     .save_events_atomic_carrying(session_id, events, marking, outcomes, turn)
                     .await
                     .expect("the store takes the round");
                 die();
+            }
+            Some(Act::HoldBeforeItsReport) => {
+                let trap = Arc::clone(&self.trap);
+                self.sink.wait_before_send_for_test(Box::pin(async move {
+                    trap.reached.notify_one();
+                    trap.open.notified().await;
+                }));
             }
             Some(Act::Hold) => {
                 self.trap.reached.notify_one();
@@ -1206,9 +1214,14 @@ impl Journal for Trapped {
             }
             _ => {}
         }
-        self.sink
+        let saved = self
+            .sink
             .save_events(session_id, events, marking, outcomes, turn)
-            .await
+            .await;
+        if act == Some(Act::HoldBeforeItsReport) {
+            self.trap.reached.notify_one();
+        }
+        saved
     }
 
     async fn save_compaction(
@@ -6226,6 +6239,48 @@ async fn a_prompt_an_interrupt_joins_tells_its_outcomes_once() {
     );
 }
 
+/// A prompt to be taken back if unanswered is kept once an interrupt joins an outcome's report
+/// onto it, and kept as well when the turn's task dies inside the save that joins it, the store
+/// having taken the write: that write delivered the outcome, so the stored prompt is the report's
+/// only copy, and the settle of the dead turn leaves it in the conversation.
+#[tokio::test(start_paused = true)]
+async fn a_prompt_an_outcome_joins_is_kept_when_its_turn_dies_inside_the_save_that_joins_it() {
+    let first = CancellationToken::new();
+    let session = Setup::new(vec![holding(&first), text_round("later")])
+        .with_background()
+        .trapped(Trap::at(Spot::RoundsSave, Act::WriteThenDie))
+        .open()
+        .await;
+    let row = session.row.expect("the row");
+    let mut events = watch(&session.handle).await;
+    within(session.handle.start(withdrawing("start")))
+        .await
+        .expect("admitted");
+    requests_reach(&session.provider, 1).await;
+    // Ready only now, so the opening does not carry it: the cut's boundary reads it.
+    let task = finished_outcome(&session.store, row).await;
+    within(session.handle.enqueue(NewInboxItem {
+        class: meka_base::conversation::InboxClass::Interrupt,
+        source: Some("peer".to_string()),
+        body: "stop and read this".to_string(),
+        key: None,
+    }))
+    .await
+    .expect("left");
+    let (_, ended) = until_ended(&mut events).await;
+    assert_eq!(ended.ending.status, TurnStatus::Failed, "{ended:?}");
+    assert!(
+        delivered(&session.store, &task).await,
+        "the save that joined the report onto the prompt landed, and delivered it"
+    );
+    assert_eq!(
+        reports_in_the_conversation(&session.store, row, &task).await,
+        1,
+        "the joined prompt stays, with the report"
+    );
+    assert!(!ended.prompt_withdrawn, "{ended:?}");
+}
+
 /// A turn the engine refuses after its opening read what was ready leaves the outcomes ready and
 /// tells nothing of them: reading one writes nothing.
 #[tokio::test(start_paused = true)]
@@ -6576,6 +6631,106 @@ async fn an_opening_saved_by_the_settle_of_a_dead_turn_delivers_the_outcomes_it_
         vec![true],
         "told once: {seen:?}"
     );
+}
+
+/// An opening on outcomes alone whose save is refused ends its turn there, with no request made:
+/// the turn fails, the outcome is ready as it was, and a wake that finds it ready opens a turn
+/// that ends the same way. More saves are refused than the turns make, so no opening is saved
+/// however many saves a turn tries.
+#[tokio::test(start_paused = true)]
+async fn an_opening_on_outcomes_alone_that_no_save_takes_is_not_asked_of_the_provider() {
+    let refused: Vec<(Spot, Act)> = (0..9).map(|_| (Spot::EventSave, Act::Refuse)).collect();
+    let session = Setup::new(vec![
+        text_round("one"),
+        text_round("two"),
+        text_round("three"),
+    ])
+    .with_background()
+    .trapped(Trap::all(&refused))
+    .open()
+    .await;
+    let row = session.row.expect("the row");
+    let task = finished_outcome(&session.store, row).await;
+    let mut events = watch(&session.handle).await;
+    let mut asked = Vec::new();
+    for _ in 0..3 {
+        session.handle.wake();
+        let (_, ended) = until_ended(&mut events).await;
+        assert_eq!(ended.ending.status, TurnStatus::Failed, "{ended:?}");
+        assert!(!delivered(&session.store, &task).await);
+        assert!(still_to_report(&session.store, row, &task).await);
+        assert_eq!(
+            reports_in_the_conversation(&session.store, row, &task).await,
+            0
+        );
+        asked.push(session.provider.streams().len());
+    }
+    assert_eq!(asked, vec![0, 0, 0], "requests made after each wake");
+}
+
+/// The same on a store that reads and takes no write, as one on a full disk does: every table of
+/// a store on disk refuses its writes from the moment the outcome is ready. Each wake opens a
+/// turn that fails with no request made, and the outcome stays ready.
+#[tokio::test(start_paused = true)]
+async fn an_outcome_ready_on_a_store_that_takes_no_write_is_asked_of_the_provider_at_no_wake() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let path = temp.path().join("meka.db");
+    let store = Store::open(
+        &path,
+        &Default::default(),
+        Clock::following_tokio_for_test(start_of_the_tests()),
+    )
+    .await
+    .expect("a store on disk");
+    let row = store
+        .create_session(None, "test-profile".to_string())
+        .await
+        .expect("a session");
+    let session = Setup::new(vec![
+        text_round("one"),
+        text_round("two"),
+        text_round("three"),
+    ])
+    .with_background()
+    .reopened(&store, row)
+    .open()
+    .await;
+    let task = finished_outcome(&session.store, row).await;
+    {
+        let other = rusqlite::Connection::open(&path).expect("a second connection");
+        let tables: Vec<String> = other
+            .prepare(
+                "SELECT name FROM sqlite_master WHERE type = 'table' \
+                 AND sql NOT LIKE 'CREATE VIRTUAL%' AND name NOT LIKE 'sqlite_%' \
+                 AND name NOT LIKE '%_fts%'",
+            )
+            .expect("the tables")
+            .query_map([], |row| row.get(0))
+            .expect("read")
+            .collect::<rusqlite::Result<_>>()
+            .expect("named");
+        for table in tables {
+            for write in ["INSERT", "UPDATE", "DELETE"] {
+                other
+                    .execute_batch(&format!(
+                        "CREATE TRIGGER full_{table}_{write} BEFORE {write} ON {table} \
+                         BEGIN SELECT RAISE(ABORT, 'database or disk is full'); END;"
+                    ))
+                    .expect("a table that takes no write");
+            }
+        }
+    }
+    let mut events = watch(&session.handle).await;
+    let mut asked = Vec::new();
+    for _ in 0..3 {
+        session.handle.wake();
+        let (_, ended) = until_ended(&mut events).await;
+        assert_eq!(ended.ending.status, TurnStatus::Failed, "{ended:?}");
+        assert!(!delivered(&session.store, &task).await);
+        assert!(still_to_report(&session.store, row, &task).await);
+        asked.push(session.provider.streams().len());
+    }
+    assert_eq!(asked, vec![0, 0, 0], "requests made after each wake");
 }
 
 /// An outcome an unsaved opening carries is read again by the cut an interrupt makes of the
@@ -7080,6 +7235,64 @@ async fn an_opening_is_saved_again_without_an_item_taken_back_as_it_was_saved() 
     );
 }
 
+/// A schedule's fire is taken back as any item is. A turn opens on a fire, and its schedule is
+/// canceled between the opening's read and its save, which withdraws the fire: the save refuses
+/// to carry it, the turn is left with nothing to open on and ends as one that opened on nothing,
+/// no request is made, and the fire stays withdrawn with no stamp beside the withdrawal.
+#[tokio::test(start_paused = true)]
+async fn a_fire_whose_schedule_is_canceled_as_its_opening_is_saved_is_not_carried() {
+    let saving = Trap::at(Spot::EventSave, Act::Hold);
+    let session = Setup::new(vec![text_round("read it")])
+        .trapped(Arc::clone(&saving))
+        .open()
+        .await;
+    let row = session.row.expect("the row");
+    let fire = fire_next(&session.store, row).await;
+    let schedule = session
+        .store
+        .schedule_store()
+        .list_schedules(row)
+        .await
+        .expect("listed")
+        .into_iter()
+        .next()
+        .expect("the schedule")
+        .id;
+    let mut events = watch(&session.handle).await;
+    session.handle.wake();
+    within(saving.reached.notified()).await;
+    within(session.handle.cancel_schedule(schedule))
+        .await
+        .expect("canceled");
+    saving.open.notify_one();
+    let (seen, ended) = until_ended(&mut events).await;
+    assert_eq!(
+        ended.ending.status,
+        TurnStatus::Canceled,
+        "it opened on nothing: {ended:?}"
+    );
+    assert!(session.provider.streams().is_empty(), "nothing was sent");
+    let after = item(&session.store, fire.item_id).await;
+    assert_eq!(
+        (after.state(), after.appended_at, after.delivered_at),
+        (InboxState::Withdrawn, None, None)
+    );
+    assert!(
+        !format!(
+            "{:?}",
+            session.store.load_events(row).await.expect("the log reads")
+        )
+        .contains("check the build"),
+        "no message carries the fire"
+    );
+    let told = changes_of(&seen, fire.item_id);
+    assert_eq!(
+        told.last().map(|(_, state)| *state),
+        Some(InboxState::Withdrawn),
+        "{told:?}"
+    );
+}
+
 /// An item taken back between a tool round's read of what arrived and the round's save is not
 /// carried: the results message is saved again without it, keeping its results, and the next
 /// request holds them and not the item.
@@ -7134,6 +7347,84 @@ async fn an_item_taken_back_as_a_tool_round_is_saved_is_not_carried() {
     );
     assert!(!sent(&session.provider, "and this"));
     assert_taken_back_and_not_carried(&session, id, &seen).await;
+}
+
+/// How many report blocks for `task` the last request carried.
+fn reports_in_the_last_request(provider: &MockProvider, task: &str) -> usize {
+    provider
+        .streams()
+        .last()
+        .expect("asked")
+        .messages
+        .iter()
+        .flat_map(|message| &message.content)
+        .filter(|block| {
+            matches!(block,
+                ContentBlock::BackgroundReport { task_ids, .. }
+                    if task_ids.iter().any(|id| id == task))
+        })
+        .count()
+}
+
+/// A tool round's boundary reads an outcome and a steer, and the steer is taken back as the round
+/// is saved: the round built again without it still carries the outcome, once, the save that
+/// takes it delivers it, and it is told once.
+#[tokio::test(start_paused = true)]
+async fn a_round_built_again_without_an_item_taken_back_carries_its_outcome_once() {
+    let saving = Trap::at(Spot::RoundsSave, Act::Hold);
+    let reached = Arc::new(Notify::new());
+    let open = Arc::new(Notify::new());
+    let session = Setup::new(vec![
+        tool_round(vec![call("call-1", "gate", serde_json::json!({}))]),
+        text_round("done"),
+        text_round("never asked"),
+    ])
+    .with_background()
+    .tools(vec![Arc::new(Gate {
+        reached: Arc::clone(&reached),
+        open: Arc::clone(&open),
+    })])
+    .trapped(Arc::clone(&saving))
+    .open()
+    .await;
+    let row = session.row.expect("the row");
+    let mut events = watch(&session.handle).await;
+    within(session.handle.start(says("go")))
+        .await
+        .expect("admitted");
+    within(reached.notified()).await;
+    let task = finished_outcome(&session.store, row).await;
+    let steer = NewInboxItem {
+        class: meka_base::conversation::InboxClass::Steer,
+        ..followup("and this")
+    };
+    let id = within(session.handle.enqueue(steer))
+        .await
+        .expect("enqueued mid-turn")
+        .item
+        .id;
+    open.notify_one();
+    within(saving.reached.notified()).await;
+    assert!(
+        !delivered(&session.store, &task).await,
+        "held, not delivered"
+    );
+    within(session.handle.withdraw(id))
+        .await
+        .expect("taken back");
+    saving.open.notify_one();
+    let (seen, ended) = until_ended(&mut events).await;
+    assert_eq!(ended.ending.status, TurnStatus::Succeeded, "{ended:?}");
+    assert!(!sent(&session.provider, "and this"));
+    assert!(delivered(&session.store, &task).await);
+    assert_eq!(
+        reports_in_the_conversation(&session.store, row, &task).await,
+        1
+    );
+    assert_eq!(reports_in_the_last_request(&session.provider, &task), 1);
+    assert_eq!(session.provider.streams().len(), 2, "asked twice in all");
+    assert_eq!(delivered_as_told(&seen, &task), vec![true], "{seen:?}");
+    assert!(!still_to_report(&session.store, row, &task).await);
 }
 
 /// An item taken back between the read at a reply's end and the save of the reply with it is not
@@ -7324,6 +7615,56 @@ async fn an_interrupt_taken_back_as_its_cut_is_saved_leaves_the_request_to_be_ma
     assert_eq!(session.provider.streams().len(), 2, "asked again");
     assert!(!sent(&session.provider, "stop and read this"));
     assert_taken_back_and_not_carried(&session, id, &seen).await;
+}
+
+/// A request is cut by an interrupt while an outcome is ready, and the interrupt is taken back as
+/// the cut's message is saved. What is left to carry is the outcome: the message is saved again
+/// with the report alone, which delivers it, and the request is made again with it, once.
+#[tokio::test(start_paused = true)]
+async fn a_cut_built_again_without_its_interrupt_carries_the_outcome_it_read_once() {
+    let saving = Trap::at(Spot::RoundsSave, Act::Hold);
+    let gate = CancellationToken::new();
+    let session = Setup::new(vec![
+        holding(&gate),
+        text_round("answered"),
+        text_round("never asked"),
+    ])
+    .with_background()
+    .trapped(Arc::clone(&saving))
+    .open()
+    .await;
+    let row = session.row.expect("the row");
+    let mut events = watch(&session.handle).await;
+    within(session.handle.start(says("go")))
+        .await
+        .expect("admitted");
+    requests_reach(&session.provider, 1).await;
+    let task = finished_outcome(&session.store, row).await;
+    let interrupting = NewInboxItem {
+        class: meka_base::conversation::InboxClass::Interrupt,
+        ..followup("stop and read this")
+    };
+    let id = within(session.handle.enqueue(interrupting))
+        .await
+        .expect("enqueued mid-turn")
+        .item
+        .id;
+    within(saving.reached.notified()).await;
+    within(session.handle.withdraw(id))
+        .await
+        .expect("taken back");
+    saving.open.notify_one();
+    let (seen, ended) = until_ended(&mut events).await;
+    assert_eq!(ended.ending.status, TurnStatus::Succeeded, "{ended:?}");
+    assert!(!sent(&session.provider, "stop and read this"));
+    assert!(delivered(&session.store, &task).await);
+    assert_eq!(
+        reports_in_the_conversation(&session.store, row, &task).await,
+        1
+    );
+    assert_eq!(reports_in_the_last_request(&session.provider, &task), 1);
+    assert_eq!(session.provider.streams().len(), 2, "asked again, once");
+    assert_eq!(delivered_as_told(&seen, &task), vec![true], "{seen:?}");
 }
 
 /// A turn stopped while the model thought, after the provider accepted its request, takes its

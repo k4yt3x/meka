@@ -81,6 +81,11 @@ pub(crate) struct LedgerPrompt {
     /// that died inside it leaves unknown, so a withdrawal of the stored prompt offers them again
     /// as well.
     joining: Vec<Uuid>,
+    /// What becomes of the prompt once that join is on disk, for as long as it is being written:
+    /// a join that carries an outcome's report makes the prompt one to keep, since the write
+    /// that joins the report delivers the outcome, and a task that died inside it leaves unknown
+    /// whether the store took it.
+    joining_retention: Option<PromptRetention>,
     pub(crate) retention: PromptRetention,
     /// Whether the engine has seen the prompt's save return: written an await after the save, so
     /// a task that died inside it leaves the store ahead of this.
@@ -215,6 +220,7 @@ impl TurnLedger {
             outcomes: outcomes.iter().map(|outcome| outcome.id.clone()).collect(),
             inbox_ids,
             joining: Vec::new(),
+            joining_retention: None,
             retention,
             saved: false,
             view_len,
@@ -240,10 +246,19 @@ impl TurnLedger {
     }
 
     /// Items an interrupt brought are about to join the prompt, in a write that stamps
-    /// `inbox_ids`.
-    pub(crate) fn prompt_joining(&self, inbox_ids: Vec<Uuid>) {
+    /// `inbox_ids` and makes the prompt one to deal with as `retention` says.
+    pub(crate) fn prompt_joining(&self, inbox_ids: Vec<Uuid>, retention: PromptRetention) {
         if let Some(prompt) = self.entries().prompt.as_mut() {
             prompt.joining = inbox_ids;
+            prompt.joining_retention = Some(retention);
+        }
+    }
+
+    /// The write of a join was refused with nothing written: nothing is joining the prompt.
+    pub(crate) fn prompt_not_joined(&self) {
+        if let Some(prompt) = self.entries().prompt.as_mut() {
+            prompt.joining.clear();
+            prompt.joining_retention = None;
         }
     }
 
@@ -260,6 +275,7 @@ impl TurnLedger {
                 prompt.message = message;
                 prompt.inbox_ids.extend(inbox_ids);
                 prompt.joining.clear();
+                prompt.joining_retention = None;
             }
             prompt.retention = retention;
         }
@@ -523,7 +539,10 @@ impl Agent {
     /// withdrawn is taken back, its items and those a join was writing onto it offered again, only
     /// when no request of the turn was accepted and the stored log still ends on a turn's opening
     /// ([`Conversation::ends_on_a_turn_opening`], which the stopped turn asks of the log in
-    /// memory); otherwise it stays, answered or not, and a kept one stays too.
+    /// memory); otherwise it stays, answered or not, and a kept one stays too. A prompt a join
+    /// was being written onto is dealt with as that join leaves it: the store may have taken the
+    /// write, and a report the join carried is then in the stored prompt and nowhere else, its
+    /// outcome delivered.
     ///
     /// Stricter than a stopped turn's rule in one case, on purpose: a reply accepted, cut, and
     /// kept none of. A stopped turn takes its prompt back then, since it counts the log's rows and
@@ -597,8 +616,8 @@ impl Agent {
         let Some(mut stored) = stored else {
             return false;
         };
-        if prompt.retention == PromptRetention::Keep || accepted || !stored.ends_on_a_turn_opening()
-        {
+        let retention = prompt.joining_retention.unwrap_or(prompt.retention);
+        if retention == PromptRetention::Keep || accepted || !stored.ends_on_a_turn_opening() {
             return false;
         }
         let withdrawal = stored.replace_tail(1, Vec::new());

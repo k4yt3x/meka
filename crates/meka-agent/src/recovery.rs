@@ -191,7 +191,8 @@ pub(super) struct TurnRecovery {
 impl TurnRecovery {
     /// Compact and retry after the provider reported an overflow the local pre-send estimate missed
     /// (it under-counts, having no view of tool schemas). Returns the overflow the turn should fail
-    /// with when the compaction itself failed, since re-sending would be rejected identically.
+    /// with when the compaction itself failed, since re-sending would be rejected identically, and
+    /// the compaction's own ending when a stop ended it or it found nothing left of the opening.
     ///
     /// Any pending repair is undone *before* the compaction, not dropped after it. A
     /// [`meka_base::conversation::Event::Repair`] is position-relative, so one persisted after the
@@ -224,8 +225,13 @@ impl TurnRecovery {
         {
             // An interrupt is not an overflow: relabeling it would answer a user who pressed stop
             // with "the conversation exceeds the model's context window", and under `serve` with
-            // a 502 `/errors/context-overflow`.
-            if matches!(compact_error, MekaError::Interrupted) {
+            // a 502 `/errors/context-overflow`. Nor is an opening the compaction found nothing
+            // left of, every item it read taken back before any save took it: the turn ends as
+            // one that opened on nothing.
+            if matches!(
+                compact_error,
+                MekaError::Interrupted | MekaError::EmptyPrompt
+            ) {
                 return Err(compact_error);
             }
             tracing::warn!("emergency compaction failed: {compact_error}");

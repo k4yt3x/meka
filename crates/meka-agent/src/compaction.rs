@@ -688,7 +688,9 @@ impl Agent {
         {
             Ok(outcome) => Ok(outcome),
             Err(error) => {
-                let interrupted = matches!(error, MekaError::Interrupted);
+                // A compaction given up because its turn has nothing left to open on was
+                // stopped, as one a stop ends is: it failed at nothing.
+                let interrupted = matches!(error, MekaError::Interrupted | MekaError::EmptyPrompt);
                 let recorded = meka_base::error::RecordedFailure::of(&error);
                 // On record whatever it did: its rounds ran and the memories they wrote stay
                 // written. Not in the view, which it leaves as it was.
@@ -993,6 +995,17 @@ impl Agent {
             return Err(MekaError::Interrupted);
         }
 
+        // The write below is what carries to disk an opening no save of its own took, and with it
+        // the words of the items the opening read. One taken back since is left out of the copy
+        // the tail keeps: asked here, past the summary's request, where a turn waits longest.
+        let to_keep = match self.kept_without_items_taken_back(to_keep).await {
+            Ok(kept) => kept,
+            Err(nothing_left) => {
+                report_checkpoint_memories(&progress.memories_written);
+                return Err(nothing_left);
+            }
+        };
+
         let summary_user_message = Message {
             role: Role::User,
             content: vec![ContentBlock::Summary {
@@ -1123,6 +1136,47 @@ impl Agent {
         self.arm_response_before_compaction(response_before_compaction);
 
         Ok(record)
+    }
+
+    /// `kept`, the tail a compaction is about to write, with the running turn's opening built
+    /// again without the items taken back since the opening read them, when no save of its own
+    /// took the opening: this compaction's write is then what carries it into the conversation,
+    /// and what was taken back, a withdrawal answered as made, is not carried there. An opening a
+    /// save took carries its items stamped, which a withdrawal refuses. [`MekaError::EmptyPrompt`]
+    /// when nothing is left of the opening without them: its turn has nothing to open on, and
+    /// writes no compaction for it. A read of an item that fails takes nothing back.
+    async fn kept_without_items_taken_back(&self, mut kept: Vec<Message>) -> Result<Vec<Message>> {
+        let Some(prompt) = self.turn_ledger().and_then(|ledger| ledger.prompt()) else {
+            return Ok(kept);
+        };
+        if prompt.saved || prompt.inbox_ids.is_empty() {
+            return Ok(kept);
+        }
+        // The opening as the turn appended it, which a kept tail ends on: its blocks are known
+        // one for one only while it reads so.
+        let Some(opening) = kept.last_mut().filter(|last| **last == prompt.message) else {
+            return Ok(kept);
+        };
+        let inbox = self.store.inbox_store();
+        let mut taken_back = Vec::new();
+        for id in &prompt.inbox_ids {
+            match inbox.get(*id).await {
+                Ok(Some(item)) if item.withdrawn_at.is_some() && item.appended_at.is_none() => {
+                    taken_back.push(*id);
+                }
+                Ok(_) => {}
+                Err(error) => {
+                    tracing::warn!("failed to read inbox item {id} ahead of a compaction: {error}");
+                }
+            }
+        }
+        if taken_back.is_empty() {
+            return Ok(kept);
+        }
+        *opening =
+            super::turn::opening_without_items(&prompt.message, &prompt.inbox_ids, &taken_back)
+                .ok_or(MekaError::EmptyPrompt)?;
+        Ok(kept)
     }
 
     /// Who a compaction's requests are for. Claude Code's compaction names the request and the

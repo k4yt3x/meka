@@ -1184,14 +1184,31 @@ impl ChildSessions for SessionChildren {
         // before the row is written.
         let runtime = self.runtime.upgrade().ok_or(MekaError::Leaving)?;
         let place = runtime.open_child(parent_session, None)?;
+        let store = &parent.materials.store;
+        // Made ahead of the row's write and told the id with the registry: the store finishes a
+        // write whose call is dropped inside it, and a guard made once the write has returned
+        // is not there to take that row back.
+        let mut unstarted = Unstarted::new(store, &self.runtime);
         // Told its id ahead of its row's write, so it is found by it from the moment a reader
         // can see the row.
-        let told = |child| place.handle.written(child);
-        let (child, lock) =
-            create_worker_session(parent, parent_session, &terms, spec_json, &binding, told)
-                .await?;
-        let store = &parent.materials.store;
-        let unstarted = Unstarted::new(store, &self.runtime, child, lock);
+        let told = |child| {
+            place.handle.written(child);
+            unstarted.claimed(child);
+        };
+        let made =
+            create_worker_session(parent, parent_session, &terms, spec_json, &binding, told).await;
+        #[cfg(any(test, feature = "testing"))]
+        if let Some(held) = &runtime.child_holds_for_test().written {
+            held.here().await;
+        }
+        let (child, lock) = match made {
+            Ok(made) => made,
+            Err(error) => {
+                unstarted.unwritten();
+                return Err(error);
+            }
+        };
+        unstarted.written(lock);
         #[cfg(any(test, feature = "testing"))]
         let binding = runtime.child_script_for_test(child, binding);
         let wiring = self.wiring(child, store);
@@ -1386,12 +1403,13 @@ struct Built {
     unstarted: Option<Unstarted>,
 }
 
-/// A spawned child's row from its write to its handoff: taken back unless the child's session
-/// takes its parts, since a row left behind is a sub-agent with no turn, which `agent_list`
-/// advertises and `agent_followup` would resume into an empty conversation. Taken back where a
-/// step in between fails ([`Self::roll_back`]) and where the call's future is dropped in between,
-/// as the turn or the run that holds the call being aborted drops it: neither the step's failure
-/// nor the handoff then runs.
+/// A spawned child's row from just ahead of its write to its handoff: taken back unless the
+/// child's session takes its parts, since a row left behind is a sub-agent with no turn, which
+/// `agent_list` advertises and `agent_followup` would resume into an empty conversation. Taken
+/// back where a step in between fails ([`Self::roll_back`]) and where the call's future is
+/// dropped in between, as the turn or the run that holds the call being aborted drops it: neither
+/// the step's failure nor the handoff then runs. A call dropped inside the write itself leaves
+/// the store to finish it, so the guard knows the row from the moment the store tells its id.
 ///
 /// Not held past the handoff: once the worker has started, a provider error or a cancellation
 /// leaves a conversation its parent may still read or follow up on.
@@ -1401,9 +1419,12 @@ struct Unstarted(Option<UnstartedRow>);
 struct UnstartedRow {
     store: Store,
     runtime: WeakRuntime,
-    child: Uuid,
-    /// The child's lock, which its row may have been written without, until its engine takes it:
-    /// the row is taken back under it, so nothing takes the row in between.
+    /// The row's id, once the store has told it, ahead of the row's write: until then the store
+    /// was asked for no row, and there is none to take back.
+    child: std::sync::OnceLock<Uuid>,
+    /// The child's lock, once the write has answered it, which its row may have been written
+    /// without, until its engine takes it: the row is taken back under it, so nothing takes the
+    /// row in between.
     lock: Option<meka_base::fs::FileLock>,
     /// Whether the row was told created, as it is once its session's parts are made: taken back
     /// from then on, it is told deleted.
@@ -1411,20 +1432,34 @@ struct UnstartedRow {
 }
 
 impl Unstarted {
-    /// The row of `child`, just written under `lock` in `store`, told on `runtime`'s stream.
-    fn new(
-        store: &Store,
-        runtime: &WeakRuntime,
-        child: Uuid,
-        lock: Option<meka_base::fs::FileLock>,
-    ) -> Self {
+    /// The row a spawn is about to write in `store`, told on `runtime`'s stream.
+    fn new(store: &Store, runtime: &WeakRuntime) -> Self {
         Self(Some(UnstartedRow {
             store: store.clone(),
             runtime: runtime.clone(),
-            child,
-            lock,
+            child: std::sync::OnceLock::new(),
+            lock: None,
             told_created: false,
         }))
+    }
+
+    /// The store is about to write the row of `child`: it is taken back from here on.
+    fn claimed(&self, child: Uuid) {
+        if let Some(row) = &self.0 {
+            row.child.get_or_init(|| child);
+        }
+    }
+
+    /// The row is written, under `lock`.
+    fn written(&mut self, lock: Option<meka_base::fs::FileLock>) {
+        if let Some(row) = self.0.as_mut() {
+            row.lock = lock;
+        }
+    }
+
+    /// The store refused the row's write: there is no row.
+    fn unwritten(mut self) {
+        self.0 = None;
     }
 
     /// The child's lock, for its engine, as its session's parts are made, which tell the row
@@ -1457,14 +1492,16 @@ impl Drop for Unstarted {
         let Some(row) = self.0.take() else {
             return;
         };
+        let Some(child) = row.child.get().copied() else {
+            return;
+        };
         match tokio::runtime::Handle::try_current() {
             Ok(runtime) => {
                 runtime.spawn(row.take_back());
             }
             Err(_) => tracing::warn!(
-                "failed to take back the row of sub-agent {}, which never started, outside the \
-                 runtime",
-                row.child
+                "failed to take back the row of sub-agent {child}, which never started, outside \
+                 the runtime"
             ),
         }
     }
@@ -1472,13 +1509,17 @@ impl Drop for Unstarted {
 
 impl UnstartedRow {
     /// Remove the row, under the child's lock where this still holds it, and tell it deleted when
-    /// it was told created and went.
+    /// it was told created and went. A row whose write the store has still to make is removed
+    /// behind it, since the store runs its calls in the order they were made.
     async fn take_back(self) {
-        if roll_back(&self.store, self.child).await
+        let Some(child) = self.child.get().copied() else {
+            return;
+        };
+        if roll_back(&self.store, child).await
             && self.told_created
             && let Some(runtime) = self.runtime.upgrade()
         {
-            runtime.announce(ProcessEvent::SessionDeleted { id: self.child });
+            runtime.announce(ProcessEvent::SessionDeleted { id: child });
         }
     }
 }
@@ -1699,12 +1740,15 @@ impl Held {
     }
 }
 
-/// Where a test holds the children a runtime opens from now on: each one's call once its worker is
-/// built and before it sends the turn, and each one's session as it begins to close and once it
-/// has answered the call.
+/// Where a test holds the children a runtime opens from now on: each spawn's call once the write
+/// of its row has answered, each one's call once its worker is built and before it sends the turn,
+/// and each one's session as it begins to close and once it has answered the call.
 #[cfg(any(test, feature = "testing"))]
 #[derive(Clone, Default)]
 pub struct ChildHolds {
+    /// Each spawn's call once the store has answered the write of its row, before the call does
+    /// anything with the answer: where a call dropped inside that write is dropped.
+    pub written: Option<Arc<Held>>,
     /// Each one's call once its worker is built, before its session is opened on it.
     pub built: Option<Arc<Held>>,
     pub turn: Option<Arc<Held>>,

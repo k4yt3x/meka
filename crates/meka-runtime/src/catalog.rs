@@ -50,7 +50,10 @@ use super::{
         Claim, OpenOptions, Route, Runtime, Tree, behind, never_served, past_a_probe,
         refuse_a_disabled_level, session_row, settings_of,
     },
-    session::{Checked, Checking, check_change, leave_item, owned_item, take_back_item, tree_ids},
+    session::{
+        Checked, Checking, ROW_READ_AGAIN, check_change, leave_item, owned_item, take_back_item,
+        tree_ids,
+    },
     stream::{ProcessEvent, Sharing},
     watcher::Waiting,
 };
@@ -990,7 +993,10 @@ impl Catalog {
     /// so a sub-agent's is refused as that and a refused change touches nothing; then, for all but
     /// a label, its lock, held to the end, refused as [`MekaError::SessionLocked`] while another
     /// process holds it; then the row, written unless it says so already. Answered with the record
-    /// after it and whether the row changed, which the caller tells once the claim is let go.
+    /// after it and whether the row changed, which the caller tells once the claim is let go. A
+    /// write that lands is a change made, whatever the read of the row after it answers: the
+    /// record is then answered without its row, as the change leaves the settings, and told with
+    /// its row once the row reads ([`Self::tell_once_the_row_reads`]).
     async fn set_dormant(
         &self,
         mut claim: Claim,
@@ -1020,14 +1026,56 @@ impl Catalog {
         }
         // Asked of the row's own columns, as a resident session asks it of its row: the settings
         // read from a row give one that records no level the level it would run at.
-        let changes = !Checked::recorded_all(&checked, &session_row(store, id).await?);
+        let before = session_row(store, id).await?;
+        let changes = !Checked::recorded_all(&checked, &before);
         if changes {
             store
                 .update_session(id, Checked::patch_all(&checked))
                 .await?;
         }
-        let row = session_row(store, id).await?;
-        Ok((self.record(settings_of(&row, config), Some(row)), changes))
+        match session_row(store, id).await {
+            Ok(row) => Ok((self.record(settings_of(&row, config), Some(row)), changes)),
+            // Answered as an error, the change would be one its caller makes again, which finds
+            // the row recording it and tells nobody.
+            Err(error) if changes => {
+                tracing::warn!(
+                    "failed to read session {id}'s row after a change; its record is told once \
+                     the row reads: {error}"
+                );
+                self.tell_once_the_row_reads(id);
+                let settings = Checked::held_all(&checked, &settings_of(&before, config));
+                Ok((self.record(settings, None), false))
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Tell session `id`'s record once its row reads, for a change that was written and whose row
+    /// could not be read after it: read again on a task of its own, at the pace a resident session
+    /// reads its own row again, until the row reads, the session is gone or the process leaves.
+    fn tell_once_the_row_reads(&self, id: Uuid) {
+        let runtime = self.runtime.downgrade();
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(ROW_READ_AGAIN).await;
+                let Some(runtime) = runtime.upgrade().filter(|runtime| !runtime.is_leaving())
+                else {
+                    return;
+                };
+                let catalog = runtime.catalog();
+                match session_row(catalog.store(), id).await {
+                    Ok(row) => {
+                        let record = catalog.record_of(row);
+                        runtime.announce(ProcessEvent::Session(Box::new(record)));
+                        return;
+                    }
+                    Err(MekaError::SessionNotFound(_)) => return,
+                    Err(error) => tracing::debug!(
+                        "failed again to read session {id}'s row after a change: {error}"
+                    ),
+                }
+            }
+        });
     }
 
     /// An edit of session `id`, routed as it is called, in one step under the registry's lock:

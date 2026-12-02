@@ -2285,6 +2285,70 @@ async fn a_write_reports_each_task_it_delivered_ahead_of_its_rows() {
     );
 }
 
+/// A delivery reported without its rows, as a compaction reports one whose rows cannot be paired
+/// with what it kept: the session's side hands over each task the report names, and the rows the
+/// report left out are read back and published by the next write's report, behind them.
+#[tokio::test(start_paused = true)]
+async fn a_delivery_reported_without_its_rows_is_handed_over_and_its_rows_read_back_by_the_next_write()
+ {
+    let store = store().await;
+    let (session, turn) = session_with_a_turn(&store).await;
+    let task = meka_store::background::testing::task_fixture(&store, session, "a build").await;
+    store
+        .background_store()
+        .finish_background_task(&task.id, TaskStatus::Completed, None, None)
+        .await
+        .expect("finished");
+    let mut intake = Intake::open(store.clone(), Some(session))
+        .await
+        .expect("the intake opens");
+    // The write the unpaired branch stands behind: made on the store, reported as a delivery
+    // alone.
+    let boundary = LogEvent::CompactBoundary {
+        summary: Message::user("the summary"),
+        replaced_count: 0,
+        record: meka_base::conversation::CompactionRecord::for_test(),
+        loaded_tools_snapshot: Default::default(),
+        checklist_snapshot: Default::default(),
+    };
+    let (rows, delivered) = store
+        .save_compaction_carrying(
+            session,
+            &boundary,
+            &[],
+            std::slice::from_ref(&task.id),
+            Some(turn),
+        )
+        .await
+        .expect("the compaction is written");
+    assert_eq!(delivered.len(), 1, "the write delivered the task");
+    let taken = intake.take(Report::Delivered { tasks: delivered }).await;
+    assert!(
+        matches!(taken.as_slice(), [Taken::Task(told)] if told.id == task.id
+            && told.delivered_at.is_some()),
+        "the task is handed to the session, as delivered: {taken:?}"
+    );
+    // The next write's report reads the unreported row back.
+    let (sink, mut reports) = Sink::for_test(store.clone(), Arc::new(AtomicBool::new(false)));
+    sink.save_event(session, &user(&["after it"]), &[], &[], Some(turn))
+        .await
+        .expect("one row");
+    let mut published = Vec::new();
+    while let Ok(report) = reports.try_recv() {
+        for taken in intake.take(report).await {
+            if let Taken::Publish(event) = taken
+                && let Event::Recorded(recorded) = &*event
+            {
+                published.push(recorded.position.0);
+            }
+        }
+    }
+    assert!(
+        published.contains(&rows.boundary),
+        "the compaction's row is published by the next write's read back: {published:?}"
+    );
+}
+
 /// An agent that reads its session again and drops a call a crash left unanswered writes the
 /// repair through its journal, so its sink reports the row as it reports every other.
 #[tokio::test(start_paused = true)]

@@ -30432,3 +30432,75 @@ fn a_change_made_to_a_session_that_cannot_be_opened_is_answered_as_made() {
         "the turn names the profile the session cannot run on: {refusal}"
     );
 }
+
+/// Every field of a `PATCH` on a session that is not loaded and can no longer be opened is
+/// answered as the change it made, the fields that open the session and the ones its record alone
+/// holds, alone and together, and a client that sends the same change again is answered the same.
+#[test]
+fn each_field_changed_on_a_session_that_cannot_be_opened_is_answered_as_made_and_again() {
+    let harness = ServeTestHarness::spawn("idle_timeout = \"1s\"\n", mock_turns(2));
+    let id = session_with_one_turn(&harness);
+    harness.wait_until_evicted(&id);
+    let read = |harness: &ServeTestHarness| -> serde_json::Value {
+        harness
+            .request(reqwest::Method::GET, &format!("/v1/sessions/{id}"))
+            .send()
+            .expect("send")
+            .json()
+            .expect("parse")
+    };
+    let before = read(&harness);
+    let store = rusqlite::Connection::open(harness.install.database()).expect("open the store");
+    store
+        .execute("UPDATE sessions SET profile = 'retired' WHERE id = ?1", [
+            &id,
+        ])
+        .expect("the profile the row names is one the configuration lacks");
+    let level = if before["permission"] == "workspace" {
+        "read"
+    } else {
+        "workspace"
+    };
+    let approvals = !before["approvals"].as_bool().unwrap_or(false);
+    let directory = tempfile::tempdir().expect("a directory");
+    let directory_shown = std::fs::canonicalize(directory.path())
+        .expect("canonical")
+        .display()
+        .to_string();
+    let patches = [
+        serde_json::json!({"permission": level}),
+        serde_json::json!({"approvals": approvals}),
+        serde_json::json!({"working_directory": directory.path()}),
+        serde_json::json!({"title": "kept", "pinned": true}),
+        serde_json::json!({"title": "both", "permission": before["permission"]}),
+    ];
+    for patch in patches {
+        // Sent twice: the change, then the same change again, as a client that retries sends it.
+        for attempt in ["first", "again"] {
+            let patched = harness
+                .request(reqwest::Method::PATCH, &format!("/v1/sessions/{id}"))
+                .json(&patch)
+                .send()
+                .expect("send");
+            let status = patched.status().as_u16();
+            let body: serde_json::Value = patched.json().expect("parse");
+            assert_eq!(status, 200, "{attempt} {patch}: {body}");
+            let shown = read(&harness);
+            for (field, value) in patch.as_object().expect("an object") {
+                let wanted = if field == "working_directory" {
+                    serde_json::Value::String(directory_shown.clone())
+                } else {
+                    value.clone()
+                };
+                if field == "pinned" {
+                    // The record says when it was pinned.
+                    assert!(body["pinned_at"].is_string(), "{attempt} {patch}: {body}");
+                    assert!(shown["pinned_at"].is_string(), "{attempt} {patch}: {shown}");
+                    continue;
+                }
+                assert_eq!(body[field], wanted, "{attempt} {patch}: answered {body}");
+                assert_eq!(shown[field], wanted, "{attempt} {patch}: shown {shown}");
+            }
+        }
+    }
+}

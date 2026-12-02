@@ -821,6 +821,65 @@ async fn a_run_delivered_before_its_end_is_heard_is_told_once() {
     );
 }
 
+/// A run whose end its session hears between the write that delivers its outcome and the taking
+/// of that write's report is told delivered once: the end tells the run's record as the run left
+/// it, though the row read then says delivered already, and the write's report tells the
+/// delivery.
+#[tokio::test(start_paused = true)]
+async fn a_run_whose_end_is_heard_ahead_of_its_delivery_s_report_is_told_delivered_once() {
+    let run = Build::new(true);
+    let (gate, rounds) = builds_then_gated("done");
+    // The first round's save passes; the second's, which carries the outcome, is written and
+    // held ahead of its report.
+    let saves = Trap::all(&[
+        (Spot::RoundsSave, Act::Hold),
+        (Spot::RoundsSave, Act::HoldBeforeItsReport),
+    ]);
+    let session = with_runs(
+        &run,
+        rounds,
+        vec![Arc::clone(&gate) as Arc<dyn meka_tools::Tool>],
+        |setup| setup.serving_nothing().trapped(Arc::clone(&saves)),
+    )
+    .await;
+    let held = hold_run_ends(&session).await;
+    let mut events = watch(&session.handle).await;
+    within(session.handle.start(says("build it")))
+        .await
+        .expect("admitted");
+    within(saves.reached.notified()).await;
+    saves.open.notify_one();
+    within(gate.reached.notified()).await;
+    within(run.reached.notified()).await;
+    run.open.notify_one();
+    within(held.reached.notified()).await;
+    // The run's row has ended and its session has not heard: the boundary takes the outcome.
+    gate.open.notify_one();
+    // The round that carries the outcome is written, which delivers it; its report is not sent.
+    within(saves.reached.notified()).await;
+    held.open.notify_one();
+    until_every_run_end_is_heard(&session).await;
+    saves.open.notify_one();
+    let (mut seen, ended) = until_ended(&mut events).await;
+    assert!(ended.failure.is_none(), "{ended:?}");
+    let released = session.handle.release(Undelivered::Stay);
+    seen.extend(until_closed(&mut events).await);
+    within(released).await.expect("released");
+    let task = task_told(&seen);
+    let ended: Vec<BackgroundTask> = told_of(&seen, &task.id)
+        .into_iter()
+        .filter(|told| told.status == TaskStatus::Completed)
+        .collect();
+    assert_eq!(
+        ended
+            .iter()
+            .map(|told| told.delivered_at.is_some())
+            .collect::<Vec<_>>(),
+        vec![false, true],
+        "told as ended, then once as delivered: {ended:?}"
+    );
+}
+
 /// A round that carries a run's outcome and is refused its save, after the session heard the run
 /// end, changes nothing of the run's record: the last told says its outcome waits.
 #[tokio::test(start_paused = true)]
@@ -2064,6 +2123,71 @@ async fn a_spawn_rolled_back_at_its_handoff_is_told_deleted_after_it_was_told_cr
     assert_eq!(
         of_the_child,
         ["created", "resident", "deleted", "released"],
+        "{told:?}"
+    );
+}
+
+/// A spawn whose call's future is dropped inside the write of its row, as the turn running the
+/// call being aborted drops it, leaves no row: the store finishes a write whoever waits for it,
+/// and the row is taken back behind it. Told to nobody: it was not told created.
+#[tokio::test(start_paused = true)]
+async fn a_spawn_whose_call_is_dropped_inside_the_write_of_its_row_leaves_no_row() {
+    use crate::stream::ProcessEvent;
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let written = Arc::new(Held::default());
+    runtime.hold_children_for_test(ChildHolds {
+        written: Some(Arc::clone(&written)),
+        ..ChildHolds::default()
+    });
+    let (root, root_id) = a_root(&install, &scripts, &runtime, vec![
+        tool_round(vec![spawning("s1", "look around", false)]),
+        text_round("never"),
+    ])
+    .await;
+    let mut events = watch(&root).await;
+    let mut stream = runtime.subscribe(ReadFrom::Now);
+    within(root.start(says("delegate")))
+        .await
+        .expect("admitted");
+    within(written.reached.notified()).await;
+    let store = runtime.store_for_test();
+    let [child] = crate::session::tree_ids(&store, root_id)
+        .await
+        .into_iter()
+        .filter(|id| *id != root_id)
+        .collect::<Vec<_>>()[..]
+    else {
+        panic!("one sub-agent's row is written");
+    };
+
+    root.abort_turn_for_test();
+    until_ended(&mut events).await;
+    // Taken back on a task of its own, which the dropped call does not wait for.
+    for _ in 0..100 {
+        if !store.session_exists(child).await.expect("reads") {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert!(
+        !store.session_exists(child).await.expect("reads"),
+        "the row is taken back"
+    );
+    assert!(lock_is_free(&store, child).await);
+    assert!(!runtime.is_registered(child), "its place is given up");
+
+    let mut told = Vec::new();
+    while let Some(Some(published)) = stream.next().now_or_never() {
+        told.push(published.event);
+    }
+    assert!(
+        !told.iter().any(|event| match &**event {
+            ProcessEvent::SessionCreated(record) => record.id() == Some(child),
+            ProcessEvent::SessionDeleted { id } => *id == child,
+            _ => false,
+        }),
         "{told:?}"
     );
 }

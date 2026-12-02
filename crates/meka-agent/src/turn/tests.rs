@@ -4426,6 +4426,296 @@ async fn a_compaction_that_carries_an_unsaved_opening_delivers_the_outcomes_it_r
     );
 }
 
+/// A conversation long enough to compact, each message near a thousand estimated tokens.
+fn two_long_messages() -> Conversation {
+    let mut messages = Conversation::new();
+    let body = "x".repeat(4_000);
+    messages.append(Message::user(format!("earlier {body}")));
+    messages.append(Message {
+        role: Role::Assistant,
+        content: vec![meka_base::conversation::ContentBlock::Text {
+            text: format!("earlier answer {body}"),
+            provider_fields: None,
+        }],
+        provider_fields: None,
+    });
+    messages
+}
+
+/// An item of `session_id`'s inbox that says "a word taken back", waiting for a turn.
+async fn an_item_that_waits(store: &Store, session_id: uuid::Uuid) -> uuid::Uuid {
+    store
+        .inbox_store()
+        .enqueue(
+            NewInboxItem::from_parts(
+                session_id,
+                InboxClass::Followup,
+                Some("a peer".to_string()),
+                "a word taken back",
+            )
+            .expect("an item"),
+        )
+        .await
+        .expect("left")
+        .id
+}
+
+/// Put the store's `messages` table back and take `item` back, once the provider has been asked
+/// `rounds` times: the eager save of the opening has failed by then, and the request the
+/// provider is slow to answer holds the window open.
+fn taking_back_once_asked(
+    path: &std::path::Path,
+    provider: &Arc<MockProvider>,
+    store: &Store,
+    item: uuid::Uuid,
+    rounds: usize,
+) -> tokio::task::JoinHandle<meka_store::inbox::Withdrawal> {
+    tokio::spawn({
+        let path = path.to_path_buf();
+        let provider = Arc::clone(provider);
+        let store = store.clone();
+        async move {
+            provider_asked(&provider, rounds).await;
+            hide_messages_table(&path, false);
+            store
+                .inbox_store()
+                .withdraw(item, None, None)
+                .await
+                .expect("the withdrawal")
+        }
+    })
+}
+
+/// Whether the context `store` holds for `session_id` says `words`.
+async fn the_stored_context_says(store: &Store, session_id: uuid::Uuid, words: &str) -> bool {
+    format!(
+        "{:?}",
+        store
+            .load_conversation(session_id)
+            .await
+            .expect("the conversation")
+            .conversation
+            .as_slice()
+    )
+    .contains(words)
+}
+
+/// An opening whose eager save failed is carried to disk by the compaction that runs ahead of
+/// the turn's first request. An item taken back while the summary is written, a withdrawal
+/// answered as made, is left out of the opening the compaction keeps: the words beside it are
+/// kept, the request that follows does not carry the item, and the item stays withdrawn with no
+/// stamp beside the withdrawal.
+#[tokio::test]
+async fn an_item_taken_back_while_a_compaction_carries_its_unsaved_opening_is_not_carried() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let path = temp.path().join("meka.db");
+    let provider = Arc::new(MockProvider::from_rounds(vec![
+        // The summarizer, slowed so the withdrawal lands before the rewrite is persisted.
+        vec![MockEvent::Sleep { ms: 300 }, MockEvent::Text {
+            text: "summary".to_string(),
+        }],
+        vec![MockEvent::Text {
+            text: "the answer".to_string(),
+        }],
+    ]));
+    let (mut agent, store) =
+        agent_at_for_test(Arc::clone(&provider) as Arc<dyn Provider>, &path).await;
+    agent.options.auto_compact = true;
+    // The two prior messages overrun 80% of this window, so the proactive projection compacts
+    // before the first request.
+    agent.set_context_window_for_test(2_000);
+    let session_id = store
+        .create_session(None, "test-profile".to_string())
+        .await
+        .expect("create session");
+    agent.cells().session_id.set(session_id);
+    let mut messages = two_long_messages();
+    let item = an_item_that_waits(&store, session_id).await;
+
+    hide_messages_table(&path, true);
+    let withdrawal = taking_back_once_asked(&path, &provider, &store, item, 1);
+    agent
+        .run_turn(
+            &mut messages,
+            crate::TurnInput::from_parts("the prompt".to_string(), Vec::new()).expect("a prompt"),
+            crate::TurnCancellation::new(),
+        )
+        .await
+        .expect("the turn succeeds once the store is back");
+    let answered = withdrawal.await.expect("the withdrawal ran");
+    assert!(
+        matches!(answered, meka_store::inbox::Withdrawal::Withdrawn(_)),
+        "the withdrawal was answered as made: {answered:?}"
+    );
+    let events = store.load_events(session_id).await.expect("load");
+    assert!(
+        events.iter().any(|event| matches!(
+            event,
+            meka_base::conversation::Event::CompactBoundary { .. }
+        )),
+        "the proactive compaction ran: {events:?}"
+    );
+    // The turn's own request, the last made, after the withdrawal was answered.
+    let asked = provider.streams();
+    let sent = format!("{:?}", asked.last().expect("asked").messages);
+    assert!(sent.contains("the prompt"), "the words are kept: {sent}");
+    assert!(!sent.contains("a word taken back"), "{sent}");
+    assert!(!the_stored_context_says(&store, session_id, "a word taken back").await);
+    assert!(the_stored_context_says(&store, session_id, "the prompt").await);
+    let row = store
+        .inbox_store()
+        .get(item)
+        .await
+        .expect("read")
+        .expect("the item");
+    assert_eq!(
+        (row.state(), row.appended_at, row.delivered_at),
+        (meka_base::inbox::InboxState::Withdrawn, None, None)
+    );
+}
+
+/// An opening that carries one item and nothing else, its eager save failed, is left with
+/// nothing to say once the item is taken back while the compaction ahead of its first request
+/// writes its summary. The compaction writes nothing and is on record as stopped, no request is
+/// made for the opening, and the turn ends as one that opened on nothing, its opening out of
+/// memory and in no row.
+#[tokio::test]
+async fn an_unsaved_opening_whose_only_item_is_taken_back_under_a_compaction_opens_on_nothing() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let path = temp.path().join("meka.db");
+    let provider = Arc::new(MockProvider::from_rounds(vec![
+        vec![MockEvent::Sleep { ms: 300 }, MockEvent::Text {
+            text: "summary".to_string(),
+        }],
+        vec![MockEvent::Text {
+            text: "never asked".to_string(),
+        }],
+    ]));
+    let (mut agent, store) =
+        agent_at_for_test(Arc::clone(&provider) as Arc<dyn Provider>, &path).await;
+    agent.options.auto_compact = true;
+    agent.set_context_window_for_test(2_000);
+    let session_id = store
+        .create_session(None, "test-profile".to_string())
+        .await
+        .expect("create session");
+    agent.cells().session_id.set(session_id);
+    let mut messages = two_long_messages();
+    let before = messages.as_slice().len();
+    let item = an_item_that_waits(&store, session_id).await;
+    let waiting = store
+        .inbox_store()
+        .take_pending(session_id, &[], store.clock().now())
+        .await
+        .expect("the items that wait");
+
+    hide_messages_table(&path, true);
+    let withdrawal = taking_back_once_asked(&path, &provider, &store, item, 1);
+    let ended = agent
+        .run_turn(
+            &mut messages,
+            crate::TurnInput::inbox(waiting)
+                .expect("an item to open on")
+                .retaining(PromptRetention::Withdraw),
+            crate::TurnCancellation::new(),
+        )
+        .await;
+    withdrawal.await.expect("the withdrawal ran");
+    assert!(
+        matches!(ended, Err(MekaError::EmptyPrompt)),
+        "the turn opened on nothing: {ended:?}"
+    );
+    assert_eq!(
+        provider.streams().len() + provider.completions().len(),
+        1,
+        "the summarizer alone was asked"
+    );
+    assert_eq!(messages.as_slice().len(), before, "the opening left memory");
+    let events = store.load_events(session_id).await.expect("load");
+    assert!(
+        !events.iter().any(|event| matches!(
+            event,
+            meka_base::conversation::Event::CompactBoundary { .. }
+        )),
+        "no compaction was written for it: {events:?}"
+    );
+    assert!(
+        events.iter().any(|event| matches!(
+            event,
+            meka_base::conversation::Event::CompactionFailed(given_up) if given_up.error.is_none()
+        )),
+        "the compaction is on record as stopped, with no failure: {events:?}"
+    );
+    assert!(!the_stored_context_says(&store, session_id, "a word taken back").await);
+}
+
+/// The same under the compaction a provider's overflow sets going, for an opening that is kept if
+/// unanswered: its one item is taken back while the emergency summary is written, and the turn
+/// ends as one that opened on nothing, not as an overflow, with no request made again and the
+/// opening saved by nothing.
+#[tokio::test]
+async fn an_unsaved_opening_whose_only_item_is_taken_back_under_an_overflow_opens_on_nothing() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let path = temp.path().join("meka.db");
+    let provider = Arc::new(MockProvider::from_rounds(vec![
+        // The turn's first request: too large.
+        vec![MockEvent::FailContextOverflow {
+            message: "prompt is too long: 250000 tokens > 200000 maximum".to_string(),
+        }],
+        // The emergency summarizer, slowed so the withdrawal lands while it writes.
+        vec![MockEvent::Sleep { ms: 300 }, MockEvent::Text {
+            text: "summary".to_string(),
+        }],
+        vec![MockEvent::Text {
+            text: "never asked".to_string(),
+        }],
+    ]));
+    let (mut agent, store) =
+        agent_at_for_test(Arc::clone(&provider) as Arc<dyn Provider>, &path).await;
+    agent.options.auto_compact = true;
+    // Wide enough that nothing compacts ahead of the request.
+    agent.set_context_window_for_test(200_000);
+    let session_id = store
+        .create_session(None, "test-profile".to_string())
+        .await
+        .expect("create session");
+    agent.cells().session_id.set(session_id);
+    let mut messages = Conversation::new();
+    for round in 0..4 {
+        messages.append(Message::user(format!("question {round}")));
+        messages.append(Message::assistant_text(format!("answer {round}")));
+    }
+    let before = messages.as_slice().len();
+    let item = an_item_that_waits(&store, session_id).await;
+    let waiting = store
+        .inbox_store()
+        .take_pending(session_id, &[], store.clock().now())
+        .await
+        .expect("the items that wait");
+
+    hide_messages_table(&path, true);
+    let withdrawal = taking_back_once_asked(&path, &provider, &store, item, 2);
+    let ended = agent
+        .run_turn(
+            &mut messages,
+            crate::TurnInput::inbox(waiting).expect("an item to open on"),
+            crate::TurnCancellation::new(),
+        )
+        .await;
+    withdrawal.await.expect("the withdrawal ran");
+    assert!(
+        matches!(ended, Err(MekaError::EmptyPrompt)),
+        "the turn opened on nothing: {ended:?}"
+    );
+    assert_eq!(
+        provider.streams().len() + provider.completions().len(),
+        2,
+        "the request that overflowed and the summarizer, and no request after them"
+    );
+    assert_eq!(messages.as_slice().len(), before, "the opening left memory");
+    assert!(!the_stored_context_says(&store, session_id, "a word taken back").await);
+}
+
 /// Every door of a whole read, driven through the loop: the read tool's gauge is the agent's
 /// own cells, so the usage the provider just reported is what the read is sized against; the
 /// dispatcher records the reply as sized; the spill pass leaves it inline; and the next

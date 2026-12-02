@@ -212,6 +212,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `/proc/mounts` and `/proc/net/*` stay readable below `unrestricted`, as documented.
 - A feed client reconnecting after a restart or an eviction is handed the last turn's terminal.
 - A follow-up holds a sub-agent to a `[subagents].max_depth` lowered since its spawn.
+- A sub-agent spawn cut off by its turn's end no longer leaves an empty sub-agent behind.
 - Opening or editing a stored session no longer fails as locked when a server checks its lock.
 - A session whose profile a shell renamed is refused its next turn, naming the reload or restart.
 
