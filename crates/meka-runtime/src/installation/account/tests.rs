@@ -965,7 +965,8 @@ fn answering_token_endpoint(
 }
 
 /// A Claude login records the scopes the issuer says it granted, which a refresh of the token
-/// builds its own `scope` from, and one whose answer states none records none.
+/// builds its own `scope` from, and one whose answer states none, or states its `scope` as
+/// something other than a string, records none.
 #[tokio::test]
 async fn a_claude_login_records_the_scopes_it_was_granted() {
     for (scope_member, recorded) in [
@@ -977,6 +978,7 @@ async fn a_claude_login_records_the_scopes_it_was_granted() {
             ]),
         ),
         ("", None),
+        (r#","scope":["user:profile","user:inference"]"#, None),
     ] {
         let (endpoint, received) = answering_token_endpoint(format!(
             r#"{{"access_token":"at","refresh_token":"rt","expires_in":3600{scope_member}}}"#
@@ -996,7 +998,8 @@ async fn a_claude_login_records_the_scopes_it_was_granted() {
 
 /// A login's code exchange is the request Claude Code 2.1.334 sends its token endpoint, as its
 /// capture shows it: the body's members in the client's order, under the headers of the HTTP
-/// library the client reaches that endpoint with.
+/// library the client reaches that endpoint with, its encodings less the `compress` Meka does not
+/// decode.
 #[tokio::test]
 async fn a_claude_code_exchange_is_worded_as_claude_code_words_it() {
     let (endpoint, received) = answering_token_endpoint(
@@ -1018,7 +1021,7 @@ async fn a_claude_code_exchange_is_worded_as_claude_code_words_it() {
         "accept: application/json, text/plain, */*",
         "content-type: application/json",
         "user-agent: axios/1.15.2",
-        "accept-encoding: gzip, compress, deflate, br",
+        "accept-encoding: gzip, deflate, br",
     ]);
     assert_eq!(
         body,

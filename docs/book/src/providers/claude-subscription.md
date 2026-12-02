@@ -141,7 +141,7 @@ These are what Claude Code 2.1.334 says about each request; for the two compacti
 
 ### Account and token requests
 
-The requests outside a conversation are the ones Claude Code 2.1.334 makes through its HTTP library rather than its API client, and Meka words them the same way. Each carries `Accept: application/json, text/plain, */*` and `Accept-Encoding: gzip, compress, deflate, br`, none of the headers above, and:
+The requests outside a conversation are the ones Claude Code 2.1.334 makes through its HTTP library rather than its API client, and Meka words them the same way. Each carries `Accept: application/json, text/plain, */*` and `Accept-Encoding: gzip, deflate, br`, none of the headers above, and:
 
 | Request | Made by | Also carries |
 |---|---|---|
@@ -151,7 +151,7 @@ The requests outside a conversation are the ones Claude Code 2.1.334 makes throu
 | `GET /api/oauth/claude_cli/roles` | `meka account whoami` | `User-Agent: claude-code/<version>`, `Authorization` |
 | `GET /api/organization/claude_code_first_token_date` | `meka account stats` | `User-Agent: claude-cli/<version> (external, cli)`, `Authorization`, `anthropic-beta: oauth-2025-04-20` |
 
-The body of a token request lists its members in Claude Code's order: `grant_type`, `code`, `redirect_uri`, `client_id`, `code_verifier`, `state` for a code exchange, and `grant_type`, `refresh_token`, `client_id`, `scope` for a refresh.
+The body of a token request lists its members in Claude Code's order: `grant_type`, `code`, `redirect_uri`, `client_id`, `code_verifier`, `state` for a code exchange, and `grant_type`, `refresh_token`, `client_id`, `scope` for a refresh. One header differs from the client's: its `Accept-Encoding` also names `compress`, which Meka does not decode and so does not offer.
 
 ### Beta header
 

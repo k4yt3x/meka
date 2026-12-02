@@ -299,9 +299,13 @@ where
     // bounded by `REFRESH_TIMEOUT` rather than by a turn's stop, for the reason that constant
     // gives.
     let never = tokio_util::sync::CancellationToken::new();
+    // One bound over every request the exchange makes. Another process waits `REFRESH_TIMEOUT`
+    // and a write for this credential's lock and then spends the refresh token itself, so a bound
+    // of its own on each request would let a refresh that asks twice outlast that wait.
+    let deadline = tokio::time::Instant::now() + meka_base::oauth::REFRESH_TIMEOUT;
     let (response, status) = loop {
         let response = (exchange.request)(scope)
-            .timeout(meka_base::oauth::REFRESH_TIMEOUT)
+            .timeout(deadline.saturating_duration_since(tokio::time::Instant::now()))
             .send()
             .await
             .map_err(|error| {
@@ -999,18 +1003,39 @@ pub(crate) mod testing {
         /// in the order the requests arrive, and holds the next one open in silence. An answered
         /// request is one without a body.
         pub(crate) async fn after(answers: &[&str]) -> Self {
+            let answers: Vec<(std::time::Duration, &str, &str)> = answers
+                .iter()
+                .map(|body| (std::time::Duration::ZERO, "200 OK", *body))
+                .collect();
+            Self::after_each(&answers).await
+        }
+
+        /// An endpoint that takes `wait` over its first request, answers it with `status_line`
+        /// and `body`, and holds the next one open in silence.
+        pub(crate) async fn after_taking(
+            wait: std::time::Duration,
+            status_line: &str,
+            body: &str,
+        ) -> Self {
+            Self::after_each(&[(wait, status_line, body)]).await
+        }
+
+        async fn after_each(answers: &[(std::time::Duration, &str, &str)]) -> Self {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
                 .await
                 .expect("bind");
             let base_url = format!("http://{}", listener.local_addr().expect("address"));
-            let answers: Arc<Vec<String>> = Arc::new(
+            let answers: Arc<Vec<(std::time::Duration, String)>> = Arc::new(
                 answers
                     .iter()
-                    .map(|body| {
-                        format!(
-                            "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: \
-                             {}\r\n\r\n{body}",
-                            body.len()
+                    .map(|(wait, status_line, body)| {
+                        (
+                            *wait,
+                            format!(
+                                "HTTP/1.1 {status_line}\r\ncontent-type: \
+                                 application/json\r\ncontent-length: {}\r\n\r\n{body}",
+                                body.len()
+                            ),
                         )
                     })
                     .collect(),
@@ -1036,7 +1061,8 @@ pub(crate) mod testing {
                                     }
                                 }
                                 match answers.get(seen.fetch_add(1, Ordering::SeqCst)) {
-                                    Some(answer) => {
+                                    Some((wait, answer)) => {
+                                        tokio::time::sleep(*wait).await;
                                         socket
                                             .write_all(answer.as_bytes())
                                             .await

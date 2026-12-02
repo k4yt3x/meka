@@ -488,6 +488,10 @@ impl ClaudeSubscriptionProvider {
             refresh_token: Option<String>,
             expires_in: Option<u64>,
             account: Option<RefreshAccount>,
+            #[serde(
+                default,
+                deserialize_with = "meka_base::oauth::deserialize_stated_scope"
+            )]
             scope: Option<String>,
         }
 

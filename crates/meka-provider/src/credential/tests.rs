@@ -425,3 +425,54 @@ async fn a_refusal_stands_when_no_other_scope_answers_it() {
         );
     }
 }
+
+/// A refresh that asks twice spends one `REFRESH_TIMEOUT` between its two requests. Another
+/// process waits that long, and a write, for the credential's lock before it spends the same
+/// refresh token itself, so a second request with a bound of its own would outlast that wait and
+/// the waiter's turn would end on a rejected grant while this refresh stores a live one.
+#[tokio::test]
+async fn a_refresh_that_asks_twice_is_bounded_as_one() {
+    let first_answer_takes = std::time::Duration::from_millis(500);
+    let endpoint = testing::SilentEndpoint::after_taking(
+        first_answer_takes,
+        "400 Bad Request",
+        r#"{"error":"invalid_scope"}"#,
+    )
+    .await;
+    let token_url = format!("{}/token", endpoint.base_url);
+    let client = reqwest::Client::new();
+    let scopes = [Some("wide narrow".to_string()), None];
+    let started = std::sync::Mutex::new(None);
+
+    let refused = endpoint
+        .outcome_of(async {
+            *started.lock().expect("lock") = Some(tokio::time::Instant::now());
+            exchange_refresh_token::<serde_json::Value, _>(RefreshExchange {
+                request: |scope: Option<&str>| {
+                    client
+                        .post(&token_url)
+                        .json(&serde_json::json!({ "scope": scope }))
+                },
+                scopes: &scopes,
+                account: "work",
+                context: "OAuth token refresh",
+            })
+            .await
+        })
+        .await
+        .expect_err("the second request is never answered");
+    let took = started
+        .lock()
+        .expect("lock")
+        .expect("the refresh started")
+        .elapsed();
+
+    assert!(
+        matches!(refused, MekaError::RetryableProvider { .. }),
+        "{refused}"
+    );
+    assert!(
+        took < meka_base::oauth::REFRESH_TIMEOUT + first_answer_takes / 2,
+        "the second request was given a bound of its own: the refresh took {took:?}"
+    );
+}

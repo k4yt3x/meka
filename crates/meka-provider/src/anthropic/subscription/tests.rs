@@ -3130,7 +3130,8 @@ async fn recorded_scopes(token_store: &meka_store::TokenStore) -> Option<Vec<Str
 
 /// A refresh is the request Claude Code 2.1.334 sends its token endpoint, as its capture shows
 /// it: the body's members in the client's order, and the four headers of the HTTP library the
-/// client reaches that endpoint with, none of a completion's among them.
+/// client reaches that endpoint with, none of a completion's among them. The encodings are the
+/// library's less `compress`, which Meka does not decode.
 #[tokio::test]
 async fn a_refresh_is_worded_as_claude_code_words_it() {
     let (provider, _token_store, endpoint) =
@@ -3153,7 +3154,7 @@ async fn a_refresh_is_worded_as_claude_code_words_it() {
                 header("accept", "application/json, text/plain, */*"),
                 header("content-type", "application/json"),
                 header("user-agent", "axios/1.15.2"),
-                header("accept-encoding", "gzip, compress, deflate, br"),
+                header("accept-encoding", "gzip, deflate, br"),
             ],
             body: format!(
                 r#"{{"grant_type":"refresh_token","refresh_token":"rt","client_id":"{DEFAULT_CLAUDE_SUBSCRIPTION_CLIENT_ID}","scope":"{CLIENT_SCOPES}"}}"#
@@ -3165,7 +3166,8 @@ async fn a_refresh_is_worded_as_claude_code_words_it() {
 /// A refresh names the scope the official client names for the token it holds, and the row
 /// records the scopes the answer states, which the next refresh is built from. A token nothing
 /// is recorded of asks for the client's six all the same, as the client does; one issued to an
-/// account's own client names the scopes it carries, and none until they are recorded.
+/// account's own client names the scopes it carries, and none until they are recorded. An answer
+/// whose `scope` is not a string states none, as the client reads it, and its token is taken.
 #[tokio::test]
 async fn a_refresh_names_its_scopes_and_records_what_the_issuer_states() {
     const NARROWED: &str = "user:profile user:inference user:sessions:claude_code \
@@ -3177,6 +3179,7 @@ async fn a_refresh_names_its_scopes_and_records_what_the_issuer_states() {
     );
     let stating = stating.as_str();
     let silent = r#"{"access_token":"fresh","refresh_token":"rt-2","expires_in":3600}"#;
+    let listing = r#"{"access_token":"fresh","refresh_token":"rt-2","expires_in":3600,"scope":["user:profile","user:inference"]}"#;
     let login = Some(LOGIN_SCOPES);
     let narrowed = Some(NARROWED);
     let six = Some(CLIENT_SCOPES);
@@ -3184,6 +3187,7 @@ async fn a_refresh_names_its_scopes_and_records_what_the_issuer_states() {
         (login, None, stating, narrowed, narrowed),
         (None, None, stating, six, narrowed),
         (None, None, silent, six, None),
+        (None, None, listing, six, None),
         (login, None, silent, narrowed, None),
         (login, OWN_CLIENT, silent, login, None),
         (None, OWN_CLIENT, stating, None, narrowed),
@@ -3299,7 +3303,7 @@ async fn each_account_read_is_worded_as_claude_code_words_it() {
     const PRODUCT: (&str, &str) = ("user-agent", "claude-code/2.1.334");
     const BEARER: (&str, &str) = ("authorization", "Bearer access-test");
     const BETA: (&str, &str) = ("anthropic-beta", "oauth-2025-04-20");
-    const ENCODINGS: (&str, &str) = ("accept-encoding", "gzip, compress, deflate, br");
+    const ENCODINGS: (&str, &str) = ("accept-encoding", "gzip, deflate, br");
     let expected: [(&str, &[(&str, &str)]); 4] = [
         ("GET /api/oauth/usage", &[
             ACCEPT, JSON, CLI, BEARER, BETA, ENCODINGS,

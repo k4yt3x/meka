@@ -34,6 +34,21 @@ pub fn stated_scopes(scope: Option<&str>) -> Option<Vec<String>> {
         .collect();
     (!scopes.is_empty()).then_some(scopes)
 }
+/// A token response's `scope` for [`stated_scopes`]: the string, and nothing for a value of
+/// another type, which Claude Code 2.1.334 reads as stating no scope while it keeps the token.
+/// Failing the whole response over it would lose a grant the issuer has already rotated.
+pub fn deserialize_stated_scope<'de, D>(
+    deserializer: D,
+) -> std::result::Result<Option<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    use serde::Deserialize;
+    Ok(match serde_json::Value::deserialize(deserializer)? {
+        serde_json::Value::String(scope) => Some(scope),
+        _ => None,
+    })
+}
 /// A PKCE verifier and its S256 challenge, for a login's authorization request.
 pub fn generate_pkce_pair() -> Result<(String, String)> {
     let mut bytes = [0u8; 32];

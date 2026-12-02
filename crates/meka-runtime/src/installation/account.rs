@@ -1135,6 +1135,10 @@ struct TokenResponse {
     /// Claude Code sends as `metadata.user_id.account_uuid` on every request.
     account: Option<OAuthAccount>,
     /// The scopes granted, which a refresh of the token builds its own `scope` from.
+    #[serde(
+        default,
+        deserialize_with = "meka_base::oauth::deserialize_stated_scope"
+    )]
     scope: Option<String>,
 }
 

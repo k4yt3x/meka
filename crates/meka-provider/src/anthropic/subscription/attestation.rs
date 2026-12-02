@@ -712,7 +712,9 @@ pub(super) fn apply_headers(
 /// These go through axios over the Node HTTP adapter, not through the Stainless SDK a completion
 /// uses, so they carry none of [`apply_headers`]' set (2.1.334 token capture).
 const HTTP_LIBRARY_ACCEPT: &str = "application/json, text/plain, */*";
-const HTTP_LIBRARY_ACCEPT_ENCODING: &str = "gzip, compress, deflate, br";
+/// The library's `gzip, compress, deflate, br` less `compress`, which Meka does not decode: an
+/// answer in an encoding the request offered and the client cannot read is a granted token lost.
+const HTTP_LIBRARY_ACCEPT_ENCODING: &str = "gzip, deflate, br";
 /// The user agent of that library, which Claude Code 2.1.334 leaves on the requests to its token
 /// endpoint and replaces on every other. Moves with the client, like the Stainless versions.
 const HTTP_LIBRARY_USER_AGENT: &str = "axios/1.15.2";
