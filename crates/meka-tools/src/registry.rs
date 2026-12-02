@@ -867,7 +867,7 @@ impl ToolRegistry {
     /// Like [`Self::admits`] but consulting only `[tools].disabled_tools`, not `allowed_tools`.
     ///
     /// For the MCP meta-tools, which an exhaustive `allowed_tools` does not reach. See
-    /// [`BuiltinToolFilter::denies`] for why widening it would break working configs.
+    /// [`BuiltinToolFilter::denies`] for why the allow-list leaves them alone.
     pub(crate) fn admits_infrastructure(&self, name: &str) -> bool {
         if self.builtin_filter.denies(name) {
             tracing::info!("skipping tool '{name}': disabled by `[tools].disabled_tools`");

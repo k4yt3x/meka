@@ -622,7 +622,7 @@ pub fn parse_priority(raw: Option<i64>, name: &str) -> u8 {
 pub(crate) struct MemoryFrontmatter {
     pub(crate) description: String,
     /// The project the memory belongs to, emitted only for a project memory, so a file without the
-    /// key is a global memory and an export that never carried the key reads back unchanged.
+    /// key is a global memory.
     pub(crate) project: Option<String>,
     pub(crate) priority: u8,
     pub(crate) load: Load,
