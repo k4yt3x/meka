@@ -183,7 +183,7 @@ struct Watching {
     item_error_text: Option<ItemErrorText>,
     /// `[background].enabled`: whether outcomes are looked for.
     outcomes: bool,
-    /// `[schedule].poll_interval`, which every poller of the store has polled at.
+    /// `[schedule].poll_interval`, which every poller of the store polls at.
     poll_interval: Duration,
 }
 

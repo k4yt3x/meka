@@ -155,11 +155,11 @@ const TEST_WIDTH: usize = 200;
 /// A column pads to what it renders, not to how many characters it holds.
 ///
 /// Every caller reserves its budget in terminal columns and caps its cells with
-/// `sanitize_to_line`, which truncates in the same unit. Padding by `char` count broke the
-/// chain at the last step: two cells capped to the same width, one ASCII and one CJK, produced
-/// rows of different lengths, so every column after the wide one shifted and the row overran
-/// the budget its own cells had respected. The cell tests cannot see it, because they measure
-/// cells rather than the rendered row.
+/// `sanitize_to_line`, which truncates in the same unit. Padding by `char` count would break the
+/// chain at the last step: two cells capped to the same width, one ASCII and one CJK, would
+/// produce rows of different lengths, so every column after the wide one would shift and the row
+/// overrun the budget its own cells had respected. The cell tests cannot see it, because they
+/// measure cells rather than the rendered row.
 #[test]
 fn a_wide_cell_pads_to_its_rendered_width_not_its_character_count() {
     let table = meka_base::text::format_columns(&["Tool", "Status"], &[
@@ -179,8 +179,8 @@ fn a_wide_cell_pads_to_its_rendered_width_not_its_character_count() {
 /// Every id family answers the same way to the same prefix, whatever case it is typed in.
 ///
 /// Sessions resolve through SQL `LIKE`, which is ASCII-case-insensitive; schedules and tasks
-/// resolve through `str::starts_with`, which is not. A pasted uppercase id therefore found a
-/// session and was reported as no such schedule -- the two commands disagreeing about the same
+/// resolve through `str::starts_with`, which is not. Unfolded, a pasted uppercase id would find a
+/// session and be reported as no such schedule -- the two commands disagreeing about the same
 /// string. `is_usable_id_prefix` accepts `A-F`, so the folding has to happen somewhere.
 #[test]
 fn an_uppercase_prefix_matches_the_lowercase_id_it_was_copied_from() {
@@ -280,10 +280,10 @@ fn variation_selectors_are_stripped_before_anything_is_measured() {
     }
 }
 
-/// The failure that made a decision surface show less than a notification: a 90 KB
-/// `shell_execute` filled every row the wrap was given and stopped, leaving the end of the
-/// pipeline -- where `; rm -rf /` lives -- off the last row. The whole block keeps every
-/// character of it, start, middle and end, with no marker in place of any of them.
+/// A decision surface must not show less than a notification: a 90 KB `shell_execute` that
+/// filled every row a wrap was given and stopped would leave the end of the pipeline -- where
+/// `; rm -rf /` lives -- off the last row. The whole block keeps every character of it, start,
+/// middle and end, with no marker in place of any of them.
 #[test]
 fn the_whole_block_keeps_every_character_of_a_long_command() {
     let command = format!("echo start; {} ; rm -rf /important", "PAD".repeat(30000));
@@ -311,8 +311,8 @@ fn the_whole_block_keeps_every_character_of_a_long_command() {
 }
 
 /// The whole block has no ceiling of any kind: every line of every argument, wrapped, and
-/// every argument by name. The screen scrolls; a count in place of rows is what hid a
-/// payload's tail before.
+/// every argument by name. The screen scrolls; a count in place of rows is what would hide a
+/// payload's tail.
 #[test]
 fn the_whole_block_keeps_every_line_of_every_argument() {
     let body = (0..500)
@@ -345,9 +345,9 @@ fn the_whole_block_keeps_every_line_of_every_argument() {
 
 /// Meka's measure has to be at least what the terminal paints, or a budget is a promise it
 /// cannot keep. `unicode_width` merges an emoji and its skin-tone modifier into one two-column
-/// cluster; VTE paints two glyphs across four columns, so every skin-toned emoji in an argument
-/// was a two-times under-count. This pins the direction of the disagreement rather than a
-/// number: over-counting shows less than might have fit, under-counting runs off the row.
+/// cluster; VTE paints two glyphs across four columns, so by that measure every skin-toned emoji
+/// in an argument is a two-times under-count. This pins the direction of the disagreement rather
+/// than a number: over-counting shows less than might have fit, under-counting runs off the row.
 #[test]
 fn the_measure_is_never_less_than_a_terminal_would_paint() {
     assert_eq!(super::display_width("\u{1F44D}\u{1F3FB}"), 4);
@@ -454,8 +454,8 @@ fn keeping_both_ends_never_exceeds_the_budget() {
     }
 }
 
-/// A character wider than the whole budget has no row that can hold it. Taking it anyway was
-/// the way out of the loop, and it put a two-column character on a one-column row; a marker
+/// A character wider than the whole budget has no row that can hold it. Taking it anyway would be
+/// the way out of the loop, and would put a two-column character on a one-column row; a marker
 /// says the same thing and fits.
 #[test]
 fn a_wrapped_row_never_exceeds_its_budget() {
@@ -537,8 +537,7 @@ fn sanitize_preserves_unicode() {
 
 /// A bidi override reorders a line without changing a byte of it, so stripping escapes is not
 /// enough on the one surface a model writes freely. `sanitize_to_line` and the MCP sanitizer
-/// have always dropped Unicode `Cf`; this was the one that did not, and it guards the biggest
-/// surface of the three.
+/// drop Unicode `Cf` too, and this one guards the biggest surface of the three.
 #[test]
 fn streamed_assistant_text_cannot_carry_bidi_overrides() {
     // RLO between a harmless prefix and a path, which renders the path reversed.
@@ -553,8 +552,8 @@ fn streamed_assistant_text_cannot_carry_bidi_overrides() {
 }
 
 /// The sanitizer guards against reordering, not against invisible characters as such, and most
-/// of `Cf` is ordinary content in model prose. Filtering the whole category broke every one of
-/// these: the family renders as three separate people, the Persian word runs its letters
+/// of `Cf` is ordinary content in model prose. Filtering the whole category would break every one
+/// of these: the family renders as three separate people, the Persian word runs its letters
 /// together, and the Devanagari loses its conjunct form.
 #[test]
 fn streamed_assistant_text_keeps_the_joiners_real_words_are_spelled_with() {
@@ -698,8 +697,8 @@ fn a_long_key_still_leaves_room_for_its_value() {
     assert!(rendered.contains("vvvv"), "{rendered}");
 }
 
-/// `push_param` grew a multi-line arm and `push_item` did not, so a bulleted string kept its
-/// newlines and put every line after the first at column 0.
+/// `push_item` has the multi-line arm `push_param` has: without it a bulleted string would keep
+/// its newlines and put every line after the first at column 0.
 #[test]
 fn a_multi_line_array_element_becomes_a_block_not_a_column_zero_run() {
     let rendered = params(serde_json::json!({
@@ -751,8 +750,8 @@ fn a_top_level_array_input_is_bulleted_like_any_other_array() {
     );
 }
 
-/// A `file_write` body almost always ends with a newline. Treating that as multi-line turned a
-/// one-line value into a bare `key:` plus a single indented line.
+/// A `file_write` body almost always ends with a newline. Treating that as multi-line would turn
+/// a one-line value into a bare `key:` plus a single indented line.
 #[test]
 fn a_trailing_newline_does_not_split_a_one_line_value() {
     assert_eq!(
@@ -824,8 +823,8 @@ fn full_params_put_scalars_on_the_key_line() {
     );
 }
 
-/// A tab cannot move the cursor left or up, so it forges nothing and never needed flattening.
-/// Collapsing it to one space destroyed the indentation of every tab-indented file.
+/// A tab cannot move the cursor left or up, so it forges nothing and needs no flattening.
+/// Collapsing it to one space would destroy the indentation of every tab-indented file.
 #[test]
 fn tabs_are_expanded_so_indented_code_survives() {
     assert_eq!(

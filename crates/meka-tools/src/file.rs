@@ -86,8 +86,8 @@ pub(super) async fn record_write(
 /// speak for the other; the next write re-stamps it in the current terms, so it self-corrects after
 /// one call. `content_is_local` says where `content` came from, which is not always where the
 /// *write* goes. `file_write`'s degraded-probe arm writes through the delegate while reasoning from
-/// disk bytes, and comparing those against a buffer fingerprint refused the write with a complaint
-/// that no re-read could clear.
+/// disk bytes, and comparing those against a buffer fingerprint would refuse the write with a
+/// complaint that no re-read could clear.
 async fn stale_read_complaint(
     recorded: Option<ReadStamp>,
     route: FileRoute,
@@ -205,9 +205,9 @@ pub(super) fn write_fence_refusal(
 /// symlinks are already resolved and a swap of some ancestor cannot redirect it. The full path is
 /// then canonicalized when it resolves, which is what makes the lock key, the read-tracker key and
 /// the bytes on disk name the same file as `file_read` and `file_edit` do; see the comment in
-/// `WriteFileTool::execute` for what disagreeing about it cost. A path that does not resolve yet is
-/// a create and keeps the joined form: there is no link to follow, and a dangling link is replaced
-/// rather than followed, since writing through it would mean creating the file it names.
+/// `WriteFileTool::execute` for what disagreeing about it costs. A path that does not resolve yet
+/// is a create and keeps the joined form: there is no link to follow, and a dangling link is
+/// replaced rather than followed, since writing through it would mean creating the file it names.
 pub(super) async fn resolve_write_target(
     tool_name: &str,
     cwd: &meka_base::workspace::SharedCwd,
@@ -755,7 +755,7 @@ async fn publish_temp_over(temp_path: &Path, path: &Path) -> std::io::Result<()>
 
     // A failed `ReplaceFileW` can already have deleted the target.
     //
-    // This is the one way the call is worse than the `rename` it replaced, and it has to be handled
+    // This is the one way the call is worse than a plain `rename`, and it has to be handled
     // rather than propagated: `ReplaceFile` documents partial-failure states in which the replaced
     // file is gone and the replacement was not moved into place, and `lpBackupFileName` is null
     // here, so nothing else holds a copy. The caller's error path then removes the temp -- and the
@@ -1156,7 +1156,7 @@ impl Tool for ReadFileTool {
             None => {
                 // A file past the ceiling is still readable a window at a time. Only this case
                 // diverts: everything that fits is read whole, so the verbatim-CRLF return and the
-                // freshness stamp below behave exactly as they did.
+                // freshness stamp below apply to it unchanged.
                 if regex.is_none()
                     && let Some(range) = range
                     && tokio::fs::metadata(&canonical)
@@ -1192,8 +1192,8 @@ impl Tool for ReadFileTool {
                 }
 
                 // Raced against cancellation because a path can be a device rather than a file:
-                // `file_read("/dev/zero")` never returns, and without this the tool ignored the
-                // turn's token and Ctrl+C alike, leaving the read running for the life of the
+                // `file_read("/dev/zero")` never returns, and without this the tool would ignore
+                // the turn's token and Ctrl+C alike, leaving the read running for the life of the
                 // process while it consumed memory.
                 let content = tokio::select! {
                     _ = cancellation.cancelled() => return Err(MekaError::Interrupted),
@@ -1240,8 +1240,8 @@ impl Tool for ReadFileTool {
             ));
         }
         // Counted as taken, not by re-reading the joined text: `lines()` over the join drops a
-        // blank line at the end of the window, and the notice then named a range one short and
-        // sent the model back to a line it had already seen.
+        // blank line at the end of the window, and the notice would then name a range one short
+        // and send the model back to a line it had already seen.
         let shown_lines = taken.len();
         let result = taken.join("\n");
 

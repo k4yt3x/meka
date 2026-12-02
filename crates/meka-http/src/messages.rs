@@ -213,7 +213,7 @@ pub(crate) struct MessageItem {
     #[serde(flatten)]
     pub(crate) message: MessageBody,
     /// On a reply, what its provider said about it beside its content; absent on any other
-    /// message and on a reply written before Meka recorded it.
+    /// message and on a reply whose row records none.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) reply: Option<Box<ReplyView>>,
 }
@@ -310,7 +310,7 @@ pub(crate) struct HistoryItem {
     pub(crate) created_at: String,
     /// The turn that said the entry, as `GET /v1/sessions/{id}/turns` lists it: the one that wrote
     /// it, or for a copy a compaction kept standing alone, the one that said the message it
-    /// copies; omitted on one said between turns or before turns were recorded.
+    /// copies; omitted on one said between turns or whose row names no turn.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) turn_id: Option<Uuid>,
     #[serde(flatten)]
@@ -517,7 +517,7 @@ pub(crate) struct ContextMessage {
     /// RFC 3339, when the entry it shows was said.
     pub(crate) created_at: String,
     /// The turn that said the entry it shows; omitted on a summary, on one said between turns,
-    /// and on one said before turns were recorded.
+    /// and on one whose row names no turn.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) turn_id: Option<Uuid>,
     pub(crate) role: String,
@@ -791,8 +791,8 @@ pub(crate) enum ToolResultContentView {
 /// What a model sent as a call's arguments when it was not a JSON object.
 #[derive(Debug, Serialize, ToSchema)]
 pub(crate) struct UnparsedArgumentsView {
-    /// The text as the model sent it; absent on a call recorded before the text was kept, or
-    /// that carried no arguments.
+    /// The text as the model sent it; absent on a call whose row does not keep it, or that
+    /// carried no arguments.
     #[serde(skip_serializing_if = "Option::is_none")]
     text: Option<String>,
     /// Why the text is not arguments, in the words the call was refused with.

@@ -216,7 +216,7 @@ pub(super) fn mcp_list_text(
     let mut out = String::from("MCP servers\n");
     for (name, state) in servers {
         let status = match state {
-            // The name travels and the reason does not: a connector's reason has carried a
+            // The name travels and the reason does not: a connector's reason can carry a
             // spawn command line, which is for the terminal `meka acp` runs in.
             Some(meka_runtime::doors::ServerState::Failed { .. }) => {
                 "failed; the reason is in the Meka log".to_string()
@@ -256,7 +256,7 @@ pub(super) fn available_commands(snapshot: &meka_base::skills::SkillIndex) -> Se
             })
             .map(|skill| {
                 // Sanitized, like every other place a skill description is shown. The store hands
-                // back the file's bytes now, so this is a render boundary: a description carrying a
+                // back the file's bytes, so this is a render boundary: a description carrying a
                 // bidi override or a control character would otherwise reach the editor's command
                 // palette over JSON-RPC and be drawn by whatever renders it.
                 AvailableCommand::new(

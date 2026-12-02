@@ -157,7 +157,7 @@ pub(crate) fn requested_tool_names(input: &serde_json::Value) -> Vec<String> {
 /// shows only the `tool_load` exchanges still standing in the current view, and a compaction or a
 /// `DegradeTier::ToolExchanges` repair takes them out of it.
 /// [`crate::load_tool::extract_loaded_tool_names_from_events`] reads the log instead. The
-/// `#[cfg(test)]` is what stops this drifting back into a live path.
+/// `#[cfg(test)]` is what keeps this out of a live path.
 #[cfg(any(test, feature = "testing"))]
 pub fn extract_loaded_tool_names(messages: &[Message]) -> HashSet<String> {
     let mut pending: HashMap<String, Vec<String>> = HashMap::new();
@@ -431,7 +431,8 @@ pub(crate) const MCP_META_TOOL_NAMES: &[&str] = &[
 /// Every name a user may legitimately put in `[tools]` or `[subagents]`, which is wider than
 /// [`ToolRegistry::build_default`]'s own list: the conditionally-registered families
 /// (`schedule_*`, `task_*`) and the tools registered outside `register_builtin` (the MCP
-/// meta-tools) are all deniable, so leaving them out made the warning fire on correct entries.
+/// meta-tools) are all deniable, so leaving them out would make the warning fire on correct
+/// entries.
 /// Update when adding any new built-in.
 pub(crate) const BUILTIN_TOOL_NAMES: &[&str] = &[
     "agent_delete",
@@ -866,7 +867,7 @@ impl ToolRegistry {
     /// Like [`Self::admits`] but consulting only `[tools].disabled_tools`, not `allowed_tools`.
     ///
     /// For the MCP meta-tools, which an exhaustive `allowed_tools` does not reach. See
-    /// [`BuiltinToolFilter::denies`] for why widening it now would break working configs.
+    /// [`BuiltinToolFilter::denies`] for why widening it would break working configs.
     pub(crate) fn admits_infrastructure(&self, name: &str) -> bool {
         if self.builtin_filter.denies(name) {
             tracing::info!("skipping tool '{name}': disabled by `[tools].disabled_tools`");

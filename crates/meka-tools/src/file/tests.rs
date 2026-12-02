@@ -374,7 +374,7 @@ async fn a_stopped_call_waiting_for_a_path_s_lock_returns_and_leaves_the_holder_
 }
 
 /// `file_read` at `read` refuses Meka's own config directory; only `unrestricted` reads it. The
-/// sandbox and the write fence had this rule and the in-process read tools did not, so a
+/// sandbox and the write fence hold the same rule, and without it in the in-process read tools a
 /// prompt-injected turn at `read` could read the credential store and `web_fetch` it out.
 #[tokio::test]
 async fn read_file_refuses_meka_s_own_directories_below_unrestricted() {
@@ -436,7 +436,7 @@ async fn read_file_refuses_meka_s_own_directories_below_unrestricted() {
 /// `file_read` at `read` refuses Meka's own directory by the data volume's own path to it too. On
 /// macOS every directory firmlinked into the system volume's tree is also reached under
 /// `/System/Volumes/Data`, and canonicalization keeps that spelling, so a rule that knew the
-/// directory by its usual path alone read the credential store through the other.
+/// directory by its usual path alone would read the credential store through the other.
 #[cfg(target_os = "macos")]
 #[tokio::test]
 async fn read_file_refuses_meka_s_own_directories_through_the_data_volume_s_path() {
@@ -650,8 +650,8 @@ async fn concurrent_edits_to_one_file_cannot_both_report_success_and_lose_one() 
     );
 }
 
-/// An empty `old_string` matches everywhere. With `replace_all` it spliced `new_string`
-/// between every character of the file and reported the edit as a success.
+/// An empty `old_string` matches everywhere. With `replace_all` it would splice `new_string`
+/// between every character of the file and report the edit as a success.
 #[tokio::test]
 async fn an_empty_old_string_is_refused_before_it_touches_the_file() {
     let temp_dir = tempfile::tempdir().expect("tempdir");
@@ -1640,7 +1640,7 @@ async fn write_file_follows_a_symlink_to_the_file_it_read() {
     );
 
     // The stamp lands under the canonical name, which is the name `file_read` and `file_edit`
-    // look up. Recorded under the link's name it was invisible to both.
+    // look up. Recorded under the link's name it would be invisible to both.
     let canonical = meka_base::workspace::canonical_for_test(&real);
     assert!(
         tracker.read().await.contains_key(&canonical),
@@ -2065,8 +2065,8 @@ async fn a_whole_file_rewrite_cannot_silently_clobber_a_concurrent_edit() {
 }
 
 /// The model edits what it was shown, so what it is shown has to be what is there. Windowing a
-/// whole-file read through `lines()` rewrote CRLF to LF, and the resulting `old_string` then
-/// matched nothing.
+/// whole-file read through `lines()` would rewrite CRLF to LF, and the resulting `old_string`
+/// would then match nothing.
 #[tokio::test]
 async fn a_whole_file_read_preserves_crlf_so_a_later_edit_matches() {
     let temp_dir = tempfile::tempdir().expect("tempdir");
@@ -2149,10 +2149,10 @@ async fn an_lf_old_string_against_a_crlf_file_names_the_line_endings() {
 
 /// A windowed delegated read must disclose the cut and still stamp the whole document.
 ///
-/// Asking the editor for the window directly returned exactly `limit` lines, which is
-/// indistinguishable from a file that ends there, so the model got a silent truncation; and the
-/// stamp recorded that slice, so the next `file_edit` compared it against the whole buffer and
-/// refused a perfectly good edit with "changed in the editor".
+/// Asking the editor for the window directly would return exactly `limit` lines, which is
+/// indistinguishable from a file that ends there, a silent truncation; and a stamp of that slice
+/// would have the next `file_edit` compare it against the whole buffer and refuse a perfectly
+/// good edit with "changed in the editor".
 #[tokio::test]
 async fn a_windowed_delegated_read_discloses_the_cut_and_stamps_the_whole_document() {
     let temp_dir = tempfile::tempdir().expect("tempdir");
@@ -2279,8 +2279,8 @@ async fn a_capture_past_the_ceiling_is_still_readable_a_window_at_a_time() {
 }
 
 /// The window keeps every line it was asked for, blank ones included, and reports how many it
-/// holds: a separator pushed only when the window was already non-empty dropped each blank
-/// line at the front, and counting the shortened text then understated the range.
+/// holds: a separator pushed only when the window is already non-empty would drop each blank
+/// line at the front, and counting the shortened text would then understate the range.
 #[tokio::test]
 async fn a_windows_leading_blank_lines_survive_and_are_counted() {
     let temp_dir = tempfile::tempdir().expect("tempdir");
@@ -2384,7 +2384,7 @@ async fn a_final_carriage_return_without_a_newline_is_kept() {
 }
 
 /// The ceiling judges a line as it is kept: a `\r\n` ending is not counted against it, while
-/// a line of the ceiling's own length is still refused, as the whole-line reader refused it.
+/// a line of the ceiling's own length is still refused.
 #[tokio::test]
 async fn a_crlf_line_that_fits_once_normalized_is_kept() {
     let temp_dir = tempfile::tempdir().expect("tempdir");
@@ -2510,7 +2510,7 @@ async fn write_file_refuses_a_target_it_cannot_re_read() {
 ///
 /// Under a umask tight enough that the temp file is born narrow (0077, say) there is no
 /// window to catch and this passes on any implementation, which is correct rather than
-/// vacuous: the bug is unreachable there.
+/// vacuous: the failure is unreachable there.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_rewritten_secret_is_never_briefly_world_readable() {
@@ -2579,8 +2579,8 @@ async fn a_rewritten_secret_is_never_briefly_world_readable() {
 /// lexical pre-check and create the whole chain at `<outside>` before the canonical pass
 /// refused the file.
 ///
-/// The pre-existing symlink test names `work/link/f.txt`, whose parent already exists, so
-/// `create_dir_all` is a no-op there and it never exercised this.
+/// The other symlink test names `work/link/f.txt`, whose parent already exists, so
+/// `create_dir_all` is a no-op there and it does not exercise this.
 #[cfg(unix)]
 #[tokio::test]
 async fn a_symlinked_ancestor_cannot_create_directories_outside_the_workspace() {
@@ -2624,11 +2624,11 @@ async fn a_symlinked_ancestor_cannot_create_directories_outside_the_workspace() 
 /// in length so a splice cannot pass as either one.
 ///
 /// This guards the outcome, not one line: the faithful `OsString` name and the per-attempt
-/// counter each prevent the collision on their own, so reverting either alone still passes.
-/// Reverting to the original single-shot lossy name does fail it. Linux, not `unix`: macOS
+/// counter each prevent the collision on their own, so dropping either alone still passes, and
+/// a single-shot lossy name fails it. Linux, not `unix`: macOS
 /// validates filenames as UTF-8 in the kernel and answers `EILSEQ` ("Illegal byte sequence") to
 /// a `create` for either of these names, so the collision this guards cannot be built there.
-/// The fix it guards is still compiled on macOS; only the corpus is Linux-shaped.
+/// What it guards is still compiled on macOS; only the corpus is Linux-shaped.
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn concurrent_writes_to_names_differing_outside_utf8_do_not_share_a_temp_file() {
@@ -3144,9 +3144,9 @@ async fn read_file_regex_caps_at_max_matches() {
 
 /// `file_read` reads a file whole, so it needs a ceiling of its own.
 ///
-/// The cancellation race added alongside makes `file_read("/dev/zero")` *interruptible*; it
-/// does not make it *bounded*, and an unattended `serve` or ACP session has nobody to press
-/// stop. The cap turns "the process died" into a tool error the model can act on.
+/// The cancellation race makes `file_read("/dev/zero")` *interruptible*; it does not make it
+/// *bounded*, and an unattended `serve` or ACP session has nobody to press stop. The cap turns
+/// "the process died" into a tool error the model can act on.
 #[tokio::test]
 async fn read_file_refuses_a_file_past_the_ceiling() {
     let temp_dir = tempfile::tempdir().expect("tempdir");
@@ -3271,9 +3271,9 @@ async fn a_range_that_is_not_lines_counted_from_one_is_refused() {
 }
 
 /// A blank line is a line the window showed. Counting the window by re-reading its joined
-/// text dropped a blank line at its end, so the notice named a range one short and sent the
-/// model back to a line it had already seen; a window of one blank line was reported as
-/// "lines 2-1".
+/// text would drop a blank line at its end, so the notice would name a range one short and send
+/// the model back to a line it had already seen; a window of one blank line would be reported
+/// as "lines 2-1".
 #[tokio::test]
 async fn a_window_ending_in_a_blank_line_counts_it() {
     let temp_dir = tempfile::tempdir().expect("tempdir");
@@ -3736,8 +3736,8 @@ async fn a_parent_traversal_out_of_the_workspace_is_refused() {
     .await
     .expect_err("`..` must not leave the workspace");
     assert!(refused.to_string().contains("outside the workspace"));
-    // The message was the whole assertion, which a fence that refused *everything* would also
-    // satisfy. Two more: the escape left no trace on disk, and the sibling path one component
+    // The message alone is an assertion a fence that refused *everything* would also satisfy.
+    // Two more: the escape left no trace on disk, and the sibling path one component
     // shallower is still accepted, so the refusal is about the boundary and not about `..`.
     assert!(
         !base.join("escaped.txt").exists(),

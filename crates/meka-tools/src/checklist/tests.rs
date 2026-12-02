@@ -402,8 +402,7 @@ fn round(calls: Vec<ContentBlock>, results: Vec<ContentBlock>) -> [Event; 2] {
 }
 
 /// The replay applies what the tools applied, skipping a call that errored and one whose
-/// input this build does not read, which is how a call under a retired shape counts for
-/// nothing.
+/// input this build does not read: neither counts for anything.
 #[test]
 fn the_replay_applies_successful_calls_in_order_and_nothing_else() {
     let mut events = vec![Event::Append(Message::user("plan"))];

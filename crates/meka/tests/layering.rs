@@ -1209,7 +1209,7 @@ const RAW_ARGUMENT_READERS: &[(&str, &str, &str)] = &[
 fn tool_arguments_are_read_through_the_shared_readers() {
     let root = workspace_root();
     // The tools' own files: the tools crate's but for its root and the modules it holds beside
-    // the root, which were never the tools'.
+    // the root, which are not the tools'.
     let tools = root.join("crates/meka-tools/src");
     let beside = BESIDE_THE_ROOT
         .iter()

@@ -52,7 +52,7 @@ fn the_upstream_body_travels_only_when_the_operator_asked_for_it() {
         MekaError::StreamError(leaky.to_string()),
         // In the loop, not merely documented. `http-api.md` promises this arm relays like the
         // others, and nothing else in the suite calls it with relaying on: deleting its
-        // `attach` left a documented member silently absent with everything green.
+        // `attach` would leave a documented member silently absent with everything green.
         MekaError::ContextOverflow(leaky.to_string()),
     ] {
         let withheld = ProblemDetail::for_error(&error, false);
@@ -189,7 +189,7 @@ fn a_transient_failure_without_a_retry_after_is_still_distinguishable() {
 /// Both halves matter. Falling through to the `other` arm reports a subprocess that failed to
 /// start as `/errors/internal` 500, logged as an unhandled internal fault, which is the one
 /// classification that sends an operator looking in the wrong process. And a reason string is
-/// the connector's own text: it has carried a spawn failure complete with the command line and
+/// the connector's own text: it can carry a spawn failure complete with the command line and
 /// its path, which is the same argument that keeps a provider's response body out of the arm
 /// above.
 #[test]
@@ -205,8 +205,8 @@ fn a_required_mcp_server_that_is_down_is_503_under_its_own_type() {
     };
     // `true`, which is the case that can actually fail. `[serve] relay_provider_errors` governs
     // the *provider's* response and is documented in three places as not reaching this arm, but
-    // asserting it with relaying off proved only that the off switch works. Adding `attach()`
-    // here would have published a spawn failure's command line and path to every caller with
+    // asserting it with relaying off would prove only that the off switch works. Adding
+    // `attach()` here would publish a spawn failure's command line and path to every caller with
     // nothing going red.
     let problem = ProblemDetail::for_error(&error, true);
 
@@ -309,8 +309,8 @@ fn a_quota_refusal_is_502_under_its_own_type_with_its_reset() {
 /// The status is shared because the upstream is what rejected the turn. The type is not,
 /// because the remedies are opposites: `/errors/provider` means "the upstream is unwell, send
 /// it again", and a client reading this as that retries an oversized conversation until it
-/// gives up on wall-clock. Nothing else on the wire distinguishes them, so if this assertion is
-/// ever relaxed to make a match arm simpler, that loop comes back.
+/// gives up on wall-clock. Nothing else on the wire distinguishes them, so relaxing this assertion
+/// to make a match arm simpler would put a client in that loop.
 #[test]
 fn a_context_overflow_is_502_under_its_own_type() {
     let problem = ProblemDetail::for_error(
@@ -361,10 +361,10 @@ fn meka_error_session_locked_carries_session_id() {
 /// An installation fault is the operator's, so the caller gets the sanitized 500 and the
 /// sentence goes to the log.
 ///
-/// It is Meka's own sentence, which is what made it look like a `Config` refusal and land in
-/// the verbatim 422 arm: a `[web] ca_cert_file` that is not there answered `invalid-body` with
-/// the operator's filesystem path in `detail`, to a caller who cannot fix it and should not
-/// read it. Relaying is asked for here, so the switch cannot be what is hiding it.
+/// It is Meka's own sentence, which makes it look like a `Config` refusal; landed in the verbatim
+/// 422 arm, a `[web] ca_cert_file` that is not there would answer `invalid-body` with the
+/// operator's filesystem path in `detail`, to a caller who cannot fix it and should not read it.
+/// Relaying is asked for here, so the switch cannot be what is hiding it.
 #[test]
 fn an_installation_fault_is_sanitized_rather_than_relayed_as_a_refusal() {
     let problem = ProblemDetail::for_error(

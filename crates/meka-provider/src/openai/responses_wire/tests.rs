@@ -282,10 +282,9 @@ fn request_body_tools_use_responses_api_flat_shape() {
 
 /// The shared body carries only what every Responses implementation understands.
 ///
-/// `include` is an OpenAI extension, so it is not the protocol's to add: it was moved out of
-/// here when `openai-responses` arrived, because that backend reaches servers where an
-/// unrecognized field is a rejected request. The subscription backend opts in explicitly, and
-/// its half of this split is asserted alongside.
+/// `include` is an OpenAI extension, so it is not the protocol's to add: `openai-responses`
+/// reaches servers where an unrecognized field is a rejected request. The subscription backend
+/// opts in explicitly, and its half of this split is asserted alongside.
 #[test]
 fn the_shared_body_asks_for_reasoning_but_never_for_an_openai_extension() {
     let mut body = build_request_body(
@@ -410,15 +409,14 @@ fn run_events(
 
 /// A frame is named by its payload, not by the SSE `event:` line.
 ///
-/// Found against OpenRouter, which sends bare `data:` frames. That is valid SSE and the
-/// Responses spec's own discriminator is the payload's `type`; the `event:` line is an optional
-/// convenience. Keying off the event name alone worked only while ChatGPT and OpenAI -- which
-/// send both -- were the only endpoints Meka reached, and failed the moment an API-key backend
-/// could point anywhere. The symptom was total: every frame looked unhandled, so a turn that
-/// streamed perfectly well died with "stream ended before a terminal response event".
+/// OpenRouter sends bare `data:` frames. That is valid SSE and the Responses spec's own
+/// discriminator is the payload's `type`; the `event:` line is an optional convenience, which
+/// ChatGPT and OpenAI send beside it and an endpoint an API-key backend points at need not.
+/// Keyed off the event name alone, every frame of such an endpoint looks unhandled, so a turn
+/// that streams perfectly well dies with "stream ended before a terminal response event".
 ///
-/// Both orderings are asserted, because a fix that read only the payload would break the
-/// endpoints that name the event and send a payload without one.
+/// Both orderings are asserted, because reading only the payload would break the endpoints
+/// that name the event and send a payload without one.
 #[test]
 fn a_frame_is_identified_by_its_payload_type_not_the_sse_event_name() {
     // How OpenRouter streams: bare `data:`, no event name, type in the payload.
@@ -2394,10 +2392,10 @@ async fn decode_sse(body: &str) -> (Vec<StreamEvent>, Result<()>) {
 ///
 /// This is how OpenRouter streams: valid SSE with no `event:` line, the frame named only by the
 /// payload's `type`. It has to be asserted here rather than against [`frame_name`] alone,
-/// because the bug was the *call site* -- the helper can be perfect while the driver still
-/// passes it the wrong string. Every other case in this harness carries an `event:` line and a
-/// payload without a `type`, so they exercise only the fallback branch and all stayed green
-/// while every OpenRouter turn died with "stream ended before a terminal response event".
+/// because the *call site* is what can be wrong -- the helper can be perfect while the driver
+/// still passes it the wrong string. Every other case in this harness carries an `event:` line
+/// and a payload without a `type`, so they exercise only the fallback branch and would stay
+/// green while every OpenRouter turn dies with "stream ended before a terminal response event".
 #[tokio::test]
 async fn a_stream_of_bare_data_frames_decodes_end_to_end() {
     let (events, outcome) = decode_sse(concat!(
@@ -2989,9 +2987,9 @@ fn an_item_s_empty_or_unlisted_parts_are_kept_as_stated() {
     assert!(answer.contains_key("content"), "{answer:?}");
 }
 
-/// The defect this whole path had: `encrypted_content` arrives whether or not a summary was
-/// asked for, and gating its capture on having seen a summary delta threw the reasoning chain
-/// away for every request that did not also ask for summaries.
+/// `encrypted_content` arrives whether or not a summary was asked for, and gating its capture
+/// on having seen a summary delta would throw the reasoning chain away for every request that
+/// did not also ask for summaries.
 #[test]
 fn encrypted_reasoning_is_captured_without_a_summary_to_show_for_it() {
     let mut state = SseState::default();

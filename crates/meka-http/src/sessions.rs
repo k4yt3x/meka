@@ -867,8 +867,8 @@ pub(crate) fn fork_body(raw_body: &[u8]) -> Result<ForkSessionBody, ProblemDetai
 
 /// How many sessions a page of the listing holds for `limit`.
 pub(crate) fn listing_limit(limit: Option<u32>) -> u32 {
-    // At least one: a zero-row page came back with no cursor, which reads as "no sessions" to a
-    // paging client on a store full of them.
+    // At least one: a zero-row page would come back with no cursor, which reads as "no sessions"
+    // to a paging client on a store full of them.
     limit.unwrap_or(50).clamp(1, 200)
 }
 

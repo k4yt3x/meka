@@ -170,8 +170,8 @@ async fn the_refresher_is_told_the_bearer_the_refused_request_carried() {
 }
 
 /// A credential the backend rejects for good has its reply read here, and that read is raced
-/// against the token like the send: a peer that sent the 401 and withheld the body held a
-/// canceled turn for as long as it pleased.
+/// against the token like the send: unraced, a peer that sends the 401 and withholds the body
+/// holds a canceled turn for as long as it pleases.
 #[tokio::test]
 async fn a_stop_ends_the_wait_for_a_rejections_body_at_once() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -295,9 +295,9 @@ async fn a_superseding_credential_is_adopted_only_when_it_can_authenticate() {
         "and a profile somebody repurposed to an API key is not a newer version of this token"
     );
 }
-/// An issuer that omits `expires_in` is not promising the token is eternal. Reading `None` as
-/// "valid forever" meant the refresh path was never entered, so the credential 401'd on every
-/// request for the life of the process with nothing naming why.
+/// An issuer that omits `expires_in` is not promising the token is eternal. With `None` read as
+/// "valid forever" the refresh path is never entered, so the credential 401s on every request
+/// for the life of the process with nothing naming why.
 #[test]
 fn an_unlabeled_expiry_is_refreshed_rather_than_trusted_forever() {
     let now = 1_700_000_000_000;
@@ -315,8 +315,8 @@ fn an_unlabeled_expiry_is_refreshed_rather_than_trusted_forever() {
 }
 /// And "due" has to stay a one-shot.
 ///
-/// Handing `None` straight back out of a refresh whose issuer stated no expiry made the token
-/// due again the instant it arrived, so every request re-entered the slow path -- credential
+/// Handed straight back out of a refresh whose issuer stated no expiry, `None` makes the token
+/// due again the instant it arrives, so every request re-enters the slow path -- credential
 /// write lock, database re-read, full OAuth round trip -- serialized, rotating the refresh
 /// token on each pass. The refresh paths stamp an assumed expiry instead.
 #[test]

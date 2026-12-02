@@ -232,8 +232,9 @@ impl DeliveryTask {
             }
             // Stamped and signed per attempt, not once. Receivers reject a signature whose
             // timestamp is outside a replay window (the convention this header exists for), and the
-            // backoff can put the last retry minutes past the first: the delivery was then rejected
-            // as a replay of itself, which reads at the receiver as an attack rather than a retry.
+            // backoff can put the last retry minutes past the first: stamped once, the delivery
+            // would then be rejected as a replay of itself, which reads at the receiver as an
+            // attack rather than a retry.
             // The delivery id stays constant, which is what a receiver deduplicates on.
             let timestamp = chrono::Utc::now().to_rfc3339();
             let signature = self

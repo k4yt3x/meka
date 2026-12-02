@@ -22,7 +22,7 @@ fn provider(effort: Option<&str>, base_url: Option<&str>) -> OpenAiResponsesProv
 ///
 /// The sibling of the pair in `provider::anthropic::messages`, and here for the same reason:
 /// this backend has its own `.send()` site, so it is its own wiring into
-/// [`meka_base::error::provider_transport_error`] and its own chance to go back to a bare
+/// [`meka_base::error::provider_transport_error`] and its own chance to return a bare
 /// `MekaError::Provider` that the agent loop discards.
 #[tokio::test]
 async fn a_stream_that_could_not_start_reports_a_retryable_failure() {

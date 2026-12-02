@@ -114,9 +114,9 @@ async fn add_refuses_an_existing_name_without_force() {
 ///
 /// A store that sanitizes on read makes `meka memory edit` a data-loss door: it reads a
 /// stripped body, hands that to `$EDITOR` and writes the result back, destroying every format
-/// character in the note on an edit to one unrelated word. `meka memory show` then displayed
-/// the stripped text, so nothing revealed the loss. Measured: a Persian ZWNJ, the ZWJ holding
-/// an emoji sequence together, and a carriage return all vanished.
+/// character in the note on an edit to one unrelated word. `meka memory show` would then display
+/// the stripped text, so nothing would reveal the loss: a Persian ZWNJ, the ZWJ holding an emoji
+/// sequence together, and a carriage return would all vanish.
 #[tokio::test]
 async fn an_edit_does_not_strip_what_the_editor_left_alone() {
     let (memories, store) = memories_over("").await;
@@ -187,13 +187,13 @@ async fn an_edit_does_not_strip_what_the_editor_left_alone() {
 /// however the test ends.
 ///
 /// `$VISUAL` is cleared as well as set, because `meka_base::entry::editor_command` prefers it: a
-/// developer with `VISUAL=nvim` exported ran these tests against their own editor, which failed
-/// the assertions or blocked on an interactive process. And the restore is in `Drop` rather
+/// developer with `VISUAL=nvim` exported would run these tests against their own editor, which
+/// fails the assertions or blocks on an interactive process. And the restore is in `Drop` rather
 /// than at the end of the test body, because `tokio::sync::Mutex` does not poison, so an
 /// assertion failure would leave `$EDITOR` pointing into a deleted temp directory for every
 /// test that ran afterwards. Gated with the tests that use it: every consumer is
 /// `#[cfg(unix)]`, because they drive a real `$EDITOR` through a shell script. Leaving the
-/// helper ungated made the Windows build warn about three items nothing there can reach.
+/// helper ungated would make the Windows build warn about three items nothing there can reach.
 #[cfg(unix)]
 struct EditorEnv {
     editor: Option<std::ffi::OsString>,
@@ -242,9 +242,9 @@ impl Drop for EditorEnv {
 /// "re-apply your change" to something that exists nowhere. `edit_in` waits for the editor to
 /// exit, so there is no buffer to recover from either.
 // `multi_thread`, because `edit_in` blocks on `Command::status`. On the default single-threaded
-// runtime that call freezes the whole runtime, so the "concurrent" write below only landed
-// *after* the editor exited and the conflict this test exists to create never happened, and
-// the test passed a save it should have refused.
+// runtime that call freezes the whole runtime, so the "concurrent" write below would only land
+// *after* the editor exited and the conflict this test exists to create would never happen,
+// and the test would pass a save it should refuse.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_edit_that_cannot_save_keeps_what_the_user_typed() {
@@ -439,9 +439,9 @@ fn scratch_directory_count() -> usize {
 ///
 /// The other side of keeping a failed edit, and the one a naive "does the scratch file exist"
 /// test gets wrong: `edit_in` writes the file *before* launching the editor, so it exists even
-/// when `$EDITOR` was a typo or the user quit with `:cq`. Judging on existence left a permanent
-/// plaintext copy of a private note in `/tmp` on every such attempt, and claimed an edit had
-/// been lost that was never made.
+/// when `$EDITOR` was a typo or the user quit with `:cq`. Judging on existence would leave a
+/// permanent plaintext copy of a private note in `/tmp` on every such attempt, and claim an edit
+/// had been lost that was never made.
 #[cfg(unix)]
 #[tokio::test]
 async fn an_editor_that_changed_nothing_leaves_no_copy_behind() {
@@ -469,8 +469,8 @@ async fn an_editor_that_changed_nothing_leaves_no_copy_behind() {
 /// An editor that saved the work under a different name keeps the directory, and says so.
 ///
 /// `:saveas other.md` then `:q!` is an ordinary thing to do and leaves the scratch file gone
-/// with the user's writing beside it. Judging on the scratch file's existence read that as
-/// "nothing to keep" and deleted the lot.
+/// with the user's writing beside it. Judging on the scratch file's existence would read that as
+/// "nothing to keep" and delete the lot.
 #[cfg(unix)]
 #[tokio::test]
 async fn an_editor_that_renamed_the_file_keeps_what_it_left() {
@@ -561,9 +561,9 @@ async fn an_editor_that_saved_elsewhere_without_touching_the_body_keeps_it() {
 /// A name the store holds but a filesystem cannot take stops the export before it writes.
 ///
 /// Anything writing straight to the column can land a name `validate_entry_name` would have
-/// refused, such as `nul.md`; `meka memory export` then wrote some files, hit that row, and
-/// aborted, and the retry answered "directory is not empty", naming neither the cause nor
-/// the remedy. Checked as a set, before anything is written.
+/// refused, such as `nul.md`; checked file by file, `meka memory export` would write some files,
+/// hit that row, and abort, and the retry would answer "directory is not empty", naming neither
+/// the cause nor the remedy. Checked as a set, before anything is written.
 #[tokio::test]
 async fn an_unexportable_name_stops_the_export_before_it_writes_anything() {
     let (memories, store) = memories_over("").await;
@@ -641,11 +641,11 @@ async fn an_unexportable_project_stops_the_export_before_it_writes_anything() {
 
 /// An export is readable only by its owner, as the store it came from is.
 ///
-/// `std::fs::write` and `create_dir_all` take the umask, which at the default 022 published
+/// `std::fs::write` and `create_dir_all` take the umask, which at the default 022 would publish
 /// every memory body at 0644 inside a 0755 directory. The database is 0600, and `run_edit` two
 /// functions above goes to the trouble of 0700/0600 for a scratch file that exists for the
-/// length of an editing session, while the command whose whole job is to be a backup
-/// published the lot.
+/// length of an editing session, while the command whose whole job is to be a backup would
+/// publish the lot.
 #[cfg(unix)]
 #[tokio::test]
 async fn an_export_is_readable_only_by_its_owner() {
@@ -799,7 +799,7 @@ fn a_partial_export_is_removed_without_touching_what_it_did_not_write() {
     );
 }
 
-/// The export is what replaced the store being a directory of files, so it has to round-trip:
+/// The export is the store as a directory of files, so it has to round-trip:
 /// every memory becomes one parseable `<name>.md` carrying its metadata and body.
 #[tokio::test]
 async fn export_writes_one_parseable_file_per_memory() {

@@ -115,9 +115,9 @@ impl ProblemDetail {
     ///
     /// One definition so the doors agree on what a parse failure says. The parser's diagnostic
     /// travels because it names the field at fault, and those names are the wire schema rather than
-    /// anything internal: a client sending a retired field is told which one, and the OpenAPI
-    /// document says what was expected instead. `what` names the endpoint's body, as in
-    /// `"turn"` or `"session patch"`.
+    /// anything internal: a client sending a field the body does not take is told which one, and
+    /// the OpenAPI document says what was expected instead. `what` names the endpoint's body, as
+    /// in `"turn"` or `"session patch"`.
     pub(crate) fn invalid_body(what: &str, error: impl std::fmt::Display) -> Self {
         Self::new(
             ErrorKind::InvalidBody,

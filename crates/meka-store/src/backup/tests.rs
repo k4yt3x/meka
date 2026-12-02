@@ -29,8 +29,8 @@ fn a_backup_name_already_in_use_is_not_reused() {
 }
 
 /// `Path::exists` follows symlinks and so reports `false` for a dangling one, which would hand
-/// back a name that is really a redirection out of the data directory. The whole credential
-/// store went with it when this was measured.
+/// back a name that is really a redirection out of the data directory, and the whole credential
+/// store would go with it.
 #[cfg(unix)]
 #[test]
 fn a_dangling_symlink_does_not_count_as_a_free_backup_name() {
@@ -53,9 +53,9 @@ fn a_dangling_symlink_does_not_count_as_a_free_backup_name() {
 /// Debris from an interrupted upgrade must not wedge the next one.
 ///
 /// The copy is staged at `<name>.partial`, so a crash between creating it and renaming it into
-/// place leaves that file behind. Checking only the target name then reused it, `create_new`
-/// failed `EEXIST`, and *every* later start refused with the store still unmigrated: one Ctrl-C
-/// during an upgrade would brick Meka permanently.
+/// place leaves that file behind. Checking only the target name would reuse it, `create_new`
+/// would fail `EEXIST`, and *every* later start would refuse with the store still unmigrated:
+/// one Ctrl-C during an upgrade would brick Meka permanently.
 #[test]
 fn a_staging_file_left_by_a_crash_does_not_block_the_next_attempt() {
     let temp_dir = tempfile::tempdir().expect("tempdir");
@@ -75,9 +75,9 @@ fn a_staging_file_left_by_a_crash_does_not_block_the_next_attempt() {
 
 /// Running out of names is an error, not a fallback to the occupied one.
 ///
-/// Returning the base name would be safe only if the write still went through `VACUUM INTO`,
-/// which refuses a non-empty target. Staging moved the write to `.partial` and the final step
-/// to `std::fs::rename`, which refuses nothing, so a fallthrough to the base name would
+/// Returning the base name would be safe only if the write went through `VACUUM INTO`, which
+/// refuses a non-empty target. Staging puts the write at `.partial` and the final step in
+/// `std::fs::rename`, which refuses nothing, so a fallthrough to the base name would
 /// silently overwrite the *oldest* backup: the one most likely to be the one that mattered.
 #[test]
 fn running_out_of_backup_names_refuses_rather_than_overwriting_the_oldest() {
@@ -182,15 +182,14 @@ async fn a_migration_that_cannot_be_backed_up_refuses_and_changes_nothing() {
 
 /// A store carried forward keeps a copy of what it was, without the user having asked.
 ///
-/// The instruction the retired script's documentation had to give ("take a backup first") is
-/// the one a user skips, and it is only needed on the one run that might go wrong. Doing it
-/// here means it happened.
+/// An instruction to "take a backup first" is the one a user skips, and it is only needed on the
+/// one run that might go wrong. Doing it here means it happens.
 #[tokio::test]
 async fn an_upgraded_store_leaves_a_copy_of_what_it_was() {
     let temp_dir = tempfile::tempdir().expect("tempdir");
     let database_path = temp_dir.path().join("meka.db");
     {
-        // A store as an older Meka left one: the baseline shape, and nothing in `user_version`.
+        // A store at the baseline shape, with nothing in `user_version`.
         let connection = rusqlite::Connection::open(&database_path).expect("open");
         connection
             .execute_batch(crate::migrations::baseline_for_test())
@@ -225,8 +224,8 @@ async fn an_upgraded_store_leaves_a_copy_of_what_it_was() {
 /// [`parse_number`]'s own contract, which its callers only partly exercise.
 ///
 /// Both call sites reject zero themselves, so nothing downstream can tell `Some(0)` from `None`
-/// here, and a mutation sweep found exactly that: widening the leading-zero guard's
-/// `digits.len() > 1` to `>= 1`, which makes a bare `0` a non-match, survived the entire suite.
+/// here: widening the leading-zero guard's `digits.len() > 1` to `>= 1`, which makes a bare `0`
+/// a non-match, survives every other test.
 /// It is worth pinning anyway, because this function's job is to read back what `Display` wrote
 /// and `Display` writes zero as `0`. A guard that is only correct because of who happens to
 /// call it is the kind that drifts.
@@ -252,7 +251,7 @@ fn a_number_is_parsed_exactly_as_display_would_have_written_it() {
 
 /// Exactly which names this module will delete, stated as a table.
 ///
-/// The cheapest guard on the whole change, and the one that matters most: everything else
+/// The cheapest guard on pruning, and the one that matters most: everything else
 /// decides *when* to prune, and this decides *what*. A match that is too generous deletes a
 /// file Meka did not write, which is the one outcome the feature must never have.
 ///
@@ -299,10 +298,9 @@ fn only_names_this_module_writes_are_recognized_as_backups() {
 
 /// One copy survives an upgrade, not one per release.
 ///
-/// The planted names are what a store carried through two earlier releases looks like, and they
-/// also force the interesting interaction: `free_backup_path` steps past both to `.bak.2`, so
-/// the copy being kept is *not* the name the older ones wear. A prune keyed to the name rather
-/// than to the path would take the wrong file.
+/// The planted names are two earlier copies, and they also force the interesting interaction:
+/// `free_backup_path` steps past both to `.bak.2`, so the copy being kept is *not* the name the
+/// older ones wear. A prune keyed to the name rather than to the path would take the wrong file.
 #[tokio::test]
 async fn only_the_newest_pre_migration_copy_survives() {
     let temp_dir = tempfile::tempdir().expect("tempdir");
@@ -488,12 +486,12 @@ async fn nothing_is_pruned_when_no_fresh_copy_landed() {
 /// the same ordering. That one proves nothing is pruned before a copy lands; this one proves
 /// nothing is pruned before the migration those copies exist to undo has actually committed.
 ///
-/// The failure driven here is the one the 0.43-to-0.44 upgrade actually hits: a `config.toml`
-/// that will not parse leaves `sessions_name_their_provider` with a carried-forward session it
-/// cannot name a profile for, so it refuses and rolls back. `apply` restores the store, but a
-/// deleted file is not part of that transaction, so a prune that ran first would already have
-/// taken the copy `upgrading.md` tells the user to fall back on -- and a retry, which is what
-/// the guide's own instructions produce, would take the next one.
+/// The failure driven here is a step that refuses: a `config.toml` that will not parse leaves
+/// `sessions_name_their_provider` with a carried-forward session it cannot name a profile for,
+/// so it refuses and rolls back. `apply` restores the store, but a deleted file is not part of
+/// that transaction, so a prune that ran first would already have taken the copy `upgrading.md`
+/// tells the user to fall back on -- and a retry, which is what the guide's own instructions
+/// produce, would take the next one.
 #[tokio::test]
 async fn a_failed_migration_keeps_the_copy_it_would_have_superseded() {
     let temp_dir = tempfile::tempdir().expect("tempdir");

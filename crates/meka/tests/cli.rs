@@ -308,7 +308,7 @@ fn tool_list_reports_the_whole_agent_family_as_denied_with_agent_spawn() {
 }
 
 /// `[subagents].max_depth = 0` is the documented way to turn delegation off, and the listing
-/// missed it entirely while the family was described in prose.
+/// says so on each of the family's rows.
 #[test]
 fn tool_list_reports_the_agent_family_as_denied_at_depth_zero() {
     let install = Install::new();
@@ -591,8 +591,8 @@ fn mcp_add_rollback_on_sigint_during_auto_login() {
         .expect("spawn meka mcp add");
 
     // Wait until we've seen the "running OAuth authorization" line so we know the child is past the
-    // write + probe and is inside the SIGINT-covered post-persist section. The signpost now lives
-    // on stderr (via tracing), not stdout. We drain into `captured` so the subsequent rollback log
+    // write + probe and is inside the SIGINT-covered post-persist section. The signpost is on
+    // stderr (via tracing), not stdout. We drain into `captured` so the subsequent rollback log
     // lines are preserved across the SIGINT for the final assertion.
     let stderr = child.stderr.take().expect("child stderr");
     let mut reader = BufReader::new(stderr);
@@ -717,8 +717,8 @@ fn mcp_add_tool_filter_and_permission_flags_round_trip() {
         contents.contains("disabled_tools") && contents.contains("notion-delete-pages"),
         "disabled_tools missing:\n{contents}"
     );
-    // The one flag of the four that reached the parser and not the file: accepted, reported as a
-    // success, and dropped, so every session paid the `tool_load` round trip it was meant to skip.
+    // A flag that reached the parser and not the file would be accepted, reported as a success,
+    // and dropped, so every session would pay the `tool_load` round trip it is meant to skip.
     assert!(
         contents.contains("eager_load_tools"),
         "eager_load_tools missing:\n{contents}"
@@ -1022,7 +1022,8 @@ fn an_unresolvable_workspace_directory_warns_without_failing_the_run() {
 
 /// A prompt and a skill are a run's first turn, which neither long-lived host has: their turns
 /// come from the editor or the API. And `meka serve` refuses the directory flags, which no HTTP
-/// session reads. Taken silently, `meka acp -p -` read the whole JSON-RPC stream as the prompt.
+/// session reads. Taken silently, `meka acp -p -` would read the whole JSON-RPC stream as the
+/// prompt.
 #[test]
 fn the_long_lived_hosts_refuse_the_flags_that_belong_to_a_run() {
     let install = Install::new();
@@ -1127,8 +1128,8 @@ fn an_unparseable_config_still_lets_the_commands_that_repair_it_run() {
     // Valid TOML that `serde` rejects, which is the shape the repair path is for:
     // `deny_unknown_fields` refuses the whole file over one stray key, while `toml_edit` still
     // parses it, so the document can be edited even though the config cannot be loaded. A
-    // *syntax* error defeats `toml_edit` too and has never been repairable from the CLI; that
-    // is not what this guards.
+    // *syntax* error defeats `toml_edit` too and is not repairable from the CLI; that is not
+    // what this guards.
     let config = "default_profile = \"work\"\n\n[accounts.work]\nbackend = \
                   \"anthropic-messages\"\n\n[profiles.work]\naccount = \"work\"\nmodel = \
                   \"some-model\"\nstray_unknown_key = 1\n";
@@ -1202,8 +1203,8 @@ fn a_default_level_outside_the_enabled_ones_stops_only_what_reads_the_settings()
 fn a_long_lived_host_still_takes_provider() {
     let install = Install::new();
     // One configured profile, so the refusal is "no profile named X" rather than "no profiles
-    // configured". Seeded rather than inherited: run un-isolated, this test read the developer's
-    // own `config.toml` and passed only because it happened to have a profile in it.
+    // configured". Seeded rather than inherited: run un-isolated, this test would read the
+    // developer's own `config.toml` and pass only when it happened to have a profile in it.
     let config_dir = install.config_dir();
     std::fs::create_dir_all(&config_dir).expect("config dir");
     std::fs::write(
@@ -2539,7 +2540,7 @@ fn a_resume_with_provider_rewrites_the_row() {
 /// A `--profile` naming nothing configured is refused before anything is written, by the check
 /// that reads the configured set rather than by the later failure to build a provider.
 ///
-/// Both refuse in the same sentence now that both ask `require_profile`, so the row is what tells
+/// Both refuse in the same sentence, since both ask `require_profile`, so the row is what tells
 /// them apart: the door refuses before the repin is committed, and a build failure comes after.
 #[test]
 fn a_resume_with_an_unconfigured_profile_is_refused_by_name() {
@@ -2571,8 +2572,8 @@ fn a_resume_with_an_unconfigured_profile_is_refused_by_name() {
     );
 }
 
-/// `meka profile set` is the successor to the retired `--model`: it writes the key, leaves the
-/// rest of the file alone, and leaves behind a config the next process can still start on.
+/// `meka profile set` writes the key, leaves the rest of the file alone, and leaves behind a config
+/// the next process can still start on.
 ///
 /// End to end rather than at `set_profile_field`, because the unit test cannot see the last of
 /// those: a write that parses in isolation can still produce a file that fails at startup.
@@ -2648,11 +2649,12 @@ fn profile_set_writes_the_key_and_leaves_a_config_the_next_run_can_start_on() {
     );
 }
 
-/// The retired per-profile override flags are gone from the parser, not merely ignored.
+/// The root command takes no per-profile override flag: each is refused by the parser, not
+/// ignored.
 ///
 /// A flag that parses and does nothing is worse than one that does not parse: a script pinning a
 /// model would keep exiting 0 while every turn ran on the profile's own. clap's unknown-argument
-/// error is the honest answer, and it is what tells the user to look for the new door.
+/// error is the honest answer, and it is what tells the user to look for another door.
 #[test]
 fn the_retired_profile_override_flags_no_longer_parse() {
     let install = Install::new();
@@ -2682,9 +2684,9 @@ fn the_retired_profile_override_flags_no_longer_parse() {
 
 /// A setup failure that is *not* a missing profile must not offer to repin the session.
 ///
-/// The gate could be replaced with `true` and nothing noticed, which turns every failed start into
-/// advice to move a session that is bound exactly where it belongs. Here the profile is configured
-/// and merely has no credential, so repinning fixes nothing.
+/// The gate could be replaced with `true` and nothing would notice, which turns every failed start
+/// into advice to move a session that is bound exactly where it belongs. Here the profile is
+/// configured and merely has no credential, so repinning fixes nothing.
 #[test]
 fn a_credential_failure_does_not_advise_repinning_a_session() {
     let install = Install::new();
@@ -2727,7 +2729,7 @@ fn recorded_permission(install: &Install, id: &str) -> Option<String> {
 }
 
 /// `--permission` on a resume lands with the repin, after the profile is known to run. Written
-/// first, a run that then failed to start left the row at a level it never ran at, for the
+/// first, a run that then failed to start would leave the row at a level it never ran at, for the
 /// scheduler's gate re-check and every other reader of the row.
 #[test]
 fn a_refused_resume_leaves_the_recorded_permission_alone() {
@@ -2819,9 +2821,9 @@ fn a_resume_that_runs_records_the_level_it_was_asked_for() {
     );
 }
 
-/// The same, without `--profile`: the session's own profile fails to produce a provider. The
-/// level was written ahead of the build whenever there was no repin to wait for, so this door
-/// moved the row while the `--profile` one did not.
+/// The same, without `--profile`: the session's own profile fails to produce a provider. A level
+/// written ahead of the build whenever there is no repin to wait for would let this door move the
+/// row while the `--profile` one does not.
 #[test]
 fn a_refused_resume_without_a_repin_leaves_the_recorded_permission_alone() {
     let install = Install::new();
@@ -2863,8 +2865,8 @@ fn a_refused_resume_without_a_repin_leaves_the_recorded_permission_alone() {
 }
 
 /// A one-shot turn that fails after detaching a command still waits for that command, reports
-/// it, and exits non-zero. Returning the error early dropped the runtime with the task parked at an
-/// await, so the child ran on untracked and its row stayed `running`.
+/// it, and exits non-zero. Returning the error early would drop the runtime with the task parked at
+/// an await, so the child would run on untracked and its row stay `running`.
 #[test]
 fn a_failed_oneshot_turn_still_waits_for_its_detached_work() {
     let install = Install::new();
@@ -2986,9 +2988,9 @@ fn a_sub_agent_placed_in_a_directory_writes_only_there() {
 ///
 /// The sibling of `tests/serve.rs`'s `a_worker_session_refuses_a_turn_posted_straight_at_it`, and
 /// not redundant with it: that one covers a turn posted at a session, this one the opening `-r`
-/// makes for the screen and `--oneshot`. Two call sites, and deleting the guard from *this* one
-/// left the whole suite green -- which is the untested-wiring shape the sub-agent refusal was added
-/// to close in the first place.
+/// makes for the screen and `--oneshot`. Two call sites, and without this test deleting the guard
+/// from *this* one leaves the whole suite green -- the untested-wiring shape the sub-agent refusal
+/// exists to close.
 ///
 /// The worker is spawned for real, because the id has to come from where a user's would: a listing.
 /// Fabricating a row with a `parent_session_id` would test the predicate again rather than the
@@ -3144,7 +3146,7 @@ fn a_worker_session_refuses_a_resume_from_the_command_line() {
 /// `--oneshot` is the fourth host and the one it is easiest to forget: it has no screen loop, no
 /// poller and exactly one turn. A resume inherits whatever the last process left undelivered -- a
 /// cancellation, or a task the session-load sweep retires as `interrupted` -- and without the fold
-/// that report reached nobody until the run was already over.
+/// that report would reach nobody until the run was already over.
 #[test]
 fn a_oneshot_run_carries_an_outcome_that_was_waiting() {
     let install = Install::new();
@@ -3421,10 +3423,8 @@ fn a_run_failed_on_a_spent_login_is_listed_with_the_login_command() {
 
 /// Every command that prints survives a reader that hangs up, and none of them calls that failure.
 ///
-/// The renderer was converted first and the rest of the CLI was not, which left `session export
-/// --output - | head` crashing where `--oneshot | head` had just been fixed. `CLAUDE.md` names the
-/// litmus test -- `meka … 2>/dev/null | next-tool` -- so a `print!` that panics is a broken
-/// contract in any of them, not only the streaming one.
+/// `AGENTS.md` names the litmus test -- `meka … 2>/dev/null | next-tool` -- so a `print!` that
+/// panics is a broken contract in any of them, not only the streaming one.
 #[cfg(unix)]
 #[test]
 fn no_command_dies_because_its_reader_stopped_reading() {
@@ -3457,8 +3457,9 @@ fn no_command_dies_because_its_reader_stopped_reading() {
     std::fs::write(&config, text).expect("write config.toml");
 
     // The `get` commands first. Those print a line at a time, so the reader's hangup lands between
-    // two writes -- which is what actually crashed. A listing emits its whole table in one write
-    // that fits the pipe buffer, so it survives even unfixed and proves nothing on its own.
+    // two writes -- which is where a panicking write crashes. A listing emits its whole table in
+    // one write that fits the pipe buffer, so it survives even a panicking write and proves
+    // nothing on its own.
     for args in [
         vec!["skill", "get", "demo"],
         vec!["mcp", "get", "demo"],
@@ -3646,7 +3647,7 @@ fn a_skill_shown_on_a_terminal_carries_no_escape_and_one_piped_carries_the_bytes
 /// `meka … | head` exits 0 because the reader chose to stop, and that carve-out has to mean the
 /// reader of *stdout*. `--output <fifo>` raises the same `BrokenPipe` from a place the user pointed
 /// at by name; answering 0 there reports success over data that never landed, which is worse than
-/// the crash the carve-out replaced.
+/// a failed exit.
 #[cfg(unix)]
 #[test]
 fn a_named_destination_that_goes_away_is_still_a_failure() {
@@ -3839,7 +3840,7 @@ fn an_imported_session_takes_this_installation_s_level_and_approvals() {
 
 /// `[session].retention` must not take the session `-r` names. The sweep spares only a
 /// session some process holds, so it has to run after the resume has taken its lock; run first, it
-/// deleted the conversation the user had just listed and then failed on "no session matches".
+/// would delete the conversation the user had just listed and then fail on "no session matches".
 #[test]
 fn retention_spares_the_session_being_resumed_and_still_sweeps_the_rest() {
     let install = Install::new();
@@ -4907,7 +4908,8 @@ fn confine_refuses_writes_outside_the_roots_and_allows_them_inside() {
 
 /// The account views take the account by name and need no profile: an account alone, logged in,
 /// answers `meka account usage` with its backend's note; named nothing, the one account is asked;
-/// a name no account is configured under is refused naming the accounts; `--profile` is gone.
+/// a name no account is configured under is refused naming the accounts; the views take no
+/// `--profile` of their own.
 #[test]
 fn the_account_views_ask_an_account_without_a_profile() {
     let install = Install::new();
@@ -4958,10 +4960,7 @@ fn the_account_views_ask_an_account_without_a_profile() {
     );
 
     let output = run_isolated(&install, &["account", "whoami", "--profile", "work"]);
-    assert!(
-        !output.status.success(),
-        "`--profile` is gone from the views"
-    );
+    assert!(!output.status.success(), "the views take no `--profile`");
 
     let output = run_isolated(&install, &["--profile", "nope", "account", "usage"]);
     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -6986,7 +6985,7 @@ fn plant_schedule(install: &Install, session: &str, schedule: &str) {
         .expect("plant a schedule");
 }
 
-/// A session another process holds answers every `meka session` command as before: it is listed,
+/// A session another process holds answers every `meka session` command: it is listed,
 /// shown and found, takes a title and a pin, which move neither its `updated_at` nor, pinned
 /// again, its pin's time; a fork and an export are refused as a copy of a conversation being
 /// written, a rewind, a compaction and a removal as the holder's; the sweeps leave it and say so;

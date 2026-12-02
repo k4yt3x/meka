@@ -37,10 +37,9 @@ fn provider_with_base(
 /// A backend that could not reach its endpoint reports a failure the agent loop will retry.
 ///
 /// This is the wiring rather than the rule: [`meka_base::error::provider_transport_error`] has its
-/// own tests, and what this one asserts is that a real `.send()` site actually calls it. Every
-/// such site in every backend was hand-rolling a bare `MekaError::Provider`, which the retry
-/// loop discards, so a site that quietly goes back to doing that is the regression worth
-/// catching. One backend stands for the pattern; the classifier they all share is what makes
+/// own tests, and what this one asserts is that a real `.send()` site actually calls it. A site
+/// that hand-rolls a bare `MekaError::Provider` instead, which the retry loop discards, is what
+/// this catches. One backend stands for the pattern; the classifier they all share is what makes
 /// that enough.
 #[tokio::test]
 async fn a_backend_that_could_not_reach_its_endpoint_reports_a_retryable_failure() {
@@ -71,8 +70,8 @@ async fn a_backend_that_could_not_reach_its_endpoint_reports_a_retryable_failure
 /// The same, for the streaming path, which is the one an interactive turn actually takes.
 ///
 /// Worth its own test rather than trusting the sibling above: `complete` and `stream` build and
-/// send their requests separately, so they are two wirings, and it was the streaming one that
-/// ended a real session by reporting a connection reset as terminal.
+/// send their requests separately, so they are two wirings, and the streaming one reporting a
+/// connection reset as terminal ends a real session.
 #[tokio::test]
 async fn a_backend_whose_stream_could_not_start_reports_a_retryable_failure() {
     // Held to the end of the test: a port bound and dropped can be handed to another test's

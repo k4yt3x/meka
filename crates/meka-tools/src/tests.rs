@@ -778,10 +778,10 @@ fn scratchpad_ownership_turns_on_the_declared_type() {
 }
 
 /// Some models emit every argument as a string whatever the schema says; GLM does it through
-/// OpenRouter, which is where this came up. Both of Meka's own parameters decide what a call
-/// does rather than what it is called with, so the answer is to say so and let the model retry,
-/// not to read the wrong type as absent (a silent no-op) or to guess at it (a contract where
-/// `"true"` works and `"yes"` does not).
+/// OpenRouter. Both of Meka's own parameters decide what a call does rather than what it is
+/// called with, so the answer is to say so and let the model retry, not to read the wrong type
+/// as absent (a silent no-op) or to guess at it (a contract where `"true"` works and `"yes"`
+/// does not).
 #[test]
 fn a_wrong_typed_meka_parameter_is_refused_by_name() {
     for value in [
@@ -1041,11 +1041,12 @@ fn did_you_mean_catches_reordered_words() {
     assert_eq!(hint, " Did you mean `beta_alpha`?");
 }
 
-/// The `skill` -> `skill_read` rename in miniature, and the reason the prefix rule exists.
+/// A bare noun that is a family prefix (`skill` for `skill_read`), and the reason the prefix
+/// rule exists.
 ///
 /// Distance alone cannot find this: the threshold scales with the *typed* name, so a
 /// five-character needle allows one edit while every answer is five away. Without the rule a
-/// resumed session reaching for the old name gets a bare unknown-tool error and no direction.
+/// resumed session reaching for the bare name gets a bare unknown-tool error and no direction.
 #[test]
 fn did_you_mean_points_a_bare_noun_at_its_family() {
     let registered = ["skill_read", "skill_write", "file_read"];
@@ -1140,7 +1141,7 @@ async fn the_test_registry_holds_every_core_tool() {
 
 /// A store with no root is an *empty* store, not a disabled one: its tools still register, so
 /// the agent can write the first memory into a directory that doesn't exist yet. Conflating
-/// the two is what made `meka tool list` hide tools a real session would have had.
+/// the two would make `meka tool list` hide tools a real session has.
 #[tokio::test]
 async fn empty_store_still_registers_its_tools() {
     let registry = tool_registry_for_test().await;
@@ -1168,17 +1169,17 @@ async fn skill_authoring_is_off_by_default_and_on_with_agent_managed() {
     assert!(registry.get("skill_delete").is_some());
 }
 
-/// The rename's actual failure case, against the real registry rather than a hand-made list:
+/// The bare `skill` case, against the real registry rather than a hand-made list:
 /// a resumed session whose history contains a `skill` call must be pointed somewhere useful,
 /// and that only holds if the family really is registered under those names.
 #[tokio::test]
-async fn a_stale_skill_call_is_pointed_at_the_renamed_tool() {
+async fn a_bare_skill_call_is_pointed_at_the_family_s_tools() {
     let registry = tool_registry_for_test().await;
     let registered = registry.registered_tool_names();
     let hint = did_you_mean_hint("skill", registered.iter().map(String::as_str));
     assert!(
         hint.contains("`skill_read`"),
-        "the old name must lead somewhere, got: {hint:?}"
+        "the bare name must lead somewhere, got: {hint:?}"
     );
 }
 

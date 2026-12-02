@@ -208,7 +208,7 @@ pub struct CompactionRecord {
     pub kept_recent: bool,
     /// For a compaction a person asked for, whether they asked for a verbatim tail; one that asked
     /// for none keeps none as its ordinary course. `None` where no answer is recorded: every
-    /// compaction nobody asked for, and a person's written before the answer was.
+    /// compaction nobody asked for, and a person's whose record carries none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub person_keeps_recent: Option<bool>,
     /// The checkpoint turn's rounds as they happened: each reply as its provider returned it, with
@@ -2059,8 +2059,8 @@ pub enum OpaqueReasoning {
         id: Option<String>,
         /// The origin of the endpoint that sealed it, `scheme://host[:port]`: only that endpoint
         /// can open it, so it goes back there alone. `None` where nothing records which endpoint
-        /// it was, which sends it nowhere. Always written, so a block without the key is one the
-        /// migration has not reached.
+        /// it was, which sends it nowhere. Always written, so a block without the key does not
+        /// decode.
         #[serde(deserialize_with = "Option::deserialize")]
         origin: Option<String>,
     },
@@ -2308,8 +2308,8 @@ pub type ProviderFields = serde_json::Map<String, serde_json::Value>;
 /// What a model sent as a call's arguments when Meka could not read it as a JSON object.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct UnparsedArguments {
-    /// The argument text exactly as the model sent it. Absent on a call recorded before the text
-    /// was kept, which recorded the error alone.
+    /// The argument text exactly as the model sent it. Absent on a call whose record holds the
+    /// error alone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
     /// Why the text is not arguments, in the words the call was refused with.
@@ -3193,8 +3193,8 @@ impl Message {
     }
 
     /// Everything a provider renders as text, in order, a blank line between: the turn's context
-    /// block or a nudge, then the words. What the two were joined with when they were one string,
-    /// for the wires that take a user message as a single string.
+    /// block or a nudge, then the words, for the wires that take a user message as a single
+    /// string.
     pub fn wire_text(&self) -> String {
         self.content
             .iter()

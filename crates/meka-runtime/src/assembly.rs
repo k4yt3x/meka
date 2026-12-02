@@ -86,8 +86,7 @@ pub(crate) fn warn_on_stale_tool_config(
 /// come before the side effects each one performs -- a lock taken, a `cwd` rewritten, background
 /// work retired, a row repinned -- and the builder is the backstop that catches a door nobody
 /// thought of. A rule placed only in the builder arrives too late to prevent a write; a rule
-/// placed only at the doors is one the next door forgets, which is how this came to be enforced
-/// for schedules alone.
+/// placed only at the doors is one the next door forgets.
 ///
 /// Nothing about a previous release is encoded here: a sub-agent session must not be driven this
 /// way on a store Meka created a minute ago, and the check reads the same column either way.

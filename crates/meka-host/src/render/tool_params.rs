@@ -79,7 +79,7 @@ pub(super) fn push_param(
 /// treating it as a break here would turn a one-line value into a two-line block.
 ///
 /// A trailing newline does not count either. A `file_write` body almost always ends with one, and
-/// counting it turned a one-line value into a bare `key:` followed by a single indented line.
+/// counting it would turn a one-line value into a bare `key:` followed by a single indented line.
 pub(super) fn is_multi_line(text: &str) -> bool {
     text.trim_end_matches('\n').contains('\n')
 }
@@ -95,8 +95,8 @@ pub(super) fn push_item(
     width: usize,
 ) {
     // Bounded like every other indent in the block. An array nests through this function rather
-    // than through `push_param`, so leaving it proportional to depth put a bullet at column 40
-    // of a 40-column line and pushed everything under it past the edge.
+    // than through `push_param`, so leaving it proportional to depth would put a bullet at column
+    // 40 of a 40-column line and push everything under it past the edge.
     let indent = block_indent(depth, width);
     match item {
         serde_json::Value::Object(fields) if !fields.is_empty() => {
@@ -128,9 +128,9 @@ pub(super) fn push_item(
                 push_item(lines, depth + 1, value, width);
             }
         }
-        // Mirrors `push_param`'s multi-line arm. Without it a bulleted string kept its newlines and
-        // put every line after the first at column 0, which is both wrong to read and enough to
-        // forge a row of Meka's own outside the block.
+        // Mirrors `push_param`'s multi-line arm. Without it a bulleted string would keep its
+        // newlines and put every line after the first at column 0, which is both wrong to read and
+        // enough to forge a row of Meka's own outside the block.
         serde_json::Value::String(text) if is_multi_line(text) => {
             lines.push(format!("{indent}-"));
             push_value_body(lines, depth + 1, item, width);

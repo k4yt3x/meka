@@ -285,8 +285,9 @@ pub(crate) async fn run_add(memories: &Memories, args: AddArgs<'_>) -> Result<()
 pub(crate) async fn run_edit(memories: &Memories, name: &str, project: Option<&str>) -> Result<()> {
     // Validated before the name becomes a path, as every other door does. `run_export`'s comment
     // records that rows carrying names Meka would not accept exist in the wild, and this function
-    // joins the name onto a temp directory: `meka memory edit ../pwned` wrote the note's body to
-    // `/tmp/pwned.md`, outside the directory the cleanup below removes, where it then stayed.
+    // joins the name onto a temp directory: `meka memory edit ../pwned` would write the note's
+    // body to `/tmp/pwned.md`, outside the directory the cleanup below removes, where it would
+    // then stay.
     memory::validate_memory_name(name).map_err(MekaError::Usage)?;
     let view = MemoryView::for_operator(project);
     let entry = memories.show(name, &view).await?.memory;
@@ -296,8 +297,8 @@ pub(crate) async fn run_edit(memories: &Memories, name: &str, project: Option<&s
     // between a scratch file and a symlink pointed at something of theirs.
     let directory = std::env::temp_dir().join(format!("meka-memory-edit-{}", uuid::Uuid::new_v4()));
     // 0700 straight from `mkdir(2)`, and the file below at 0600. `/tmp` is world-readable and a
-    // memory body is somebody's private note; at the umask default both were readable by every
-    // local user for as long as the editor stayed open.
+    // memory body is somebody's private note; at the umask default both would be readable by
+    // every local user for as long as the editor stays open.
     #[cfg(unix)]
     {
         use std::os::unix::fs::DirBuilderExt;
@@ -426,7 +427,7 @@ fn unsaved_edit(directory: &Path, scratch: &Path, original: &str, reason: String
 ///
 /// `None` means everything in there is already stored, so the directory can go. Used by both exits
 /// from [`run_edit`] that do not write, because the question is the same at each and answering it
-/// separately is how the unchanged-body branch came to delete a `:saveas` copy.
+/// separately would let the unchanged-body branch delete a `:saveas` copy.
 ///
 /// Three deliberate choices:
 ///

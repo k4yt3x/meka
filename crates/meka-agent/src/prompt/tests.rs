@@ -158,7 +158,7 @@ fn a_standing_memory_renders_its_body_not_just_its_description() {
     );
     // The band has to say that what it shows is the whole note. Without it a model shown a
     // complete standing directive still hedges that there may be more behind `memory_read`,
-    // which is how a standing rule quietly becomes provisional. Observed live.
+    // which is how a standing rule quietly becomes provisional.
     assert!(rendered.contains("Bodies are complete"), "{rendered}");
     assert!(
         rendered.contains("Answer in kind. No preamble."),
@@ -190,7 +190,7 @@ fn a_standing_memory_renders_its_body_not_just_its_description() {
         "a multi-line standing directive must keep its lines:\n{multiline}"
     );
 
-    // With no standing band the section is exactly what it always was.
+    // With no standing band the section says nothing of one.
     let plain = world_state_for_memories(&[sample_memory("ordinary", 5, "A durable fact", 3)]);
     assert!(
         !plain.contains("Standing preferences and constraints"),
@@ -1077,7 +1077,7 @@ fn scheduled_section_marks_a_schedule_whose_gate_cannot_fire() {
 
 /// An ungated schedule on a session at `none` is marked too.
 ///
-/// The marker started as a gate-shaped question, which is exactly the shape that misses this:
+/// A gate-shaped question alone is exactly the shape that misses this:
 /// an ungated reminder there reads as perfectly healthy on every surface and never fires,
 /// because the fire door refuses the whole schedule regardless of any gate. The creation door
 /// still accepts it, so without this the two disagree in silence.
@@ -1106,7 +1106,7 @@ fn scheduled_section_marks_an_ungated_schedule_on_a_session_at_none() {
 }
 
 /// The other half, so the marker means something: a gate that can still fire is not annotated,
-/// and the section reads exactly as it did before the field existed.
+/// and the section reads as it would without the marker.
 #[test]
 fn scheduled_section_leaves_a_healthy_gate_unmarked() {
     let schedules = vec![shell_gated_schedule("check the deploy")];
@@ -1436,8 +1436,8 @@ fn system_prompt_describes_permission_model() {
     assert!(prompt.contains("`read`"));
     assert!(prompt.contains("`workspace`"));
     assert!(prompt.contains("`unrestricted`"));
-    // Four rungs. `ask` was a level once and is a switch now; a model told about a fifth rung
-    // asks the user for one they cannot set.
+    // Four rungs, and `ask` is none of them: approvals are a switch, and a model told about a
+    // fifth rung asks the user for one they cannot set.
     assert!(!prompt.contains("`ask`"), "{prompt}");
     assert!(!prompt.contains("no approval required, but"), "{prompt}");
     assert!(
@@ -3672,8 +3672,8 @@ fn the_environment_block_names_the_additional_readable_directories() {
 #[test]
 fn the_permission_context_block_is_a_bounded_size_at_every_level() {
     // Whatever the registered tool count, the block's token cost stays constant; this is the
-    // whole point of the trim. Every level, enumerated by matching on one so adding a rung
-    // fails to compile here rather than silently leaving it uncovered.
+    // whole point of keeping it to two values. Every level, enumerated by matching on one so
+    // adding a rung fails to compile here rather than silently leaving it uncovered.
     for level in [
         Permission::None,
         Permission::Read,
@@ -4510,7 +4510,7 @@ fn mock_run_turn_user_message(
 
 #[tokio::test]
 async fn list_sessions_title_is_user_prompt_not_context_wrapper() {
-    // The canonical regression: user types a prompt, turn runs, `meka session list` must show
+    // User types a prompt, turn runs, `meka session list` must show
     // the prompt, not `<context>`, not the permission/environment metadata.
     let store = Store::for_test().await;
     let session_id = store
@@ -4561,8 +4561,8 @@ async fn list_sessions_title_covers_all_permission_levels() {
     // The context block's shape differs per permission level (`none` omits the [Environment
     // context] entirely, `workspace` adds a write-boundary paragraph to it). Every level should
     // still surface the user's prompt cleanly. "all permission levels" in the name is a claim,
-    // so the list has to actually hold all of them: `workspace` was missing here, and it is the
-    // level whose block grew a new section.
+    // so the list has to actually hold all of them, `workspace` included, the level whose
+    // block has a section of its own.
     let store = Store::for_test().await;
     for (label, permission) in &[
         ("none", meka_base::permission::Permission::None),
@@ -4935,8 +4935,7 @@ async fn list_sessions_title_independent_per_session() {
 
 /// Simulates a two-turn conversation where the user toggles the permission level between turns
 /// and verifies that the cacheable prefix (system prompt + tools array + historical messages)
-/// is byte-identical across the toggle. This is the regression guard for Option 1 of the
-/// higher-permission-visibility work; it proves that `/permission <level>` mid-session does
+/// is byte-identical across the toggle: `/permission <level>` mid-session does
 /// not invalidate the Claude prompt cache.
 ///
 /// Covers the full agent request-body assembly:
@@ -5105,11 +5104,10 @@ async fn permission_toggle_preserves_cache_prefix() {
     assert_ne!(u1_text, u2_text);
 }
 
-/// `tool_load` activation must NOT mutate the cacheable system prompt. This is the regression
-/// guard for the deferred-tool refactor: when the model invokes `tool_load` to expose a
-/// deferred tool's schema, the system prompt block stays byte-identical (so breakpoint 2 cache
-/// hits); the tools array is what grows, append-only, so its prior entries also cache
-/// (breakpoint 3).
+/// `tool_load` activation must NOT mutate the cacheable system prompt. When the model invokes
+/// `tool_load` to expose a deferred tool's schema, the system prompt block stays
+/// byte-identical (so breakpoint 2 cache hits); the tools array is what grows, append-only, so
+/// its prior entries also cache (breakpoint 3).
 ///
 /// Mirrors [`permission_toggle_preserves_cache_prefix`] structurally.
 #[tokio::test]
@@ -5419,7 +5417,7 @@ async fn mcp_tool_swap_leaves_the_system_prompt_untouched() {
 }
 
 /// Same invariant, but exercises every pairwise permission toggle (16 combinations). Catches
-/// any permission state that sneaks back into the cacheable prefix.
+/// any permission state that sneaks into the cacheable prefix.
 #[tokio::test]
 async fn permission_independence_all_levels() {
     use meka_base::permission::{Permission, SharedPermission};

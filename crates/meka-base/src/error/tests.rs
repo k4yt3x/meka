@@ -164,7 +164,7 @@ fn the_relayed_body_is_bounded_and_cut_on_a_character_boundary() {
 
 /// A gateway relaying the upstream status as a numeric `code` inside a 200 stream is read like
 /// the status itself: 429 and 5xx retry, anything else is permanent. Read as a string only,
-/// every number was "unknown" and a mid-stream rate limit ended the turn.
+/// every number would be "unknown" and a mid-stream rate limit would end the turn.
 #[test]
 fn a_numeric_stream_error_code_is_read_as_a_status() {
     for status in [429, 500, 502, 529] {
@@ -317,7 +317,7 @@ fn provider_http_error_maps_overflow() {
 /// The one flag that decides whether the agent loop may answer a failure by deleting the
 /// turn's content, pinned at the only place that can ever set it true.
 ///
-/// Nothing else covered this. `MockProvider` hard-codes `true`, so every agent-level test
+/// Nothing else covers this. `MockProvider` hard-codes `true`, so every agent-level test
 /// asserts what the mock was told rather than what the classifier decides, and both halves of
 /// this expression could be replaced by a constant with the whole suite still green. A `true`
 /// here is not a cosmetic bug: it is the data-loss shape, where a rate limit or an auxiliary
@@ -624,10 +624,10 @@ fn provider_http_error_overflow_takes_priority_over_invalid_request() {
 /// the conversation. That is coherent for a completion and nonsense for a usage or identity
 /// probe, which carries no turn content at all.
 ///
-/// Without the `request` parameter every probe answered 400 with `InvalidRequest`, and only
-/// the absence of a probe inside `run_turn` kept a usage endpoint's 400 from silently deleting
-/// a user's attachments. A pre-flight quota check or context-window lookup added later would
-/// have done exactly that.
+/// Without the `request` parameter every probe would answer 400 with `InvalidRequest`, and only
+/// the absence of a probe inside `run_turn` would keep a usage endpoint's 400 from silently
+/// deleting a user's attachments. A pre-flight quota check or context-window lookup there would
+/// do exactly that.
 #[test]
 fn only_a_completion_can_ask_the_agent_loop_to_degrade_its_content() {
     for status in [
@@ -742,8 +742,8 @@ async fn a_provider_call_that_never_answered_is_retryable() {
 #[tokio::test]
 async fn a_request_that_could_not_be_built_is_not_retried() {
     for url in ["http://", "not a url", "ftp://example.invalid/"] {
-        // `let ... else` so the panic message names which of the three URLs failed. The earlier
-        // `expect_err("'{url}' …")` passed a literal, so the braces printed verbatim.
+        // `let ... else` so the panic message names which of the three URLs failed:
+        // `expect_err("'{url}' …")` takes a literal, so the braces would print verbatim.
         let Err(error) = probe_client().get(url).send().await else {
             panic!("'{url}' is not a request that can be made");
         };
@@ -761,9 +761,9 @@ async fn a_request_that_could_not_be_built_is_not_retried() {
     }
 }
 
-/// A timeout is retryable, and the predicate that once excluded it could not tell it apart.
+/// A timeout is retryable, and the predicate that would exclude it cannot tell it apart.
 ///
-/// The exclusion was `is_timeout() && !is_connect()`, read as "delivered, so possibly already
+/// That exclusion is `is_timeout() && !is_connect()`, read as "delivered, so possibly already
 /// generating". A server that accepts and then says nothing does produce that pattern, but
 /// `is_timeout` matches any `io::ErrorKind::TimedOut` anywhere in the source chain, so a write
 /// that times out on a pooled connection matches it too, having delivered nothing. Whether
@@ -1066,10 +1066,10 @@ fn a_stream_s_context_length_code_is_an_overflow() {
 /// 400-shaped overflow every backend actually sends.
 ///
 /// `429` is asserted alongside the 5xx rather than left to the sibling test, because it is the
-/// same rule and was fixed one release later than the 5xx was: a rate limit says how often Meka
-/// is asking, never how large the request is. It is also the likeliest status to carry an
-/// echoed body, since a busy session meets it first. The existing `429` tests use bodies with
-/// no overflow phrase in them, so they pass whichever way this goes and cover nothing here.
+/// same rule: a rate limit says how often Meka is asking, never how large the request is. It is
+/// also the likeliest status to carry an echoed body, since a busy session meets it first. The
+/// existing `429` tests use bodies with no overflow phrase in them, so they pass whichever way
+/// this goes and cover nothing here.
 #[test]
 fn the_overflow_phrases_are_read_on_a_4xx_and_not_on_a_5xx() {
     assert!(

@@ -42,7 +42,7 @@ pub(super) fn level_display_name(permission: Permission) -> &'static str {
 /// label in editor pickers.
 ///
 /// `Unrestricted` is described by its *reach*, not by the absence of approval prompts: "all tools
-/// without per-call approval" is equally true of `Workspace`, so it never distinguished the two.
+/// without per-call approval" is equally true of `Workspace`, so it does not distinguish the two.
 pub(super) fn level_description(permission: Permission) -> &'static str {
     match permission {
         Permission::None => "No tools available.",
@@ -179,7 +179,7 @@ pub(super) fn config_options(
         profile_config_option(profiles, current_profile),
     ];
     // Offered only where there is a project to pick, so an installation without any shows the
-    // pickers it always had.
+    // other pickers alone.
     if !projects.is_empty() {
         options.push(project_config_option(projects, current_project));
     }

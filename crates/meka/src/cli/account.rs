@@ -551,13 +551,13 @@ impl Drop for EchoGuard {
 
 pub(super) fn prompt_line(prompt: &str) -> io::Result<String> {
     meka_base::streams::write_stderr(prompt);
-    // The prompt went to stderr, so that is what has to be flushed; flushing stdout left the
-    // prompt sitting in stderr's buffer and the user staring at a blank line.
+    // The prompt went to stderr, so that is what has to be flushed; flushing stdout would leave
+    // the prompt sitting in stderr's buffer and the user staring at a blank line.
     io::stderr().flush()?;
     let mut input = String::new();
     // `read_line` reports end of input as `Ok(0)` with an empty buffer, which is indistinguishable
     // from a bare Enter unless the count is checked. A caller that re-prompts on a bad answer would
-    // otherwise spin forever against a closed stdin, which `prompt_backend` did.
+    // otherwise spin forever against a closed stdin, as `prompt_backend` would.
     if io::stdin().read_line(&mut input)? == 0 {
         return Err(io::Error::new(
             io::ErrorKind::UnexpectedEof,

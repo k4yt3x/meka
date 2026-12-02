@@ -2,8 +2,8 @@
 //! files replaced atomically, file identity for lock retakes, and the file locks the config
 //! directory, the skill store and each session hold.
 //!
-//! Three lock shapes live here side by side because three callers grew them separately; they are
-//! one primitive with different waiting policies.
+//! Three lock shapes live here side by side, one per caller; they are one primitive with different
+//! waiting policies.
 
 use std::{
     fs::{File, OpenOptions},

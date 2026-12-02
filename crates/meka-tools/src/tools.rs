@@ -318,8 +318,8 @@ static BACKGROUND_PROPERTY_TOKENS: std::sync::LazyLock<u64> = std::sync::LazyLoc
 ///
 /// - **Parameters the schema documents that the call omitted.** Only raised for a deferred tool the
 ///   model never loaded, because that is the case where it was working from a truncated one-line
-///   summary and could not have known. This is the `send_file(as_photo)` failure: the call
-///   succeeds, the default is silently wrong, and nothing anywhere says a knob existed.
+///   summary and could not have known. A `send_file` call that omits `as_photo` is the shape: the
+///   call succeeds, the default is silently wrong, and nothing anywhere says a knob existed.
 /// - **Arguments the schema doesn't declare.** Servers almost universally ignore unknown keys, so
 ///   without this the model concludes the parameter "didn't work" rather than "was never
 ///   delivered", which is what a server binary older than its own source looks like from the
@@ -422,10 +422,9 @@ pub fn schema_disagreement(
 /// on the final `__` segment is tried first and wins outright; distance is only the fallback for
 /// genuine typos.
 ///
-/// A bare noun that has since become a family prefix (`skill` for `skill_read` / `skill_write`)
-/// is matched the same way: the threshold scales with the typed name, so a five-character needle
-/// allows one edit while the answer is five away, and a resumed session reaching for the old name
-/// is exactly the case a rename most needs to cover.
+/// A bare noun that is a family prefix (`skill` for `skill_read` / `skill_write`) is matched the
+/// same way: the threshold scales with the typed name, so a five-character needle allows one edit
+/// while the answer is five away.
 pub fn did_you_mean_hint<'a>(target: &str, candidates: impl Iterator<Item = &'a str>) -> String {
     const MAX_SUGGESTIONS: usize = 3;
     let needle = target.to_ascii_lowercase();
@@ -661,9 +660,9 @@ impl ReadStamp {
 
 /// Files a tool has read this session, and what they looked like at the time.
 ///
-/// A set of paths answers only "has this been read", which is a weaker question. It could not
-/// answer "is that read still valid", so an edit against a file rewritten in between (by a shell
-/// command, a concurrent agent, or the user's editor) silently clobbered.
+/// A set of paths answers only "has this been read", which is a weaker question. It cannot answer
+/// "is that read still valid", so an edit against a file rewritten in between (by a shell command,
+/// a concurrent agent, or the user's editor) would silently clobber it.
 pub(crate) type ReadTracker = Arc<RwLock<HashMap<PathBuf, ReadStamp>>>;
 
 /// What a tool told the spill pass about its result. The dispatcher keeps it per call id until

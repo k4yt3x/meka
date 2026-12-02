@@ -291,8 +291,8 @@ pub const PROFILE_KEY_ORDER: &[&str] = &[
 /// Takes a [`toml_edit::Item`] rather than a `TableLike`, which is the shape every caller has,
 /// because only the concrete types carry a comparator-taking sort and their comparators differ
 /// (`Table` compares `Item`s, `InlineTable` compares `Value`s). Both are reachable: a table is
-/// ordinarily its own section, but `profiles` written as one inline table is a shape Meka has had
-/// to handle before.
+/// ordinarily its own section, but `profiles` written as one inline table is a shape a
+/// hand-edited file can take.
 fn sort_keys(item: &mut toml_edit::Item, order: &[&str]) {
     let rank = |key: &str| -> (usize, String) {
         let position = order
@@ -413,10 +413,10 @@ pub struct ProfileSettings {
 /// profiles are gone" are indistinguishable to a caller with no `validate()` behind it.
 ///
 /// The ledger is the sharpest instance of that. It stamps whatever this returns onto every session
-/// that predates Meka recording a profile, once and irreversibly, so swallowing a parse error here
-/// converted one typo in `config.toml` into every session permanently recorded against no profile,
-/// with `default_profile` naming a perfectly good one three lines above the typo. Nothing said so:
-/// the store was stamped at head, the step never ran again, and the command exited 0.
+/// with no recorded profile, once and irreversibly, so swallowing a parse error here would turn
+/// one typo in `config.toml` into every session permanently recorded against no profile, with
+/// `default_profile` naming a perfectly good one three lines above the typo. Nothing would say
+/// so: the store is stamped at head, the step never runs again, and the command exits 0.
 pub fn default_profile_on_disk(
     directories: &Directories,
     requested: Option<&str>,
@@ -642,9 +642,9 @@ pub fn resolve_device_id(
 /// the default, because a session names the profile it runs on and quietly running it elsewhere
 /// bills another account and loses the reasoning replay.
 ///
-/// Unconditional on the name, including the empty one a store carried forward from before this
-/// column existed: that row is the migration's to explain, and a branch here would be this reader
-/// knowing an older Meka wrote the store.
+/// Unconditional on the name, the empty one included: a row that names none is the migration
+/// module's to explain, and a branch here would be this reader knowing an older Meka wrote the
+/// store.
 pub fn require_profile<'a>(
     name: &str,
     profiles: &'a std::collections::BTreeMap<String, ProfileConfig>,

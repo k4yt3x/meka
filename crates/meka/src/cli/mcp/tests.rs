@@ -405,8 +405,8 @@ async fn add_carries_both_secrets_to_the_store_under_their_own_kinds() {
 /// Both are covered because they fail differently. With no `[auth]` block, login invents one
 /// and persists `type = "oauth"` to config.toml, making the broken pairing permanent. With one
 /// hand-added to config, nothing is invented but the flow still runs and deposits a bundle the
-/// bearer overrides on every request. A guard sited inside the first branch, as this one first
-/// was, leaves the second wide open.
+/// bearer overrides on every request. A guard sited inside the first branch leaves the second
+/// wide open.
 #[tokio::test]
 async fn login_is_refused_for_a_server_that_has_a_stored_bearer() {
     for auth in [

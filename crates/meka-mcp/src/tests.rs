@@ -71,9 +71,6 @@ fn resolve_tool_permission_honors_read_only_hint() {
     assert_eq!(resolved, Permission::Unrestricted);
 }
 
-/// `trust_read_only_hint = false` is the knob that keeps an unsandboxed MCP tool out of the
-/// `read` tier on a server whose self-classification the user does not accept. Without it, a
-/// server advertising `readOnlyHint: true` for a tool that in fact writes gets to write while
 /// The advertised-tool bound is a residency bound: the list is held per session and re-sent in
 /// every request's tools array, so an unbounded one is a per-turn cost, not a one-off.
 #[test]
@@ -137,6 +134,9 @@ async fn a_server_that_keeps_offering_pages_is_read_only_to_its_listing_s_cap() 
     );
 }
 
+/// `trust_read_only_hint = false` is the knob that keeps an unsandboxed MCP tool out of the
+/// `read` tier on a server whose self-classification the user does not accept. Without it, a
+/// server advertising `readOnlyHint: true` for a tool that in fact writes gets to write while
 /// Meka sits at `read`, because MCP tools run in the server's process with no sandbox.
 #[test]
 fn a_declined_read_only_hint_cannot_reach_the_read_tier() {
@@ -148,9 +148,8 @@ fn a_declined_read_only_hint_cannot_reach_the_read_tier() {
     //
     // Those two are the whole point. With `default_permission = "read"`, sending a refused hint
     // back to `Read` is bit-for-bit what trusting it would do, so the knob would change nothing
-    // but a label. `"none"` was worse: a required level of `None` is permitted at every tier,
-    // so the tool ran even at `--permission none`. This test asserted the invariant in its name
-    // while only ever passing `Some(Unrestricted)` and `None`.
+    // but a label. `"none"` is worse: a required level of `None` is permitted at every tier,
+    // so the tool would run even at `--permission none`.
     for default in [
         Some(Permission::Unrestricted),
         Some(Permission::Read),
@@ -170,7 +169,7 @@ fn a_declined_read_only_hint_cannot_reach_the_read_tier() {
 /// The knob is per-server, so it has to beat the global default; the per-server *overrides*
 /// still beat it in turn.
 ///
-/// Without this second half the fix would be a lockout: a distrusted server's tool could never
+/// Without this second half the knob would be a lockout: a distrusted server's tool could never
 /// be brought back within reach of `read` at all. `tool_permissions` and `permission` are
 /// checked before the hint, and they remain the documented escape hatch.
 #[test]
@@ -217,10 +216,10 @@ fn a_declined_read_only_hint_still_honors_the_raising_direction() {
 
 /// Every MCP round-trip has to answer to the turn's cancellation and to a clock.
 ///
-/// A server can accept a request and then go quiet, and the resource and prompt helpers awaited
-/// that unconditionally: the tool call parked, the turn with it, and pressing stop did not
-/// reach it either, because the token the tool was handed went unused. `call_tool_once` had
-/// both bounds from the start; these six were the asymmetry.
+/// A server can accept a request and then go quiet. Awaited unconditionally, the tool call parks,
+/// the turn with it, and pressing stop does not reach it either, because the token the tool was
+/// handed goes unused. The resource and prompt helpers answer to both bounds, as
+/// `call_tool_once` does.
 #[tokio::test]
 async fn an_mcp_round_trip_answers_to_cancellation_and_to_the_clock() {
     let entry = pending_entry("quiet-srv", McpTransport::Http);
@@ -259,9 +258,9 @@ async fn an_mcp_round_trip_answers_to_cancellation_and_to_the_clock() {
 /// A user who sets `trust_read_only_hint = false` has to be able to see what it moved.
 ///
 /// `meka mcp tools` reports the step that *won*, and a declined hint by definition did not, so
-/// a server advertising no hint at all and a server whose hint was refused both printed
-/// `default_permission` and read identically. The one place the setting is observable showed
-/// nothing of it.
+/// reported by that alone, a server advertising no hint at all and a server whose hint was
+/// refused would both print `default_permission` and read identically, and the one place the
+/// setting is observable would show nothing of it.
 #[test]
 fn a_declined_read_only_hint_is_reported_as_declined() {
     let offered = annotations_with_read_only_hint(Some(true));
@@ -511,14 +510,12 @@ fn truncate_unicode_boundary() {
     assert_eq!(out, "🦀🦀...");
 }
 
-/// Build a bare server entry in `Pending` state for pure-state tests. No network, no process
-/// spawn.
 /// The configured `connect_timeout` has to reach the request helpers, not just `tools/list`.
 ///
-/// `bounded` hardcoded the module default, so `[mcp].connect_timeout` governed
-/// discovery and silently not `resources/read`, `prompts/get` or any of the other four. An
-/// operator who raised it for a slow server still had those calls cut at the default, and one
-/// who lowered it still waited the default.
+/// With the module default in `bounded`, `[mcp].connect_timeout` would govern discovery and
+/// silently not `resources/read`, `prompts/get` or any of the other four: an operator who raised
+/// it for a slow server would still have those calls cut at the default, and one who lowered it
+/// would still wait the default.
 #[tokio::test]
 async fn a_request_helper_waits_the_configured_timeout_not_the_default() {
     let entry = pending_entry("slow-srv", McpTransport::Http);
@@ -1501,10 +1498,10 @@ async fn a_shutdown_ends_a_call_on_a_connection_a_reconnect_replaced() {
 
 /// Instructions belong to a connection, and the entry outlives the connection.
 ///
-/// This was a `OnceLock`, justified by the spec's "immutable for the lifetime of the
-/// connection". A reconnect is a new connection, so a server redeployed with different
-/// instructions -- or with none -- kept feeding the first handshake's text into the model's
-/// context every turn for the life of the process.
+/// The spec's "immutable for the lifetime of the connection" does not make it a `OnceLock`. A
+/// reconnect is a new connection, so set once, a server redeployed with different instructions
+/// -- or with none -- would keep feeding the first handshake's text into the model's context
+/// every turn for the life of the process.
 #[test]
 fn a_later_handshake_replaces_what_the_previous_one_said() {
     let entry = pending_entry("notion", McpTransport::Http);
@@ -1973,7 +1970,7 @@ async fn await_settled_unblocks_when_connector_finishes() {
 }
 
 /// A `${VAR}` left unresolved in a header names a credential the operator kept out of the
-/// file. Connected anyway, the literal `Bearer ${TOKEN}` went to the third party; the server is
+/// file. Connected anyway, the literal `Bearer ${TOKEN}` would go to the third party; the server is
 /// refused up front instead, the way `config.toml`'s own `${VAR}` fails closed.
 #[tokio::test]
 async fn an_unresolved_secret_refuses_the_server_before_it_connects() {

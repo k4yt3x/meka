@@ -405,7 +405,7 @@ impl Tool for SkillWriteTool {
 /// Stamped into the `author` frontmatter of a skill the agent *creates*.
 ///
 /// Only on creation: `SkillCache::write` keeps an existing `author`, so refining a skill you
-/// wrote does not quietly reassign it. Informational only, using a field skills already had. It
+/// wrote does not quietly reassign it. Informational only, using a field skills already have. It
 /// exists so `meka skill list` is legible about where an entry came from, not as a guard: nothing
 /// branches on it.
 const AGENT_AUTHOR: &str = "Meka (agent-authored)";

@@ -205,9 +205,9 @@ pub(crate) fn is_worth_adopting(refreshed: &AuthCredential, current: &AuthCreden
 /// The row is normally at least as new as memory: the same token, or one a sibling process has
 /// rotated to, and a refresh must derive from the newest so the issuer sees a live refresh token.
 /// It is older in one case, a refresh in this process whose persist failed, and installing it
-/// spent a refresh token the issuer had already retired (`invalid_grant`) while the live one sat in
-/// memory. Judged by expiry because that is the one field every refresh advances; an unknown
-/// expiry on either side defers to the row.
+/// would spend a refresh token the issuer has already retired (`invalid_grant`) while the live one
+/// sits in memory. Judged by expiry because that is the one field every refresh advances; an
+/// unknown expiry on either side defers to the row.
 pub(crate) fn row_is_at_least_as_new(memory: &AuthCredential, row: &AuthCredential) -> bool {
     match (memory, row) {
         (
@@ -490,13 +490,13 @@ pub(crate) struct SubscriptionCredential {
     /// A rejection is the backend saying the stored expiry is wrong: the token was revoked, or its
     /// issuer shortened lifetimes. The expiry alone would keep presenting the dead token until it
     /// passed, which can be hours or, for an expiry Meka had to assume, a full lifetime. The
-    /// token's identity rather than a flag, because a flag was spent by whichever read came first:
-    /// two requests rejected in the same window left one of them re-sending the dead bearer and
-    /// failing with the login remedy while the other's refresh succeeded beside it. Recorded only
-    /// when the bearer the rejected request carried is still the current one: a rejection that
-    /// lands after its token was replaced is about a token that is gone, and writing it here would
-    /// rotate the replacement for a rejection nothing made of it, or erase a live rejection of the
-    /// replacement that another request just recorded.
+    /// token's identity rather than a flag, because a flag is spent by whichever read comes first:
+    /// two requests rejected in the same window would leave one of them re-sending the dead bearer
+    /// and failing with the login remedy while the other's refresh succeeds beside it. Recorded
+    /// only when the bearer the rejected request carried is still the current one: a rejection
+    /// that lands after its token was replaced is about a token that is gone, and writing it here
+    /// would rotate the replacement for a rejection nothing made of it, or erase a live rejection
+    /// of the replacement that another request just recorded.
     rejected_access_token: std::sync::Mutex<Option<String>>,
     token_store: Option<Arc<TokenStore>>,
     /// The account the credential is stored under, so a refreshed token is written back to the

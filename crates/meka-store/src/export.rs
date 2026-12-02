@@ -15,7 +15,7 @@ pub(crate) const SESSION_EXPORT_FORMAT_VERSION: u32 = 31;
 pub const SESSION_EXPORT_FORMAT_VERSION_FOR_TEST: u32 = SESSION_EXPORT_FORMAT_VERSION;
 /// Decode an archive, refusing one written for another `format_version` before its shape is read.
 ///
-/// The version is read on its own first, because a release that changed the shape also changed
+/// The version is read on its own first, because a release that changes the shape also changes
 /// the version, and an archive from one is better refused by the number that names the remedy
 /// than by whichever field it spelled differently. [`plan_import`] checks the version again for a
 /// caller that built the envelope itself.
@@ -177,8 +177,7 @@ pub struct ExportedSession {
     /// settles against the importing installation's default rather than storing a profile no
     /// configuration can name.
     pub(crate) profile: String,
-    /// The project the session was on; absent for none, which is also what an archive written
-    /// before projects reads as.
+    /// The project the session was on; absent for none.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub(crate) project: String,
     /// The title a user set; absent when none was.
@@ -204,14 +203,14 @@ pub(crate) struct ExportedEvent {
     /// copies, always an earlier one: history shows that one and the model reads this.
     pub(crate) copy_of: Option<usize>,
     /// For a copy a compaction kept, the turn that said it, one of the session's `turns`; absent
-    /// for one said before turns were recorded.
+    /// for one whose row names none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) said_turn_id: Option<String>,
     /// For a copy a compaction kept, when it was said; absent on every other event.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) said_at: Option<String>,
     /// For a reply, what its provider said about it beside its content; absent on every other
-    /// event and on a reply written before Meka recorded it.
+    /// event and on a reply whose row holds none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) reply: Option<meka_base::conversation::ReplyRecord>,
 }

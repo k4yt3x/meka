@@ -61,9 +61,10 @@ pub fn write_session_export(
 ///
 /// A regular file, or a path with nothing at it yet, is written atomically and owner-only, in a
 /// directory left at its own mode: a transcript carries tool output, file contents and whatever was
-/// pasted, and `std::fs::write` left it at the umask's mode. Anything else, a FIFO or a device, is
-/// what the user chose to stream into and is written as given; replacing it with a file would not
-/// be the export they asked for, and a reader that hangs up on it has to fail the command.
+/// pasted, and `std::fs::write` would leave it at the umask's mode. Anything else, a FIFO or a
+/// device, is what the user chose to stream into and is written as given; replacing it with a file
+/// would not be the export they asked for, and a reader that hangs up on it has to fail the
+/// command.
 fn write_export(path: &std::path::Path, body: &str) -> std::io::Result<()> {
     match std::fs::symlink_metadata(path) {
         Ok(metadata) if !metadata.is_file() && !metadata.file_type().is_symlink() => {

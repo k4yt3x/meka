@@ -92,7 +92,7 @@ async fn omitting_a_description_keeps_the_stored_one() {
         project: Default::default(),
     };
 
-    // Longer than the index elides to, which is the case that made the loss invisible.
+    // Longer than the index elides to, which is the case where the loss would be invisible.
     let long = format!("the retention window is {} days", "very ".repeat(150));
     write
         .execute(
@@ -333,7 +333,7 @@ async fn a_written_description_is_stored_as_one_line() {
     );
 }
 
-/// `body` has always been optional, so a priority change is a call the schema invites.
+/// `body` is optional, so a priority change is a call the schema invites.
 /// Rendering the absence as an empty body deletes everything the memory said.
 #[tokio::test]
 async fn write_without_a_body_keeps_the_existing_one() {
@@ -430,7 +430,7 @@ async fn write_without_a_body_keeps_the_existing_one() {
     );
 }
 
-/// The description was sanitized because it renders every turn; the body was not. Being read
+/// The description is sanitized because it renders every turn, and the body is too. Being read
 /// on demand does not make an escape sequence or a forged section heading any less effective
 /// once it arrives, and a body is model-authored text that goes straight back into a model's
 /// context.
@@ -1947,7 +1947,7 @@ async fn a_long_memory_can_be_read_to_the_end_by_character_offset() {
     );
 }
 
-/// Every new field round-trips through a write and shows on a read: the load in the saved
+/// Each of these fields round-trips through a write and shows on a read: the load in the saved
 /// line, the source, the record caption, the expiry, the references resolved to their
 /// descriptions, and the backlinks on the memory they point at.
 #[tokio::test]
@@ -2769,7 +2769,7 @@ async fn memory_write_files_into_the_session_s_project_unless_tier_says_otherwis
             .contains("this session has no project; omit `tier` or use `global`"),
         "{refused}"
     );
-    // And without a tier its writes are global, as they always were.
+    // And without a tier its writes are global.
     no_project
         .execute(
             serde_json::json!({"name": "plain", "description": "d"}),

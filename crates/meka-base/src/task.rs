@@ -125,8 +125,8 @@ pub struct BackgroundTask {
     pub started_at: DateTime<Utc>,
     pub finished_at: Option<DateTime<Utc>>,
     /// When subscribers were told, which is the poller's job and happens whether or not a session
-    /// is ever live again. Separate from `delivered_at` because the two stopped coinciding once an
-    /// outcome could wait for a turn instead of causing one.
+    /// is ever live again. Separate from `delivered_at` because the two do not coincide: an
+    /// outcome can wait for a turn instead of causing one.
     pub announced_at: Option<DateTime<Utc>>,
     pub delivered_at: Option<DateTime<Utc>>,
     /// The sub-agent a backgrounded `agent_spawn` or `agent_followup` drives, linked once its

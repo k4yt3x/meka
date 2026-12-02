@@ -442,8 +442,8 @@ pub(super) fn open_document(
 ///
 /// A section that is present but written some other way is refused, not replaced. Both spellings
 /// deserialize, so a listing and the duplicate guard see the same entries either way; treating "not
-/// a header table" as "absent" overwrote the lot. `profiles = { work = … }` plus one `meka profile
-/// add home` would leave a file naming only `home`, silently and with exit 0.
+/// a header table" as "absent" would overwrite the lot. `profiles = { work = … }` plus one `meka
+/// profile add home` would leave a file naming only `home`, silently and with exit 0.
 pub(super) fn ensure_section_table<'a>(
     document: &'a mut toml_edit::DocumentMut,
     section: &str,
@@ -469,8 +469,8 @@ pub(super) fn ensure_section_table<'a>(
 /// The names under `[<section>]`, whichever way the section is spelled.
 ///
 /// `as_table_like` rather than `as_table` because an inline `accounts = { … }` deserializes and so
-/// is a config Meka runs on; a probe that could not see it reported entries as absent while they
-/// were in the file.
+/// is a config Meka runs on; a probe that could not see it would report entries as absent while
+/// they are in the file.
 pub(super) fn table_names(document: &toml_edit::DocumentMut, section: &str) -> Vec<String> {
     document
         .get(section)

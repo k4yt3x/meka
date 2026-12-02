@@ -1393,8 +1393,8 @@ async fn a_row_with_a_half_written_gate_is_skipped_not_downgraded() {
 ///
 /// This is the arm a row holding a value this build does not resolve hits. It fails closed
 /// (`Permission::None` authorizes no gate), and a fallback to `Unrestricted` would let every
-/// upgraded database silently regain unattended arbitrary shell. The fixtures all plant valid
-/// values, so the one value that matters on upgrade needs its own test.
+/// such row silently regain unattended arbitrary shell. The fixtures all plant valid values, so
+/// the one value that matters needs its own test.
 #[test]
 fn an_unreadable_gate_permission_authorizes_nothing() {
     let row = |permission: Option<&str>| ScheduleRow {
@@ -1434,7 +1434,7 @@ fn an_unreadable_gate_permission_authorizes_nothing() {
         meka_base::permission::Permission::None
     );
 
-    // The control: a level Meka still reads survives intact.
+    // The control: a level Meka reads survives intact.
     let current = row(Some("unrestricted")).decode().expect("decodes");
     assert_eq!(
         current.gate.expect("gate").permission,

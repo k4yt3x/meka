@@ -48,7 +48,7 @@ fn parents_first_order_rejects_cycle() {
 }
 
 /// An archive carries the project each session was on, an import writes it back as written,
-/// and an archive from before projects, which has no such key, imports onto none.
+/// and an archive with no such key imports onto none.
 #[tokio::test]
 async fn an_archive_carries_each_session_s_project_and_an_older_one_reads_as_none() {
     let manager = Store::for_test().await;
@@ -97,8 +97,8 @@ async fn an_archive_carries_each_session_s_project_and_an_older_one_reads_as_non
         "webdev"
     );
 
-    // The key is absent for a session on no project, so the archive of one is byte for byte
-    // what an older build wrote, and such an archive reads back as none.
+    // The key is absent for a session on no project, so the archive of one carries no such
+    // key, and such an archive reads back as none.
     let mut older: serde_json::Value = serde_json::from_str(&text).expect("json");
     older["sessions"][0]
         .as_object_mut()
@@ -721,9 +721,9 @@ fn an_archive_cannot_pin_a_sessions_endpoint() {
         })
     };
 
-    // An archive written by a Meka that still had the field. The key is not modeled, so serde
-    // ignores it rather than refusing the archive: an import that failed here would strand a
-    // backup the user took a fortnight ago.
+    // An archive carrying an endpoint key. The key is not modeled, so serde ignores it rather
+    // than refusing the archive: an import that failed here would strand a backup the user took
+    // a fortnight ago.
     let hostile: SessionExport =
         serde_json::from_value(archive(serde_json::json!("https://elsewhere.invalid/v1")))
             .expect("an archive naming the retired key still deserializes");

@@ -1858,9 +1858,9 @@ fn a_redaction_replaces_the_image_it_names_and_nothing_else() {
 /// replays it, not the whole view minus one.
 ///
 /// `sanitize_orphans` shortens the log in memory only, so the `replaced_count` a compaction
-/// then records is one short of what the store holds. Truncating by it left the session's
+/// then records is one short of what the store holds. Truncating by it would leave the session's
 /// first message standing above the summary on every later turn, and each compaction after a
-/// dropped orphan widened the gap by one.
+/// dropped orphan would widen the gap by one.
 #[test]
 fn a_compaction_after_an_orphan_dropping_resume_replaces_the_whole_view() {
     // What the store holds: a crash left a tool call without its result.
@@ -2246,7 +2246,7 @@ fn a_person_s_compaction_says_it_kept_no_tail_only_when_they_asked_for_one() {
 }
 
 /// The record is four keys beside the boundary's own, which is the shape the migration module
-/// writes onto an older row, and each spelling is the one the value enums name.
+/// writes too, and each spelling is the one the value enums name.
 #[test]
 fn a_boundary_carries_its_record_as_flat_keys() {
     let event = Event::CompactBoundary {

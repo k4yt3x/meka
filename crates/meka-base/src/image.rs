@@ -255,9 +255,9 @@ fn refuse_if_undecodable(bytes: &[u8], format: ImageFormat) -> Result<(), String
 /// corrupted scan, while accepting baseline, progressive, optimized, 4:4:4 and grayscale JPEGs
 /// unchanged.
 ///
-/// The alternative considered and rejected was checking for a trailing `FF D9` end-of-image marker.
-/// It is worse in both directions: it misses corruption that leaves the marker intact, and it
-/// refuses the valid files that carry bytes after it.
+/// The obvious alternative, checking for a trailing `FF D9` end-of-image marker, is worse in both
+/// directions: it misses corruption that leaves the marker intact, and it refuses the valid files
+/// that carry bytes after it.
 ///
 /// The header is read first so this can honor [`MAX_DECODE_ALLOC_BYTES`] the way every other
 /// format does, and the decoder's defaults get two things wrong:

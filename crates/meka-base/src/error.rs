@@ -1432,7 +1432,7 @@ impl MekaError {
                 read_only_skill_sentence(name, remedy)
             }
             Self::UnknownMcpServer { .. } => self.to_string(),
-            // A connector's reason has carried a spawn command line and a URL with its key, which
+            // A connector's reason can carry a spawn command line and a URL with its key, which
             // are for the operator's terminal: the name travels and the reason stays in the log.
             Self::McpServerDisabled { name } => format!(
                 "MCP server '{name}' did not reconnect; it is disabled; the reason is in the Meka \
@@ -1775,8 +1775,8 @@ const _: () = assert!(
 /// Shared by the HTTP host's `provider_response` member and the ACP host's `error.data`, so the
 /// two cannot disagree about how much of an upstream a caller sees. The result never exceeds the
 /// cap and is never longer than the input, because the marker comes out of the budget instead of
-/// being appended to it. Added on top, a body a few bytes over the cap came back larger than it
-/// went in, while telling the reader it had been shortened.
+/// being appended to it. Added on top, a body a few bytes over the cap would come back larger than
+/// it went in, while telling the reader it had been shortened.
 ///
 /// Cuts on a character boundary. Multi-byte text is ordinary here (a provider error in Japanese,
 /// an emoji in a proxy's HTML page) and slicing mid-codepoint panics.
@@ -2176,9 +2176,8 @@ pub fn provider_stream_error(code: &str, message: String) -> MekaError {
 /// `code` is read as a string when it is one, and as an HTTP status when it is a number, which is
 /// how OpenRouter and other gateways relay the upstream status inside a 200 stream; a numeric 429
 /// or 5xx is then retried as the same status arriving as a response would be. Read as a string
-/// only, every numeric code was "unknown" and a mid-stream rate limit ended the turn where the
-/// same limit on the headers would have backed off. `type` is the fallback when there is no string
-/// code.
+/// only, every numeric code would be "unknown" and a mid-stream rate limit would end the turn where
+/// the same limit on the headers backs off. `type` is the fallback when there is no string code.
 ///
 /// The message is `what` happened, then the object as it arrived, cut by
 /// [`bounded_upstream_body`], as an error on a status shows its whole body: a gateway may put the

@@ -124,7 +124,7 @@ impl SseEvent {
     /// Convert to an `axum::response::sse::Event` ready for the SSE response stream.
     pub(crate) fn into_axum(self) -> Event {
         // Fields are written in call order, and clients read `event:` then `data:` as a pair, so
-        // the id goes first, where it always was; a transient event simply has none.
+        // the id goes first; a transient event simply has none.
         let mut event = Event::default();
         if let Some(id) = self.id {
             event = event.id(id.to_string());

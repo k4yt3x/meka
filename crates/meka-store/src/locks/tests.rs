@@ -95,12 +95,11 @@ async fn the_prune_removes_orphan_lock_files_and_leaves_live_and_stray_ones() {
 
 /// The prune's own question, asked of the lock rather than inferred from a snapshot.
 ///
-/// The old rule -- unlink any file whose id is not in the live set -- was justified by a
-/// session's row being committed before its lock file is acquired. That constrains the
-/// creator, not the sweeper: the `SELECT` can finish before a row commits while the `read_dir`
-/// runs after that session's lock file exists. Against a running `meka serve`, 21 of 401 live
-/// sessions lost their lock file, after which a second process attached to a session `serve`
-/// still held and wrote a whole turn into it.
+/// A rule that unlinks any file whose id is not in the live set rests on a session's row being
+/// committed before its lock file is acquired. That constrains the creator, not the sweeper:
+/// the `SELECT` can finish before a row commits while the `read_dir` runs after that session's
+/// lock file exists, so a live session loses its lock file, and a second process can then
+/// attach to a session `serve` still holds and write a whole turn into it.
 ///
 /// The id here is deliberately absent from `sessions`, which is exactly what a row-only rule
 /// would call an orphan. Holding the lock is the only thing standing between it and deletion.

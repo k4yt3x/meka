@@ -4000,7 +4000,7 @@ fn unreachable_provider(rounds: usize) -> Arc<MockProvider> {
     ))
 }
 
-/// The case that motivated this: Meka up, provider unreachable, a schedule firing on its
+/// The case this exists for: Meka up, provider unreachable, a schedule firing on its
 /// interval for the length of the outage. Each fire persists its prompt before the call and
 /// then fails, so without withdrawal the conversation collects one unanswered message per fire.
 #[tokio::test]
@@ -6540,8 +6540,8 @@ async fn a_streamed_request_knows_which_prompt_it_serves() {
 /// The first turn of a new session creates the session and then names it on every request,
 /// the first included.
 ///
-/// The attribution used to be built before the session existed, so a fresh session's whole
-/// first turn went out with no session id: on `chatgpt-subscription` that is a turn without
+/// An attribution built before the session exists sends a fresh session's whole first turn
+/// out with no session id: on `chatgpt-subscription` that is a turn without
 /// the cache affinity, and a second turn keyed to a prefix the cache filed under nothing.
 #[tokio::test]
 async fn a_new_sessions_first_request_names_the_session_the_turn_created() {
@@ -8732,7 +8732,8 @@ async fn a_stop_before_the_provider_answers_vindicates_nothing() {
     );
 }
 
-/// One failed round, as the mock's script sees it: a `500` shaped like the incident.
+/// One failed round, as the mock's script sees it: a `500` from a gateway whose image decoder
+/// threw.
 ///
 /// `retry_after_secs: Some(0)` is honored verbatim by `backoff_delay`, so a test using this
 /// spends no wall clock proving something about classification.
@@ -8756,7 +8757,7 @@ fn one_spent_retry_sequence() -> Vec<Vec<meka_provider::mock::MockEvent>> {
         .collect()
 }
 
-/// The incident the [`MekaError::RetryableProvider`] arm exists for.
+/// The case the [`MekaError::RetryableProvider`] arm exists for.
 ///
 /// A gateway that answers `500` because its own image decoder threw is indistinguishable, from
 /// here, from one that is overloaded. So the retry is honored first and in full, and then the
@@ -9541,7 +9542,7 @@ async fn a_call_of_a_tool_the_wire_does_not_carry_is_refused() {
     );
 }
 
-/// The whole incident, end to end: a deferred tool is callable without `tool_load`, so a model
+/// The whole case, end to end: a deferred tool is callable without `tool_load`, so a model
 /// working from the truncated `[Tool discovery]` summary takes a silently wrong default. The
 /// result has to say so, because the call itself succeeds and there is no error to read.
 #[tokio::test]
@@ -11229,7 +11230,7 @@ fn not_connected(name: &str, required: bool) -> meka_mcp::NotConnected {
     }
 }
 
-/// The point of the change: an optional server that is down must not stop the session. A
+/// The point of gating on `required`: an optional server that is down must not stop the session. A
 /// container without `ida-mcp` should still run every turn that doesn't need IDA.
 #[test]
 fn optional_servers_do_not_gate_the_turn() {
@@ -11343,8 +11344,8 @@ fn a_thinking_only_round_is_nudged_once() {
 }
 
 /// The request is the conversation, whole. A cap on the message count is the obvious way to
-/// bound a request, and it was the wrong one: what it dropped had never been summarized, so a
-/// long session forgot its opening brief with nothing on any surface to say so. Driven through
+/// bound a request, and it is the wrong one: what it drops has never been summarized, so a
+/// long session forgets its opening brief with nothing on any surface to say so. Driven through
 /// a tool round, since a cap applied only at the turn's start would pass a single-request test.
 #[tokio::test]
 async fn every_request_of_a_turn_carries_the_whole_conversation() {
@@ -12795,8 +12796,8 @@ async fn a_turn_reads_the_checklist_back_from_the_conversation_it_starts_on() {
 
 // ---- The screen, live and on a replay of the log ----
 //
-// Every round of review found the screen drawing a session one way live and another once it
-// was resumed. These run real turns, draw each event on the screen's transcript as it arrives,
+// A session the screen draws one way live and another once it is resumed is the failure
+// these guard. They run real turns, draw each event on the screen's transcript as it arrives,
 // then read the session's log back as the screen does when it opens one, and set the two side
 // by side.
 

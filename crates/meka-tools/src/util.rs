@@ -121,7 +121,7 @@ pub(super) fn require_str(
 ) -> Result<String> {
     // Blank is missing. Every caller names a thing (a path, a pattern, a command, a name), and an
     // empty one is never that thing: `file_edit` with an empty `old_string` and `replace_all`
-    // spliced the replacement between every character of the file and reported success.
+    // would splice the replacement between every character of the file and report success.
     string_field(input, field, tool_name)?
         .filter(|value| !meka_base::text::is_blank(value))
         .map(str::to_string)

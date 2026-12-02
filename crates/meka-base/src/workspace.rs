@@ -109,7 +109,7 @@ pub fn search_roots(cwd: &SharedCwd, roots: &SharedRoots) -> Vec<PathBuf> {
 /// contained root is genuinely redundant. A descending walk from the ancestor reaches everything
 /// beneath it, and a write permitted under the ancestor is permitted under its children, so in both
 /// cases keeping the narrower path would only duplicate work. [`glob_roots`] deliberately does not
-/// use this; see its doc comment for the failure that caused.
+/// use this; see its doc comment for the failure that would cause.
 fn retain_broadest(paths: impl IntoIterator<Item = PathBuf>) -> Vec<PathBuf> {
     let mut kept: Vec<PathBuf> = Vec::new();
     for path in paths {
@@ -169,9 +169,9 @@ pub(crate) fn writable_roots(
 /// Exists so the `[Environment context]` block can name the roots that will actually hold, rather
 /// than the roots the session was *asked* for. The two differ: a root that no longer resolves or
 /// resolves elsewhere than it was named, one that is a file, one that is a masked system
-/// directory, and one already contained by another are each dropped here. Listing the request told
-/// the model it could write to paths where the very next write would be refused, and hid the merge
-/// when two roots collapsed into one.
+/// directory, and one already contained by another are each dropped here. Listing the request
+/// would tell the model it could write to paths where the very next write would be refused, and
+/// hide the merge when two roots collapse into one.
 pub(crate) fn usable_roots(
     paths: impl IntoIterator<Item = PathBuf>,
     directories: &Directories,
@@ -306,7 +306,7 @@ pub(crate) fn is_system_root(path: &Path, directories: &Directories) -> bool {
 /// target under them whatever roots the session holds. The shell's environment is already scrubbed
 /// because a leaked secret plus the open network is a live exfiltration vector under prompt
 /// injection; the same secrets sit in `meka.db` at a path any shell can guess, so leaving the disk
-/// door open while guarding the environment one guarded nothing. Canonicalized where they exist, so
+/// door open while guarding the environment one guards nothing. Canonicalized where they exist, so
 /// a symlinked home matches the path the kernel reports; deduplicated because an override can point
 /// both at one place. Each comes with every other path the system gives it ([`other_paths_to`]),
 /// since a mask and a policy's rule hide a path, not a directory. Resolved on every call, never
@@ -1643,9 +1643,9 @@ fn is_or_holds_a_mask(path: &Path) -> bool {
             "/private/tmp",
             "/private/var/tmp",
         ];
-        // Equal to a masked path, or an ancestor of one. The equality test alone left the ancestor
-        // case open: `--additional-workspace-directory /var` was accepted and then un-masked
-        // `/var/tmp` inside the sandbox, measured by writing a file there from a confined
+        // Equal to a masked path, or an ancestor of one. The equality test alone would leave the
+        // ancestor case open: `--additional-workspace-directory /var` would be accepted and then
+        // un-mask `/var/tmp` inside the sandbox, measured by writing a file there from a confined
         // shell and finding it on the host. `starts_with` is component-wise, so `/vary` is
         // not an ancestor of `/var/tmp`.
         if MASKED
@@ -1744,8 +1744,8 @@ const NOT_UNICODE: &str = "resolves to a path that is not valid Unicode";
 /// and what the write fence, the prompt and every relative tool path are then derived from.
 ///
 /// One definition because the working directory is the writable boundary at `workspace` and the
-/// directory a scheduled gate is re-checked in, and each door once judged it with its own subset of
-/// these checks and recorded its own spelling.
+/// directory a scheduled gate is re-checked in, and a door judging it with its own subset of these
+/// checks would record its own spelling.
 pub fn accept_cwd(path: &Path) -> crate::error::Result<PathBuf> {
     judge_directory(path).map_err(|reason| {
         crate::error::MekaError::Usage(format!("working directory '{}' {reason}", path.display()))
@@ -2074,7 +2074,7 @@ pub fn accept_recorded_worker_scope(
 /// it: every directory of a stated scope, judged by [`accept_worker_scope`] at spawn and again
 /// on a follow-up, or the parent's own working directory at spawn, which a bare worker keeps
 /// across a follow-up and which is judged here once the parent may have moved. Two doors deciding
-/// this separately is how one of them came to resume a writer under a directory the other refused.
+/// this separately would let one of them resume a writer under a directory the other refused.
 ///
 /// `writes` says what the worker does there. A directory it writes must lie within the parent's
 /// [`writable_roots`] while the parent is at `workspace`, judged component-wise, so a sub-agent's
@@ -2171,8 +2171,8 @@ pub(crate) fn is_within_roots(path: &std::path::Path, roots: &[PathBuf]) -> bool
 /// where `L` is a symlink lands where the kernel lands, not where the text suggests. A link whose
 /// target is missing is followed too, its target spliced into the walk, so a name behind it is
 /// judged where the open would fail rather than at the link: left at the link, a dangling link
-/// inside the roots answered "not found" for a missing target and "outside" for one that was
-/// there, and told a confined session which paths outside exist.
+/// inside the roots would answer "not found" for a missing target and "outside" for one that is
+/// there, and tell a confined session which paths outside exist.
 ///
 /// What this closes is the deterministic escape: a symlink already planted on the path resolves
 /// here and is caught by the boundary check that follows. What it does not close is the race, since
@@ -2321,8 +2321,8 @@ pub struct WriteScope {
     locks: WriteLocks,
     /// Set only by [`WriteScope::deny_all`]. A separate flag rather than an empty root list,
     /// because an empty list does not mean "nothing": [`writable_roots`] always folds in the cwd,
-    /// so the closed fallback was in fact a cwd-wide grant. There has to be a state that means
-    /// *no* root, and the root list cannot express it.
+    /// so as the closed fallback it would in fact be a cwd-wide grant. There has to be a state
+    /// that means *no* root, and the root list cannot express it.
     denied: bool,
     /// The installation whose own directories no workspace root reaches.
     directories: Directories,
@@ -2595,7 +2595,7 @@ impl WriteScope {
 /// into `<root>/<pattern>`, and a glob's `*` does not cross `/`, so a workspace of `/work` plus
 /// `cwd = /work/main` would answer `*.md` from `/work/*.md` alone and miss `/work/main/README.md`
 /// entirely. That is the exact "the agent says a file you can see doesn't exist" failure multi-root
-/// support was added to prevent, so nested roots are all kept and the caller deduplicates the
+/// support exists to prevent, so nested roots are all kept and the caller deduplicates the
 /// matches instead.
 pub fn glob_roots(cwd: &SharedCwd, roots: &SharedRoots) -> Vec<PathBuf> {
     let mut kept: Vec<PathBuf> = Vec::new();

@@ -1444,8 +1444,8 @@ fn unrun_update(card: String, view: Option<LiveOutputMode>) -> SessionUpdate {
     SessionUpdate::ToolCallUpdate(update)
 }
 
-/// A notice of the runtime's as the old engine's builders word it. A redaction is an advisory; a
-/// form or a link nobody could show is declined in the words the editor has always been given.
+/// A notice of the runtime's as the port's builders word it. A redaction is an advisory; a form or
+/// a link nobody could show is declined in the port's own words for it.
 fn editor_notice(notice: &Notice) -> meka_base::ports::Notice {
     let kind = match &notice.kind {
         NoticeKind::StageDirection => meka_base::ports::NoticeKind::StageDirection,

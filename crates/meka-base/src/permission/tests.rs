@@ -112,7 +112,7 @@ fn capture_logs() -> crate::streams::capture::CapturedLogs {
 /// The warn arm is reached by any row holding a value this build does not resolve: without the
 /// warning the level silently becomes the configured default and the only later clue is a
 /// message naming a level the row was never created at. Collapsing the two into a bare `None`
-/// is a one-character edit that nothing caught.
+/// is a one-character edit that nothing else would catch.
 #[test]
 fn an_unreadable_recorded_permission_warns_where_an_absent_one_is_silent() {
     let captured = capture_logs();
@@ -355,9 +355,9 @@ fn a_clone_shares_the_level_and_the_approvals_switch() {
 
 /// A recorded level the enabled set excludes is read as no level at all, and said so once.
 ///
-/// Every host reads a session's row through this. Before there was one definition the screen
-/// warned, ACP logged at `debug!` and the HTTP re-attach said nothing, so the same row was
-/// loud on one surface and silent on the other two.
+/// Every host reads a session's row through this. With a definition per host the screen could
+/// warn, ACP log at `debug!` and the HTTP re-attach say nothing, so the same row would be loud
+/// on one surface and silent on the other two.
 #[test]
 fn a_recorded_level_the_enabled_set_excludes_is_admitted_as_none_with_one_warning() {
     let captured = capture_logs();

@@ -54,8 +54,8 @@ pub(super) fn only_root_can_write(path: &std::path::Path) -> bool {
 /// A regular file with at least one execute bit set.
 ///
 /// Named so the rule can be exercised on a file a test can actually create. Inline in
-/// [`bwrap_on_path`] it was reachable only through `$PATH`, and both halves of the conjunction were
-/// mutable without any test noticing.
+/// [`bwrap_on_path`] it would be reachable only through `$PATH`, and both halves of the conjunction
+/// would be mutable without any test noticing.
 pub(super) fn is_executable_file(metadata: &std::fs::Metadata) -> bool {
     use std::os::unix::fs::PermissionsExt;
 

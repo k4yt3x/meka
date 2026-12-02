@@ -252,7 +252,7 @@ pub(super) fn render_skill_section(
 /// The paragraph naming skill directories that could not be loaded, or an empty string.
 ///
 /// A skill absent from this index is one the model has no reason to ask for, so making `skill_read`
-/// honest about a name it is never given closed only half the hole. Somebody drops a procedure into
+/// honest about a name it is never given closes only half the hole. Somebody drops a procedure into
 /// the store, its frontmatter has a typo, and from inside the session that is indistinguishable
 /// from a procedure nobody wrote.
 ///

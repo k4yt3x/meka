@@ -774,8 +774,8 @@ fn mark_the_start(hold: Option<&std::path::Path>) {
 /// `TurnInFlight` are skipped: a transient provider 502 would otherwise be replayed for the full
 /// 24h TTL, defeating the point of an idempotent retry; `TurnInFlight` means the turn was never
 /// attempted at all; and `TurnCanceled` means it was interrupted, which is a fact about one
-/// attempt rather than about the request. Caching that one pinned "canceled" as the answer for the
-/// next 24 hours, so the retry the cancellation invites could never run. A spent login, which
+/// attempt rather than about the request. Caching that one would pin "canceled" as the answer for
+/// the next 24 hours, so the retry the cancellation invites could never run. A spent login, which
 /// `failure` names, is a fact about the account that the login its 422 asks for changes, so the
 /// retry after that login has to run, as the retry after the reload an account renamed or removed
 /// while in use asks for does. In all four cases the ticket's `Drop` clears the `Pending` entry so

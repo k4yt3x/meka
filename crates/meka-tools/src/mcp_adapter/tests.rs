@@ -176,7 +176,7 @@ fn meka_only_parameters_are_not_forwarded_to_the_server() {
 }
 
 /// A tool taking no arguments still sends `{}` rather than nothing, and a non-object input is
-/// passed through as "no arguments" the way it always was.
+/// passed through as "no arguments".
 #[test]
 fn stripping_leaves_an_argumentless_call_intact() {
     assert_eq!(
@@ -194,11 +194,11 @@ fn stripping_leaves_an_argumentless_call_intact() {
 /// The gate in `meka_agent` refuses a tool at `workspace` when it both exceeds the level and
 /// `runs_outside_confinement()`. The trait default is the *permissive* answer (`false`), so the
 /// three-line override on `McpToolAdapter` is the only thing making a real MCP call qualify --
-/// delete it and the gate never fires, and `workspace` again forwards unannotated calls to a
-/// server process Meka spawns but does not sandbox.
+/// delete it and the gate never fires, and `workspace` forwards unannotated calls to a server
+/// process Meka spawns but does not sandbox.
 ///
-/// Nothing asserted it. The agent-side test builds its own fixture tool with its own override,
-/// so it exercises the gate's logic and never touches the adapter that feeds it.
+/// The agent-side test builds its own fixture tool with its own override, so it exercises the
+/// gate's logic and never touches the adapter that feeds it.
 #[test]
 fn an_mcp_tool_reports_itself_as_running_outside_confinement() {
     use crate::Tool;
@@ -226,9 +226,9 @@ fn an_mcp_tool_reports_itself_as_running_outside_confinement() {
 /// server config, neither of which survives the erasure into `Arc<dyn Tool>`, so it has to
 /// happen inside `from_tools` on the discovery path.
 ///
-/// Deliberately not a `#[cfg(test)]` construction of an adapter: the thing that broke on
-/// `serve` and `acp` was the *path*, so this drives `connect_one` against a live stdio peer
-/// with no registry attached at discovery time, which is the ordering both hosts use.
+/// Deliberately not a `#[cfg(test)]` construction of an adapter: on `serve` and `acp` the *path*
+/// is what can break, so this drives `connect_one` against a live stdio peer with no registry
+/// attached at discovery time, which is the ordering both hosts use.
 #[cfg(unix)]
 #[tokio::test]
 async fn discovery_defers_every_tool_the_eager_allowlist_does_not_name() {
@@ -266,7 +266,7 @@ async fn discovery_defers_every_tool_the_eager_allowlist_does_not_name() {
         .expect("the configured entry");
 
     // No registry attached yet: `Assembly::build` starts the connector before any session
-    // exists, so this is the ordering that made the marks vanish.
+    // exists, so this is the ordering in which the marks could vanish.
     meka_mcp::testing::connect_one(
         Arc::clone(&entry),
         Arc::clone(&manager),
@@ -370,8 +370,8 @@ async fn discovery_follows_the_server_s_deferral_for_the_tools_it_does_not_name(
 /// Ending the reconnect path at the transport is justified by "the tool adapters already exist
 /// and resolve the live peer at dispatch time", which is true of dispatch and not of the list.
 /// A fresh `initialize` produces no `tools/list_changed`, because the client is the one
-/// expected to list, so a server redeployed with a tool dropped kept being advertised for the
-/// life of the process and one added was never learned.
+/// expected to list, so a server redeployed with a tool dropped would keep being advertised for
+/// the life of the process and one added would never be learned.
 ///
 /// Driven against a real peer, because the whole claim is about what happens on the wire. The
 /// stub serves one `tools/list` and exits, which both delivers the first tool set and closes
@@ -492,8 +492,8 @@ async fn shutdown_runs_while_the_manager_is_still_shared() {
     );
 
     // Runs anyway. That this compiles at all is half the guard: the shutdown taking `&self` is
-    // what makes it reachable, and a change back to `self` would fail here rather than silently
-    // restoring the warn-and-skip behavior at runtime.
+    // what makes it reachable, and a change to `self` would fail here rather than silently
+    // skipping the close at runtime.
     manager.shutdown_within(meka_mcp::SHUTDOWN_BUDGET).await;
 
     // A `Pending` entry has no service, so it is left as it was; only `Connected` entries carry
@@ -547,8 +547,7 @@ async fn subagent_registry_also_explains_an_unconnected_server() {
 }
 
 /// `tool_load` is the path a model actually takes: the tool is absent from its catalog, so
-/// it reaches for the documented way to load a deferred tool first. Found by watching a real
-/// model do exactly that and get "not registered" back.
+/// it reaches for the documented way to load a deferred tool first.
 #[tokio::test]
 async fn load_tool_explains_an_unconnected_server() {
     use crate::ToolRegistry;
@@ -782,8 +781,8 @@ fn fixture_tool(name: &str) -> Arc<McpTool> {
 /// Discovery happens before any session exists on `meka serve` and `meka acp` --
 /// `start_connector` runs in `Assembly::build`, `attach_registry` at `session/new` -- so a
 /// deferred mark that is only pushed to the registries attached *at discovery time* reaches
-/// nothing on either host. Lazy MCP loading was silently inert there: every `mcp__*` schema
-/// shipped on every request, and `tool_catalog` called them enabled.
+/// nothing on either host. Lazy MCP loading would be silently inert there: every `mcp__*`
+/// schema would ship on every request, and `tool_catalog` would call them enabled.
 ///
 /// The sibling of `attach_registry_races_with_update_without_losing_tools`, which asserts the
 /// tools arrive and says nothing about how they arrive marked.
@@ -979,9 +978,8 @@ async fn a_follower_is_subscribed_before_the_registrys_own_subscription_ends() {
 
 /// `update_server_tools` racing against `attach_registry` must not lose updates: every
 /// published tool list must reach every session that attaches before or during the publish,
-/// with no silent miss window. Regression guard for the race fixed in
-/// [`McpClientManager::subscribe`] where the original "read snapshot → push registry"
-/// order let updates land in the gap.
+/// with no silent miss window. [`McpClientManager::subscribe`] pushes before it replays, since
+/// a "read snapshot → push registry" order would let updates land in the gap.
 #[tokio::test]
 async fn attach_registry_races_with_update_without_losing_tools() {
     use std::sync::Arc;

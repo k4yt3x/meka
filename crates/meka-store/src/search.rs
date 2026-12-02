@@ -9,9 +9,8 @@
 //! Every insert into `messages` goes through [`insert_message`], which writes the index row in the
 //! same transaction. A delete reaches the index through a trigger on `messages`, so a cascade from
 //! `sessions` is covered. [`reconcile_index`] runs on every open and puts right whatever neither
-//! did: the first open after the index was introduced, an index another build made to another
-//! definition of the words, a door this module does not know about, a restore that lost the
-//! index.
+//! did: an empty index beside stored messages, an index made to another definition of the words,
+//! a door this module does not know about, a restore that lost the index.
 
 use std::{collections::HashMap, sync::LazyLock};
 
@@ -324,14 +323,14 @@ pub(super) struct NewMessage<'a> {
 ///
 /// The table is created by the schema ledger; the triggers are created here and nowhere else, for
 /// the reasons `crate::memory::reconcile_index` gives. Two questions, in order. Are the
-/// triggers this build's, definition comment and all? If not, the index was built by another
-/// build, or never: the triggers are replaced and the index emptied in one transaction, so a
+/// triggers this build's, definition comment and all? If not, the index was built to another
+/// definition, or never: the triggers are replaced and the index emptied in one transaction, so a
 /// crash between the two cannot leave matching triggers over an index built to the old
 /// definition, and the fill that follows is [`repair_a_desynced_index`]'s, which the emptied
 /// index now needs. Otherwise, does the index hold one row per message? If not, the rows without
-/// an entry are indexed and the entries without a row dropped. The first open after the index was
-/// introduced takes the first path, which is also why the ledger step leaves it empty: the words
-/// are Meka's reading of a row, and a migration may not call Meka.
+/// an entry are indexed and the entries without a row dropped. An index the ledger has just made
+/// has no triggers yet and takes the first path, which is also why the ledger step leaves it
+/// empty: the words are Meka's reading of a row, and a migration may not call Meka.
 ///
 /// Cheap when nothing is wrong, which is every open but the first: one `sqlite_master` read and
 /// two counts.

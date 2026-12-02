@@ -154,9 +154,9 @@ pub(crate) async fn run_session_subcommand(
             }
             // A name that resolved to nothing is a refusal like any other, and has to reach the
             // exit code the same way: `delete_sessions` never learns these ids, so leaving it to
-            // report them exited 0 on `meka session remove <good> <typo>` and a script could not
-            // tell the typo from success. Clap cannot catch this, because a prefix is not a `Uuid`,
-            // so the check lives here.
+            // report them would exit 0 on `meka session remove <good> <typo>` and a script could
+            // not tell the typo from success. Clap cannot catch this, because a prefix is not a
+            // `Uuid`, so the check lives here.
             //
             // Skipped only when every id the user named failed to resolve and no sweep was asked
             // for, because `delete_sessions` would then read the empty list as "no ids given" and

@@ -65,8 +65,8 @@ pub enum MockEvent {
     /// Caps an in-flight thinking block. `opaque` carries whichever wire shape the script is
     /// standing in for: a Claude signature, or a Responses reasoning item's sealed content. The
     /// agent treats it as pass-through (see [`meka_base::ports::EngineEvent::ThinkingBlock`]),
-    /// so a script sets it to check that the turn it records can be replayed. Defaulted so existing
-    /// scripts keep loading.
+    /// so a script sets it to check that the turn it records can be replayed. Defaulted, so a
+    /// script may leave it out.
     ThinkingComplete {
         #[serde(default)]
         opaque: Option<meka_base::conversation::OpaqueReasoning>,
@@ -250,7 +250,7 @@ pub struct MockProvider {
     /// Recorded because some behavior is only observable in the *request*: whether the checkpoint
     /// turn is handed the whole conversation, or emits two consecutive user turns. A test that
     /// rebuilds the expected list itself asserts on its own arithmetic and passes even when the
-    /// production path is reverted, which is worse than no test at all.
+    /// production path is broken, which is worse than no test at all.
     completions: Mutex<Vec<Vec<Message>>>,
     /// The prompt each `complete` call was attributed to, in call order: a sub-agent under
     /// `--no-stream` runs this way, and whether it carried its parent's prompt id is visible
@@ -270,11 +270,11 @@ pub struct MockProvider {
     completion_tools: Mutex<Vec<Vec<String>>>,
     /// What each [`Provider::stream`] call was handed, in order.
     ///
-    /// The streaming counterpart to [`Self::completions`], and added for the same reason plus one
+    /// The streaming counterpart to [`Self::completions`], recorded for the same reason plus one
     /// more: some behavior is only observable in the request and only on the streaming path.
     /// Whether every round of a turn carries the whole conversation, for instance, cannot be seen
-    /// in the response at all, so a test that did not record this had nothing to assert against
-    /// and passed with the production path reverted.
+    /// in the response at all, so without this record a test has nothing to assert against and
+    /// passes with the production path broken.
     streams: Mutex<Vec<RecordedStream>>,
     /// Told each time a `stream` call is recorded, for a test that waits for the provider to be
     /// asked rather than yielding until it has been.

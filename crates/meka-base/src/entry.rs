@@ -183,8 +183,8 @@ pub(crate) const MAX_ENTRY_NAME_CHARS: usize = 64;
 /// wedges. A row whose name reached the column past the tools is listed to the model in the
 /// `[Memory]` index and then refused by `memory_read`, `memory_delete`, `meka memory remove` and
 /// `DELETE /v1/memories/{name}` alike, while `meka memory export` refuses the whole run on its
-/// account. Nothing Meka ships could remove it; the only exit was raw `sqlite3`, which is what this
-/// store was built to stop needing.
+/// account. Nothing Meka ships could remove it; the only exit would be raw `sqlite3`, which is what
+/// this store was built to stop needing.
 ///
 /// There is deliberately no length cap, so no stored name can be beyond reach.
 ///
@@ -221,8 +221,8 @@ pub fn validate_entry_name(name: &str, noun: &str) -> Result<(), String> {
         return Err(format!("{noun} name cannot be empty"));
     }
     // Characters, as the message says. The class below is ASCII, so a name that passes it counts
-    // the same either way; a name that will not pass it was refused here first, for a length
-    // the reader could see was under the limit.
+    // the same either way; counted in bytes, a name that will not pass it would be refused here
+    // first, for a length the reader can see is under the limit.
     if name.chars().count() > MAX_ENTRY_NAME_CHARS {
         return Err(format!(
             "{noun} name '{name}' exceeds {MAX_ENTRY_NAME_CHARS} characters"

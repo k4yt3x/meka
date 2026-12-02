@@ -509,7 +509,7 @@ impl Api {
         let query = export(c"QueryProcessSecurityEnvironmentSupport")?;
         let version = export(c"IsProcessSecurityEnvironmentVersionSupported")?;
         // SAFETY: the four exports have these signatures on every build that has them, as mxc's
-        // bindings state and the spike measured.
+        // bindings state and as measured.
         Ok(unsafe {
             Api {
                 create: std::mem::transmute::<usize, CreateFn>(create),

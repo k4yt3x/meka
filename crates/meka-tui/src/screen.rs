@@ -3100,7 +3100,7 @@ impl<'held> Screen<'held> {
             }
             // Pickers rather than listings: what each thing is, in a row, and the pick runs or
             // shows it, which is what a person who typed the command is there for. The columns a
-            // terminal table carried (priority, age, tags, elapsed) are the show panel's.
+            // terminal table carries (priority, age, tags, elapsed) are the show panel's.
             SlashCommand::SkillList => {
                 let index = meka_base::skills::discover_skills_in_roots(&self.launch.skill_roots);
                 if index.skills.is_empty() {

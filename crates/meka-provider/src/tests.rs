@@ -179,8 +179,8 @@ async fn a_stop_ends_the_wait_for_a_body_at_once() {
 }
 
 /// A refused status can arrive with its body withheld, and the client runs no clock on a
-/// reply, so that body is read under the token like every other: a peer that sent the status
-/// and nothing more held a canceled turn for as long as it pleased.
+/// reply, so that body is read under the token like every other: unraced, a peer that sends the
+/// status and nothing more holds a canceled turn for as long as it pleases.
 #[tokio::test]
 async fn a_stop_ends_the_wait_for_a_refused_replys_body_at_once() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -402,16 +402,15 @@ async fn each_profile_resolves_its_own_thinking_mode() {
 }
 
 /// Resolving a `claude-subscription` device id mints one and writes `config.toml`, and
-/// `profiles` here is a snapshot, so a resolver called per request never saw what it had just
-/// persisted. It minted another every time, for an identifier whose whole purpose is to stay
-/// the same, and took the config lock to write it on every context poll and status query.
+/// `profiles` here is a snapshot, so a resolver called per request would never see what it had
+/// just persisted: it would mint another every time, for an identifier whose whole purpose is to
+/// stay the same, and take the config lock to write it on every context poll and status query.
 ///
 /// Isolated, because the thing under test *writes a config file and takes a cross-process file
-/// lock*. Unisolated it read the developer's real `~/.claude.json`, then `create_dir_all`ed and
-/// `flock`ed `~/.config/meka` with no timeout, so a `meka` running in another
-/// terminal would hang `cargo test` outright. It escaped rewriting the real `config.toml` only
-/// because `persist` bails when no profile of that name is there to write into, which is luck
-/// rather than design: a developer with a profile named `sub` had their device id rewritten.
+/// lock*. Unisolated it would read the developer's real `~/.claude.json`, then `create_dir_all`
+/// and `flock` `~/.config/meka` with no timeout, so a `meka` running in another terminal would
+/// hang `cargo test` outright, and a developer with a profile named `sub` would have its device
+/// id rewritten in the real `config.toml`.
 #[tokio::test]
 async fn a_device_id_is_resolved_once_per_profile_however_often_it_is_asked_for() {
     let mut profiles = profiles(&["sub"]);
@@ -451,7 +450,8 @@ async fn a_device_id_is_resolved_once_per_profile_however_often_it_is_asked_for(
 }
 
 /// The device id is on disk before the first request asks for it. Resolved lazily, the first
-/// `settings` call wrote `config.toml` under the config lock on whatever runtime thread asked.
+/// `settings` call would write `config.toml` under the config lock on whatever runtime thread
+/// asked.
 #[tokio::test]
 async fn device_ids_are_resolved_ahead_of_the_first_request() {
     let mut profiles = profiles(&["sub"]);
@@ -613,7 +613,7 @@ async fn two_profiles_on_one_account_share_its_credential() {
 }
 
 /// The refusal every turn-running site depends on. Falling back to the default here would put
-/// the conversation on another account without saying so, which is the bug being fixed.
+/// the conversation on another account without saying so.
 #[tokio::test]
 async fn an_unconfigured_profile_is_refused_by_name_and_lists_what_exists() {
     let registry = provider_registry_for_test(profiles(&["work", "personal"])).await;
@@ -634,8 +634,7 @@ async fn an_unconfigured_profile_is_refused_by_name_and_lists_what_exists() {
     assert!(error.contains("personal"), "lists all of them: {error}");
 }
 
-/// The empty case says so rather than trailing a colon into nothing. This is also the state a
-/// store carried forward with no resolvable provider lands in.
+/// The empty case says so rather than trailing a colon into nothing.
 #[tokio::test]
 async fn no_profiles_at_all_says_so() {
     let registry = provider_registry_for_test(profiles(&[])).await;
@@ -656,8 +655,8 @@ async fn a_configured_profile_resolves() {
     );
 }
 
-/// `AuthCredential` derived `Debug` over its plaintext, and a provider struct holding one is
-/// exactly the kind of thing that lands in a `{:?}` during a bad afternoon.
+/// A derived `Debug` on `AuthCredential` would print its plaintext, and a provider struct
+/// holding one is exactly the kind of thing that lands in a `{:?}` during a bad afternoon.
 #[test]
 fn only_a_well_formed_request_id_is_carried_forward() {
     for rejected in [
@@ -871,9 +870,9 @@ fn user_with_images_appends_image_blocks_after_text() {
 
 /// A `tool_result` whose `content` is a bare string is refused, not silently wrapped.
 ///
-/// `content` is a list, and the bare-string form must stay unparseable: the release script is
-/// the only thing that converts those rows, and a silent wrap here would make it optional while
-/// leaving it the only converter.
+/// `content` is a list, and the bare-string form must stay unparseable: only the migration
+/// module knows a shape Meka does not write, and a silent wrap here would be a second place that
+/// knows it.
 #[test]
 fn a_tool_result_content_written_as_a_string_no_longer_parses() {
     let stored =
@@ -893,10 +892,9 @@ fn a_tool_result_content_written_as_a_string_no_longer_parses() {
 
 /// Every shape survives a round trip, and `Sealed` omits an id it does not have.
 ///
-/// Named for what it can actually check. There is no backward compatibility to test: 0.42 reads
-/// only this shape, and a store written by an earlier release is brought forward by the
-/// migration script, not by serde. The `skip_serializing_if` is the part worth pinning -- drop
-/// it and every id-less sealed block starts writing `"id":null` into the log.
+/// Named for what it can actually check: serde reads only this shape, and only the migration
+/// module knows any other. The `skip_serializing_if` is the part worth pinning -- drop it and
+/// every id-less sealed block starts writing `"id":null` into the log.
 #[test]
 fn every_opaque_shape_round_trips_and_an_absent_id_is_not_written() {
     for (stored, expected) in [
@@ -1060,10 +1058,9 @@ fn arguments_that_are_not_an_object_are_refused_with_what_was_sent() {
     );
 }
 
-/// Regression test for the "silent `{}` fallback" bug: a tool call with unparseable JSON
-/// arguments must be refused via [`StreamEvent::ToolCallRefused`] rather than replayed with
-/// an empty input object (which would run the tool on whatever defaults it happens to
-/// tolerate).
+/// A tool call with unparseable JSON arguments must be refused via
+/// [`StreamEvent::ToolCallRefused`] rather than replayed with an empty input object (which would
+/// run the tool on whatever defaults it happens to tolerate).
 #[tokio::test]
 async fn finalize_tool_call_accumulators_rejects_invalid_json() {
     let mut accumulators = std::collections::HashMap::new();
@@ -1250,13 +1247,9 @@ fn every_supported_backend_builds() {
 /// The inverse of [`every_supported_backend_builds`], and iterating the list for the same
 /// reason: a sixth backend is covered the day it is added.
 ///
-/// Written after `openai-responses` and `openai-chat-completions` were found silently
-/// *accepting* an OAuth bundle: they matched it, kept the bearer, discarded `refresh_token` and
-/// `expires_at`, and were constructed with no `token_store`, so the credential could never
-/// refresh and the profile stopped working at expiry with nothing naming why. Their three
-/// siblings had refused the mismatch since they were written. Only these two had no test, and
-/// only these two were wrong, which is the whole argument for asserting this over the list
-/// rather than one backend at a time.
+/// A backend silently *accepting* an OAuth bundle it cannot serve would keep the bearer, discard
+/// `refresh_token` and `expires_at`, and be constructed with no `token_store`, so the credential
+/// could never refresh and the profile would stop working at expiry with nothing naming why.
 #[test]
 fn every_supported_backend_refuses_the_credential_kind_it_does_not_take() {
     for backend in Backend::ALL {
@@ -1388,7 +1381,7 @@ fn a_chatgpt_subscription_profile_builds_from_an_oauth_token() {
 /// A subscription provider is built only with the account its credential is stored under.
 ///
 /// It writes refreshed tokens back to that `account_credentials` row. A default in its place
-/// (the backend name) was a second answer to a question the registry already answers: the row
+/// (the backend name) would be a second answer to a question the registry already answers: the row
 /// would be one no account names, `account list` would report it as an orphan, and the real
 /// account's credential would stay stale.
 #[test]

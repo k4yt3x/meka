@@ -202,7 +202,7 @@ fn an_unresolved_name_in_the_command_does_not_bar_the_server() {
     assert!(!unresolved.in_secret_bearing_fields);
 }
 
-/// `headers_helper` is a command line like `command`, and was the one field the walk skipped.
+/// `headers_helper` is a command line like `command`, and the walk expands it as it does the rest.
 #[test]
 fn the_headers_helper_is_expanded_too() {
     let mut config: McpServerConfig = toml::from_str(

@@ -331,7 +331,7 @@ impl EditorFiles {
 
 /// What the editor's refusal of an `fs/*` call is to a file tool: one that will not serve the path
 /// is not the editor's, so the disk is; any other may be an editor holding unsaved text, and
-/// fails the call in the words the call has always failed in.
+/// fails the call in the words `classify_fs_error` gives the failure.
 fn refused<T>(method: &str, error: &agent_client_protocol::Error) -> Served<T> {
     let error = classify_fs_error(method, error);
     if error.is_unservable_path() {

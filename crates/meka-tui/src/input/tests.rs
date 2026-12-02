@@ -108,7 +108,7 @@ fn the_composer_keys_mean_what_the_docs_say() {
     }
 }
 
-/// Ctrl+D leaves only on an empty composer; with text it is the editing key it always was.
+/// Ctrl+D leaves only on an empty composer; with text it is an editing key.
 /// Up and Down recall entries only at the composer's edges, or from an entry that stands as
 /// recalled, wherever its cursor is.
 #[test]

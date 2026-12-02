@@ -1,8 +1,8 @@
 use super::*;
 
 /// An `Idempotency-Key` names the client's unit of work, so reusing one across two sessions is
-/// the natural thing to do. Without the session in the key, the second request replayed the
-/// first session's transcript and its turn never ran.
+/// the natural thing to do. Without the session in the key, the second request would replay the
+/// first session's transcript and its turn would never run.
 #[tokio::test]
 async fn the_same_key_against_two_sessions_does_not_cross_answer() {
     let cache = IdempotencyCache::new(Duration::from_secs(60));
@@ -41,7 +41,7 @@ async fn the_same_key_against_two_sessions_does_not_cross_answer() {
 }
 
 /// An envelope is a whole turn response, so a thousand of them is memory the count cap alone
-/// never bounded.
+/// does not bound.
 #[tokio::test]
 async fn a_token_cannot_hold_more_than_its_byte_budget() {
     let mut cache = IdempotencyCache::new(Duration::from_secs(60));

@@ -1568,7 +1568,7 @@ async fn a_paused_clock_stands_still_while_the_store_answers() {
     sleeper.abort();
 }
 
-// The reported defect.
+// A start right behind a turn's end.
 
 /// A start called the moment a stopped turn's end is seen is admitted. The stopped turn takes its
 /// unanswered prompt back, which the engine writes after its own end: a session that said the
@@ -4642,7 +4642,7 @@ async fn a_turn_that_is_not_held_is_not_stopped_when_its_observer_falls_behind()
     assert_eq!(ended.ending.status, TurnStatus::Succeeded);
 }
 
-// What the audit of the settings and the absence rules added.
+// More of the settings and the absence rules.
 
 /// The deadline of a held turn that ended within its grace does not stop the next turn: a turn
 /// that is not held runs on past the moment the first would have been abandoned.
@@ -5648,7 +5648,7 @@ async fn an_item_withdrawn_is_told_why_and_no_other_change_says_a_withdrawal() {
 
 /// An item put off or given up on keeps its error as the process states it: put off for a refusal,
 /// then given up on past the ceiling with what that attempt recorded, and given up on for a turn
-/// that failed for good. A process that states none records none, as a put-off always has.
+/// that failed for good. A process that states none records none, as a put-off always does.
 #[tokio::test(start_paused = true)]
 async fn an_item_put_off_or_given_up_keeps_its_error_as_the_process_states_it() {
     let stating: ItemErrorText = Arc::new(|error: &MekaError| format!("stated: {error}"));

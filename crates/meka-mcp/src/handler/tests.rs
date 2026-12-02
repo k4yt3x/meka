@@ -69,7 +69,7 @@ fn convert_tool_result_content_image_passthrough() {
     }
 }
 
-/// The bug this whole path guards: a server that declares one format and sends another. The
+/// The case this whole path guards: a server that declares one format and sends another. The
 /// declared type must not reach the provider, which sniffs and answers 400.
 #[test]
 fn convert_tool_result_content_image_media_type_comes_from_bytes() {

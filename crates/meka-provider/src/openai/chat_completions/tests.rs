@@ -1114,7 +1114,7 @@ async fn a_stream_that_breaks_off_delivers_the_calls_that_arrived() {
 }
 
 /// A gateway that ends the response after the final `finish_reason` chunk and never writes
-/// `[DONE]` has delivered a complete message; failing it dropped every tool call of the turn.
+/// `[DONE]` has delivered a complete message; failing it would drop every tool call of the turn.
 /// A close with no `finish_reason` seen is still the truncation the check exists for.
 #[tokio::test]
 async fn a_close_after_finish_reason_completes_the_message() {
@@ -1571,7 +1571,7 @@ fn openai_request_body_max_output_tokens_override_without_effort() {
 }
 
 /// `effort` alone sends no output cap: the endpoint's default is its own fact, and a guessed
-/// 32k floor was refused by every model with a smaller cap.
+/// 32k floor would be refused by every model with a smaller cap.
 #[test]
 fn openai_request_body_effort_alone_sends_no_output_cap() {
     let provider = {
@@ -1776,8 +1776,7 @@ fn openai_request_body_with_tool_calls() {
 }
 
 /// An inbox item read at a round boundary is text beside the round's tool results. This wire
-/// has no room for it inside a `tool` message, so it follows them as a `user` message; before
-/// this the branch that emitted tool messages dropped every text block beside them.
+/// has no room for it inside a `tool` message, so it follows them as a `user` message.
 #[test]
 fn text_beside_tool_results_follows_the_tool_messages_as_a_user_message() {
     let provider = {
@@ -2103,8 +2102,8 @@ fn openai_tool_definitions_use_standard_chat_completions_format() {
     assert!(openai_tools[0].get("parameters").is_none());
 }
 
-/// An error object in a 200 stream ends the turn as a failure. Read past, it left the partial
-/// answer committed as complete with no error and no retry. The read loop announces the
+/// An error object in a 200 stream ends the turn as a failure. Read past, it would leave the
+/// partial answer committed as complete with no error and no retry. The read loop announces the
 /// failure on the channel; this asserts the classification it hands back.
 #[tokio::test]
 async fn an_error_object_mid_stream_fails_the_turn() {

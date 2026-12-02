@@ -1,8 +1,8 @@
 use super::*;
 
-/// Regression test for the umask-dependent permission bug: the session database file stores
-/// OAuth tokens and MCP credentials, so it must be readable by the owner only (0600) and the
-/// surrounding directory by the owner only (0700), regardless of the user's umask.
+/// The store's files are private whatever the umask: the session database file stores OAuth
+/// tokens and MCP credentials, so it must be readable by the owner only (0600) and the
+/// surrounding directory by the owner only (0700).
 #[cfg(unix)]
 #[tokio::test]
 async fn session_db_file_mode() {

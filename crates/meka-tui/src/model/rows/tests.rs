@@ -603,7 +603,7 @@ async fn a_prompt_runs_under_the_level_its_turn_recorded_through_the_runtime() {
         .write(Some(recorded), vec![asked("in a recorded turn")])
         .await;
     fixture
-        .write(None, vec![asked("before turns were recorded")])
+        .write(None, vec![asked("in no recorded turn")])
         .await;
     let read = fixture.drawn_whole().await;
     assert_eq!(ran(&read), vec![
@@ -1433,8 +1433,8 @@ async fn a_replay_shows_what_meka_relayed_as_the_live_screen_did_through_the_run
 
 /// A log written as a rewind and a join write it, the joined message holding the prompt it took
 /// back and more: the store works out what each took. Read whole, split after each row, and in
-/// three shorter logs: one written before turns were recorded, one whose only repair is a join,
-/// and one whose prompt a turn withdrew.
+/// three shorter logs: one whose rows name no turn, one whose only repair is a join, and one
+/// whose prompt a turn withdrew.
 #[tokio::test]
 async fn a_replay_leaves_out_what_a_rewind_took_through_the_runtime() {
     async fn written(turned: bool, rows: usize) -> Fixture {
@@ -1521,8 +1521,8 @@ async fn a_replay_leaves_out_what_a_rewind_took_through_the_runtime() {
             "{shown:#?}"
         );
     };
-    // A log written before turns were recorded names none, and a join in it is no rewind either:
-    // its repair row says nothing.
+    // A log whose rows name no turn: a join in it is no rewind either, and its repair row says
+    // nothing.
     for (turned, rows, expected) in [
         (false, 6, vec!["prompt", "text", "prompt", "prompt", "text"]),
         (true, 6, vec![

@@ -236,7 +236,7 @@ async fn listen(state: &state::ServeState, exit_on_stdin_close: bool) -> anyhow:
             Err(error) => tracing::warn!("failed to stop the turns for the shutdown: {error}"),
         }
         let joined = (&mut accepting).await;
-        // After the accept loop, which no longer waits for a write whose client hung up: once it
+        // After the accept loop, which does not wait for a write whose client hung up: once it
         // has returned no connection is left to start another.
         state.writes.wait_until_none().await;
         joined
@@ -556,7 +556,7 @@ pub(crate) async fn run_writes_to_completion(
 }
 
 /// The CORS policy `[serve].cors_allowed_origins` asks for, or none when the key is unset, so a
-/// deployment that never opted in answers exactly as before, `OPTIONS` included.
+/// deployment that never opted in answers exactly as one with no CORS at all, `OPTIONS` included.
 ///
 /// Credentials stay off: the API authenticates with a bearer header the page sets itself and
 /// never with a cookie. That is why `Authorization` is listed by name, since no wildcard grant
@@ -638,9 +638,9 @@ pub(crate) async fn rewrite_payload_too_large(
 ///
 /// A malformed path segment or query parameter is rejected by the `Path` / `Query` extractor before
 /// any handler runs, and axum answers `400 text/plain`. Every other error on this surface is RFC
-/// 9457, so a client that parses `application/problem+json` had one response shape it could not
-/// read, for the most ordinary mistake there is. Handled as middleware for the same reason as the
-/// 413 rewrite: the alternative is a custom rejection type threaded through every handler
+/// 9457, so a client that parses `application/problem+json` would have one response shape it could
+/// not read, for the most ordinary mistake there is. Handled as middleware for the same reason as
+/// the 413 rewrite: the alternative is a custom rejection type threaded through every handler
 /// signature.
 pub(crate) async fn rewrite_plain_bad_request(
     request: axum::extract::Request,

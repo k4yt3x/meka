@@ -61,8 +61,8 @@ pub async fn build_skill_invocation(
 ///
 /// One reading of the key for both hosts that answer a caller over a wire. `meka serve` resolves it
 /// once into `meka_http::config::ResolvedServeConfig` and `meka acp` asks per
-/// failure, so stating the default in each of them is how the two came to be able to disagree about
-/// what a deployment configured to withhold actually withholds. The screen and `--oneshot` never
+/// failure, so stating the default in each of them would let the two disagree about what a
+/// deployment configured to withhold actually withholds. The screen and `--oneshot` never
 /// consult it: their reader is the operator.
 pub fn relay_provider_errors(serve: Option<&meka_base::config::ServeConfig>) -> bool {
     serve

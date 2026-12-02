@@ -362,9 +362,9 @@ impl SessionCells {
 
 /// Where a tool call runs: the handles a built-in reads for the session it serves.
 ///
-/// One value for the four cells the built-ins each carried a copy of, so a session-level fact
-/// reaches every tool by being added here rather than to each struct and each constructor. A
-/// session's site is its cells'; a schedule's gate has no session and builds a detached one.
+/// One value for the four cells the built-ins read, so a session-level fact reaches every tool by
+/// being added here rather than to each struct and each constructor. A session's site is its
+/// cells'; a schedule's gate has no session and builds a detached one.
 #[derive(Clone)]
 pub struct ToolSite {
     pub(crate) permission: meka_base::permission::SharedPermission,

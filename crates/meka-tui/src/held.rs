@@ -42,8 +42,8 @@ use super::{commands::SlashCommand, model::Item};
 /// Who the inbox items the screen leaves say sent them.
 const TERMINAL_SOURCE: &str = "terminal";
 
-/// Where the lines the screen's way out says went before it held a session of the runtime, which
-/// they keep, so a filter on a target still finds them.
+/// The target the lines the screen's way out says are logged under, the screen's own, so a filter
+/// on it finds them.
 const SCREEN_TARGET: &str = "meka_tui";
 
 /// What the screen says of an image sent while it is busy: on the turn running, whose inbox carries
@@ -1124,8 +1124,8 @@ fn say_tasks_stopped(stopped: &Result<usize>, post: &Post) {
     }
 }
 
-/// The sentence the screen says for a refusal the runtime answers one of its commands with, as the
-/// screen said it before it held a session of the runtime; none for one it says nothing of. `line`
+/// The sentence the screen says for a refusal the runtime answers one of its commands with, in
+/// the screen's own words; none for one it says nothing of. `line`
 /// is the command line refused, which the refusal of a command while a turn runs names.
 pub(crate) fn refusal(error: &MekaError, line: &str) -> Option<String> {
     Some(match error {

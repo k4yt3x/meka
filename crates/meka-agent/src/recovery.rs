@@ -431,7 +431,7 @@ impl TurnRecovery {
     /// consecutive failure: a request the provider accepts makes it available again, because the
     /// next rejection is then about content the first wait never weighed. A
     /// [`MekaError::InvalidRequest`] is the provider stating that it read the body and would not
-    /// take it, which no amount of waiting changes, so that path degrades immediately as before.
+    /// take it, which no amount of waiting changes, so that path degrades immediately.
     ///
     /// A spent retry budget has two readings and the loop cannot see which it has:
     /// `rejection_may_blame_content` admits a 5xx on a completion because a gateway reports its own

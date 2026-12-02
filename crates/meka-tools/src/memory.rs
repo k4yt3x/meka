@@ -750,7 +750,7 @@ impl Tool for MemoryReadTool {
 
 /// Default number of ranked entries `memory_search` returns.
 ///
-/// An order of magnitude below the shared `MAX_SEARCH_MATCHES`, which sized a list of grep *lines*.
+/// An order of magnitude below the shared `MAX_SEARCH_MATCHES`, which sizes a list of grep *lines*.
 /// An entry here carries a description, an excerpt and often a whole short body, so ten of them is
 /// already a substantial read and a hundred would crowd out the turn that asked for them.
 const DEFAULT_SEARCH_LIMIT: usize = 10;

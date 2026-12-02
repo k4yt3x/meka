@@ -77,9 +77,10 @@ async fn a_session_another_one_spawned_cannot_be_built_as_a_plain_agent() {
 ///
 /// `session export` on a sub-agent alone writes a `parent_id` pointing outside the archive, and
 /// `import_sessions` resolves an unknown parent to `NULL` while copying `subagent_spec_json`
-/// verbatim. Keying the refusal on the parent alone therefore left export-then-import as a
-/// two-command promotion of a sub-agent into a drivable root session -- the same laundering
-/// `fork_session` was fixed for, one door over, and reproducible with a real shell.
+/// verbatim. Keying the refusal on the parent alone would therefore leave export-then-import as
+/// a two-command promotion of a sub-agent into a drivable root session -- the same laundering
+/// `fork_session` guards against by carrying the spawn terms, one door over, and reproducible
+/// with a real shell.
 ///
 /// The spec is the fact worth refusing on: a row holding the terms another session spawned it
 /// under is a sub-agent's conversation whether or not the link survived.

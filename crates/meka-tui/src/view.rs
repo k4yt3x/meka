@@ -726,7 +726,7 @@ pub(crate) fn entry_lines(
             Some(rows) => draw::edge_rows(rows),
             None => draw::glyph_text_rows(ACT_GLYPH, gray(), &picture.label(), gray(), width),
         },
-        // The mark beside three lines, in no box: a box of the composer's gray was painted short
+        // The mark beside three lines, in no box: a box of the composer's gray is painted short
         // by tmux under Alacritty, which drops the background of the spaces after a foreground
         // reset, and a box with no padding is no box. For the same reason the shadow's
         // background lies under a glyph only, never a space.

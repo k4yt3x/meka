@@ -17,9 +17,8 @@
 //! Every other "concurrent" test in this suite is in-process: `tests/serve.rs` drives two requests
 //! at one server, `tests/acp.rs` two prompts at one session. Those cannot see the properties that
 //! only exist between processes -- who holds a session's file lock, which host claims a scheduled
-//! occurrence, whose credential write lands last -- and an audit found several of those properties
-//! were not held at all. Six tests elsewhere are *named* for cross-process behavior they
-//! structurally cannot observe, and two of them enshrined the defect as intended behavior.
+//! occurrence, whose credential write lands last -- and a test named for cross-process behavior
+//! that runs in one process structurally cannot observe it.
 //!
 //! So these tests spawn real `meka` binaries against one shared `MEKA_DATA_DIR`. That is slow and
 //! it is the point: nothing cheaper can fail when these guarantees break.
@@ -264,8 +263,8 @@ enabled = ["read", "unrestricted"]
         })
     }
 
-    /// Whether any lock file exists, which is the observable the audit measured directly: during a
-    /// first turn the `locks/` directory held nothing at all.
+    /// Whether any lock file exists, which is what a held session leaves in the `locks/` directory,
+    /// a first turn's included.
     fn holds_a_session_lock(&self) -> bool {
         std::fs::read_dir(self.install.data_dir().join("locks"))
             .map(|entries| {
@@ -462,12 +461,10 @@ fn gate_runs(log: &Path) -> usize {
 
 /// A session is locked from the instant its row exists, not from the end of its first turn.
 ///
-/// The measured hole: for the whole of a first turn `locks/` held nothing, because the interactive
-/// host claimed the lock in its post-turn block and `--oneshot` never claimed one at all. A second
-/// `meka -c` started in that window attached to the same session and wrote into it, ten times out
-/// of ten, with rc=0 and no warning on either side. What came out was `user, user, assistant,
-/// assistant`, which the Anthropic Messages API rejects for non-alternating roles -- so the session
-/// was left permanently unusable, and nothing said so.
+/// Unlocked during a first turn, a second `meka -c` started in that window would attach to the
+/// same session and write into it, with rc=0 and no warning on either side. What comes out is
+/// `user, user, assistant, assistant`, which the Anthropic Messages API rejects for non-alternating
+/// roles -- so the session is left permanently unusable, and nothing says so.
 #[test]
 fn a_session_is_locked_while_its_first_turn_runs() {
     let cluster = Cluster::new("");
@@ -482,7 +479,7 @@ fn a_session_is_locked_while_its_first_turn_runs() {
         "the lock must exist by the time the row does, not by the time the turn ends"
     );
 
-    // Exactly what the audit ran: a second invocation, mid-turn, continuing the same session.
+    // A second invocation, mid-turn, continuing the same session.
     let second = cluster.run(&["-c", "--oneshot", "-p", "the second prompt"]);
     let refusal = String::from_utf8_lossy(&second.stderr).to_string();
 
@@ -506,10 +503,10 @@ fn a_session_is_locked_while_its_first_turn_runs() {
 
 /// `meka session remove` against a conversation another process is having.
 ///
-/// The measured behavior: rc=0 with no output whatsoever -- the count goes through
-/// `tracing::info!`, invisible at the default level -- while the row and its messages cascaded away
-/// and the live screen carried on as though nothing had happened, until its next turn ran against
-/// the provider and *then* failed on a foreign-key violation. Tokens spent, answer lost, and every
+/// Without the lock's refusal: rc=0 with no output whatsoever -- the count goes through
+/// `tracing::info!`, invisible at the default level -- while the row and its messages cascade away
+/// and the live screen carries on as though nothing had happened, until its next turn runs against
+/// the provider and *then* fails on a foreign-key violation. Tokens spent, answer lost, and every
 /// later turn failing the same way with no recovery.
 #[test]
 fn a_second_process_cannot_delete_a_session_in_use() {
@@ -550,7 +547,7 @@ fn a_second_process_cannot_delete_a_session_in_use() {
     ]);
 }
 
-/// The consequence the first-turn hole had that costs work rather than coherence.
+/// The consequence of an unlocked first turn that costs work rather than coherence.
 ///
 /// A `--oneshot` run that detaches a command stays alive waiting for it, and must hold the lock the
 /// whole time. Without it a second `meka -c --oneshot` opens the same session, sweeps the
@@ -605,9 +602,9 @@ fn a_second_process_cannot_sweep_a_running_background_task() {
 ///
 /// `Agent::run_turn` persists the user message eagerly, before the provider answers, so a fork
 /// taken mid-turn copies a dangling user row. The copy then reads `user, user, assistant` from its
-/// first resumed turn onward -- permanently, since nothing repairs it. This was 10/10 and 30/30
-/// deterministic across two independent runs, not a race. `meka session rewind` was never affected
-/// because it locks the source first; fork did not, and neither did `export`.
+/// first resumed turn onward -- permanently, since nothing repairs it. This is deterministic, not
+/// a race. `meka session rewind` is unaffected because it locks the source first, and fork and
+/// `export` have to as well.
 #[test]
 fn a_conversation_being_written_cannot_be_forked_out_from_under_itself() {
     let cluster = Cluster::new("");
@@ -710,9 +707,9 @@ fn plant_a_decoy_and_the_schedule(
 ///
 /// `every = "1h"` is what makes the count exact rather than statistical: the schedule is due once,
 /// and whichever host claims it puts the next occurrence an hour out, so a second gate run can only
-/// be a second claim of the *same* occurrence. Before the claim was a compare-and-swap both hosts
-/// ran it -- 64 microseconds apart in the audit that found this -- and for an ungated schedule that
-/// is two agent turns and two lots of spend, hourly, forever.
+/// be a second claim of the *same* occurrence. Were the claim not a compare-and-swap, both hosts
+/// would run it, and for an ungated schedule that is two agent turns and two lots of spend,
+/// hourly, forever.
 #[test]
 fn two_servers_do_not_both_claim_one_scheduled_occurrence() {
     let cluster = Cluster::new("[schedule]\npoll_interval = \"200ms\"\n");
@@ -954,10 +951,10 @@ fn turn_reaches(cluster: &Cluster, args: &[&str]) -> String {
     String::from_utf8_lossy(&output.stderr).into_owned()
 }
 
-/// The regression this whole arrangement exists for, across two real processes.
+/// What this whole arrangement exists for, across two real processes.
 ///
-/// In-process coverage cannot see it: the drift was that a *second* invocation resolved the
-/// provider from config rather than from the row, and a test that never leaves the process has no
+/// In-process coverage cannot see it: what is checked is that a *second* invocation resolves the
+/// provider from the row rather than from config, and a test that never leaves the process has no
 /// second invocation to be wrong.
 #[test]
 fn a_second_process_resumes_on_the_profile_the_first_one_used() {
@@ -1036,8 +1033,9 @@ fn a_second_process_refuses_a_profile_that_is_no_longer_configured() {
 /// A resume must not be blocked by a *default* it does not use.
 ///
 /// `meka profile remove <the default>` drops `default_profile` with two profiles still
-/// configured, and every later `meka -c` stopped there -- on a session whose row named a profile
-/// that was still perfectly configured, and which `meka session list` printed correctly.
+/// configured, and a check of the default would stop every later `meka -c` there -- on a session
+/// whose row names a profile that is still perfectly configured, and which `meka session list`
+/// prints correctly.
 #[test]
 fn a_resume_is_not_blocked_by_an_ambiguous_default_it_does_not_use() {
     let cluster = cluster_with_two_unreachable_profiles();
@@ -1054,7 +1052,7 @@ fn a_resume_is_not_blocked_by_an_ambiguous_default_it_does_not_use() {
     // Retire the default, leaving `alpha` and `beta` and no way to pick between them. Stripping
     // the key is the whole of it: `profile remove alpha` would *delete* `alpha` and leave `beta` as
     // the sole profile, unambiguous and coincidentally the very profile the assertion looks for, so
-    // the test would pass with the fix reverted.
+    // the test would pass without the guard.
     std::fs::write(
         cluster.install.config_dir().join("config.toml"),
         std::fs::read_to_string(cluster.install.config_dir().join("config.toml"))

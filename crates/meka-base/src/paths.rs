@@ -11,8 +11,7 @@ use std::path::{Path, PathBuf};
 ///
 /// Shared by the screen's `/cd` (and its path completer) and by `[skills] additional_directories`,
 /// so a tilde means the same thing wherever a user types a path. Deliberately does *not* expand
-/// `~user`: that needs a password-database lookup, and no config surface here has ever accepted the
-/// form.
+/// `~user`: that needs a password-database lookup, and no config surface here accepts the form.
 pub fn expand_user_path(target: &str) -> Option<PathBuf> {
     if target.is_empty() || target == "~" {
         dirs::home_dir()

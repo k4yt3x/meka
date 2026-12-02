@@ -276,7 +276,7 @@ async fn omitting_a_skill_description_keeps_the_stored_one() {
         skills: skills.clone(),
     };
 
-    // Longer than the index elides to, which is the case that made the loss invisible.
+    // Longer than the index elides to, which is the case where the loss is invisible.
     let long = format!("how to triage a build failure {}", "in detail ".repeat(90));
     let created = run(
         &write,

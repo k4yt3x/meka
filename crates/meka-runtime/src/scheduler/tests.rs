@@ -39,7 +39,7 @@ fn judged(
     apply_predicate(predicate, probe, last_output).expect("the predicate has an answer")
 }
 
-/// The regression this whole design exists to prevent.
+/// The failure this whole design exists to prevent.
 ///
 /// A structured result carrying anything self-moving is different on every call, so `changed`
 /// over the whole of it fires every single interval and spends exactly the turns a gate is
@@ -188,7 +188,7 @@ fn succeeded_follows_the_probe_status_not_its_output() {
 ///
 /// The suppression this guards is about log volume, and log volume has no other observable:
 /// the schedule's state after a sweep is identical whether the line was written or not.
-/// Capturing the output is the only way to tell a fix from a no-op here.
+/// Capturing the output is the only way to tell the suppression from a no-op here.
 ///
 /// `#[tokio::test]` is single-threaded, so `body` is polled on the thread that owns the
 /// capture throughout.
@@ -1061,7 +1061,7 @@ async fn a_gate_is_not_executed_once_the_session_drops_below_unrestricted() {
 
 /// And the wiring: the row `prepare` writes back is on the grid, not one interval from now.
 ///
-/// The unit test above covers `next_after_delivering`; reverting the call site to
+/// The unit test above covers `next_after_delivering`; a call site that used
 /// `next_after(now)` would leave every other schedule test passing. What the user feels is this
 /// value, persisted.
 #[tokio::test]
@@ -1842,13 +1842,13 @@ async fn a_one_shot_held_for_authority_is_kept_rather_than_retired() {
 /// A refused schedule's row is never deleted, not even for the instant it took to put it back.
 ///
 /// Kept-and-restored and never-touched leave identical rows, which is why the resurrection this
-/// prevents was invisible: claiming by deleting a one-shot puts the refusal after the delete,
+/// prevents is invisible: claiming by deleting a one-shot puts the refusal after the delete,
 /// and the restore is then an `INSERT` that cannot tell "I deleted this a moment ago" from "the
 /// user canceled it in between", so a `schedule_cancel` landing in that window is silently
 /// undone while both cancel doors report success.
 ///
 /// SQLite's `rowid` is the observable: a re-`INSERT` takes `max(rowid) + 1`, so a row that kept
-/// its rowid was never deleted. Restoring the delete-then-restore shape fails this with two
+/// its rowid was never deleted. A delete-then-restore shape fails this with two
 /// different values.
 ///
 /// The second schedule is not decoration. With one row in the table the deleted rowid is also
@@ -2179,10 +2179,10 @@ async fn a_stale_fire_neither_retires_another_hosts_schedule_nor_is_queued() {
     );
 }
 
-/// The other half of the reorder: a *recurring* schedule refused for authority still spends the
-/// occurrence it came due for.
+/// The other half of checking ahead of the claim: a *recurring* schedule refused for authority
+/// still spends the occurrence it came due for.
 ///
-/// Moving the checks above the claim must not turn a held schedule into one that sits
+/// Checks above the claim must not turn a held schedule into one that sits
 /// permanently due, accumulating a backlog it would report the moment it was authorized again.
 /// Only the one-shot is spared, because only the one-shot's claim destroys anything.
 #[tokio::test]

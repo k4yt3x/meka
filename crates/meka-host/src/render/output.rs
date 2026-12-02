@@ -53,7 +53,7 @@ impl std::fmt::Display for ReaderHungUp {
 impl std::error::Error for ReaderHungUp {}
 /// Tag a stdout failure that was the reader hanging up, leaving every other failure alone.
 ///
-/// The kind stays `BrokenPipe`, so a caller reading the kind sees what it always did; only the
+/// The kind stays `BrokenPipe`, so a caller reading the kind sees a broken pipe; only the
 /// payload is added.
 pub(super) fn reader_hung_up(error: io::Error) -> io::Error {
     if error.kind() == io::ErrorKind::BrokenPipe {

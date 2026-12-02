@@ -531,7 +531,7 @@ fn changing_a_profiles_account_is_refused_with_its_reason() {
     );
 }
 
-/// The advanced prompt covers exactly the three settings it has always covered.
+/// The advanced prompt covers exactly its three settings.
 ///
 /// `complete` is what decides whether the prompt fires at all. Widening it to the flag-only
 /// settings would mean `--vision false` silently skips the thinking / window / effort

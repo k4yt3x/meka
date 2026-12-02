@@ -16,11 +16,10 @@ fn claude_code_key_order(body: &serde_json::Value) -> Vec<&str> {
         .collect()
 }
 
-/// A stream that never started is retryable on the backend a real session lost a turn to.
+/// A stream that never started is retryable on this backend.
 ///
-/// This is the exact site of the incident: an HTTP/2 stream reset while uploading a 2 MiB body
-/// was reported as a bare `MekaError::Provider`, which the agent loop discards, so the turn
-/// ended on the first attempt.
+/// An HTTP/2 stream reset while a 2 MiB body uploads is a transport failure, and a bare
+/// `MekaError::Provider` is one the agent loop discards, which ends the turn on its first attempt.
 ///
 /// An OAuth token rather than the API key the other tests use, because this backend refuses an
 /// API key outright and would never reach the send. Its expiry is a day out so
@@ -1373,7 +1372,7 @@ async fn billing_header_marks_subagent_under_scope() {
 
 #[test]
 fn a_message_quoting_a_billing_header_cannot_steal_the_attestation() {
-    // `messages` now precedes `system` on the wire, so a substring search for the billing
+    // `messages` precedes `system` on the wire, so a substring search for the billing
     // header would find the conversation's copy first and patch the token into a message --
     // leaving the real header reading `cch=00000`. A session about this code is exactly the
     // conversation that contains one, so this is a live case, not a contrived one.
@@ -2777,7 +2776,7 @@ async fn what_the_token_endpoint_answered_decides_whether_a_refresh_is_retried()
             .await
             .expect_err("the endpoint did not hand back a usable token");
 
-        // The prefix is asserted as well as the variant because the two backends now compose
+        // The prefix is asserted as well as the variant because the two backends compose
         // their messages from one shared exchange: a reworded `context` would change what a
         // user greps for in both at once, silently.
         match error {
@@ -2897,9 +2896,9 @@ async fn oauth_refresh_fires_once_under_concurrent_demand() {
 /// back through the refresh.
 ///
 /// `expires_at: None` reads as due, which is right for a *stored* token of unknown age and
-/// wrong for one that has just been minted. Handing the `None` straight back meant the
-/// credential was due again the instant it arrived, so every request took the write lock,
-/// re-read the database and ran a full OAuth round trip -- serialized, and rotating the
+/// wrong for one that has just been minted. Handed straight back, the `None` makes the
+/// credential due again the instant it arrives, so every request takes the write lock,
+/// re-reads the database and runs a full OAuth round trip -- serialized, and rotating the
 /// refresh token each pass, which is the state most likely to end in an `invalid_grant`
 /// nobody can explain.
 #[tokio::test]

@@ -37,9 +37,9 @@ fn a_sub_agent_s_grants_have_their_one_spelling() {
 /// A tilde is expanded whichever separator follows it.
 ///
 /// `~\projects` is what a Windows user types, because it is what PowerShell's own expansion
-/// produces. Matching a literal `"~/"` left it alone, so `/cd` reported the tilde back as a
-/// missing directory and `[skills] additional_directories` resolved to a root that never
-/// existed. `[web].ca_cert_file` is a path setting like the others, so `~` reaches the home
+/// produces. Matching a literal `"~/"` would leave it alone, so `/cd` would report the tilde back
+/// as a missing directory and `[skills] additional_directories` would resolve to a root that does
+/// not exist. `[web].ca_cert_file` is a path setting like the others, so `~` reaches the home
 /// directory instead of the web client failing on a file literally named `~/...`.
 #[test]
 fn the_ca_cert_path_goes_through_tilde_expansion() {
@@ -459,8 +459,8 @@ fn an_mcp_permission_level_meka_does_not_have_is_refused_at_parse() {
     }
 }
 
-/// Every key `migrate-0.45-to-0.46.py` renames is refused by its old name, so a file the script
-/// did not see fails at the line rather than being read with the setting silently dropped.
+/// None of these keys is one the file models, so a file naming one fails at the line, with the
+/// key's name, rather than being read with the setting silently dropped.
 #[test]
 fn a_renamed_config_key_is_refused_by_its_old_name() {
     for (old_key, body) in [
@@ -1098,8 +1098,8 @@ fn the_status_row_is_a_list_of_facts_in_order() {
     );
 }
 
-/// A config still carrying the key is refused by name, like every retired key, rather than
-/// parsed and ignored: a user who set it would otherwise believe requests were still being cut.
+/// A config carrying `context_messages` is refused by name rather than parsed and ignored: a user
+/// who set it would otherwise believe requests are being cut.
 #[test]
 fn the_retired_context_messages_key_is_refused() {
     let error = toml::from_str::<ConfigFile>("[session]\ncontext_messages = 200\n")
@@ -1107,7 +1107,7 @@ fn the_retired_context_messages_key_is_refused() {
     assert!(error.to_string().contains("context_messages"), "{error}");
 }
 
-/// The two keys that moved out of `[session]` are refused there by name, with no alias, and
+/// `subagent_max_depth` and `send_class` are refused in `[session]` by name, with no alias, and
 /// read in the section that governs each: the depth cap beside the other sub-agent floors, the
 /// send class beside the other screen settings.
 #[test]
@@ -1309,7 +1309,8 @@ scopes = ["read", "write"]
 }
 
 /// The resource a token is asked for is the server's own URL, which the MCP authorization
-/// spec fixes, so no key states it: one written is refused by name, as every retired key is.
+/// spec fixes, so no key states it: one written is refused by name, as every key the file does
+/// not model is.
 #[test]
 fn a_resource_key_on_an_auth_block_is_refused_by_name() {
     for kind in ["client_credentials", "client_credentials_jwt"] {
@@ -1450,13 +1451,12 @@ url = "https://api.example.com/mcp"
 
 /// A secret in `config.toml` is refused, not ignored.
 ///
-/// `auth_token` and `client_secret` moved into `mcp_credentials`, and the only thing standing
-/// between a user with an old config and a silently unauthenticated server is
+/// `auth_token` and `client_secret` live in `mcp_credentials`, and the only thing standing
+/// between a config that names one and a silently unauthenticated server is
 /// `deny_unknown_fields`. Dropped instead of refused, the key would parse away and the connect
-/// would fail later with a 401 that names nothing; `McpAuthConfig` in particular did not carry
-/// the attribute until this change, so its `client_secret` would have vanished quietly.
+/// would fail later with a 401 that names nothing.
 ///
-/// The message is deliberately serde's own. Naming the retired key specially would be code that
+/// The message is deliberately serde's own. Naming the key specially would be code that
 /// remembers a previous version, which only the migration ledger may do.
 #[test]
 fn a_secret_left_in_config_is_refused_rather_than_ignored() {
@@ -1997,9 +1997,8 @@ fn resolve_permission_explicit_enabled_all() {
     assert_eq!(enabled.iter().count(), 4);
 }
 
-/// A level Meka does not have is refused where the file is parsed, with its line, the way an
-/// unknown key is: `ask` above all, which the migration script rewrites, rather than dropped
-/// with a warning and replaced by `read`.
+/// A level Meka does not have, `ask` or any other, is refused where the file is parsed, with its
+/// line, the way an unknown key is, rather than dropped with a warning and replaced by `read`.
 #[test]
 fn a_permission_level_meka_does_not_have_is_refused_at_parse() {
     let error = toml::from_str::<ConfigFile>("[permissions]\ndefault = \"ask\"\n")

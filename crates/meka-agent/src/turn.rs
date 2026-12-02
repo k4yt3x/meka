@@ -442,7 +442,7 @@ pub(super) fn watch_for_interrupts(
 /// Only `required` servers gate. Whether a missing server should halt work is a property of that
 /// server, not of the installation (the same config runs on a workstation that has the binary and
 /// in a container that does not), so a single installation-wide switch could only ever be right
-/// for one of them. `[mcp].strict` survives as the default each server inherits.
+/// for one of them. `[mcp].strict` is the default each server inherits.
 ///
 /// A free function rather than a method because it reads nothing from the agent, which also makes
 /// the gating decision directly testable.
@@ -2791,7 +2791,7 @@ impl Agent {
         // last event, on a backend that reports usage there alone (both OpenAI wires), has
         // measured nothing, and recording its zero would read as an empty context: the ceiling
         // check would stay silent until the next uncut round. The last measurement stands
-        // instead. A reply that arrived whole and reports nothing is recorded as it always was: a
+        // instead. A reply that arrived whole and reports nothing is recorded all the same: a
         // zero from a server that ignores `include_usage` is all the gauge can know, and the
         // reservations a measurement clears must not outlive the round that made them.
         if !(cut && usage.is_empty()) {
@@ -2959,7 +2959,7 @@ impl Agent {
         };
         // The results reach memory whatever the save answered, for the same reason. The tools have
         // run, so the only conversation that describes what happened is one that ends on their
-        // results; breaking out with the assistant's calls still unanswered left the session
+        // results; breaking out with the assistant's calls still unanswered leaves the session
         // rejected by the provider on every later turn until a `/rewind`. A store that cannot take
         // the round leaves disk one round behind memory until the next turn, which starts from what
         // the store holds, as a resume does: a prompt with no reply, never a half round, since the

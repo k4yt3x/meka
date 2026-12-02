@@ -119,7 +119,7 @@ const FOCUS_HEADER: &str = "Additional focus; every section above still applies:
 /// boundary that splits no tool_use/tool_result pair: a plain user message, or an assistant message
 /// that opens a tool round, whose result then follows it into the tail. The second kind is what
 /// lets a compaction inside a turn keep that turn's latest rounds and summarize its earlier ones
-/// along with the history; a boundary only at user messages kept a whole turn or none of it. The
+/// along with the history; a boundary only at user messages keeps a whole turn or none of it. The
 /// summary that precedes the tail is a user message, so a tail opening on an assistant message
 /// still alternates. If that leaves fewer than `MIN_SUMMARIZE` messages to summarize, the whole
 /// conversation is summarized and no tail is kept (a smaller head saves too little to be worth a
@@ -806,7 +806,7 @@ impl Agent {
         // is about to answer and have it answer the summary instead.
         //
         // Phrased as a property of the conversation rather than a check on the origin, so a future
-        // call site cannot reintroduce it by picking a different one.
+        // call site cannot cause it by picking a different one.
         let unanswered = messages
             .as_slice()
             .last()
@@ -902,8 +902,8 @@ impl Agent {
         }
         // The request the running turn is answering, when the split took it into the head: quoted
         // as the user wrote it, for the reason the split keeps a trailing prompt verbatim. A turn
-        // that carries on against a paraphrase of its own task drifts from it, and the live case
-        // was an agent spending rounds in the archive recovering the wording its own summary had
+        // that carries on against a paraphrase of its own task drifts from it, and an agent then
+        // spends rounds in the archive recovering the wording its own summary has
         // garbled. A tail that holds the prompt, or an earlier summary's quote of it, needs no
         // second copy; judged by the words themselves, since a kept tail can also open on a plain
         // user message that is neither, such as a nudge.
@@ -1072,7 +1072,7 @@ impl Agent {
 
         // The conversation was rewritten under the agent: every marker indexed by its old shape
         // goes, here rather than at the call sites so `/compact` and both auto-compact paths are
-        // covered by construction. Since `context_compact` began draining mid-turn this also
+        // covered by construction. Since `context_compact` drains mid-turn this also
         // forgets reads the *current* turn made, so a `file_edit` after a compaction it asked for
         // is refused until the file is read again. Kept deliberately: whether the read survived
         // depends on where the kept tail was cut, and re-reading costs a call where trusting a
@@ -1491,7 +1491,7 @@ impl Agent {
     /// Summarize `to_summarize` in a standalone call that carries no tools and none of the
     /// agent's own identity, asked once more when its answer holds no text.
     ///
-    /// This is the original compaction mechanism, kept for the two cases the checkpoint turn cannot
+    /// This is the compaction mechanism for the two cases the checkpoint turn cannot
     /// serve: [`CompactionTrigger::Emergency`], where the provider has already rejected a request
     /// this size, and any checkpoint that fails or comes back empty. Both want the same thing,
     /// a call deliberately smaller than the conversation, which is what stripping images and

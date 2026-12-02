@@ -687,9 +687,9 @@ async fn a_refresh_does_not_resurrect_a_removed_profile() {
 }
 
 /// The swap is keyed on the row's version, not on how the credential happens to be spelled.
-/// Compared as bytes, a row written by another build -- one that had not yet learned a field
-/// this one fills in and writes back out -- was unswappable, and every refresh after an upgrade
-/// was refused until the user signed in again.
+/// Compared as bytes, a row spelled another way -- one lacking a field this build fills in and
+/// writes back out -- would be unswappable, and every refresh would be refused until the user
+/// signed in again.
 #[tokio::test]
 async fn a_row_spelled_differently_is_still_swappable_at_its_version() {
     let store = Store::for_test().await;
@@ -704,8 +704,7 @@ async fn a_row_spelled_differently_is_still_swappable_at_its_version() {
         .expect("load")
         .expect("stored")
         .version;
-    // The same value in another spelling, at the same version: what an older or newer build
-    // leaves behind.
+    // The same value in another spelling, at the same version.
     store
         .connection
         .call(|connection| {

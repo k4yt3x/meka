@@ -23,8 +23,8 @@ fn synthesize_jpeg_bytes() -> Vec<u8> {
 /// stays well inside the byte cap at dimensions whose *decoded* size is the point.
 fn synthesize_flat_jpeg(width: u32, height: u32) -> Vec<u8> {
     // A single fill rather than a per-pixel pattern: these two assertions are about declared
-    // dimensions, not content, and at ~45 megapixels the pattern was the dominant cost of the
-    // whole `image::` test module.
+    // dimensions, not content, and at ~45 megapixels a pattern would be the dominant cost of
+    // the whole `image::` test module.
     let img = image::RgbImage::from_pixel(width, height, image::Rgb([96, 128, 200]));
     let mut out = Vec::new();
     img.write_to(&mut Cursor::new(&mut out), ImageFormat::Jpeg)
@@ -217,8 +217,8 @@ fn prepare_pass_through_within_limit() {
 /// The defect this decode exists to catch, and the one a signature check cannot.
 ///
 /// `guess_format` reads eight bytes, so a PNG truncated mid-IDAT is still `PassThrough(Png)`
-/// and was forwarded verbatim as `image/png`. It then failed in the provider's decoder, inside
-/// a `tool_result` already committed to the session, where it failed every later request too.
+/// and would be forwarded verbatim as `image/png`, to fail in the provider's decoder, inside a
+/// `tool_result` already committed to the session, where it fails every later request too.
 #[test]
 fn prepare_refuses_a_truncated_payload_that_sniffs_clean() {
     let png = synthesize_image_bytes_sized(ImageFormat::Png, 64, 64);
@@ -277,8 +277,8 @@ fn prepare_refuses_a_jpeg_whose_scan_is_corrupt() {
 /// A tall JPEG is forwarded, not refused, and does not cost more than the ceiling to find out.
 ///
 /// `zune`'s default axis caps are 16384, enforced in frame-header parsing regardless of strict
-/// mode, so a full-page mobile screenshot was refused as "failed to decode" and the user was
-/// shown a message telling them to call `set_limits`. It is a few hundred kilobytes, sniffs
+/// mode, so under them a full-page mobile screenshot would be refused as "failed to decode", with
+/// a message telling the user to call `set_limits`. It is a few hundred kilobytes, sniffs
 /// clean, and decodes fine under the permissive decoder: nothing about it is broken.
 ///
 /// The same defaults would otherwise allow 16384x16384x3 -- about 805 MB against a 128 MiB

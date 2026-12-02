@@ -226,9 +226,9 @@ async fn an_archive_exported_after_a_sweep_imports_a_rewritten_copy() {
     assert_eq!(plan.records[0].events[3].copy_of, Some(0));
 }
 
-/// An archive from another release is refused by its version, which names the remedy, and
-/// not by the first field that release spelled differently: the 0.53 key `tool_outputs` is
-/// missing its 0.54 name here, and the message must not say so.
+/// An archive of another version is refused by its version, which names the remedy, and not by
+/// the first field its shape lacks: the session here holds `tool_outputs` and nothing this
+/// build reads, and the message must not say so.
 #[test]
 fn an_archive_of_another_version_is_refused_by_its_version_before_its_shape() {
     let archive = br#"{"format_version": 2, "sessions": [{"tool_outputs": {}}]}"#;
@@ -271,10 +271,10 @@ fn a_current_archive_missing_a_field_is_refused_rather_than_defaulted() {
     );
 }
 
-/// A 0.88 archive, `format_version` 21, reads as this build's version, each copy a compaction
-/// kept saying where it was said: the event it copies.
+/// An archive at `format_version` 21 reads as this build's version, each copy a compaction kept
+/// saying where it was said: the event it copies.
 #[test]
-fn a_0_88_archive_is_read_with_its_copies_saying_where_they_were_said() {
+fn a_format_21_archive_is_read_with_its_copies_saying_where_they_were_said() {
     let mut archive = serde_json::to_value(archive_on("work")).expect("serialize");
     archive["format_version"] = 21.into();
     let said = |text: &str, at: &str, copy_of: Option<usize>| {
@@ -779,8 +779,8 @@ fn a_profile_flag_moves_every_imported_session_onto_it() {
     assert!(message.contains("'ghost'"), "{message}");
 }
 
-/// An archive recording no profile adopts the installation's default, as before, and is
-/// refused when there is none.
+/// An archive recording no profile adopts the installation's default, and is refused when there
+/// is none.
 #[test]
 fn an_archive_naming_no_profile_takes_the_default_or_is_refused() {
     let profiles = configured(&["other"]);

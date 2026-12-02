@@ -297,10 +297,10 @@ fn set_profile_field(
     match value {
         Some(mut value) => {
             // A key's surroundings live in two places, and `insert` clears both. The *value*'s
-            // decor holds what follows it on the line, so losing it deleted the trailing `# note`
+            // decor holds what follows it on the line, so losing it deletes the trailing `# note`
             // beside the model being changed. The *key*'s leaf decor holds everything before it,
             // which is where `toml_edit` puts whole-line comments and blank lines above the key --
-            // so losing that deleted the paragraph a user had written to explain the setting, and
+            // so losing that deletes the paragraph a user wrote to explain the setting, and
             // the blank line separating it from the one above. Both are captured before the insert
             // and put back after, because `insert` is what clears them.
             if let Some(existing) = profile.get(key).and_then(|item| item.as_value()) {
@@ -318,7 +318,7 @@ fn set_profile_field(
     }
     // A key `set` adds was appended, so it would otherwise sit wherever it landed. Sorting here
     // rather than only on the added key is what makes the order an invariant instead of a habit: a
-    // profile written by hand, or by a Meka that ordered its keys differently, is normalized the
+    // profile written by hand, or by a writer that orders its keys differently, is normalized the
     // first time this command touches it.
     meka_base::config::sort_profile_keys(item);
     true
@@ -412,8 +412,8 @@ fn set_profile_parameters(
 /// door that writes one.
 ///
 /// Every key, through [`config::Backend::reads_profile_key`], which is the one place that knows.
-/// A list of the thinking keys here let `max_request_bytes` onto an `openai-responses` profile,
-/// reported as set, where nothing ever read it.
+/// A list of the thinking keys here would let `max_request_bytes` onto an `openai-responses`
+/// profile, reported as set, where nothing ever reads it.
 ///
 /// Read from the document being written rather than from a parameter, because `set account` is
 /// refused and so the backend cannot be the thing this command is changing. Asked only of a write:
@@ -904,7 +904,7 @@ fn upsert_profile_document(
     ensure_section_table(document, "profiles")?.insert(name, profile);
     // No `default_profile` for the profile written. A sole profile is the default by the selection
     // rule, and `use` is the command that points the key at a profile; written here too, `add` on
-    // a config whose key had been deleted by hand silently rebound every new session to the
+    // a config whose key was deleted by hand would silently rebind every new session to the
     // profile just added. `write_profile` names the one that was alone when this one joins it,
     // which rebinds nothing.
     Ok(())
@@ -914,9 +914,9 @@ fn upsert_profile_document(
 /// removed profile. Pure mutation, unit-testable.
 ///
 /// Answers whether a profile was actually removed, because the caller cannot tell from anywhere
-/// else. Inferring it from a separate `as_table` probe made `remove` report the opposite of what it
-/// did on an inline `profiles`: the profile probed as absent, so the command dropped
-/// `default_profile`, left `[profiles.<name>]` untouched in the file, and said "no profile was
+/// else. Inferring it from a separate `as_table` probe would make `remove` report the opposite of
+/// what it did on an inline `profiles`: the profile probes as absent, so the command drops
+/// `default_profile`, leaves `[profiles.<name>]` untouched in the file, and says "no profile was
 /// configured" about one `meka profile list` still shows.
 fn remove_profile_document(document: &mut toml_edit::DocumentMut, name: &str) -> bool {
     let removed = document
@@ -951,7 +951,7 @@ pub fn write_profile(
     let (_lock, path, mut document) = open_document(directories)?;
     // The same refusal `run_add` gave before its prompts, asked again now that the lock is held:
     // the prompts between the two take as long as the user takes, and a profile written in that
-    // window by another `profile add` or by hand was replaced wholesale.
+    // window by another `profile add` or by hand would be replaced wholesale.
     if document
         .get("profiles")
         .and_then(|profiles| profiles.get(name))

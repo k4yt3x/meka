@@ -101,8 +101,7 @@ pub struct Skill {
     /// Top-level frontmatter keys the spec does not define and Meka does not model.
     ///
     /// Kept as parsed YAML and written back verbatim. Skills authored for Claude Code carry
-    /// `when_to_use`, `user-invocable`, `model` and a dozen more; a skill written by a Meka older
-    /// than the spec carries `version`, `author` and `source_url`. None of them mean anything
+    /// `when_to_use`, `user-invocable`, `model` and a dozen more. None of them mean anything
     /// here, but a rewrite that dropped them would destroy the only copy, which is the same
     /// defect [`Self::metadata`] exists to prevent one level up.
     ///
@@ -435,7 +434,7 @@ pub fn discover_skills_in_roots(roots: &[PathBuf]) -> SkillIndex {
 /// Returns `Err` only for a name that cannot be *asked* about. Unlike the walk, which learns names
 /// by reading directory entries, this joins the caller's string onto each root, so a separator or a
 /// `..` would reach outside the store; [`validate_addressable_name`] is what keeps the join inside
-/// it. Lookup rules rather than write rules, because a name predating the spec is still one
+/// it. Lookup rules rather than write rules, because a name the spec refuses is still one
 /// `meka skill show` has to be able to reach.
 pub(crate) fn resolve_skill(name: &str, roots: &[PathBuf]) -> Result<SkillIndex, String> {
     validate_addressable_name(name)?;
@@ -865,7 +864,7 @@ pub(crate) fn parse_skill_definition(
     // This subsumes discovery's addressability check. A name of alphanumerics and hyphens cannot
     // hold a separator, a `..`, a control character or anything else that renders as something
     // other than itself, so every loaded name is safe to print into the `[Skills]` index and to
-    // join back onto a root. [`validate_addressable_name`] survives for the *delete* doors, which
+    // join back onto a root. [`validate_addressable_name`] serves the *delete* doors, which
     // must still reach a directory this refuses.
     if let Some(problem) = skill_name_problem(name) {
         return Err(problem);
@@ -961,9 +960,9 @@ pub(crate) fn parse_skill_definition(
 /// Removed here and re-inserted by [`render_skill_file`], because a value living in both the struct
 /// and the map invites a rewrite that persists whichever copy the renderer happened to read.
 ///
-/// The asymmetry is deliberate and hard-won: a value Meka *cannot read* is left exactly where it
-/// is. Deleting it would mean the rewrite that failed to understand a rank is also the one that
-/// threw it away, and the user's `meka-priority: high` is the only copy of itself.
+/// The asymmetry is deliberate: a value Meka *cannot read* is left exactly where it is. Deleting it
+/// would mean the rewrite that failed to understand a rank is also the one that threw it away, and
+/// the user's `meka-priority: high` is the only copy of itself.
 ///
 /// A bare top-level `priority:` is not a rank. It belongs to whoever wrote it, so it stays in
 /// [`Skill::extra`] and is replayed verbatim like any other key Meka does not model.
@@ -1010,9 +1009,9 @@ fn canonicalize_empty_metadata(metadata: &mut Option<yaml_serde::Value>) {
 ///
 /// `allowed-tools` is specified as "a space-separated string of tools", and that is what Meka
 /// writes. Claude Code's skills carry it as a sequence instead, and rejecting those would be worse
-/// than the field is useful: before Meka parsed this key at all, such a skill loaded fine, so
-/// treating the list form as a parse error would make a working skill disappear over a field Meka
-/// deliberately never acts on. A sequence is joined on the separator the spec chose.
+/// than the field is useful: treating the list form as a parse error would make a skill that is
+/// sound in every other respect disappear over a field Meka deliberately never acts on. A sequence
+/// is joined on the separator the spec chose.
 ///
 /// Written against [`yaml_serde::Value`] rather than an untagged enum of the two shapes it
 /// expects, because that enum is a third shape away from the same defect: `allowed-tools: 42`

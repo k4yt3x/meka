@@ -56,8 +56,8 @@ pub fn resolved_endpoint(config: &McpServerConfig) -> std::result::Result<String
 }
 
 /// Each http server in `servers` by name, with the endpoint its credentials are bound to or what
-/// the environment leaves unresolved in its `url`: what the store binds a credential stored
-/// before the binding existed to.
+/// the environment leaves unresolved in its `url`: what the migration module binds each stored
+/// credential of that server to.
 pub fn endpoints_of(
     servers: &[McpServerConfig],
 ) -> Vec<(String, std::result::Result<String, String>)> {
@@ -1551,9 +1551,9 @@ impl CredentialStore for SqliteCredentialStore {
         // Only the bundle this adapter owns. rmcp calls `clear` when the authorization server's
         // issuer changes, meaning the tokens it holds are bound to an issuer that is no longer the
         // right one, which is a statement about the tokens and nothing else. A confidential
-        // client's `client_secret` is not bound to an issuer, was typed by the user, and
-        // after this change Meka is its only holder, so clearing every kind here would send
-        // them back to the provider to reissue one that was never invalid.
+        // client's `client_secret` is not bound to an issuer, was typed by the user, and Meka is
+        // its only holder, so clearing every kind here would send them back to the provider to
+        // reissue one that was never invalid.
         self.token_store
             .clear_mcp_credentials_of_kind(&self.server_name, meka_store::McpCredentialKind::OAuth)
             .await

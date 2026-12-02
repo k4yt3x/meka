@@ -358,9 +358,10 @@ pub(crate) struct CreateGate {
 /// The reason is not a neutral sentence. `GateRefusal::explain` embeds `probe.summary()`, which for
 /// a tool gate *is* the tool name that `check` beside it is nulled to hide; the level refusals name
 /// the session's permission, which is otherwise behind `sessions:r`; and a standing probe failure
-/// carries the first line of the check's own output. Attaching it unconditionally therefore handed
-/// a `schedule:r` token everything the field next to it withholds, and one MCP server failing to
-/// connect turned a server-wide endpoint into a listing of every internal tool name on the box.
+/// carries the first line of the check's own output. Attaching it unconditionally would therefore
+/// hand a `schedule:r` token everything the field next to it withholds, and one MCP server failing
+/// to connect would turn a server-wide endpoint into a listing of every internal tool name on the
+/// box.
 ///
 /// The bare fact survives at that scope, because it is why a client polls this at all, and it
 /// discloses nothing `kind` does not already.

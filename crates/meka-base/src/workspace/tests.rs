@@ -592,7 +592,7 @@ async fn a_released_write_lock_is_pruned_and_a_held_one_is_kept() {
 
 /// The read door is the write fence's twin: below `unrestricted` nothing under Meka's own
 /// directories is readable, whatever roots the session holds. Without it a session at `read`,
-/// the level whose contract is "cannot change the machine", read the credential store.
+/// the level whose contract is "cannot change the machine", could read the credential store.
 #[test]
 fn a_private_directory_is_not_readable_below_unrestricted() {
     use crate::permission::Permission;
@@ -1419,8 +1419,8 @@ fn a_verbatim_root_admits_an_as_spelled_path_inside_it() {
     // The as-spelled form is derived from `canonical`, never from `temp.path()`. The two differ
     // by more than the prefix wherever `TEMP` resolves through an 8.3 short name, which is
     // exactly what the GitHub Windows runner does: `canonicalize` expands `RUNNER~1` to
-    // `runneradmin`, so comparing against the raw handle failed on a difference this test is
-    // not about.
+    // `runneradmin`, so comparing against the raw handle would fail on a difference this test
+    // is not about.
     let as_spelled = strip_verbatim(canonical.clone());
 
     // The rebuild must preserve every component, not merely drop the prefix.
@@ -1584,8 +1584,8 @@ fn a_root_above_a_masked_directory_is_refused_too() {
 /// tmpfs and then binds each workspace root back afterwards, so `--bind-try /tmp /tmp` restores
 /// the whole host `/tmp` and with it every X11, D-Bus and tmux socket living there. Refusing
 /// everything *under* a masked directory is the opposite failure: `/run/media/<user>/<disk>` is
-/// where udisks2 mounts removable drives, so a project on an external drive resolved fine and
-/// was then discarded, leaving a boundary that permitted nothing anywhere.
+/// where udisks2 mounts removable drives, so a project on an external drive would resolve fine
+/// and then be discarded, leaving a boundary that permits nothing anywhere.
 #[test]
 #[cfg(unix)]
 fn a_root_at_a_masked_directory_is_refused_but_one_under_it_is_not() {

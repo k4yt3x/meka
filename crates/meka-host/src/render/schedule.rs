@@ -32,8 +32,8 @@ const SESSION_COLUMN: usize = 1;
 /// What a printed prefix will be resolved against: every schedule, and every session that owns one.
 ///
 /// Not the rows being drawn. `meka schedule list --session <id>` shows one conversation's schedules
-/// while `show` and `cancel` scan all of them, so a width sized to the rows printed an id those
-/// commands then refused as ambiguous.
+/// while `show` and `cancel` scan all of them, so a width sized to the rows would print an id
+/// those commands then refuse as ambiguous.
 pub struct Resolvable {
     pub schedules: Vec<String>,
     pub sessions: Vec<String>,
@@ -63,7 +63,7 @@ impl Resolvable {
 /// fetched, so it goes through [`meka_base::text::sanitize_to_line`]. The separation from `render`
 /// matters for exactly that: `render` prints, so sanitizing done there has no way to be asserted.
 ///
-/// `Timing` goes through the same helper without ever having been a way in: everything
+/// `Timing` goes through the same helper without being a way in: everything
 /// `Timing::describe` can emit is a formatted timestamp, a `humantime` duration, or a cron
 /// pattern, and croner's five-field grammar admits no control characters at either the creation or
 /// the rehydration door. It is sanitized so the guarantee this function makes does not quietly

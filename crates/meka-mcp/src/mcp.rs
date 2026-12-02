@@ -2914,6 +2914,7 @@ pub async fn get_prompt(
 pub mod testing {
     use super::*;
 
+    /// A bare server entry in `Pending` state for pure-state tests: no network, no process spawn.
     pub fn pending_entry(name: &str, transport: McpTransport) -> Arc<ServerEntry> {
         let mut config = McpServerConfig::for_test(name);
         config.transport = transport;

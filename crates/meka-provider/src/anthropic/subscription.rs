@@ -149,8 +149,8 @@ pub struct ClaudeSubscriptionProvider {
     oauth_token_url: String,
     device_id: String,
     /// The subscriber's account UUID, sent as `metadata.user_id.account_uuid` (matching Claude
-    /// Code). Captured from the credential at construction; empty for pre-existing logins until a
-    /// refresh persists it and the session restarts, or the user re-logs in.
+    /// Code). Captured from the credential at construction; empty for a credential that records
+    /// no account until a refresh persists it and the session restarts, or the user re-logs in.
     account_uuid: String,
     thinking: ThinkingMode,
     thinking_budget_tokens: u64,
@@ -957,6 +957,13 @@ impl OAuthUsageResponse {
     }
 }
 
+/// Whether this endpoint answers a request naming `name` as a tool with "You're out of extra
+/// usage": a name with the `mcp_` prefix that is not a server's `mcp__<server>__<tool>`. See
+/// [`ClaudeSubscriptionProvider::rejects_tool_name`].
+fn endpoint_rejects_tool_name(name: &str) -> bool {
+    name.starts_with("mcp_") && !name.starts_with("mcp__")
+}
+
 /// Hand the response's `request-id` to the conversation, so the next request can name it as
 /// `cc_prev_req`.
 ///
@@ -965,13 +972,6 @@ impl OAuthUsageResponse {
 /// Claude Code stamps the id onto the assistant message as soon as the request resolves, error or
 /// not. A response with no `request-id` (a proxy that drops it) simply leaves the previous value in
 /// place, which is what Claude Code's "last assistant message that has one" does too.
-/// Whether this endpoint answers a request naming `name` as a tool with "You're out of extra
-/// usage": a name with the `mcp_` prefix that is not a server's `mcp__<server>__<tool>`. See
-/// [`ClaudeSubscriptionProvider::rejects_tool_name`].
-fn endpoint_rejects_tool_name(name: &str) -> bool {
-    name.starts_with("mcp_") && !name.starts_with("mcp__")
-}
-
 fn remember_request_id(attribution: &crate::Attribution, headers: &reqwest::header::HeaderMap) {
     if let Some(request_id) = headers
         .get("request-id")

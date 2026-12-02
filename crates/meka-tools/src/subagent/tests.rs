@@ -548,9 +548,9 @@ fn spec_permission_follows_a_parent_that_has_since_been_restricted() {
     );
 }
 
-/// The clamp above happens once, at build time. This is the half that was missing: a worker
-/// already running when the user presses Shift+Tab has to see the new level on its next tool
-/// call, not finish at the level it started with. A `shared_permission` minted from a snapshot
+/// The clamp above happens once, at build time. This is the other half: a worker already
+/// running when the user presses Shift+Tab has to see the new level on its next tool call, not
+/// finish at the level it started with. A `shared_permission` minted from a snapshot
 /// would let a downgrade reach the parent's next call and nothing else, while `permissions.md`
 /// presents cycling the parent as the way to restrict sub-agents.
 #[test]
@@ -944,8 +944,9 @@ fn followup_guard_admits_one_holder_at_a_time() {
     assert!(FollowupGuard::claim(&in_flight, agent).is_some());
 }
 
-/// The schema names the three directory fields and nothing of the old pair, and each list
-/// says it needs the working directory, which is the one rule where a field affects another.
+/// The schema names the three directory fields and neither `writable_roots` nor
+/// `readable_roots`, and each list says it needs the working directory, which is the one rule
+/// where a field affects another.
 #[test]
 fn the_schema_names_the_three_directory_fields() {
     let properties = &agent_spawn_definition(&[]).parameters["properties"];

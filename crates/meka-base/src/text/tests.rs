@@ -152,7 +152,7 @@ fn fields_line_up_on_the_widest_label_and_a_heading_stays_bare() {
     assert_eq!(format_fields::<&str>(&[]), "");
 }
 
-/// The unit ladder and the one decimal. `3_145_727` is the case integer division got wrong:
+/// The unit ladder and the one decimal. `3_145_727` is the case integer division gets wrong:
 /// two and a half megabytes is not "2 MiB", and a body just under three is not "2" either.
 #[test]
 fn a_size_is_stated_in_binary_units_to_one_decimal() {

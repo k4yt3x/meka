@@ -368,22 +368,21 @@ unsafe fn set_workspace_ace(root: &std::path::Path, grant: bool) -> std::io::Res
     // Meka's `revoke_all` took the ACE off the root while this one was running, it reads as
     // absent here and gets re-placed.
     //
-    // What it does *not* preserve is repair below the root. Re-propagating on every command
-    // also fixed any object beneath the root that had lost the inherited ACE -- a directory
-    // with inheritance disabled, a tree restored with `robocopy /COPYALL`, a folder moved in
-    // from another volume. Those now stay unwritable, with a bare access-denied and nothing
-    // explaining it, until something takes the root's ACE off and back on. Judged worth it
-    // against 282ms on every single command, but it is a real narrowing rather than a pure
-    // optimization.
+    // What it does *not* do is repair below the root. Re-propagating on every command would
+    // also fix any object beneath the root that has lost the inherited ACE -- a directory with
+    // inheritance disabled, a tree restored with `robocopy /COPYALL`, a folder moved in from
+    // another volume. Those stay unwritable, with a bare access-denied and nothing explaining
+    // it, until something takes the root's ACE off and back on. Worth it against 282ms on every
+    // single command, but it is a real narrowing rather than a pure optimization.
     if grant && unsafe { has_workspace_ace(existing, sid) } {
         return Ok(());
     }
 
     // `GENERIC_WRITE | DELETE`, not `GENERIC_ALL`. The capability is granted so a confined
     // child can *write* inside the workspace, and nothing in that job needs the rest of full
-    // control. Granting it anyway meant `icacls` showed `(F)` while the code and the docs both
-    // called this a write ACE, so a reader auditing the ACL and a reader auditing the source
-    // came away with different answers.
+    // control. Granting it anyway would have `icacls` show `(F)` while the code and the docs
+    // both call this a write ACE, so a reader auditing the ACL and a reader auditing the source
+    // would come away with different answers.
     //
     // `GENERIC_WRITE` covers what a workspace write actually needs: on a file, write and append
     // data plus attributes; on a directory, the same two bits mean add-file and add-subdirectory.
@@ -451,9 +450,9 @@ pub struct WindowsGrants {
 ///
 /// An ACE is filesystem state, not session state. Two sessions confining the same root place a
 /// single ACE between them, so a per-session ledger has whichever session ends first revoke the
-/// grant out from under the other. A sub-agent made that concrete rather than theoretical: its
+/// grant out from under the other. A sub-agent makes that concrete rather than theoretical: its
 /// `ToolRegistry` is dropped the moment its task finishes, which under a per-registry ledger
-/// took the parent's still-live grants with it.
+/// would take the parent's still-live grants with it.
 pub fn process_grants() -> &'static std::sync::Arc<WindowsGrants> {
     static GRANTS: std::sync::OnceLock<std::sync::Arc<WindowsGrants>> = std::sync::OnceLock::new();
     GRANTS.get_or_init(|| std::sync::Arc::new(WindowsGrants::default()))
@@ -463,11 +462,12 @@ impl WindowsGrants {
     /// Ensure `root` carries the capability's write ACE.
     ///
     /// Placed every time rather than skipped when the ledger already lists it. The ACE is machine
-    /// state, not process state, and `process_grants` reasoned only about the two registries inside
+    /// state, not process state, and `process_grants` reasons only about the two registries inside
     /// one process. Two mekas at `workspace` in the same directory both grant -- `SetEntriesInAcl`
     /// merges, so there is one ACE -- and whichever exits first revokes it. The survivor's ledger
-    /// still says "granted", so a cached `ensure` short-circuits and never re-places it, and every
-    /// later shell write in that session fails with a bare access-denied that nothing explains.
+    /// still says "granted", so a cached `ensure` would short-circuit and never re-place it, and
+    /// every later shell write in that session would fail with a bare access-denied that nothing
+    /// explains.
     /// Re-placing is idempotent and costs one pass over the tree, which is why the caller runs this
     /// off the async executor.
     pub fn ensure(&self, root: &std::path::Path) -> std::io::Result<()> {
@@ -490,8 +490,8 @@ impl WindowsGrants {
     ///
     /// A root whose revoke failed stays in the ledger, so a later attempt (or the next process
     /// running against the same root) still knows the ACE is out there. Clearing the whole set
-    /// unconditionally meant the one case worth remembering -- the ACE Meka placed and could
-    /// not take back -- was the case it forgot.
+    /// unconditionally would make the one case worth remembering -- the ACE Meka placed and could
+    /// not take back -- the case it forgets.
     pub fn revoke_all(&self) {
         let mut granted = crate::sync::lock(&self.granted);
         let mut stranded = std::collections::BTreeSet::new();
@@ -546,16 +546,15 @@ unsafe fn logon_session_sid(token: HANDLE) -> Option<Vec<u8>> {
         return None;
     }
     // Aligned storage, because `TOKEN_GROUPS` needs 8-byte alignment and `Vec<u8>` guarantees
-    // only 1. Windows' allocator happens to satisfy it, so the `u8` version worked in practice
-    // and was UB by the letter.
+    // only 1. Windows' allocator happens to satisfy it, so a `u8` buffer would work in practice
+    // and be UB by the letter.
     //
     // Read through raw pointers rather than through a `&TOKEN_GROUPS`. Forming the reference
-    // asserted that a whole `TOKEN_GROUPS` (24 bytes) is dereferenceable, which a token
+    // would assert that a whole `TOKEN_GROUPS` (24 bytes) is dereferenceable, which a token
     // reporting zero groups would not satisfy, and `Groups` is a flexible array member whose
     // declared length is 1 -- so building a longer slice from a reference to it is the C idiom
-    // that Rust's aliasing model rejects. Neither is reachable with a real token, and the
-    // comment above claimed the letter-of-the-law problem had been dealt with, so this makes
-    // that true instead of nearly true.
+    // that Rust's aliasing model rejects. Neither is reachable with a real token; the raw
+    // pointers make this sound by the letter rather than nearly.
     let groups = buffer.as_ptr() as *const TOKEN_GROUPS;
     let group_count = unsafe { (*groups).GroupCount } as usize;
     let entries = unsafe {
@@ -568,11 +567,11 @@ unsafe fn logon_session_sid(token: HANDLE) -> Option<Vec<u8>> {
         .iter()
         .find(|entry| entry.Attributes & SE_GROUP_LOGON_ID != 0)?;
 
-    // Copied out rather than leaked. The SID has to outlive `CreateRestrictedToken`, and the
-    // previous version bought that with `Box::leak` on the whole `TOKEN_GROUPS` buffer -- one
-    // permanent leak per spawn, 1-4 KB on a domain-joined account. Invisible for a one-shot CLI
-    // run and unbounded for `meka serve`. A SID is self-describing and fixed-size, so the
-    // caller can own just those bytes.
+    // Copied out rather than leaked. The SID has to outlive `CreateRestrictedToken`, and buying
+    // that with `Box::leak` on the whole `TOKEN_GROUPS` buffer costs one permanent leak per
+    // spawn, 1-4 KB on a domain-joined account: invisible for a one-shot CLI run and unbounded
+    // for `meka serve`. A SID is self-describing and fixed-size, so the caller can own just
+    // those bytes.
     let length = unsafe { GetLengthSid(found.Sid) } as usize;
     if length == 0 {
         return None;
@@ -599,10 +598,10 @@ fn ensure_console() {
     // Not a `Once`: a failed allocation must be retried.
     //
     // `Once` is consumed whether the closure succeeded or not, so a single transient
-    // `AllocConsole` failure disabled `workspace`'s shell for the life of the process -- every
-    // later command dying with `STATUS_DLL_INIT_FAILED` before `main`, with nothing to retry
-    // it. The `GetConsoleWindow` check is itself the idempotence guard: once a console exists
-    // this returns immediately, so the only repeated work is on the path that has not
+    // `AllocConsole` failure would disable `workspace`'s shell for the life of the process --
+    // every later command dying with `STATUS_DLL_INIT_FAILED` before `main`, with nothing to
+    // retry it. The `GetConsoleWindow` check is itself the idempotence guard: once a console
+    // exists this returns immediately, so the only repeated work is on the path that has not
     // succeeded yet.
     if unsafe { !GetConsoleWindow().is_null() } {
         return;
@@ -610,11 +609,11 @@ fn ensure_console() {
     unsafe { allocate_hidden_console() };
 }
 
-/// The body of [`ensure_console`], minus the `Once` and the already-have-one check.
+/// The body of [`ensure_console`], minus the already-have-one check.
 ///
 /// Split out so a test can reach it: with a console present -- which is every `cargo test` run
-/// -- `ensure_console` returns at its first line, so a test calling it exercises nothing. The
-/// one interaction that needed proving was the only one it could not reach.
+/// -- `ensure_console` returns at its first line, so a test calling it exercises nothing, and
+/// the one interaction that needs proving is the one it cannot reach.
 unsafe fn allocate_hidden_console() {
     // Snapshot the three standard handles across `AllocConsole`.
     //
@@ -636,8 +635,8 @@ unsafe fn allocate_hidden_console() {
         // `warn!`, because the consequence is total rather than cosmetic: a restricted child
         // cannot *create* a console, only inherit one, so without this every subsequent
         // `workspace` shell command dies with `STATUS_DLL_INIT_FAILED` before reaching `main`.
-        // At `debug!` the user saw nothing at all at default verbosity and a shell that simply
-        // did not work.
+        // At `debug!` the user would see nothing at all at default verbosity and a shell that
+        // simply does not work.
         let error = std::io::Error::last_os_error();
         tracing::warn!(
             "failed to allocate a console ({error}); shell commands at `workspace` will fail to \
@@ -703,14 +702,13 @@ pub fn spawn_sandboxed_command(
 
     // The session working directory, NUL-terminated for `lpCurrentDirectory`.
     //
-    // Both `CreateProcess*` calls passed null here, which means "inherit the *process* cwd" --
-    // and Meka deliberately never mutates that (`main.rs` says so outright), so the sandboxed
-    // child ran somewhere else entirely from every other path. Under ACP or `meka serve` the
-    // session cwd is client-supplied and the process cwd is wherever the editor or unit
-    // started, so at `workspace` the ACE was granted on one directory and the command ran in
-    // another: relative writes hit a directory with no capability and were denied, and relative
-    // reads silently read the wrong tree. Invisible in a plain terminal screen, where the two are
-    // the same path.
+    // Null here means "inherit the *process* cwd" -- and Meka deliberately never mutates that
+    // (`main.rs` says so outright), so the sandboxed child would run somewhere else entirely from
+    // every other path. Under ACP or `meka serve` the session cwd is client-supplied and the
+    // process cwd is wherever the editor or unit started, so at `workspace` the ACE would be
+    // granted on one directory and the command run in another: relative writes would hit a
+    // directory with no capability and be denied, and relative reads would silently read the
+    // wrong tree. Invisible in a plain terminal screen, where the two are the same path.
     let cwd_utf16: Vec<u16> = cwd
         .as_os_str()
         .encode_wide()
@@ -1169,12 +1167,11 @@ unsafe fn create_process_confined(
     // The fallback is Low-integrity only, and saying so is the point.
     //
     // `CreateProcessWithTokenW` rejects a restricted token outright with `ERROR_INVALID_PARAMETER`
-    // -- measured during the feasibility probe, and recorded at the token-construction site.
-    // Running it anyway on the `workspace` path replaced the real diagnosis
-    // (`ERROR_PRIVILEGE_NOT_HELD`: this account does not hold `SE_INCREASE_QUOTA_NAME`) with "The
-    // parameter is incorrect. (os error 87)", and logged a warning describing a fallback that could
-    // not have happened. A corp-managed account switching to `workspace` got error 87 on every
-    // command and nothing pointing at why.
+    // -- measured, and recorded at the token-construction site. Running it anyway on the
+    // `workspace` path would replace the real diagnosis (`ERROR_PRIVILEGE_NOT_HELD`: this account
+    // does not hold `SE_INCREASE_QUOTA_NAME`) with "The parameter is incorrect. (os error 87)",
+    // and log a warning describing a fallback that cannot happen: a corp-managed account
+    // switching to `workspace` would get error 87 on every command and nothing pointing at why.
     if !low_integrity {
         return Err(std::io::Error::new(
             error.kind(),
@@ -1289,7 +1286,7 @@ fn build_scrubbed_env_block_utf16() -> Vec<u16> {
 ///
 /// Takes `OsStr` and walks it with `encode_wide` rather than going via `&str`. The block is
 /// UTF-16 either way, so a `to_str()` round-trip would exist only to *discard* values the
-/// destination represents natively: a `PATH` or `TMP` holding an unpaired surrogate was
+/// destination represents natively: a `PATH` or `TMP` holding an unpaired surrogate would be
 /// dropped from the child's environment with no diagnostic, and a shell with no `PATH`
 /// resolves no commands.
 fn append_env_entry(block: &mut Vec<u16>, name: &std::ffi::OsStr, value: &std::ffi::OsStr) {

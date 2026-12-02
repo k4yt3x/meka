@@ -150,8 +150,9 @@ pub struct ServeTokenConfig {
 }
 // Manual `Debug` for the same reason as [`WebhookConfig`]'s, and more urgently: `ServeConfig` and
 // `ResolvedConfig` both derive `Debug` and `ResolvedConfig` owns the whole `[serve]` table, so the
-// derived impl made every bearer token reachable from a single `{:?}` on the config. Redacting only
-// `ResolvedServeToken` left that path open, because the raw form survives resolution.
+// derived impl would make every bearer token reachable from a single `{:?}` on the config.
+// Redacting only `ResolvedServeToken` would leave that path open, because the raw form survives
+// resolution.
 impl std::fmt::Debug for ServeTokenConfig {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ServeTokenConfig")

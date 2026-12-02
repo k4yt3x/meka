@@ -863,8 +863,8 @@ impl McpTool {
                 )));
             }
             Ok(Attempt::Unanswered) => {
-                // Reopened here rather than left to the next call, as a call that met a closed
-                // transport always has; a no-op for a connection that still stands. What the
+                // Reopened here rather than left to the next call, as for every call that meets a
+                // closed transport; a no-op for a connection that still stands. What the
                 // reopening comes to is the entry's own state to say, to the next call.
                 match self.entry.reconnect(&context.cancellation).await {
                     Ok(()) => {}

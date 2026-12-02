@@ -2967,8 +2967,8 @@ fn terminal_taken_away(detached: bool) -> (Option<i32>, Vec<i32>, Screens) {
 /// The command line of a command a test of this run starts and then finds among every process on
 /// the machine, `tag` telling the tests apart: a `sleep` of five minutes whose fraction holds this
 /// run's process id, ten digits wide, then `tag`. Two runs' markers are the same length up to their
-/// tags, so one is part of another only when the two pids are equal; and no marker of an older
-/// checkout (`sleep 300.321`) is part of one, the digit after the point being a zero. Two runs of
+/// tags, so one is part of another only when the two pids are equal; and a marker without a pid
+/// (`sleep 300.321`) is part of none, the digit after the point being a zero. Two runs of
 /// the suite at once never take each other's commands for their own.
 fn marker(tag: &str) -> String {
     format!("sleep 300.{:010}{tag}", std::process::id())

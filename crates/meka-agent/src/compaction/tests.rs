@@ -224,7 +224,7 @@ fn compaction_split_does_not_orphan_tool_results() {
 }
 
 /// A compaction inside a turn keeps that turn's latest rounds and summarizes the earlier ones
-/// with the history. A boundary only at plain user messages had two outcomes here, neither of
+/// with the history. A boundary only at plain user messages has two outcomes here, neither of
 /// them this: the whole turn kept, or none of it.
 #[test]
 fn a_compaction_inside_a_turn_keeps_its_latest_rounds() {
@@ -2806,7 +2806,7 @@ async fn the_checkpoint_instruction_never_creates_two_user_turns() {
 
     // What the provider was actually handed, not a local reconstruction of it: an
     // assertion built from the test's own arithmetic passes just as happily when the
-    // production path is reverted.
+    // production path pushes a message of its own.
     let sent = recorded.completions();
     let sent = sent.first().expect("the checkpoint made a call");
     for pair in sent.windows(2) {
@@ -3184,7 +3184,7 @@ fn the_request_in_flight_is_not_retained_twice() {
     assert_eq!(retained, vec!["> an earlier question".to_string()]);
 }
 
-/// The live failure: a rule stated in a later turn that the summary left out. Whatever the
+/// A rule stated in a later turn that the summary left out. Whatever the
 /// summary says, the rule is in the summary message as written, quoted under the header the
 /// index knows, oldest first, and the directive says the quoted messages were handled.
 #[tokio::test]
@@ -3318,7 +3318,7 @@ fn the_tail_keeps_the_whole_verbatim_budget_when_there_is_nothing_to_copy() {
 }
 
 /// When there is something to copy, its share comes out of the tail, not on top of it, so
-/// what a compaction carries past the boundary stays the size it always was.
+/// what a compaction carries past the boundary stays within the verbatim budget.
 #[test]
 fn copying_messages_takes_its_share_from_the_tail() {
     let mut messages = conversation();
@@ -3519,7 +3519,7 @@ async fn approvals_are_honored_inside_the_checkpoint() {
 
 /// The permission is read at each tool call, not once when the checkpoint began. A user
 /// who drops the level during the checkpoint means the next call, and a snapshot taken
-/// eight round trips earlier let `memory_write` run at `none`.
+/// eight round trips earlier would let `memory_write` run at `none`.
 #[tokio::test]
 async fn the_checkpoint_reads_the_permission_at_each_call() {
     let calls: Arc<std::sync::Mutex<Vec<SeenCall>>> = Default::default();

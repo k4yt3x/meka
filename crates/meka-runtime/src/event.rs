@@ -360,8 +360,8 @@ pub struct Recorded {
     /// stands alone, the one that said what it copies.
     pub turn_id: Option<Uuid>,
     /// The turn that wrote the row, whatever it says: `turn_id` but for a copy standing alone,
-    /// which the turn that compacted wrote; none for a row written between turns or before turns
-    /// were recorded.
+    /// which the turn that compacted wrote; none for a row that records no turn, as one written
+    /// between turns.
     pub written_in: Option<Uuid>,
     pub at: DateTime<Utc>,
     pub row: Row,

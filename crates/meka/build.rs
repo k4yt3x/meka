@@ -1,6 +1,6 @@
 /// Returns rather than `expect`s, because `[lints.clippy] expect_used` reaches the build script
-/// too: the Windows lint job compiles this file, and the panicking call was a hard error there
-/// while every other platform cfg'd the block away and never saw it.
+/// too: the Windows lint job compiles this file, and a panicking call is a hard error there while
+/// every other platform cfgs the block away and never sees it.
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("cargo:rerun-if-changed=build.rs");
     embed_git_revision();

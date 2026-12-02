@@ -102,8 +102,8 @@ type CacheKey = (String, String, String);
 ///
 /// `scope` is what the request acts on, which for a turn is the session id (empty when the turn
 /// creates one). Without it, one client reusing an `Idempotency-Key` across two sessions -- the
-/// natural thing to do when the key identifies *the client's* unit of work -- got the first
-/// session's transcript back for the second session, and the second turn never ran.
+/// natural thing to do when the key identifies *the client's* unit of work -- would get the first
+/// session's transcript back for the second session, and the second turn would never run.
 ///
 /// `RwLock` over `Mutex` so read-only diagnostic queries can take a shared lock without
 /// blocking writers.
@@ -126,8 +126,8 @@ pub(crate) struct IdempotencyCache {
     /// `Pending`s. The full cap is per-token rather than global so a single misbehaving
     /// token can't push other tokens' entries out of the cache.
     max_entries_per_token: usize,
-    /// Ceiling on the bytes one token's cached envelopes may occupy. The entry count alone did not
-    /// bound memory: an envelope is a whole turn response, so a thousand of them at a few
+    /// Ceiling on the bytes one token's cached envelopes may occupy. The entry count alone does
+    /// not bound memory: an envelope is a whole turn response, so a thousand of them at a few
     /// megabytes each is gigabytes held for the 24-hour TTL. When a commit would take a token
     /// past this, its oldest cached envelopes are dropped until it fits; a single envelope
     /// larger than the budget is not cached at all, and its retry re-executes, which is the

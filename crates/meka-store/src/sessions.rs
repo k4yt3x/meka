@@ -58,7 +58,7 @@ impl StoredMessage {
 /// turn sweep leaves standing alone still says it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SaidStamp {
-    /// The turn that said it; `None` for one said before turns were recorded.
+    /// The turn that said it; `None` for one said outside a recorded turn.
     pub turn_id: Option<Uuid>,
     /// When it was said, RFC 3339.
     pub created_at: String,
@@ -120,7 +120,7 @@ pub struct EventStamp {
 pub struct LogRow {
     pub id: i64,
     /// The turn the row was written in, for a surface that marks where turns end; `None` for a row
-    /// written before turns were recorded.
+    /// written outside a recorded turn.
     pub(crate) turn_id: Option<Uuid>,
     /// When the row was written, RFC 3339.
     pub(crate) created_at: String,
@@ -207,11 +207,10 @@ pub struct HistoryEntry {
     /// The row's position in the log, which never changes and orders the history.
     pub position: i64,
     /// The turn that said the entry: the one that wrote the row, or for a copy standing alone, the
-    /// one its said stamp names; `None` for one said between turns or before turns were recorded.
+    /// one its said stamp names; `None` for one said outside a recorded turn.
     pub turn_id: Option<Uuid>,
     /// The turn that wrote the row, whatever it says: `turn_id` but for a copy standing alone,
-    /// which the turn that compacted wrote; `None` for a row written between turns or before turns
-    /// were recorded.
+    /// which the turn that compacted wrote; `None` for a row written outside a recorded turn.
     pub written_in: Option<Uuid>,
     /// When the entry was said, RFC 3339: when the row was written, or for a copy standing alone,
     /// when its said stamp says.
@@ -468,16 +467,15 @@ pub struct ImportSessionRecord {
     /// Whether calls above the level are submitted for approval.
     pub approvals: bool,
     pub(crate) capabilities_json: Option<String>,
-    /// Workspace roots beyond `cwd`, carried across an export/import round trip. Defaults to empty
-    /// for exports written before the field existed.
+    /// Workspace roots beyond `cwd`, carried across an export/import round trip.
     pub(crate) additional_roots: Vec<PathBuf>,
     /// A sub-agent's spawn terms, carried so an imported sub-agent is still followable. `None` for
-    /// root sessions and for archives written before the field existed; an imported sub-agent
-    /// without it can be read and deleted but not resumed.
+    /// root sessions and for an archive that carries none; an imported sub-agent without it can
+    /// be read and deleted but not resumed.
     pub(crate) subagent_spec_json: Option<String>,
     /// What the imported session runs on. The caller settles this: an archive that carries a
-    /// profile keeps it, and one written before the field existed adopts the importing
-    /// installation's default, which is the only thing that can be known about it here.
+    /// profile keeps it, and one that carries none adopts the importing installation's default,
+    /// which is the only thing that can be known about it here.
     pub(crate) profile: String,
     /// The project the archive recorded, checked by the planner against the projects the store has
     /// as the profile is, so no row names one this installation lacks.
@@ -532,13 +530,6 @@ impl SpawnTerms {
         }
     }
 }
-/// "Is this row a sub-agent's conversation?", for a `WHERE` clause.
-///
-/// The SQL half of [`Store::spawn_terms`]; see that function for why both columns are
-/// read. `qualifier` is the table alias with its dot (`"s."`) or empty for an unaliased query.
-/// Interpolated rather than parameterized because it names columns, not values, and takes the
-/// alias as an argument rather than being a `const` so a joined query cannot silently pick the
-/// wrong table's columns.
 /// What a profile rename moved, from [`Store::rename_profile`], for [`Store::undo_profile_move`]
 /// to put back.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -641,6 +632,13 @@ impl Drop for UnfinishedCopies {
 /// prepared for its row, the turn that added it, and the position of the event it copies.
 type PreparedRows = Vec<(String, PreparedEvent, Option<String>, Option<usize>)>;
 
+/// "Is this row a sub-agent's conversation?", for a `WHERE` clause.
+///
+/// The SQL half of [`Store::spawn_terms`]; see that function for why both columns are
+/// read. `qualifier` is the table alias with its dot (`"s."`) or empty for an unaliased query.
+/// Interpolated rather than parameterized because it names columns, not values, and takes the
+/// alias as an argument rather than being a `const` so a joined query cannot silently pick the
+/// wrong table's columns.
 pub(crate) fn spawned_session_sql(qualifier: &str) -> String {
     format!(
         "({qualifier}parent_session_id IS NOT NULL OR {qualifier}subagent_spec_json IS NOT NULL)"
@@ -1595,8 +1593,8 @@ const VIEW_FLOOR_SQL: &str =
 
 /// How old a row of `messages m` is, for the turn sweep and the check that decides whether one
 /// could take anything: its turn's end, its turn's start for a turn no process closed, or its own
-/// stamp for a row no turn names, which is how an older boundary, a repair, or a row written
-/// before turns were recorded is dated.
+/// stamp for a row no turn names, which is how an older boundary, a repair, or any other row
+/// outside a recorded turn is dated.
 const ROW_AGE_SQL: &str = "COALESCE((SELECT COALESCE(t.ended_at, t.started_at) FROM turns t WHERE \
                            t.id = m.turn_id), m.created_at)";
 
@@ -1878,10 +1876,10 @@ impl Store {
     /// (`permission` level, `capabilities_json` blob, and `token_id` fingerprint). The screen
     /// and ACP paths derive permission from process config and don't have a bearer token.
     ///
-    /// No production caller: every host that creates a session now goes through
+    /// No production caller: every host that creates a session goes through
     /// [`Self::create_session_locked`], which takes the lock before the row exists. This and
-    /// [`Self::create_session`] remain as the unlocked doors, reached from tests and from callers
-    /// that genuinely want a row nobody is holding.
+    /// [`Self::create_session`] are the unlocked doors, reached from tests and from callers that
+    /// genuinely want a row nobody is holding.
     #[cfg(any(test, feature = "testing"))]
     #[allow(
         clippy::too_many_arguments,
@@ -2386,10 +2384,10 @@ impl Store {
                     return Ok(Decided::Refused(refusal));
                 }
                 let rows = transaction.execute(
-                    // Still `SELECT … FROM sessions WHERE id = ?4` rather than a plain `VALUES`,
-                    // because a parent that is gone must select no row and insert nothing. Only
-                    // the provider stopped being read off that row; see the parameter's note.
-                    // `approvals` is still read off it: a sub-agent shares its parent's switch.
+                    // `SELECT … FROM sessions WHERE id = ?4` rather than a plain `VALUES`,
+                    // because a parent that is gone must select no row and insert nothing. The
+                    // provider is not read off that row; see the parameter's note. `approvals`
+                    // is read off it: a sub-agent shares its parent's switch.
                     "INSERT INTO sessions
                          (id, created_at, updated_at, parent_session_id, working_directory,
                           additional_workspace_directories_json, subagent_spec_json, permission, approvals,
@@ -3425,7 +3423,7 @@ impl Store {
         // here keeps the claims afterwards: an import hands back an id, not a live session.
         //
         // After the encoding, whose every `?` returns without reaching the match below: a claim
-        // taken ahead of it left a file per refused archive.
+        // taken ahead of it would leave a file per refused archive.
         let root_claims: Vec<(Uuid, std::result::Result<FileLock, MekaError>)> = root_ids
             .into_iter()
             .map(|id| (id, self.claim_a_fresh_id(id)))
@@ -3633,7 +3631,7 @@ impl Store {
     /// Nothing before that row can reach the view, since a boundary replaces every message before
     /// it with its summary and carries the loaded-tool snapshot itself, so a resume that read the
     /// rows before it would decode, clone and inline images for history it then discards, at a
-    /// cost that grew with the session's whole life rather than its window. The result is the log
+    /// cost that grows with the session's whole life rather than its window. The result is the log
     /// [`meka_base::conversation::Conversation::prune_compacted_events`] leaves behind, so a
     /// session looks the same whether it was compacted in this process or an earlier one.
     ///
@@ -4076,8 +4074,6 @@ impl Store {
             })
     }
 
-    /// Fetch raw rows for a session, in insert order. Internal helper for [`Self::load_events`]
-    /// and [`Self::load_view_events`]; external consumers go through the event API.
     /// The rows of `range` with their ids, oldest first: what every reader that decodes goes
     /// through, so a row that cannot be read is known by its id and warned about once.
     async fn load_rows(
@@ -4272,7 +4268,7 @@ impl Store {
             .into_iter()
             .filter_map(|taken| {
                 // A prompt that came straight back joined, whatever its row names: in a log
-                // written before turns were recorded, none does. A repair a turn wrote for any
+                // whose rows name no turn, none does. A repair a turn wrote for any
                 // other reason withdrew its prompt, which the history keeps as the screen did.
                 if !taken.rejoined && taken.at.turn_id.is_some() {
                     return None;
@@ -5722,8 +5718,7 @@ impl Store {
         Ok(())
     }
 
-    /// Erase a row's level, which no door does: the shape an older Meka left behind, for the tests
-    /// that need one.
+    /// Erase a row's level, which no door does, for the tests that need a row without one.
     #[cfg(any(test, feature = "testing"))]
     pub async fn erase_recorded_permission(&self, session_id: Uuid) -> Result<()> {
         self.connection

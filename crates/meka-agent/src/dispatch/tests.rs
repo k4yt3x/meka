@@ -645,7 +645,7 @@ async fn a_failed_call_carries_no_change() {
 
 /// With `[shell].sandbox = false`, `shell_execute` at `read` is refused however the user
 /// answers: an approved call runs at the level, and nothing can confine it there. Asking first
-/// put a question to the user whose yes could not matter, the way `admit_detach` already
+/// would put a question to the user whose yes could not matter, the way `admit_detach`
 /// refuses a detached call ahead of the prompt. The refusal reaches the model unasked, in the
 /// words `execute` would have used.
 #[tokio::test]

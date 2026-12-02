@@ -493,7 +493,7 @@ pub enum EngineEvent {
     /// the conversation log, where the block keeps its provider-tagged
     /// [`crate::conversation::OpaqueReasoning`]. A bare blob here would be an undiscriminated
     /// Claude MAC or OpenAI sealed reasoning, which is the conflation that shape exists to
-    /// prevent, and it cloned kilobytes per block for a reader that never came.
+    /// prevent, and it would clone kilobytes per block for a reader that never comes.
     ThinkingBlock { content: String },
     /// A thinking block whose text the provider withheld (Claude's `redacted_thinking`): there is
     /// nothing to show but that it happened, which each surface says in its own way.
@@ -895,7 +895,7 @@ impl Notice {
     /// one-shot run, a session no client attends.
     ///
     /// A `warn`, and a notice rather than a log line, because the run is otherwise
-    /// indistinguishable from a model that chose not to use its tools, and that has sent people
+    /// indistinguishable from a model that chose not to use its tools, and that sends people
     /// debugging the prompt instead of the flag.
     pub fn approval_refused_without_asking(tool_name: &str) -> Self {
         Self::warn(format!(

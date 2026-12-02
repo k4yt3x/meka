@@ -670,7 +670,7 @@ impl ScheduleView {
     /// `reveal_command` is set, and carrying the `withheld` reason that reader worked out.
     ///
     /// Not a `From` impl: the rendering depends on the caller's scopes, and a conversion that
-    /// cannot see them is exactly how the command came to be disclosed at `schedule:r`.
+    /// cannot see them would disclose the command at `schedule:r`.
     pub fn new(schedule: &Schedule, reveal_command: bool, withheld: Option<String>) -> Self {
         Self {
             id: schedule.id.clone(),
@@ -823,12 +823,11 @@ pub struct BackgroundTaskView {
     /// When subscribers were told, which is when `task.finished` fired for this task. Absent when
     /// nobody has been told yet.
     ///
-    /// A row migrated from before the split carries its `delivered_at` here, which records that
-    /// the outcome was reported rather than that any endpoint received it: the store cannot
-    /// know whether one was subscribed at the time.
+    /// It records that the outcome was reported rather than that any endpoint received it: the
+    /// store cannot know whether one was subscribed at the time.
     ///
-    /// Separate from `delivered_at` because the two answer different questions and stopped
-    /// happening together: announcing needs nothing from a live session, while telling the agent
+    /// Separate from `delivered_at` because the two answer different questions and do not
+    /// happen together: announcing needs nothing from a live session, while telling the agent
     /// needs a turn. A client polling this after a `task.finished` can otherwise not tell
     /// "announced, waiting for a turn" from "never announced at all".
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -968,7 +967,7 @@ pub struct CompactionView {
     /// Whether the recent turns were kept verbatim after the summary.
     pub(crate) kept_recent: bool,
     /// For a compaction a person asked for, whether they asked for the recent turns to be kept;
-    /// absent for one nobody asked for, and for a person's recorded before Meka kept the answer.
+    /// absent for one nobody asked for, and for one whose record holds no answer.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) person_keeps_recent: Option<bool>,
     /// Which compaction this was, counting from 1. Fidelity degrades with each pass, so a client

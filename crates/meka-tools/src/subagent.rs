@@ -176,9 +176,9 @@ pub struct ToolBuilderParams {
     pub materials: crate::session::SessionMaterials,
     /// The spawning agent's own cells. `cells.profile` is the profile the parent names *now*,
     /// which is what a worker whose spawn named no profile runs on; read at spawn time rather
-    /// than at registration, because a worker spawned after a `/profile` switch went to the
-    /// profile the user had just left, billing that account, while its own row recorded the
-    /// new one. `cells.cwd` is snapshotted per spawn so a parent `/cd` mid-turn cannot move a
+    /// than at registration, because read then, a worker spawned after a `/profile` switch would
+    /// go to the profile the user had just left, billing that account, while its own row recorded
+    /// the new one. `cells.cwd` is snapshotted per spawn so a parent `/cd` mid-turn cannot move a
     /// running worker; the roots are shared, because nothing mutates them after construction. A
     /// worker whose spawn stated a scope takes neither: its directory and roots are its own.
     pub cells: crate::session::SessionCells,
@@ -1058,8 +1058,8 @@ fn stop_line(stop_reason: meka_base::conversation::StopReason) -> Option<&'stati
 /// Register `agent_spawn` and the three lifecycle tools that operate on what it produced.
 ///
 /// One function so the four always arrive together. `agent_followup` and `agent_delete` are useless
-/// without `agent_spawn`, and `agent_spawn` without them is the one-shot worker this replaced: a
-/// registry with three of the four is a shape nobody wants.
+/// without `agent_spawn`, and `agent_spawn` without them is a one-shot worker: a registry with
+/// three of the four is a shape nobody wants.
 ///
 /// Filtering goes through `registry.admits`, which asks the registry *being written to* rather than
 /// the tool being written. The distinction is the whole point: `AgentSpawnTool::inherited_denials`

@@ -330,8 +330,8 @@ fn spilled_outcome_names_its_entry() {
 /// Only a cancellation is somebody's deliberate act, so only a cancellation waits.
 ///
 /// Every terminal outcome still reaches the model; this decides whether reaching it is worth a
-/// turn nobody asked for. Written over the whole enum rather than the two cases that motivated
-/// it, so a status added later has to answer the question rather than inherit an answer.
+/// turn nobody asked for. Written over the whole enum, so a status added later has to answer the
+/// question rather than inherit an answer.
 #[test]
 fn only_a_cancellation_waits_for_a_turn_that_was_happening_anyway() {
     for status in [
@@ -575,7 +575,7 @@ async fn only_one_of_two_racing_claimers_takes_each_outcome() {
 ///
 /// The sweep asks `list_unannounced_background_tasks` and then, separately,
 /// `list_undelivered_background_tasks`. A task finishing in the gap is absent from the first
-/// and present in the second, so it was delivered and then unannounceable forever -- both
+/// and present in the second, so it would be delivered and then unannounceable forever -- both
 /// pools exclude a delivered row. Announcing the claimed batch as well closes it, and is
 /// idempotent because the stamp is a compare-and-swap.
 #[tokio::test]

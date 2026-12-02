@@ -223,7 +223,7 @@ pub(crate) enum RanUnder {
     Level(meka_base::permission::Permission),
     /// The shell, as a `!command` beside the session.
     Shell,
-    /// A turn the log has no record of, as in a log written before turns were recorded.
+    /// A turn the log has no record of.
     Unrecorded,
     /// A turn that has not opened yet: a prompt on its way, or one waiting to be delivered. The
     /// turn that takes it gives it the level it opened under.

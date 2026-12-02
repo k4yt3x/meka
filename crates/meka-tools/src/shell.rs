@@ -279,8 +279,8 @@ pub(crate) struct ExecuteCommandTool {
     ///
     /// A handle on the one `process_grants()` singleton, not a per-tool ledger. It reads as a
     /// field because that is how the tool reaches it, and the distinction matters: an ACE is
-    /// machine state, so a per-registry ledger had a sub-agent's teardown revoke the ACEs its
-    /// parent was still writing through. Released by `release_process_grants` at process exit
+    /// machine state, so a per-registry ledger would have a sub-agent's teardown revoke the ACEs
+    /// its parent is still writing through. Released by `release_process_grants` at process exit
     /// rather than by `Drop`; see [`meka_base::sandbox::windows::WindowsGrants`] for what
     /// that does and does not cover.
     #[cfg(windows)]
@@ -862,7 +862,7 @@ fn finish_command(
 
     // No output-length truncation here: the agent layer's `persist_oversized_results`
     // auto-persists any oversized result to the scratchpad losslessly. Truncating here would
-    // corrupt binary-in-base64 pipelines (see #1 in the trial feedback).
+    // corrupt binary-in-base64 pipelines.
     let exit_code = status.code().unwrap_or(-1);
     let mut output = assemble_command_output(&drained.stdout, &drained.stderr, exit_code);
     if drained.stopped_early {

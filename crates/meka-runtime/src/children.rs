@@ -317,9 +317,9 @@ pub(super) async fn build_worker(
     agent_ports: meka_agent::AgentPorts,
 ) -> Result<Agent> {
     let WorkerPlacement { workspace, binding } = placement;
-    // The parent's live handle, not a snapshot of its level. Taking a `Permission` here is what
-    // let a worker outlive its parent's downgrade: the value was read once and frozen into a fresh
-    // atomic, so nothing the user did afterwards could reach the running child.
+    // The parent's live handle, not a snapshot of its level. Taking a `Permission` here would
+    // let a worker outlive its parent's downgrade: the value would be read once and frozen into a
+    // fresh atomic, so nothing the user did afterwards could reach the running child.
     let parent_permission = &params.cells.permission;
     // A worker's window comes off `binding` inside `Agent::new_subagent`, not from
     // `params.parent_options`, which was cloned when the session was assembled and cannot hear

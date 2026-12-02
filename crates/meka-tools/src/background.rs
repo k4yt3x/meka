@@ -1,8 +1,9 @@
 //! Background tool calls: work the agent starts and does not wait for.
 //!
 //! An ordinary tool call blocks the turn until it returns. That is right for a file read and wrong
-//! for a twenty-minute build, where the agent's only alternatives today are to hold the turn open
-//! or to approximate detachment with `nohup … &` and then poll for a result nothing will announce.
+//! for a twenty-minute build, where the agent's only alternatives without one are to hold the turn
+//! open or to approximate detachment with `nohup … &` and then poll for a result nothing will
+//! announce.
 //!
 //! A backgrounded call returns a handle immediately and delivers its outcome later: as a turn, over
 //! the same path [`meka_base::schedule`] already uses to inject one from outside the conversation,

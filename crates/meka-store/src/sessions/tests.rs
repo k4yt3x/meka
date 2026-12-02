@@ -497,7 +497,7 @@ async fn a_fork_copies_why_a_turn_was_canceled() {
 }
 
 /// A turn's level travels with it through every door that copies a turn: a fork, an export
-/// and an import. Opened at a level other than `read`, which a backfill falls back to.
+/// and an import. Opened at a level other than `read`, which a door that lost it would also write.
 #[tokio::test]
 async fn a_turn_s_level_travels_through_a_fork_an_export_and_an_import() {
     use meka_base::permission::Permission;
@@ -1803,8 +1803,8 @@ async fn a_rewound_stretch_is_read_back_by_row() {
         .expect("insert the corrupt row");
     assert_eq!(store.rewound(torn).await.expect("read"), Vec::new());
 
-    // A join in a log written before turns were recorded names no turn, and is a join all the
-    // same: the message it joined brings the prompt back.
+    // A join in a log whose rows name no turn is a join all the same: the message it joined
+    // brings the prompt back.
     let unturned = plain_session(&store, "words").await;
     let prompt = Message::user_turn("then", "old?", Vec::new());
     let mut joined = prompt.clone();
@@ -2252,7 +2252,7 @@ async fn a_fork_keeps_the_title_and_starts_unpinned_and_an_import_restores_both(
     );
 }
 
-/// The regression this whole arrangement exists for: a session created on one profile must
+/// What this whole arrangement exists for: a session created on one profile must
 /// still name that profile afterwards, so resuming it does not silently move the conversation.
 #[tokio::test]
 async fn a_session_keeps_the_profile_it_was_created_on() {
@@ -2317,12 +2317,12 @@ async fn a_missing_session_has_no_recorded_profile() {
 ///
 /// The two are the same on every ordinary path. They come apart for exactly as long as a repin
 /// that could not take the runtime lock, which is what ACP's `session/set_config_option` does
-/// mid-turn: the row moves, the agent does not, and a sub-agent spawned in that window ran on
-/// one account while its row claimed the other. Whoever calls this owes it the profile the
+/// mid-turn: the row moves, the agent does not, and a sub-agent spawned in that window would run
+/// on one account while its row claimed the other. Whoever calls this owes it the profile the
 /// sub-agent is actually built on; `agent_spawn` reads both from the same cell.
 ///
 /// Asserted with the two deliberately different, because passing the parent's own profile
-/// cannot tell the new behavior from the old.
+/// cannot tell the profile given from the one on the parent's row.
 #[tokio::test]
 async fn a_child_session_records_the_profile_it_was_given_not_its_parents_row() {
     let store = Store::for_test().await;
@@ -2579,8 +2579,8 @@ async fn fork_copies_the_conversation_and_leaves_the_source_alone() {
     );
 }
 
-/// Regression: retention GC deletes by `updated_at` and runs at every agent startup, so a fork
-/// that inherited a stale timestamp was swept before its first turn.
+/// Retention GC deletes by `updated_at` and runs at every agent startup, so a fork that
+/// inherited a stale timestamp would be swept before its first turn.
 #[tokio::test]
 async fn fork_stamps_fresh_timestamps_so_retention_gc_spares_it() {
     let store = Store::for_test().await;
@@ -2890,7 +2890,7 @@ async fn deleting_a_fork_removes_the_rows_it_copied() {
 ///
 /// A fork writing `NULL` into `parent_session_id` and omitting `subagent_spec_json` leaves a
 /// copy that reads as a root session, which `meka_runtime::assembly::refuse_a_spawned_session` then
-/// admits. That handed anyone with `sessions:w` -- or a shell, via `meka session fork` -- a
+/// admits. That would hand anyone with `sessions:w` -- or a shell, via `meka session fork` -- a
 /// drivable copy of a sub-agent's whole conversation with no `[subagents]` denials, no memory
 /// or instruction grants, and the host's permission, which is the escalation the refusal
 /// exists to stop. The refusal is a boundary only while a copy cannot cross it.
@@ -3037,12 +3037,12 @@ async fn renaming_a_profile_moves_rows_and_pinned_specs_together() {
 /// A sub-agent exported alone and re-imported keeps `subagent_spec_json` and loses its parent
 /// link, and `refuse_a_spawned_session` reads that row as a sub-agent -- correctly, since
 /// nothing else can reconstruct the tools and level it ran under. A filter keyed on the
-/// parent alone therefore disagreed with the refusal about the same row, which is worse
-/// than either answer: `-c` offered the orphan, printed `Resuming session:`, and then
-/// declined it, *permanently*, because no later session can outrank a row that is always
-/// the newest thing in the store. The list did the mirror of it, presenting the orphan as a
-/// root session while the refusal's own text told the reader to pass `--include-children`
-/// to see it.
+/// parent alone would therefore disagree with the refusal about the same row, which is worse
+/// than either answer: `-c` would offer the orphan, print `Resuming session:`, and then
+/// decline it, *permanently*, because no later session can outrank a row that is always the
+/// newest thing in the store. The list would do the mirror of it, presenting the orphan as a
+/// root session while the refusal's own text tells the reader to pass `--include-children` to
+/// see it.
 ///
 /// Written through the connection rather than by exporting and importing, because what is
 /// under test is the shape, not the route to it: [`Store::spawn_terms`] and
@@ -3192,10 +3192,9 @@ async fn fork_of_an_unknown_session_is_none() {
 }
 
 /// Drift guard for [`Store::fork_session_locked`], whose `INSERT ... SELECT` names every
-/// column explicitly. A new column silently omitted there would be dropped from every fork,
-/// which is exactly how `additional_roots` came to be lost by export/import. If this fails,
-/// decide whether the new column should be copied, reset, or overridden, then update both the
-/// fork statement and this list.
+/// column explicitly. A new column silently omitted there would be dropped from every fork. If
+/// this fails, decide whether the new column should be copied, reset, or overridden, then update
+/// both the fork statement and this list.
 #[tokio::test]
 async fn fork_copies_every_session_column() {
     let store = Store::for_test().await;
@@ -3232,8 +3231,8 @@ async fn fork_copies_every_session_column() {
         "redactions",
         "redacted_images",
         "redacted_bytes",
-        // Last, and after the stats, because a migration appended it and the fresh path
-        // replays that same step rather than creating the column inline, so both
+        // Last, and after the stats, because the ledger step that makes it appends it and the
+        // fresh path replays that same step rather than creating the column inline, so both
         // orders agree.
         //
         // Copied by a fork: a fork continues the same conversation and so has to keep running
@@ -3265,10 +3264,10 @@ async fn fork_copies_every_session_column() {
     ]);
 }
 
-/// The sibling of `fork_copies_every_session_column`, for the door that had no such guard and
-/// was therefore the one that forgot: `import_sessions` wrote no profile at all, so every
-/// imported session landed on the empty profile no configuration can name, and the resume hint
-/// the command printed named a session that could not resume.
+/// The sibling of `fork_copies_every_session_column`, for the import door: an `import_sessions`
+/// that wrote no profile would land every imported session on the empty profile no
+/// configuration can name, and the resume hint the command prints would name a session that
+/// cannot resume.
 #[tokio::test]
 async fn import_writes_the_sessions_profile() {
     let store = Store::for_test().await;
@@ -3515,9 +3514,9 @@ async fn moving_a_session_atomically_rewrites_its_profile() {
 
 /// Every column the one writer moves bumps `updated_at`, roots included.
 ///
-/// Roots were the exception, on the theory that activating them is how a session is opened
-/// rather than activity in it. A column that moves without the timestamp is invisible to every
-/// reader keyed on it, and a door that wants no bump sends nothing.
+/// Activating roots looks like how a session is opened rather than activity in it, but a column
+/// that moves without the timestamp is invisible to every reader keyed on it, and a door that
+/// wants no bump sends nothing.
 #[tokio::test]
 async fn every_patched_column_bumps_updated_at_roots_included() {
     let store = Store::for_test().await;
@@ -3600,7 +3599,7 @@ async fn sessions_on_a_profile_are_counted_for_the_removal_warning() {
 }
 
 /// The count is what `meka profile remove` warns with, beside advice that only applies to a
-/// root session. A sub-agent row copies its parent's binding, so counting children made
+/// root session. A sub-agent row copies its parent's binding, so counting children would make
 /// the warning cite a number many times what `meka session list` shows.
 #[tokio::test]
 async fn a_profile_count_leaves_out_the_workers_a_session_spawned() {
@@ -3612,8 +3611,7 @@ async fn a_profile_count_leaves_out_the_workers_a_session_spawned() {
     for _ in 0..3 {
         // On the parent's own profile, which is what makes this test mean anything: created on
         // a different one, `provider = ?1` excludes them by itself and the spawn filter is
-        // never consulted. It said "on the parent's profile" while doing the opposite, so
-        // deleting the filter outright left the suite green.
+        // never consulted.
         let (_id, lock) = store
             .create_child_session_for_test(
                 parent,
@@ -3657,12 +3655,11 @@ async fn a_profile_count_leaves_out_the_workers_a_session_spawned() {
 
 /// A spawn against a parent that is gone must fail, not hand back an id with no row behind it.
 ///
-/// The statement is an `INSERT … SELECT` even though the child is now *told* its provider
-/// rather than copying it, and this is why: that form selects nothing and succeeds where the
-/// `VALUES` it replaced was refused by `parent_session_id`'s foreign key. Unchecked, the model
-/// is told about a sub-agent
-/// that does not exist, a lock file is held for it, and the failure resurfaces as a raw
-/// constraint violation on the sub-agent's first saved message.
+/// The statement is an `INSERT … SELECT` even though the child is *told* its provider rather
+/// than copying it, and this is why: that form selects nothing and succeeds where a `VALUES`
+/// form would be refused by `parent_session_id`'s foreign key. Unchecked, the model is told
+/// about a sub-agent that does not exist, a lock file is held for it, and the failure resurfaces
+/// as a raw constraint violation on the sub-agent's first saved message.
 #[tokio::test]
 async fn spawning_from_a_session_that_is_gone_is_refused() {
     let store = Store::for_test().await;
@@ -4481,12 +4478,12 @@ async fn delete_session_removes_lock_file() {
 
 /// A session another Meka process has open is not one this process may delete.
 ///
-/// `meka session remove <id>` against a live screen exited 0 having said nothing at all: the
-/// count goes through `tracing::info!`, invisible at the default level. The row and its
-/// messages cascaded away underneath a conversation that carried on as though nothing had
-/// happened, until its next turn ran against the provider and *then* failed on a foreign-key
-/// violation -- tokens spent, answer lost, and every later turn in that screen failing the same
-/// way with no recovery.
+/// Unguarded, `meka session remove <id>` against a live screen would exit 0 having said nothing
+/// at all: the count goes through `tracing::info!`, invisible at the default level. The row and
+/// its messages would cascade away underneath a conversation that carries on as though nothing
+/// had happened, until its next turn runs against the provider and *then* fails on a
+/// foreign-key violation -- tokens spent, answer lost, and every later turn in that screen
+/// failing the same way with no recovery.
 #[tokio::test]
 async fn deleting_a_session_another_process_holds_is_refused() {
     let store = Store::for_test().await;
@@ -4572,8 +4569,8 @@ async fn a_tree_delete_refuses_while_a_descendant_is_held() {
 ///
 /// Only turns bump `updated_at` -- resuming does not touch it -- so a screen left at its prompt
 /// past the retention window looks expired while a human is looking at it. Any `meka` start
-/// that goes through `async_main` runs this sweep, so an unrelated invocation in another
-/// terminal announced `deleted 1 session(s)` and destroyed the live one.
+/// that goes through `async_main` runs this sweep, so unguarded, an unrelated invocation in
+/// another terminal would announce `deleted 1 session(s)` and destroy the live one.
 #[tokio::test]
 async fn the_retention_sweep_spares_a_session_that_is_open() {
     let store = Store::for_test().await;
@@ -4611,20 +4608,19 @@ async fn the_retention_sweep_spares_a_session_that_is_open() {
 
 /// A session's lock is taken *before* its row is written, not after.
 ///
-/// The window between the two is what `meka session remove --all` fell into: it enumerates
-/// `SELECT id FROM sessions` at delete time, so it saw a row committed microseconds earlier
-/// whose creator had not yet reached `flock`, took the lock nobody held, and cascaded the
-/// conversation away underneath the process creating it. A contention run measured **42 lost
-/// turns in 11,948** with four creators against two sweep loops, each ending
-/// `FOREIGN KEY constraint failed` with the user's prompt gone.
+/// The window between the two is one `meka session remove --all` falls into: it enumerates
+/// `SELECT id FROM sessions` at delete time, so it would see a row committed microseconds
+/// earlier whose creator had not yet reached `flock`, take the lock nobody held, and cascade the
+/// conversation away underneath the process creating it. A contention run with the row written
+/// first measured **42 lost turns in 11,948** with four creators against two sweep loops, each
+/// ending `FOREIGN KEY constraint failed` with the user's prompt gone.
 ///
 /// Observed by ordering rather than by racing, deliberately. The window is microseconds wide,
-/// so a test that waits for the row and then sweeps passes just as happily with the fix
-/// reverted -- the first version of this test did exactly that. Volume does find it, but at
-/// roughly one event per six hundred turns, which is a coin flip rather than a guard. Breaking
-/// the insert instead makes the ordering directly visible: if the lock comes first, the
-/// attempt leaves a lock file behind even though no row was ever written, and if it comes
-/// second there is nothing in the directory at all.
+/// so a test that waits for the row and then sweeps passes just as happily without the guard.
+/// Volume does find it, but at roughly one event per six hundred turns, which is a coin flip
+/// rather than a guard. Breaking the insert instead makes the ordering directly visible: if the
+/// lock comes first, the attempt leaves a lock file behind even though no row was ever written,
+/// and if it comes second there is nothing in the directory at all.
 #[tokio::test]
 async fn a_session_is_locked_before_its_row_is_written() {
     let store = Store::for_test().await;
@@ -4674,13 +4670,13 @@ async fn a_session_is_locked_before_its_row_is_written() {
 /// concurrent `meka session remove --all` enumerates and sweeps, after which the fork locks
 /// the vanished id and hands its caller a session whose next turn dies on a foreign key.
 ///
-/// That ordering used to be read off the file the claim left behind when the insert failed,
-/// the way [`a_session_is_locked_before_its_row_is_written`] still reads the create door's.
-/// Here the file is the defect: a copy nothing wrote a row for left one per failed attempt,
-/// and the sweep that collects them runs only at `open()` and after a delete. So the file has
-/// to go, and the ordering is read off the source instead, as the re-attach guards read
-/// theirs. The source's own file stays, as it does after a copy that succeeds: its row is
-/// still there, and unlinking the file another process locks it by could leave two holders.
+/// [`a_session_is_locked_before_its_row_is_written`] reads the create door's ordering off the
+/// file the claim leaves behind when the insert fails. Here the file would be the defect: a copy
+/// nothing wrote a row for would leave one per failed attempt, and the sweep that collects them
+/// runs only at `open()` and after a delete. So the file has to go, and the ordering is read off
+/// the source instead, as the re-attach guards read theirs. The source's own file stays, as it
+/// does after a copy that succeeds: its row is still there, and unlinking the file another
+/// process locks it by could leave two holders.
 #[tokio::test]
 async fn a_fork_whose_copy_fails_leaves_no_claim_behind_and_still_claimed_first() {
     let store = Store::for_test().await;
@@ -4752,8 +4748,8 @@ async fn a_fork_whose_copy_fails_leaves_no_claim_behind_and_still_claimed_first(
 ///
 /// `Agent::run_turn` persists the user message before the provider answers, so a copy taken
 /// mid-turn ends on a message nothing answered. Every fork door reaches this one method, so the
-/// probe lives here rather than at the doors that remembered it (`meka session fork`) and the
-/// ones that did not (`POST /fork`, `session/fork`). A second descriptor stands in for the
+/// probe lives here rather than at each door (`meka session fork`, `POST /fork`,
+/// `session/fork`), any of which could forget it. A second descriptor stands in for the
 /// other process: `flock` conflicts across descriptors whether or not they share a process.
 #[tokio::test]
 async fn a_fork_refuses_a_source_another_process_holds_and_trusts_a_caller_that_does() {
@@ -4932,9 +4928,9 @@ async fn an_import_claims_its_roots_before_their_rows_and_lets_go_after() {
 
 /// An archive refused while it is still being encoded leaves no claim behind.
 ///
-/// The roots were claimed ahead of the encoding, whose every `?` returned past the arm that
-/// let the claims go, so a refused archive left one file per root for a sweep that runs only
-/// at `open()` and after a delete. A path that is not UTF-8 is what `serde` refuses to encode,
+/// Claimed ahead of the encoding, whose every `?` returns past the arm that lets the claims go,
+/// the roots of a refused archive would each leave a file for a sweep that runs only at
+/// `open()` and after a delete. A path that is not UTF-8 is what `serde` refuses to encode,
 /// which an archive written by hand can carry; Unix only, because the other platforms cannot
 /// spell one.
 #[cfg(unix)]
@@ -4987,12 +4983,12 @@ async fn an_import_refused_while_encoding_leaves_no_claim_behind() {
 
 /// The sweep decides on the rows as they are, not on a list read a moment earlier.
 ///
-/// Selecting candidates and then deleting them by id is two statements where there was one, so
-/// a condition checked only in the first can stop being true in between. The one that matters
-/// is "no schedule ahead of it": `parent_session_id` cascades, so a schedule created against a
-/// sub-agent child in that gap would be swept away with a parent nothing has locked, and the
-/// lock cannot stand in for the check because it is the *parent* being deleted and the
-/// *child* that acquired the schedule.
+/// Selecting candidates and then deleting them by id is two statements, so a condition checked
+/// only in the first can stop being true in between. The one that matters is "no schedule ahead
+/// of it": `parent_session_id` cascades, so a schedule created against a sub-agent child in that
+/// gap would be swept away with a parent nothing has locked, and the lock cannot stand in for
+/// the check because it is the *parent* being deleted and the *child* that acquired the
+/// schedule.
 ///
 /// Driven through [`Store::delete_the_unattached_among`] directly, with a candidate
 /// that already owns a schedule, because the gap itself is microseconds wide and not something
@@ -5043,7 +5039,7 @@ async fn the_sweep_re_checks_its_own_condition_inside_the_delete() {
 
 /// The cutoff the candidates were selected under is re-applied inside the delete. A session
 /// resumed and released between the select and the delete has a fresh `updated_at`, and the
-/// stale list still names it; deleting on the list alone took the conversation with it.
+/// stale list still names it; deleting on the list alone would take the conversation with it.
 #[tokio::test]
 async fn a_session_touched_since_it_was_listed_survives_the_retention_delete() {
     let store = Store::for_test().await;
@@ -5204,11 +5200,11 @@ async fn an_expired_session_is_deleted() {
 /// bump that column, so a gated watcher that evaluates every tick and rarely fires looks
 /// untouched precisely while it is doing its job.
 ///
-/// Sparing only the row named by `schedules.session_id` left the guard half-built:
+/// Sparing only the row named by `schedules.session_id` would leave the guard half-built:
 /// `parent_session_id` carries `ON DELETE CASCADE`, so a root session that has gone quiet
 /// still deletes its sub-agent children, and a schedule created against a child -- which the
-/// HTTP surface allows, gating only on the session existing -- went with them. The sweep then
-/// reported one deletion and said nothing about the schedule it destroyed.
+/// HTTP surface allows, gating only on the session existing -- would go with them, the sweep
+/// reporting one deletion and saying nothing about the schedule it destroyed.
 #[tokio::test]
 async fn retention_spares_the_parent_of_a_child_that_has_a_schedule() {
     let store = Store::for_test().await;
@@ -5268,10 +5264,9 @@ async fn retention_spares_the_parent_of_a_child_that_has_a_schedule() {
     );
 }
 
-/// Retention must leave a session alone while it still owns a schedule.
-///
-/// It did not: the cascade took the schedule along with the session, and the sweep reported
-/// only "deleted N session(s)".
+/// Retention must leave a session alone while it still owns a schedule: otherwise the cascade
+/// takes the schedule along with the session, and the sweep reports only "deleted N
+/// session(s)".
 #[tokio::test]
 async fn retention_spares_a_session_that_still_has_a_schedule() {
     let store = Store::for_test().await;
@@ -7433,8 +7428,8 @@ async fn a_turn_split_by_a_compaction_inside_it_keeps_its_rows_after_the_boundar
     assert_eq!(turn_ids(&store, session).await, vec![turn]);
 }
 
-/// A row no turn names (one written before turns were recorded, or whose turn record is
-/// gone) is dated by its own stamp; a turn that no process closed is dated by its start.
+/// A row no turn names (one written outside a recorded turn, or whose turn record is gone) is
+/// dated by its own stamp; a turn that no process closed is dated by its start.
 #[tokio::test]
 async fn rows_no_turn_names_and_turns_nobody_closed_go_by_the_stamp_they_have() {
     use meka_base::conversation::{Event, Message};

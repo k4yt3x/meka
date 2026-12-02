@@ -79,7 +79,7 @@ async fn dispatch_without_registration_is_noop() {
     // If it didn't panic we're fine.
 }
 
-/// The new contract: progress dispatch routes through the per-call caller stored on the registry
+/// The contract: progress dispatch routes through the per-call caller stored on the registry
 /// entry, not a process-global sink. This proves session A's caller can receive an update while a
 /// hypothetical session B running the same test concurrently doesn't.
 #[tokio::test]

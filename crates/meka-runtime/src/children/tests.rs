@@ -1110,8 +1110,8 @@ async fn a_steer_and_a_delete_by_id_prefix_act_on_the_sub_agent_named() {
     );
 }
 
-/// A worker spawned before the spec column existed has no recorded terms. Refuse rather than
-/// rebuild it from the parent, which is exactly the escalation the spec exists to prevent.
+/// A worker whose row records no spawn terms is refused rather than rebuilt from the parent,
+/// which is exactly the escalation the spec exists to prevent.
 #[tokio::test]
 async fn followup_refuses_a_worker_with_no_recorded_spec() {
     let store = store_for_test().await;

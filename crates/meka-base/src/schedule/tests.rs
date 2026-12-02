@@ -64,7 +64,7 @@ fn parse_cron_accepts_five_fields() {
 }
 
 /// The five-field rule has to reach the rows already on disk, which is the only population it
-/// matters for: with rehydration left on the permissive parser, a six-field row would keep its
+/// matters for: with rehydration on the permissive parser, a six-field row would keep its
 /// every-ten-seconds reading forever.
 #[test]
 fn a_stored_cron_spec_is_read_with_the_same_grammar_it_was_created_under() {

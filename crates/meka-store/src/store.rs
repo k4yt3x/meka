@@ -596,8 +596,8 @@ impl Store {
     /// An in-memory store at the current schema.
     ///
     /// `:memory:`, spelled out. `None` is not "no path" but *the default path*, so a helper that
-    /// passed it created sessions in the developer's own `meka.db` on every `cargo test`, and
-    /// migrated and backed it up on the way in.
+    /// passed it would create sessions in the developer's own `meka.db` on every `cargo test`, and
+    /// migrate and back it up on the way in.
     pub async fn for_test() -> Self {
         Self::with_clock_for_test(Clock::system()).await
     }

@@ -141,8 +141,8 @@ fn account_on(backend: &str) -> AccountConfig {
 ///
 /// The two fields that default *on*, and the one that falls back to `[session]`.
 ///
-/// A profile saying nothing must resolve the way a profile-less run did, or switching a session
-/// onto a bare profile would silently turn images or redacted thinking off.
+/// A profile saying nothing must resolve to the defaults, or switching a session onto a bare
+/// profile would silently turn images or redacted thinking off.
 #[test]
 fn an_unstated_profile_resolves_to_the_documented_defaults() {
     let bare = ProfileConfig::default();

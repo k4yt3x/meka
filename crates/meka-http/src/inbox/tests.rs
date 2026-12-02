@@ -3,7 +3,7 @@ use meka_base::inbox::InboxOrigin;
 use super::*;
 
 /// A fire is shown by its schedule and the occurrences it stands for, and names no sender; a
-/// message somebody sent is shown by its sender as before, with neither.
+/// message somebody sent is shown by its sender, with neither.
 #[test]
 fn an_inbox_item_shows_a_fire_by_its_schedule_and_a_message_by_its_sender() {
     let now = chrono::Utc::now();

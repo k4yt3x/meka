@@ -135,8 +135,8 @@ async fn an_emergency_compaction_undoes_a_pending_repair() {
     ]));
     let (agent, store) = agent_that_compacts_for_test(provider as Arc<dyn Provider>).await;
 
-    // A real row: `compact_session` refuses outright without one, which is what made an earlier
-    // attempt at this test fail for a reason unrelated to the invariant.
+    // A real row: `compact_session` refuses outright without one, which would fail this test
+    // for a reason unrelated to the invariant.
     let created = store
         .create_session(None, "test-profile".to_string())
         .await
@@ -1283,7 +1283,7 @@ fn should_retry_provider_error_ignores_non_retryable_errors() {
 /// three times three hundred seconds, and on a non-streaming call up to three completions the
 /// provider generated and charged for. This is the only thing standing between a user and that,
 /// since the classifier retries timeouts (it cannot tell a delivered request from an
-/// undelivered one, and guessing made the common transient failure terminal).
+/// undelivered one, and guessing would make the common transient failure terminal).
 ///
 /// The error and the attempt count are held constant across the three cases, so the budget is
 /// the only thing that can be deciding.

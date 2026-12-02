@@ -245,8 +245,8 @@ async fn a_dormant_cancel_announces_each_fire_withdrawn_once() {
     assert!(!registered(&runtime, id), "nothing holds the session after");
 }
 
-/// A cancel of a schedule a dormant sub-agent's row holds, which no door makes but an older store
-/// may hold, announces its fire as a sub-agent's, as the row records it.
+/// A cancel of a schedule a dormant sub-agent's row holds, which no door makes but a store
+/// can hold, announces its fire as a sub-agent's, as the row records it.
 #[tokio::test(start_paused = true)]
 async fn a_dormant_sub_agent_s_cancel_announces_its_fire_as_a_sub_agent_s() {
     let install = Install::new();

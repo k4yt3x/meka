@@ -33,11 +33,9 @@ use crate::{
     sse::{End, Step},
 };
 
-/// Build the JSON body POSTed to `/responses`. Translates the Meka internal `Message` /
-/// `ContentBlock` shape into Responses API `input` items (`message`, `function_call`,
-/// `function_call_output`).
-///
-/// The request body for one completion, for a backend that may declare its deferred tools.
+/// The JSON body POSTed to `/responses` for one completion, for a backend that may declare its
+/// deferred tools: the Meka internal `Message` / `ContentBlock` shape as Responses API `input`
+/// items (`message`, `function_call`, `function_call_output`).
 ///
 /// The result carries only what every Responses implementation understands, and replays sealed
 /// reasoning sealed at `replays_reasoning_from` alone: reasoning from another endpoint is a blob
@@ -1752,7 +1750,7 @@ pub(super) trait ResponsesBackend:
 }
 
 /// A non-streaming Responses call is the streaming one aggregated: the API is stream-first and the
-/// two providers never needed a second wire shape.
+/// two providers need no second wire shape.
 pub(super) async fn complete<B: ResponsesBackend>(
     backend: &B,
     request: CompletionRequest<'_>,

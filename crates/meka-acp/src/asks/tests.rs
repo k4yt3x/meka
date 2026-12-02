@@ -657,7 +657,7 @@ async fn a_stop_or_an_approval_answered_cancelled_ends_the_turn_as_cancelled() {
 }
 
 /// An elicitation the editor can show is put to it and answered with what it said; one it cannot
-/// is declined without asking, in the words the editor has always been given.
+/// is declined without asking, in the port's own words for it.
 #[tokio::test(start_paused = true)]
 async fn an_elicitation_shown_is_answered_and_one_the_editor_cannot_show_is_declined() {
     for url in [false, true] {
@@ -1208,8 +1208,9 @@ async fn a_refused_request_answers_nothing_and_the_latch_s_stop_ends_the_turn() 
     .await;
 }
 
-/// An editor's refusal of a read other than "not found" fails the call in the words it has always
-/// failed in, and never falls back to the disk: the editor may hold unsaved text.
+/// An editor's refusal of a read other than "not found" fails the call in the words
+/// `classify_fs_error` gives the failure, and never falls back to the disk: the editor may hold
+/// unsaved text.
 #[tokio::test(start_paused = true)]
 async fn an_editor_s_failed_read_fails_the_call_and_never_reads_the_disk() {
     let fixture = Fixture::new(Vec::new()).await;
@@ -1257,7 +1258,7 @@ async fn an_editor_s_failed_read_fails_the_call_and_never_reads_the_disk() {
 }
 
 /// An elicitation whose form ACP cannot express is declined without asking, and one whose request
-/// the editor fails is declined, each with the notice the editor has always been given.
+/// the editor fails is declined, each with the port's own notice for it.
 #[tokio::test(start_paused = true)]
 async fn an_elicitation_that_cannot_be_put_or_fails_is_declined_with_its_notice() {
     let nested = serde_json::json!({

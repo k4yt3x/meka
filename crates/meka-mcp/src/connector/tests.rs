@@ -58,8 +58,8 @@ fn an_auth_block_suppresses_a_stored_bearer() {
 }
 
 /// A dead server is retried every five minutes for the life of the process. Announcing each
-/// attempt buried an idle screen prompt in identical warnings long after the user had read the
-/// first one, so only a new or changed cause is worth saying out loud.
+/// attempt would bury an idle screen prompt in identical warnings long after the user has read
+/// the first one, so only a new or changed cause is worth saying out loud.
 #[test]
 fn repeat_failure_is_recognized_and_a_changed_cause_is_not() {
     let same = ServerState::Failed {
@@ -241,8 +241,9 @@ async fn missing_stdio_binary_names_the_command() {
 }
 
 /// A server whose `headers` or `env` name an unset variable is marked failed by `prepare` and
-/// was then connected anyway, sending the literal `${VAR}`: the connector took every
-/// non-disabled entry, and its retry loop kept reconnecting for the life of the process.
+/// is never connected: the connector takes every non-disabled entry, so connected anyway it
+/// would send the literal `${VAR}`, and its retry loop would keep reconnecting for the life of
+/// the process.
 #[tokio::test]
 async fn a_refused_entry_is_never_connected() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")

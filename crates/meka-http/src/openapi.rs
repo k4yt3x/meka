@@ -5,7 +5,7 @@
 //! keeps most of it honest: a response type that changes shape changes the schema with it, because
 //! the schema is derived from the type.
 //!
-//! It is not a guarantee, and has drifted. What the macros derive is the *shape*; what a handler
+//! It is not a guarantee, and can drift. What the macros derive is the *shape*; what a handler
 //! actually returns for a given input is prose in the annotation, and prose does not recompile. A
 //! status code a handler stopped returning, or started returning, stays as written until someone
 //! reads both. Treat an annotation as documentation with a compiler-checked type, not as a proof.

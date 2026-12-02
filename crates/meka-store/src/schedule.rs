@@ -350,11 +350,11 @@ impl ScheduleStore {
     ) -> meka_base::error::Result<Option<CanceledSchedule>> {
         // A schedule that no longer exists cannot be held back for permission, and the memory is
         // otherwise only cleared when a schedule is *authorized* again. A schedule canceled while
-        // declined therefore left its id there for the life of a `meka serve`. Forgetting here
-        // keeps the memory bounded by the schedules that exist rather than by every schedule that
-        // ever did. This is not the only `DELETE` (`retire_unclaimed` and `close_claim_in` have
-        // their own), but both of those forget the schedule themselves, on the path that reaches
-        // them.
+        // declined would therefore leave its id there for the life of a `meka serve`. Forgetting
+        // here keeps the memory bounded by the schedules that exist rather than by every schedule
+        // that ever did. This is not the only `DELETE` (`retire_unclaimed` and `close_claim_in`
+        // have their own), but both of those forget the schedule themselves, on the path that
+        // reaches them.
         self.memory.forget(id);
         let id = id.to_string();
         let now = self.clock.now().to_rfc3339();
@@ -747,8 +747,8 @@ fn close_claim_in(
 /// took: nothing for an occurrence that did not fire, the queued fire for one that did.
 ///
 /// Three answers rather than two, because "the write matched nothing" has two causes that mean
-/// opposite things and prescribe opposite remedies. Reporting the commoner one is how a healthy
-/// schedule came to be told, on every fire, to raise a setting that had nothing to do with it.
+/// opposite things and prescribe opposite remedies. Reporting the commoner one would tell a
+/// healthy schedule, on every fire, to raise a setting that has nothing to do with it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ClaimClosed<Done = ()> {
     /// Written. The occurrence is spent.

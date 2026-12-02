@@ -186,10 +186,10 @@ fn get_fields(skill: &skills::Skill, body_bytes: u64) -> Vec<(Cow<'static, str>,
         }
     }
     // Namespaced, like the `metadata.` lines above, rather than bare `key: value`. A frontmatter
-    // key is chosen by whoever wrote the file, so a bare replay collided with the modeled lines: a
-    // skill carrying a top-level `priority: 3` printed `priority` twice with two values, and a
-    // hostile one could add a second `source_dir:` or `body:` line contradicting the real one. This
-    // is stdout, which the project treats as parseable data.
+    // key is chosen by whoever wrote the file, so a bare replay would collide with the modeled
+    // lines: a skill carrying a top-level `priority: 3` would print `priority` twice with two
+    // values, and a hostile one could add a second `source_dir:` or `body:` line contradicting the
+    // real one. This is stdout, which the project treats as parseable data.
     for (key, value) in &skill.extra {
         fields.push((format!("extra.{}", sanitized(key)).into(), sanitized(value)));
     }

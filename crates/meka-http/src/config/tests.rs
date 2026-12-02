@@ -217,7 +217,7 @@ fn a_secret_never_reaches_a_debug_rendering() {
 
     // The *raw* config form too, and by the route that actually reaches a log: `ResolvedConfig`
     // derives `Debug` and owns the whole `[serve]` table, so redacting only the resolved token
-    // left every configured bearer token one `{:?}` away. Asserting on the raw struct alone
+    // would leave every configured bearer token one `{:?}` away. Asserting on the raw struct alone
     // would not have caught that; this walks the containment chain.
     let raw_token = ServeTokenConfig {
         token: Some("RAWSERVETOKEN".to_string()),

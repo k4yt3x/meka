@@ -69,7 +69,7 @@ const RETRY_AFTER_CAP: Duration = Duration::from_secs(60);
 ///
 /// Cheap in the case that matters and free in the case that does not: it is paid only by a turn
 /// whose alternative was to start deleting things, and a payload that is genuinely broken costs one
-/// wait before the degrade proceeds exactly as before.
+/// wait before the degrade proceeds exactly as it would without it.
 ///
 /// [`BACKOFF_CAP`] rather than a number of its own, because that is already this module's answer to
 /// "the longest a single wait is ever worth", and two constants would drift. It is a *floor*, not

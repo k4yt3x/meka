@@ -96,7 +96,7 @@ struct MemoryIndexEntry {
     priority: u8,
     /// [`meka_base::memory::Memory::created_at`]: when the note was created, not when the row was
     /// last written. A metadata-only rewrite moves `updated_at`, and rendering that as the age
-    /// told the model a years-old memory was written today.
+    /// would tell the model a years-old memory was written today.
     created: std::time::SystemTime,
     /// Labels, for the histogram that stands in for the entries the budget could not list.
     tags: Vec<String>,

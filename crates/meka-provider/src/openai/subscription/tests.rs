@@ -46,7 +46,7 @@ fn provider_for_test() -> ChatGptSubscriptionProvider {
 ///
 /// The Codex sibling of the pair in `provider::anthropic::subscription`: its own `.send()`
 /// site, so its own wiring into [`meka_base::error::provider_transport_error`] and its own chance
-/// to regress to a bare `MekaError::Provider` that the agent loop discards.
+/// to return a bare `MekaError::Provider` that the agent loop discards.
 /// `credential_for_test`'s expiry is a day out, so `ensure_valid_credential` takes no
 /// refresh round trip first.
 #[tokio::test]
@@ -135,9 +135,9 @@ async fn mock_endpoint_capturing_the_head()
     (local, head_receiver)
 }
 
-/// The turn request names its content type once. `apply_headers` used to set it too, beside
-/// the shared send that attaches the serialized body; `reqwest` appends rather than replaces,
-/// and the backend rejects a request with two of them as an unsupported content type.
+/// The turn request names its content type once. Set by `apply_headers` too, beside the shared
+/// send that attaches the serialized body, it would go out twice: `reqwest` appends rather than
+/// replaces, and the backend rejects a request with two of them as an unsupported content type.
 #[tokio::test]
 async fn a_turn_request_carries_one_content_type_header() {
     let (local, head_receiver) = mock_endpoint_capturing_the_head().await;
@@ -603,7 +603,8 @@ fn responses_url_user_supplied_backend_api_path_preserved() {
 }
 
 /// A host name is not a path. `https://codex.example.com` contains `/codex` as a substring,
-/// and was routed to `/responses` on a host that expected `/backend-api/codex/responses`.
+/// and routed by it would reach `/responses` on a host that expects
+/// `/backend-api/codex/responses`.
 #[test]
 fn a_host_named_codex_is_not_a_codex_path() {
     for (base, expected) in [
@@ -673,7 +674,7 @@ fn a_base_url_is_one_of_two_shapes_or_refused() {
     ] {
         let error = chatgpt_base_url_shape(base).expect_err(base);
         // The class as well as the words. The message names the operator's endpoint, and as
-        // `Config` it was a refusal `meka serve` handed back verbatim in a 422; a caller can
+        // `Config` it would be a refusal `meka serve` hands back verbatim in a 422; a caller can
         // do nothing about a `base_url` in someone else's `config.toml`. `meka account add`
         // asks the same question and still prints it, because there the reader typed it.
         assert!(
@@ -871,7 +872,7 @@ async fn what_the_codex_token_endpoint_answered_decides_whether_a_refresh_is_ret
             .await
             .expect_err("the endpoint did not hand back a usable token");
 
-        // The `Codex` prefix is asserted because both backends now compose their messages from
+        // The `Codex` prefix is asserted because both backends compose their messages from
         // one shared exchange, and this is the half that would lose its own voice if the
         // `context` a call site passes stopped being read.
         match error {
@@ -1169,8 +1170,8 @@ async fn a_rejection_forces_one_refresh_despite_a_valid_expiry() {
 }
 
 /// Two requests rejected in the same window both get the replacement, for one refresh. With a
-/// flag in place of the token's identity, the second read found the flag spent, trusted the
-/// stored expiry, and sent the rejected bearer again.
+/// flag in place of the token's identity, the second read would find the flag spent, trust the
+/// stored expiry, and send the rejected bearer again.
 #[tokio::test]
 async fn two_rejections_of_one_token_cost_one_refresh_and_both_get_the_new_one() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
@@ -1479,9 +1480,9 @@ async fn answer_refreshes_recording_grants(
 
 /// A store row older than the credential in memory is not installed over it before a refresh.
 ///
-/// The row falls behind in one way: a refresh in this process whose persist failed. The next
-/// refresh re-read the row, installed the stale credential, and presented its retired refresh
-/// token to the issuer, which answered `invalid_grant` for a session that held a live one.
+/// The row falls behind in one way: a refresh in this process whose persist failed. Installed
+/// at the next refresh's re-read, the stale credential would present its retired refresh token
+/// to the issuer, which answers `invalid_grant` for a session that holds a live one.
 #[tokio::test]
 async fn a_stale_row_is_not_installed_over_a_newer_credential_in_memory() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
@@ -1542,9 +1543,9 @@ async fn a_stale_row_is_not_installed_over_a_newer_credential_in_memory() {
     );
 }
 
-/// A credential with nothing to refresh with names the remedy. This was the one exit from the
-/// refresh path that did not, so a revoked token whose issuer returned no refresh token read as
-/// an expiry with no way forward.
+/// A credential with nothing to refresh with names the remedy, as every exit from the refresh
+/// path does: without it a revoked token whose issuer returned no refresh token reads as an
+/// expiry with no way forward.
 #[tokio::test]
 async fn a_token_with_no_refresh_token_names_the_login_remedy() {
     let provider = ChatGptSubscriptionProvider::from_settings(

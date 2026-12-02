@@ -57,7 +57,7 @@ fn a_skill_directory_name_cannot_inject_an_index_entry() {
 
 /// Whatever discovery lists, every delete door accepts. The invariant, checked directly.
 ///
-/// One predicate answers both questions, so the gap cannot reopen without this failing. With
+/// One predicate answers both questions, so the gap cannot open without this failing. With
 /// two character classes kept in step by hand, `con` is refused by the reserved-name rule and
 /// `two words` and `my:skill` by the charset: all three load, list and serve, and then no door
 /// can remove them.
@@ -110,8 +110,8 @@ fn nothing_the_spec_forbids_is_listed_and_all_of_it_stays_deletable() {
         "{listed:?}"
     );
 
-    // Refusing to *load* a name must never strand the directory, or an upgrade that tightens
-    // the rules leaves `rm -rf` as the only way out. So every candidate is either deletable, or
+    // Refusing to *load* a name must never strand the directory, or a rule that refuses it
+    // leaves `rm -rf` as the only way out. So every candidate is either deletable, or
     // refused with a reason that says why, and the only names in the second group are the two
     // that do not survive being printed, where Meka declines because the name it would echo
     // back addresses a *different* directory.
@@ -233,9 +233,9 @@ fn a_long_description_is_not_truncated_on_the_way_in() {
 /// The guard must not sit at parse, which makes it destructive: the parsed `Skill` is the only
 /// copy the process holds and a write rebuilds the file from it, so an unrelated `skill_write`
 /// would persist the sanitized text over the author's. `sanitize_text` filters the whole `Cf`
-/// category, so a description needing a zero-width non-joiner came back permanently broken.
-/// Both halves are asserted here: the parse is byte-faithful, and every path that shows the
-/// description neutralizes it.
+/// category, so a description needing a zero-width non-joiner would come back permanently
+/// broken. Both halves are asserted here: the parse is byte-faithful, and every path that shows
+/// the description neutralizes it.
 #[test]
 fn a_hand_written_skill_file_cannot_inject_lines_into_the_index() {
     let temp = tempfile::tempdir().expect("tempdir");
@@ -447,7 +447,7 @@ fn a_minimal_skill_renders_the_two_required_fields_only() {
 /// load and worth raising with the user, and `skill_write` and `skill_delete` would refuse it
 /// outright.
 ///
-/// Both orders, because the fix has to survive the loaded copy being found second: Meka's own
+/// Both orders, because the prune has to hold when the loaded copy is found second: Meka's own
 /// root is walked first, so a broken skill there is recorded before the working one that
 /// shadows it exists to compare against.
 #[test]
@@ -769,8 +769,8 @@ fn rendering_a_skill_is_a_fixed_point() {
         // A `metadata` that is not a map is deliberately absent: `write_skill` refuses such a
         // file rather than rendering it, so the renderer can never see one. See
         // `a_metadata_that_is_not_a_map_refuses_the_rewrite`. Structured values inside a
-        // `metadata` map: the shapes a `BTreeMap<String, String>` flattened on the way in and
-        // then wrote back flattened.
+        // `metadata` map: the shapes a `BTreeMap<String, String>` would flatten on the way in
+        // and then write back flattened.
         (
             "structured-metadata",
             "---\nname: structured-metadata\ndescription: d\nmetadata:\n  tags:\n    - pdf\n    - forms\n  origin:\n    repo: x\n  count: 3\n  flag: true\n---\nb\n",
@@ -881,7 +881,7 @@ fn a_scalar_allowed_tools_still_loads() {
         .unwrap_or_else(|error| panic!("'{value}' cost the skill: {error}"));
         assert_eq!(skill.allowed_tools.as_deref(), Some(expected), "{value}");
     }
-    // An empty value is still absent rather than the empty string, as it was before.
+    // An empty value is absent rather than the empty string.
     let skill = parse(
         "tools",
         "---\nname: tools\ndescription: d\nallowed-tools:\n---\nb\n",
@@ -1036,8 +1036,8 @@ fn discovery_reports_the_skills_it_could_not_load() {
         "{names:?}"
     );
     // The reason says why and nothing else. It travels to an HTTP caller through
-    // `SkillIndex::unavailable`, so the path it used to carry named the operator's filesystem
-    // in a 422 body; discovery logs the file instead, and `source_dir` is here for a local
+    // `SkillIndex::unavailable`, so a path in it would name the operator's filesystem in a
+    // 422 body; discovery logs the file instead, and `source_dir` is here for a local
     // surface that wants to render it.
     assert!(
         failed.iter().all(|skipped| {
@@ -1054,19 +1054,18 @@ fn discovery_reports_the_skills_it_could_not_load() {
     );
 }
 
-/// The map behind `extra` accepts what a `BTreeMap<String, _>` did, and no more of it reaches
+/// The map behind `extra` accepts what a `BTreeMap<String, _>` would, and no more of it reaches
 /// the file than round-trips.
 ///
-/// Moving `extra` to a `yaml_serde::Mapping` widened its key type from `String` to `Value`,
-/// which is a real behavior change and not obviously a safe one: the renderer replays every
-/// key straight back into the file, so a key the serializer cannot represent, or one that
-/// re-parses as something else, would corrupt a skill on the next edit rather than merely
-/// reorder it.
+/// A `yaml_serde::Mapping` keys on `Value` rather than `String`, which is not obviously safe:
+/// the renderer replays every key straight back into the file, so a key the serializer cannot
+/// represent, or one that re-parses as something else, would corrupt a skill on the next edit
+/// rather than merely reorder it.
 ///
 /// Measured, on the four shapes that behave differently. A numeric key comes back quoted, a
 /// key containing a newline comes back in YAML's explicit-key form, and both re-parse to the
 /// key they started as. A duplicate key and a sequence key are refused at load with a reason
-/// naming the file, exactly as they were before.
+/// naming the file.
 #[test]
 fn hostile_frontmatter_keys_either_round_trip_or_are_refused_with_a_reason() {
     for (label, front, loads) in [
@@ -1227,9 +1226,9 @@ fn a_rewrite_edits_a_lowercase_skill_file_rather_than_forking_it() {
 
 /// Every frontmatter key survives a rewrite, including ones the spec does not define.
 ///
-/// A skill written for another client carries `when_to_use` and friends; one written by a Meka
-/// older than the spec carries `source_url`. Neither means anything here, and a rewrite that
-/// dropped them would destroy the only copy.
+/// A skill written for another client carries `when_to_use` and friends, and any file may carry
+/// a key like `source_url`. None of them means anything here, and a rewrite that dropped them
+/// would destroy the only copy.
 #[test]
 fn a_rewrite_preserves_top_level_keys_meka_does_not_understand() {
     let temp = tempfile::tempdir().expect("tempdir");
@@ -1282,10 +1281,10 @@ fn a_name_meka_cannot_write_can_still_be_deleted() {
     // A name that could not name a directory *inside the store* is still refused before any
     // filesystem access, so the delete path cannot be used to probe for arbitrary files.
     //
-    // The property is "cannot leave the store", not "looks unusual". Requiring the latter is
-    // what stranded `two words` and `my:skill`: both are ordinary directories a user or another
-    // client can create, and refusing them bought no safety while costing the only way to
-    // remove them.
+    // The property is "cannot leave the store", not "looks unusual". Requiring the latter would
+    // strand `two words` and `my:skill`: both are ordinary directories a user or another client
+    // can create, and refusing them would buy no safety while costing the only way to remove
+    // them.
     for escaping in ["../escape", "a/b", "a\\b", ".hidden", "..", ""] {
         assert!(
             validate_addressable_name(escaping).is_err(),
@@ -1364,7 +1363,7 @@ fn a_non_scalar_metadata_value_keeps_its_shape_across_a_rewrite() {
     );
 
     let before = discover_skills_in(temp.path()).remove(0);
-    // Rendered for display, whatever the file's type: that half was never the problem.
+    // Rendered for display, whatever the file's type: that half is not at issue.
     assert_eq!(before.metadata_text("tags").as_deref(), Some("pdf forms"));
 
     super::write_skill(temp.path(), "structured", "refined", 5, None, None).expect("rewrite");
@@ -1669,8 +1668,8 @@ fn a_write_refuses_a_name_the_spec_forbids() {
     }
 }
 
-/// A store written before those rules has to keep loading: an upgrade that made skills vanish
-/// would be worse than one that names the problem and carries on.
+/// A store holding a name those rules refuse has to keep loading, naming the problem and
+/// carrying on rather than making the skill vanish.
 #[test]
 fn a_name_the_spec_forbids_is_refused_and_named() {
     let temp = tempfile::tempdir().expect("tempdir");
@@ -1694,7 +1693,7 @@ fn a_name_the_spec_forbids_is_refused_and_named() {
         "the refusal has to say what is wrong with the name: {:?}",
         index.skipped
     );
-    // Still removable, which is what keeps a store recoverable after an upgrade tightens this.
+    // Still removable, which is what keeps a store recoverable when a rule refuses a name in it.
     super::delete_skill(temp.path(), "My_Skill").expect("a named skip must be removable");
 }
 
@@ -1873,7 +1872,7 @@ fn malformed_yaml_rejected() {
 ///
 /// The `${...}` assertions are the point: expanding `${MEKA_SKILL_DIR}` or `${MEKA_SESSION_ID}`
 /// is what would tie a skill to Meka. Asserting that they survive untouched is what stops the
-/// substitution being quietly reintroduced.
+/// substitution being quietly introduced.
 #[tokio::test]
 async fn load_skill_body_passes_the_body_through_verbatim() {
     let temp = tempfile::tempdir().expect("tempdir");

@@ -37,8 +37,8 @@ fn a_failed_permission_restriction_is_warned_about() {
 ///
 /// This is the only thing that runs on a delete-only path, and it runs before
 /// [`crate::fs::write_file_atomic`] on every write path, so a `create_dir_all` taking the
-/// umask left `<config>/skills` at 0755 permanently on a fresh install -- and a store's entry
-/// names are exactly what it should not be publishing to every local user.
+/// umask would leave `<config>/skills` at 0755 permanently on a fresh install -- and a store's
+/// entry names are exactly what it should not be publishing to every local user.
 #[cfg(unix)]
 #[test]
 fn a_store_root_is_private() {
@@ -215,8 +215,7 @@ fn a_waiter_ends_up_holding_whatever_replaced_what_it_waited_for() {
 ///
 /// A fixed `<file>.tmp` is shared by every writer: both `open(O_TRUNC)` the same inode, both
 /// write from offset zero, and whoever renames last publishes a mixture of the two as a
-/// success. Reproduced before the fix at 4 MiB against 64 KiB; the sizes here are the same
-/// shape, small enough to stay quick.
+/// success. The sizes here have the shape of 4 MiB against 64 KiB, small enough to stay quick.
 #[test]
 fn write_file_atomic_never_publishes_two_writers_spliced_together() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -299,8 +298,8 @@ fn write_file_atomic_never_leaves_a_rewritten_file_looser_than_0600() {
 }
 /// Following a link out of Meka's tree must not re-mode the directory it lands in.
 ///
-/// One `meka mcp disable` against a `config.toml` symlinked into `~/dotfiles` set that whole
-/// directory to 0700, hiding every unrelated file in it. Observed.
+/// Otherwise one `meka mcp disable` against a `config.toml` symlinked into `~/dotfiles` would set
+/// that whole directory to 0700, hiding every unrelated file in it.
 #[cfg(unix)]
 #[test]
 fn write_file_atomic_does_not_tighten_a_directory_it_was_redirected_into() {
@@ -333,8 +332,8 @@ fn write_file_atomic_does_not_tighten_a_directory_it_was_redirected_into() {
     );
 }
 // Unix-only: the body calls `std::os::unix::fs::symlink`, so without this the file does not
-// compile on Windows at all -- taking out the `lint` and `test` jobs that CI now runs on the
-// three-OS matrix, which is exactly the platform-only break that matrix was added to catch and
+// compile on Windows at all -- taking out the `lint` and `test` jobs that CI runs on the
+// three-OS matrix, which is exactly the platform-only break that matrix exists to catch and
 // which cannot be reproduced from a Linux workstation.
 #[cfg(unix)]
 #[test]

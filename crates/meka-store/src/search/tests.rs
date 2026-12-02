@@ -411,16 +411,16 @@ fn only_unspaced_scripts_are_spaced_and_only_between_word_characters() {
     ]);
 }
 
-/// An index a build with another definition of the words left behind is built again to this
-/// one on the next open, and the definition is what the trigger's text says, so a bumped
-/// number is enough to make every store rebuild.
+/// An index built to another definition of the words is built again to this one on the next
+/// open, and the definition is what the trigger's text says, so a bumped number is enough to
+/// make every store rebuild.
 #[tokio::test]
 async fn an_index_built_to_another_definition_is_built_again_on_open() {
     let store = Store::for_test().await;
     let session = session_saying(&store, &["办公室在深圳南山区的科技园"]).await;
     assert_eq!(ids_found(&store, "深圳").await, vec![session]);
 
-    // What an earlier build leaves: its own trigger text, and the words indexed unsegmented.
+    // An index to another definition: its own trigger text, and the words indexed unsegmented.
     store
         .run_sql_for_test(
             "DROP TRIGGER messages_after_delete;

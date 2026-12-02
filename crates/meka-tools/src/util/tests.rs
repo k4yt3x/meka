@@ -297,9 +297,8 @@ fn redirects_to_scratchpad_needs_a_non_empty_scratchpad_name() {
     ));
 }
 
-/// A blank string names nothing, so it is refused the way a missing field is. Two copies of
-/// this function disagreed on it, and the lenient one let `file_edit` accept an empty
-/// `old_string`.
+/// A blank string names nothing, so it is refused the way a missing field is. A lenient reading
+/// would let `file_edit` accept an empty `old_string`.
 #[test]
 fn a_blank_string_is_a_missing_parameter() {
     let input = serde_json::json!({"path": "  ", "content": ""});

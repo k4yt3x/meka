@@ -590,9 +590,9 @@ fn fetch_failure(url: &str, error: &reqwest::Error) -> MekaError {
 
 /// Send the request `web_fetch` built and turn the response into the result. Every wait is raced
 /// against the call's cancellation, as `shell_execute` races its child: the agent awaits every
-/// tool future, so a fetch that ignored the token held a canceled turn until the peer answered or
-/// `[web] request_timeout` ran out. Dropping the send or the body read aborts the request; a
-/// conversion already running off the runtime finishes on its own and is discarded.
+/// tool future, so a fetch that ignored the token would hold a canceled turn until the peer
+/// answered or `[web] request_timeout` ran out. Dropping the send or the body read aborts the
+/// request; a conversion already running off the runtime finishes on its own and is discarded.
 async fn fetch(
     client: reqwest::Client,
     url: String,
@@ -708,8 +708,8 @@ async fn fetch(
 }
 
 /// `content` cut to its first `limit` characters with a note saying so, or whole when it fits or
-/// `limit` is zero. Characters, as the schema promises: a count of bytes cut non-ASCII text far
-/// short of the number asked for, and a small limit could return none of it.
+/// `limit` is zero. Characters, as the schema promises: a count of bytes would cut non-ASCII text
+/// far short of the number asked for, and a small limit could return none of it.
 fn truncate_to_chars(content: String, limit: usize) -> String {
     if limit == 0 {
         return content;

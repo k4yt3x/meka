@@ -216,10 +216,10 @@ async fn a_refresh_holds_the_server_s_credential_lock() {
 ///
 /// The state after a lost swap must not be recorded as "nothing was read", which is also the
 /// state the interactive authorization flow is in, and that state takes the blind-upsert arm.
-/// So a process that lost a single race went back to overwriting the row for the rest of its
-/// run, with every token it wrote descended from a credential another process had already
-/// superseded. The invariant [`TokenStore::replace_mcp_credentials`] states -- that the stored
-/// credential never moves backwards -- held only until the first race.
+/// Recorded so, a process that loses a single race goes back to overwriting the row for the rest
+/// of its run, with every token it writes descended from a credential another process has already
+/// superseded, and the invariant [`TokenStore::replace_mcp_credentials`] states -- that the stored
+/// credential never moves backwards -- holds only until the first race.
 #[tokio::test]
 async fn a_lost_swap_does_not_return_the_adapter_to_blind_writes() {
     let manager = meka_store::Store::for_test().await;
@@ -294,10 +294,9 @@ async fn a_lost_swap_does_not_return_the_adapter_to_blind_writes() {
 /// rmcp calls `clear` when the authorization server's issuer changes. That is a statement
 /// about the tokens it holds, not about the client secret they were obtained with.
 ///
-/// The secret was typed by the user and, since it stopped being a config key, Meka is its only
-/// holder. Clearing every kind here would make an issuer migration at the provider silently
-/// cost the user a credential that was never invalid, discovered only when the next login
-/// fails for want of it.
+/// The secret was typed by the user and Meka is its only holder. Clearing every kind here would
+/// make an issuer migration at the provider silently cost the user a credential that was never
+/// invalid, discovered only when the next login fails for want of it.
 #[tokio::test]
 async fn the_adapter_clears_only_the_bundle_it_owns() {
     use meka_store::McpCredentialKind;
@@ -830,8 +829,8 @@ fn extract_bearer_param_returns_none_when_missing() {
 /// A form-encoded space arrives as a space, not a literal `+`.
 ///
 /// A redirect query is `application/x-www-form-urlencoded`, where `+` is a space.
-/// `percent_decode_str` does not know that, so a hand-rolled split returned the `+` verbatim
-/// and the token exchange re-encoded it as `%2B` -- a failure the server reports opaquely and
+/// `percent_decode_str` does not know that, so a hand-rolled split returns the `+` verbatim
+/// and the token exchange re-encodes it as `%2B` -- a failure the server reports opaquely and
 /// nothing local explains. `form_urlencoded::parse` is the decoder that matches the encoder.
 #[test]
 fn callback_query_decodes_form_encoding_not_just_percent_escapes() {
@@ -1006,8 +1005,7 @@ fn parse_pasted_callback_accepts_full_url() {
 }
 
 /// A redirect query is form-encoded, so `+` is a space. Decoded as a literal `+`, a code that
-/// carried one failed the token exchange on the paste path alone; the listener path had the
-/// right decoder all along.
+/// carries one fails the token exchange; the paste path decodes it as the listener path does.
 #[test]
 fn parse_pasted_callback_decodes_form_encoding_like_the_listener() {
     let OAuthCallback { code, state, .. } =

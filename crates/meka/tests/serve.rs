@@ -21,7 +21,7 @@ use std::{
     time::{Duration, Instant},
 };
 // Only the `#[cfg(unix)]` shutdown tests read an SSE body directly and shell out to `kill`; an
-// unconditional import of either made the Windows build warn about an unused import.
+// unconditional import of either would make the Windows build warn about an unused import.
 #[cfg(unix)]
 use std::{io::Read, process::Command};
 
@@ -1030,7 +1030,7 @@ fn fork_during_an_in_flight_turn_is_refused_with_409() {
         "the source's conversation is what the turn alone produced: {messages}"
     );
 
-    // Between turns the same request is what it always was.
+    // Between turns the same request forks.
     let fork = harness
         .request(reqwest::Method::POST, &format!("/v1/sessions/{id}/fork"))
         .send()
@@ -2365,7 +2365,7 @@ fn patch_without_write_scope_returns_403() {
 /// After GC evicts an idle session, a subsequent `POST /turns` on the same session id rebuilds
 /// the in-memory entry from the DB row instead of returning 404. The conversation history is
 /// preserved (both turns appear in `GET /history`) and the per-session permission persists
-/// through eviction (validates the schema-persist work).
+/// through eviction.
 #[test]
 fn re_attach_to_evicted_session_continues_conversation() {
     let script = serde_json::json!([
@@ -3117,9 +3117,9 @@ fn a_scheduled_fire_waits_for_a_free_slot() {
     );
 }
 
-/// The busy-session defect as a test: a schedule due while its session's turn is held in a tool
-/// call is checked when it is due, and its fire is read behind that round's results, in that turn,
-/// rather than waiting for the turn to end to run as a turn of its own.
+/// A schedule due while its session's turn is held in a tool call is checked when it is due, and
+/// its fire is read behind that round's results, in that turn, rather than waiting for the turn to
+/// end to run as a turn of its own.
 #[test]
 fn a_fire_due_while_a_tool_call_holds_the_turn_is_read_behind_its_results() {
     let script = serde_json::json!([
@@ -3410,8 +3410,8 @@ fn graceful_shutdown_emits_server_shutdown_canceled() {
 /// A streaming turn's handler returns its SSE response as soon as the stream is installed and
 /// leaves the turn running on a spawned task, so once the client is gone axum's own graceful
 /// shutdown has no in-flight request to wait for. That is the case `stream_reattach_grace` exists
-/// to keep alive, and it was also the case shutdown abandoned: the accept loop was the only thing
-/// the drain timeout wrapped.
+/// to keep alive, and the one shutdown would abandon were the accept loop the only thing the drain
+/// timeout wrapped.
 ///
 /// `stall` rather than `sleep` because cancellation is the point. The drain fires every session's
 /// token first, so a `sleep` would end right there and leave nothing to wait for. A real turn's
@@ -4186,9 +4186,10 @@ fn turn_hold(install: &Install) -> Vec<(String, String)> {
 }
 
 /// The entry admitted is the one the map holds once the body is validated, not the one resolved
-/// before: a DELETE inside that window removes the session, and admitting the stale clone ran the
-/// turn against a row that was gone and failed it on a foreign key. The window is held open by
-/// the mock hold rather than found by timing, which no build can be trusted to leave wide enough.
+/// before: a DELETE inside that window removes the session, and admitting the stale clone would
+/// run the turn against a row that is gone and fail it on a foreign key. The window is held open
+/// by the mock hold rather than found by timing, which no build can be trusted to leave wide
+/// enough.
 #[test]
 fn a_session_deleted_while_its_turn_is_validated_is_not_run() {
     let harness = ServeTestHarness::spawn_with_env(
@@ -4565,7 +4566,7 @@ fn turn_with_neither_message_nor_images_returns_422() {
 ///
 /// This is the one the decode guard exists for, and the door Meka does not control: a client can
 /// post anything. The sibling below stops at base64, which fails a line earlier and never reaches
-/// the decode, so before this the whole HTTP layer could lose that guard and stay green.
+/// the decode, so without this the whole HTTP layer could lose that guard and stay green.
 #[test]
 fn turn_with_truncated_image_returns_422() {
     use base64::Engine as _;
@@ -5397,8 +5398,8 @@ fn a_blocking_turn_retries_even_with_reasoning_enabled() {
 ///
 /// A `TurnStream` outlives its turn so a late reconnect can still read the tail, so the slot stays
 /// occupied for the rest of the session. Asking whether it is filled -- rather than whether
-/// anything is listening -- answered "reasoning was delivered" for every later blocking turn, and
-/// spent its retry. The single-turn test above cannot see this, because the session has never
+/// anything is listening -- would answer "reasoning was delivered" for every later blocking turn,
+/// and spend its retry. The single-turn test above cannot see this, because the session has never
 /// streamed.
 #[test]
 fn a_blocking_turn_after_a_streamed_one_keeps_its_retry() {
@@ -5677,12 +5678,12 @@ fn a_streaming_failure_says_whether_the_message_was_withdrawn() {
 
 /// A transient upstream failure and a permanent one reach an SSE client under different `type`s.
 ///
-/// The mekabridge team's report, end to end. Both are 502s inside `turn.failed`, and both arrive
-/// here carrying no `Retry-After`: `fail_retryable` is scripted with `retry_after_secs: null`
-/// because that is the case the header cannot rescue, and `fail_stream` never had a response to
-/// read one from. With the types shared, a bridge holding these two payloads had nothing left to
-/// branch on, and had to choose between retrying a revoked credential forever and dropping turns a
-/// second attempt would have completed.
+/// Both are 502s inside `turn.failed`, and both arrive here carrying no `Retry-After`:
+/// `fail_retryable` is scripted with `retry_after_secs: null` because that is the case the header
+/// cannot rescue, and `fail_stream` has no response to read one from. With the types shared, a
+/// bridge holding these two payloads would have nothing left to branch on, and would have to
+/// choose between retrying a revoked credential forever and dropping turns a second attempt would
+/// have completed.
 ///
 /// Three rounds for the transient kinds because `MAX_PROVIDER_RETRIES` is 2: the agent retries them
 /// and the assertion is about what it answers once those are spent, not about the first failure.
@@ -5993,7 +5994,7 @@ fn unknown_request_id_returns_404_request_not_found() {
 /// Answering a prompt at a sub-agent's id is refused as undrivable, not reported as an unknown
 /// request.
 ///
-/// A worker is never resident in the server's map, so the resident lookup answered 404
+/// A worker is never resident in the server's map, so a resident lookup would answer 404
 /// `request-not-found` for it, which invites the client to check the id and try again: no request
 /// will ever be found under that id, because a worker's prompts are parked on its parent. The
 /// documented answer, and the one every sibling door gives, is 422 `session-not-drivable`.
@@ -6061,10 +6062,10 @@ fn answering_a_prompt_at_a_worker_id_is_refused_as_undrivable() {
 
 /// A session whose row records no level omits `permission` rather than answering `""`.
 ///
-/// No door of this Meka writes such a row, so the test makes one by hand, on a session the GC has
-/// evicted: while a session is resident the level comes from its cells and the column is never
-/// read. An empty string is not a level, and a client that parsed it as one got a value nothing
-/// ever ran at.
+/// No door writes such a row, so the test makes one by hand, on a session the GC has evicted:
+/// while a session is resident the level comes from its cells and the column is never read. An
+/// empty string is not a level, and a client that parsed it as one would get a value nothing ever
+/// ran at.
 #[test]
 fn a_row_that_records_no_level_omits_permission() {
     let harness = ServeTestHarness::spawn_with(
@@ -6118,7 +6119,7 @@ fn a_row_that_records_no_level_omits_permission() {
 
 /// A session whose row records no working directory omits `cwd` rather than answering `null`.
 ///
-/// Every door of this Meka records one, so the test erases it by hand on an evicted session, the
+/// Every door records one, so the test erases it by hand on an evicted session, the
 /// state an archive that carried no `cwd` imports into. The row's fields are one shape shared with
 /// `meka session show --format json`, and this is the rule that shape keeps for every optional.
 #[test]
@@ -6182,8 +6183,8 @@ fn a_row_that_records_no_cwd_omits_it() {
 
 /// Answering a prompt on an evicted session does not revive it. A pending request can only live in
 /// a resident session, so a non-resident session has nothing to resolve; reconstructing it to learn
-/// that took its cross-process lock for `idle_timeout` and pinned it in memory, which let a
-/// `sessions:w` holder lock an operator out of every session with bogus request ids.
+/// that would take its cross-process lock for `idle_timeout` and pin it in memory, which would let
+/// a `sessions:w` holder lock an operator out of every session with bogus request ids.
 #[test]
 fn answering_a_prompt_on_an_evicted_session_does_not_revive_it() {
     let harness = ServeTestHarness::spawn_with(
@@ -6309,11 +6310,10 @@ fn turn_options_unknown_skill_returns_422() {
 
 /// `options.skill` naming a broken `SKILL.md` says so, rather than "unknown skill".
 ///
-/// The last door to keep composing its own "not found". Both answers are a 422, so the status code
-/// hid the difference: a caller driving a turn with a skill they had just installed was told it did
-/// not exist, when the file was sitting in the store with a typo in its frontmatter. Every other
-/// lookup goes through `SkillIndex::unavailable`; a per-site mutation sweep is what showed this one
-/// had no test holding it there.
+/// Both answers are a 422, so the status code hides the difference: a door composing its own "not
+/// found" would tell a caller driving a turn with a skill they had just installed that it does not
+/// exist, when the file is sitting in the store with a typo in its frontmatter. Every lookup goes
+/// through `SkillIndex::unavailable`, and this test holds this one there.
 #[test]
 fn a_turn_naming_a_broken_skill_says_why_rather_than_unknown() {
     let harness =
@@ -8041,10 +8041,9 @@ fn schedule_fires_without_a_client_request() {
     );
 }
 
-/// `isolated` is gone from the request body, and a client still sending it is told so.
+/// A schedule request carrying `isolated` is refused, and the client is told so.
 ///
-/// The field named a mode that ran the turn in a fresh session instead of the conversation that
-/// created the schedule. `CreateScheduleRequest` denies unknown fields, so this is a 422 naming
+/// `CreateScheduleRequest` denies unknown fields, so this is a 422 naming
 /// `isolated` rather than a silently ignored key -- which matters because the two failures look
 /// identical from the client's side until the fire lands somewhere it did not expect.
 #[test]
@@ -8183,10 +8182,10 @@ fn context_endpoint_measures_the_context_and_the_record_what_was_spent() {
 
 /// A session gauges itself against its own profile's window, not the server default's.
 ///
-/// The failure this guards is silent and expensive: `agent_options` is built once per process from
-/// the default profile, so a session pinned to a 32k model was measured against the default's
-/// window. Auto-compaction never reached its threshold and the provider rejected the turn for
-/// exceeding a context Meka thought was 97% free.
+/// The failure this guards is silent and expensive: were the window taken from `agent_options`,
+/// built once per process from the default profile, a session pinned to a 32k model would be
+/// measured against the default's window. Auto-compaction would never reach its threshold and the
+/// provider would reject the turn for exceeding a context Meka thought was 97% free.
 #[test]
 fn context_window_follows_the_session_profile_not_the_server_default() {
     let harness = ServeTestHarness::spawn_with_prelude(
@@ -9940,9 +9939,9 @@ fn creating_a_schedule_is_refused_when_scheduling_is_disabled() {
         .send()
         .expect("send");
     // `not-found`, the answer a disabled skill or memory store already gives: nothing is wrong
-    // with the request, there is nowhere for the schedule to go. As a 422 `invalid-body` it told a
-    // client to correct a payload that was never the problem, and two subsystems answered the same
-    // condition two different ways.
+    // with the request, there is nowhere for the schedule to go. As a 422 `invalid-body` it would
+    // tell a client to correct a payload that is not the problem, and two subsystems would answer
+    // the same condition two different ways.
     assert_eq!(created.status(), 404);
     let problem: serde_json::Value = created.json().expect("parse");
     assert_eq!(problem["type"], "https://meka.bot/errors/not-found");
@@ -10541,8 +10540,8 @@ fn a_gate_refusal_is_a_422_when_no_permission_would_help() {
 /// This is the only test that requires the gate dispatcher to be *wired*. Every refusal above
 /// passes whether or not one exists, because a process that cannot resolve any name refuses for
 /// `ToolUnavailable` with the same 422 and the same body type as a tool that is genuinely not
-/// read-only. Deleting the assignment in `main` therefore left the entire suite green while no tool
-/// gate could ever be created.
+/// read-only. Deleting the assignment in `main` would therefore leave the entire suite green while
+/// no tool gate could ever be created.
 #[test]
 fn a_read_only_built_in_tool_gate_is_accepted_at_read() {
     let config = "\n[[serve.tokens]]\ntoken = \"sk_test_full\"\n\
@@ -10605,9 +10604,9 @@ fn a_read_only_built_in_tool_gate_is_accepted_at_read() {
 /// A gate command is a `shell_execute` line that runs unattended as the server's user. The
 /// webhook path already withholds the same field, on the stated grounds that a command line is the
 /// highest-entropy field in the system and the one most likely to carry a credential someone pasted
-/// into a `curl`. `GET /v1/schedules` is server-wide, so leaving the command at `schedule:r` handed
-/// every gate on the box to a bridge scoped to the read half of a scope that was invented so
-/// schedule access would *not* imply session access.
+/// into a `curl`. `GET /v1/schedules` is server-wide, so leaving the command at `schedule:r` would
+/// hand every gate on the box to a bridge scoped to the read half of a scope that exists so
+/// schedule access does *not* imply session access.
 ///
 /// The fire condition stays visible either way, so a client can still tell a gated schedule from an
 /// ungated one.
@@ -11193,21 +11192,22 @@ fn skill_write_read_and_delete_round_trip() {
 ///
 /// Writing would not update that skill: it would put a second copy in Meka's own store which wins
 /// precedence, so the caller is told it edited a procedure while every other client goes on reading
-/// the original. Both branches, the new [`ErrorKind::StoreReadOnly`] and its documented 409, had no
-/// test at all: deleting either check left the whole suite green.
+/// the original. Both branches, [`ErrorKind::StoreReadOnly`] and its documented 409, are held
+/// here: without this test, deleting either check leaves the whole suite green.
 ///
-/// The broken file is the half that was actually wrong. The check compared against the *loaded*
-/// skills, so a `SKILL.md` that does not parse was a name the store had no opinion about, and the
-/// write went through silently.
+/// The broken file is the half most easily missed. A check against the *loaded* skills would make
+/// a `SKILL.md` that does not parse a name the store has no opinion about, and the write would go
+/// through silently.
 #[test]
 fn a_skill_in_a_read_only_root_is_refused_by_put_and_delete() {
     // A directory of its own, named absolutely, rather than `~` under the harness's home.
     //
     // The config has to name this root before the server starts, and `~` cannot be pointed at a
     // temp directory on Windows: `dirs::home_dir` there is `SHGetKnownFolderPath(FOLDERID_Profile)`
-    // and ignores environment entirely, so the `HOME` the harness sets did nothing,
-    // `~/shared-skills` resolved to the runner's real profile, and the root came up empty. An empty
-    // read-only root refuses nothing, so the PUT this test exists to see refused went through.
+    // and ignores environment entirely, so the `HOME` the harness sets does nothing,
+    // `~/shared-skills` would resolve to the runner's real profile, and the root would come up
+    // empty. An empty read-only root refuses nothing, so the PUT this test exists to see refused
+    // would go through.
     //
     // A TOML *literal* string, because a Windows path's backslashes are escapes in a basic one.
     let shared_root = tempfile::tempdir().expect("tempdir");
@@ -11407,8 +11407,8 @@ fn a_turn_naming_a_skill_runs_with_skills_off() {
 
 /// `GET /v1/skills/{name}` must not report a `SKILL.md` that is present but unparseable as absent.
 ///
-/// A flat 404 sent an operator looking for a file sitting in the store, which is the answer they
-/// get straight after the startup warning names it.
+/// A flat 404 would send an operator looking for a file sitting in the store, straight after the
+/// startup warning names it.
 #[test]
 fn getting_a_broken_skill_says_why_rather_than_404() {
     let harness =
@@ -11670,10 +11670,9 @@ fn memory_write_read_list_and_delete_round_trip() {
         "{}",
         detail
     );
-    // The three fields the storage move promised on this surface, none of which anything asserted.
-    // `created_at` and `updated_at` are distinct concepts -- when the note was made, and when the
-    // row was last written -- so a handler serving one for both would satisfy any test that only
-    // checked they were present.
+    // Three fields this surface carries. `created_at` and `updated_at` are distinct concepts --
+    // when the note was made, and when the row was last written -- so a handler serving one for
+    // both would satisfy any test that only checked they were present.
     assert!(
         detail["created_at"]
             .as_str()
@@ -11810,9 +11809,9 @@ fn session_tools_endpoint_lists_the_catalog_with_permissions() {
 
 /// `meka tool list` exists to show what a session would have, and `shell_execute` is the one
 /// built-in whose level depends on the machine: `read` where the shell sandbox is on and usable,
-/// `unrestricted` otherwise. A listing that skipped the probe printed `unrestricted` everywhere.
-/// The oracle is a live session's own catalog on the same host and config, so the test holds
-/// wherever it runs.
+/// `unrestricted` otherwise. A listing that skipped the probe would print `unrestricted`
+/// everywhere. The oracle is a live session's own catalog on the same host and config, so the test
+/// holds wherever it runs.
 #[test]
 fn the_tool_listing_shows_execute_command_at_the_level_a_session_here_needs() {
     let harness = ServeTestHarness::spawn("", mock_simple_turn());
@@ -11922,7 +11921,7 @@ fn a_session_denied_agent_spawn_registers_none_of_the_family() {
     );
 }
 
-/// The other half of the rule, which the listing used not to mention at all.
+/// The other half of the rule: at depth zero a session registers none of the family.
 #[test]
 fn a_session_at_depth_zero_registers_none_of_the_family() {
     let harness = ServeTestHarness::spawn_with_prelude(
@@ -15529,10 +15528,10 @@ fn reattach_requires_sessions_read_scope() {
     assert_eq!(response.status(), 403);
 }
 
-/// The headline of the re-attach work: a streaming turn whose consumer goes away keeps running for
-/// `stream_reattach_grace` instead of being canceled with it. The existing re-attach tests all
-/// keep the original consumer alive, so they would still pass if the grace regressed to zero;
-/// this one drops the connection outright and asserts the turn finished and persisted anyway.
+/// A streaming turn whose consumer goes away keeps running for `stream_reattach_grace` instead of
+/// being canceled with it. The other re-attach tests all keep the original consumer alive, so
+/// they would still pass with a grace of zero; this one drops the connection outright and asserts
+/// the turn finished and persisted anyway.
 #[test]
 fn a_streaming_turn_survives_its_consumer_disconnecting() {
     let script = serde_json::json!([[
@@ -15923,8 +15922,9 @@ fn a_rate_limited_webhook_is_retried() {
 
     // The timestamp is stamped and signed per attempt, not once per delivery. Receivers reject a
     // signature whose timestamp falls outside a replay window, and the backoff can put a late retry
-    // minutes past the first attempt: re-sending the original stamp got the retry rejected as a
-    // replay of itself. Deduplication is the delivery id's job, which is why that one is constant.
+    // minutes past the first attempt: re-sending the original stamp would get the retry rejected
+    // as a replay of itself. Deduplication is the delivery id's job, which is why that one is
+    // constant.
     assert_ne!(
         first.timestamp, second.timestamp,
         "each attempt must carry its own timestamp"
@@ -16529,7 +16529,7 @@ fn a_session_with_a_running_background_task_is_not_evicted() {
 /// A turn the inbox opens asks for `Withdraw`, because a failed one offers its items again. That
 /// stops being true the moment an outcome joins it: the row is stamped delivered before the turn
 /// starts and is never handed out again, so withdrawing the message destroys the only copy.
-/// `retention_carrying` is what notices, and its three call sites were reachable only by a turn
+/// `retention_carrying` is what notices, and its three call sites are reachable only by a turn
 /// that actually fails -- which every other test of this path avoids.
 #[test]
 fn a_fire_that_fails_keeps_the_outcome_riding_on_it() {
@@ -16720,10 +16720,10 @@ fn a_scheduled_fire_announces_what_it_claims() {
 
 /// A scheduled fire carries a cancellation that has been waiting for a turn.
 ///
-/// The third door. A user turn and the poller's own report were both folded; a schedule runs a
-/// turn too, and a session whose only traffic is scheduled work would otherwise never learn its
-/// task was canceled -- which is the promise `TaskStatus::wakes_a_host` makes when it declines to
-/// wake one. `meka serve` and ACP both had the gap; this pins the serve half.
+/// The third door. A user turn and the poller's own report both carry it; a schedule runs a turn
+/// too, and a session whose only traffic is scheduled work would otherwise never learn its task
+/// was canceled -- which is the promise `TaskStatus::wakes_a_host` makes when it declines to wake
+/// one. `meka serve` and ACP both have this door; this pins the serve half.
 #[test]
 fn a_scheduled_fire_carries_a_cancellation_that_was_waiting() {
     let script = serde_json::json!([
@@ -16833,8 +16833,8 @@ fn a_scheduled_fire_carries_a_cancellation_that_was_waiting() {
 /// This is the whole point of splitting `announced_at` from `delivered_at`, and the two halves fail
 /// in opposite directions: without the split, deferring the model's copy re-fires the webhook on
 /// every poll, and firing it once costs the turn the deferral exists to avoid. Nothing else pins
-/// the announce half -- the payload test above rides the ordinary completed path, which announced
-/// correctly before the change too.
+/// the announce half -- the payload test above rides the ordinary completed path, which announces
+/// correctly with or without the split.
 #[test]
 fn a_canceled_task_is_announced_without_being_delivered() {
     let (port, rx) = spawn_webhook_listener();
@@ -17399,7 +17399,7 @@ fn context_counters_are_wired_to_the_handles_the_agent_writes() {
     // `used` is not asserted here: the mock provider reports no token usage, so the counter the
     // agent writes from it stays 0 and the field is legitimately absent. It is covered against a
     // real provider instead. `overhead` and `window` do not depend on provider usage, and between
-    // them they pin both halves of the new wiring.
+    // them they pin both halves of the wiring.
     assert!(
         body["overhead"]
             .as_u64()
@@ -17652,8 +17652,8 @@ fn the_tools_of_a_session_the_store_lacks_are_not_found() {
     );
 }
 
-/// `max_body_bytes` above axum's own 2 MiB extractor default was silently inert, and the 413 then
-/// named a limit that had not fired.
+/// `max_body_bytes` above axum's own 2 MiB extractor default is honored: left to the extractor's
+/// default it would be silently inert, and the 413 would name a limit that had not fired.
 #[test]
 fn max_body_bytes_above_two_mebibytes_is_honored() {
     let harness = ServeTestHarness::spawn("max_body_bytes = 8388608\n", mock_simple_turn());
@@ -18135,8 +18135,8 @@ fn a_feed_opened_from_an_allowed_origin_streams_and_reconnects() {
     );
 }
 
-/// A request with no `Origin` is not a browser's, and gets no grant; the CLI and a bridge keep
-/// their answers exactly as before.
+/// A request with no `Origin` is not a browser's, and gets no grant; the CLI and a bridge get
+/// exactly the answers they get without a policy.
 #[test]
 fn a_request_without_an_origin_gets_no_grant() {
     let harness = ServeTestHarness::spawn(CORS_CONFIG, mock_simple_turn());
@@ -18152,7 +18152,7 @@ fn a_request_without_an_origin_gets_no_grant() {
 }
 
 /// A deployment that never configured origins carries no CORS middleware at all: a preflight
-/// meets the bearer middleware first, as any tokenless request always has, nothing varies, and no
+/// meets the bearer middleware first, as any tokenless request does, nothing varies, and no
 /// header names a policy.
 #[test]
 fn a_server_without_a_policy_carries_no_cors_middleware() {
@@ -18227,17 +18227,17 @@ fn a_star_grants_any_origin_and_still_names_the_bearer_header() {
 }
 
 /// Canceling a slow turn and then compacting is an ordinary sequence: the turn is going nowhere,
-/// so free the window. It broke silently, because `POST /compact` cloned whatever token the last
-/// turn left in the session's cell, and a canceled turn leaves that token fired. The checkpoint
-/// turn then returned instantly and compaction fell back to the standalone summarizer -- no
-/// memories written, a worse summary, and a `warn` as the only trace.
+/// so free the window. A `POST /compact` that cloned whatever token the last turn left in the
+/// session's cell would break it silently, since a canceled turn leaves that token fired: the
+/// checkpoint turn would return instantly and compaction fall back to the standalone summarizer --
+/// no memories written, a worse summary, and a `warn` as the only trace.
 ///
 /// The cancel waits for turn one's first delta on the feed, not merely for the session to report
 /// a turn in flight. The mock hands out a scripted round only when a request reaches it, so a
 /// cancel that lands in the window between admission and the provider call leaves round one
 /// queued: the checkpoint turn then consumes it, ends without submitting, and the summarizer
 /// fallback reads the tool-call round meant for the checkpoint, which the mock answers with an
-/// empty summary and the endpoint with a 502. Under load that window was hit about one run in
+/// empty summary and the endpoint with a 502. Under load that window is hit about one run in
 /// five, and it is the test's race, not the server's.
 #[test]
 fn compacting_after_a_canceled_turn_still_runs_the_checkpoint() {
@@ -18314,8 +18314,8 @@ fn compacting_after_a_canceled_turn_still_runs_the_checkpoint() {
 /// before its next step, not after its last one.
 ///
 /// The round order is the evidence. `context_compact` is answered by the summarizer *first*, and
-/// only then does the model produce "after the compaction", a round it could not have reached at
-/// all while the request was drained after the tool loop, because by then the turn was over.
+/// only then does the model produce "after the compaction", a round it could not reach at all were
+/// the request drained after the tool loop, because by then the turn would be over.
 #[test]
 fn a_requested_compaction_lets_the_turn_continue() {
     let script = serde_json::json!([
@@ -18370,7 +18370,7 @@ fn a_requested_compaction_lets_the_turn_continue() {
     );
 }
 
-/// One turn honors one request. Now that a compaction lands mid-turn, an agent that asks on every
+/// One turn honors one request. Since a compaction lands mid-turn, an agent that asks on every
 /// iteration would summarize on every iteration, each round costing a summarizer call and, with a
 /// checkpoint configured, several more. The second ask is answered and deferred, not run.
 #[test]
@@ -18423,7 +18423,7 @@ fn a_turn_honors_one_compaction_request_however_many_it_gets() {
 /// to memory. That is the failure `compacting_after_a_canceled_turn_still_runs_the_checkpoint`
 /// exists to prevent, reached through a different door.
 ///
-/// Pins the outcome, not which guard delivers it. Two now stand in the way -- the drain declines to
+/// Pins the outcome, not which guard delivers it. Two stand in the way -- the drain declines to
 /// start, and `compact_session` refuses to rewrite -- and this passes with either, so neutering one
 /// alone will not fail it. The window staying intact is the property worth holding; see
 /// `an_interrupt_inside_a_requested_compaction_still_spares_the_window` for the case only the
@@ -18576,11 +18576,10 @@ fn an_interrupt_inside_a_requested_compaction_still_spares_the_window() {
 
 /// Stopping during an *emergency* compaction is reported as a stop, not as an overflow.
 ///
-/// The emergency path turns any error from `compact_session` into `ContextOverflow`, which was
-/// harmless while that call could not fail on an interrupt. Now that it refuses to rewrite the
-/// window on a fired token, relabeling would answer a user who pressed stop with "the
-/// conversation exceeds the model's context window" -- and a 502 `/errors/context-overflow` --
-/// telling them to shorten a conversation that was never the problem.
+/// The emergency path turns an error from `compact_session` into `ContextOverflow`, and that call
+/// refuses to rewrite the window on a fired token, so relabeling that refusal would answer a user
+/// who pressed stop with "the conversation exceeds the model's context window" -- and a 502
+/// `/errors/context-overflow` -- telling them to shorten a conversation that was never the problem.
 ///
 /// Emergency skips the checkpoint by design, so the only window a cancel can land in is the
 /// summarizer call; the mock holds it open with a sleep the stop cuts, and the cancel is sent once
@@ -18655,7 +18654,7 @@ fn an_interrupt_during_an_emergency_compaction_is_not_reported_as_an_overflow() 
 }
 
 /// The compaction SSE event is the one signal a streaming client has that its mirror of the
-/// conversation was rewritten mid-turn. Nothing asserted it before.
+/// conversation was rewritten mid-turn.
 #[test]
 fn a_compaction_during_a_streaming_turn_emits_context_compacted() {
     let script = serde_json::json!([
@@ -18664,7 +18663,7 @@ fn a_compaction_during_a_streaming_turn_emits_context_compacted() {
             { "type": "tool_use_end", "input": {} },
             { "type": "message_end", "stop_reason": "tool_use" }
         ],
-        // The summarizer draws first now that the drain runs mid-loop; the model's own reply is
+        // The summarizer draws first, since the drain runs mid-loop; the model's own reply is
         // the round after it. Labeled in that order so the fixture reads as what happens.
         [
             { "type": "text", "text": "a summary" },
@@ -18923,10 +18922,10 @@ fn a_canceled_turn_is_not_cached_against_its_idempotency_key() {
     );
     // Deliberately not asserting *which* mock round the retry consumes. Whether the canceled turn
     // consumed round one depends on how far it got before the token fired, so pinning the retry to
-    // round two's text made this fail about one full-suite run in three -- a property of the mock's
-    // round counter, not of the behavior under test. What distinguishes "ran" from "replayed the
-    // cache" is that a cached cancellation is a non-2xx problem document: it has no `stop_reason`
-    // and carries the cancellation type URI.
+    // round two's text would make this fail about one full-suite run in three -- a property of the
+    // mock's round counter, not of the behavior under test. What distinguishes "ran" from
+    // "replayed the cache" is that a cached cancellation is a non-2xx problem document: it has no
+    // `stop_reason` and carries the cancellation type URI.
     let retry_body = retry.text().expect("text");
     let parsed: serde_json::Value = serde_json::from_str(&retry_body).expect("json");
     assert_eq!(
@@ -18942,16 +18941,16 @@ fn a_canceled_turn_is_not_cached_against_its_idempotency_key() {
 /// A `DELETE` of a name that could not be a skill in the store is refused before the filesystem is
 /// touched.
 ///
-/// Probing first made the endpoint answer "does this directory exist" for any string a caller sent,
-/// including one that leaves the store entirely: a filesystem oracle reachable with nothing but
-/// `skills:w`. `delete_memory` already validated first; this half did not. Reordering the two
-/// statements back left all four suites green, which is why this exists.
+/// Probing first would make the endpoint answer "does this directory exist" for any string a
+/// caller sent, including one that leaves the store entirely: a filesystem oracle reachable with
+/// nothing but `skills:w`. `delete_memory` validates first too. Without this test, reordering the
+/// two statements leaves all four suites green.
 ///
-/// The property is *escaping the store*, not looking unusual. Requiring the latter made ordinary
-/// directories another client can create -- `not.a.skill`, `has space` -- impossible to delete
-/// through any door while buying no safety, since a `skills:w` token may already list and write
-/// every name in that directory. So an escaping name must fail validation (422) whether or not
-/// anything is on disk under it, and a store-local one gets the honest 404.
+/// The property is *escaping the store*, not looking unusual. Requiring the latter would make
+/// ordinary directories another client can create -- `not.a.skill`, `has space` -- impossible to
+/// delete through any door while buying no safety, since a `skills:w` token may already list and
+/// write every name in that directory. So an escaping name must fail validation (422) whether or
+/// not anything is on disk under it, and a store-local one gets the honest 404.
 #[test]
 fn deleting_an_invalid_skill_name_is_refused_before_the_filesystem_is_probed() {
     let harness =
@@ -18995,11 +18994,11 @@ fn deleting_an_invalid_skill_name_is_refused_before_the_filesystem_is_probed() {
 
 /// One `Idempotency-Key` reused against two sessions must run both turns.
 ///
-/// The key was scoped to `(token_id, key)` alone, so the second session's request hit the first
-/// session's cached envelope: it was answered with the *other session's* transcript and its turn
-/// never ran. A key is a client's retry token, not a global name, and a client that reuses one
-/// across sessions is doing something ordinary. This is the plan's own end-to-end check for the
-/// fix, and dropping the session from the scope left all four suites green.
+/// A key scoped to `(token_id, key)` alone would hand the second session's request the first
+/// session's cached envelope: it would be answered with the *other session's* transcript and its
+/// turn would never run. A key is a client's retry token, not a global name, and a client that
+/// reuses one across sessions is doing something ordinary. Without this test, dropping the session
+/// from the scope leaves all four suites green.
 #[test]
 fn one_idempotency_key_across_two_sessions_answers_each_with_its_own_turn() {
     let script = serde_json::json!([
@@ -19323,14 +19322,13 @@ context_window = 32000
     // The PATCH must have taken the dormant path, not revived the session and used the resident
     // one. Without this the test could not tell the two apart: the resident path reaches the same
     // row and the same `set_provider`, so the turn below agrees either way, and the whole dormant
-    // branch could be deleted with this test still green. Verified by prefixing it with
-    // `if false &&`.
+    // branch could be deleted with this test still green.
     assert!(
         !harness.is_resident(&id),
         "the repin revived the session, so it did not exercise the dormant path"
     );
 
-    // Reconstructs the agent from the row. Before the fix this is the request that, arriving a
+    // Reconstructs the agent from the row. Without the guard this is the request that, arriving a
     // moment earlier, would have raced the repin and won.
     let turn = harness
         .request(reqwest::Method::POST, &format!("/v1/sessions/{id}/turns"))
@@ -19363,11 +19361,11 @@ context_window = 32000
 /// A `PATCH` naming a provider on a session that is still **resident** must move both the row and
 /// the live agent, and a name the server does not have must be refused before either.
 ///
-/// Both existing provider tests reach `repin_dormant_session` instead: one patches a freshly
-/// imported session, the other waits for GC to evict it first. So the resident branch had no
-/// coverage, and a mutation sweep showed it -- flipping its no-op filter to `==` writes the row
-/// only when it is *already* correct, which turns every real switch into a silent no-op, and
-/// `require_configured_profile` could return `Ok(())` and let a typo be recorded on the row.
+/// The other provider tests reach `repin_dormant_session` instead: one patches a freshly imported
+/// session, the other waits for GC to evict it first. So the resident branch is this test's alone
+/// -- flipping its no-op filter to `==` writes the row only when it is *already* correct, which
+/// turns every real switch into a silent no-op, and `require_configured_profile` could return
+/// `Ok(())` and let a typo be recorded on the row.
 ///
 /// The window is what proves the *agent* moved rather than only the row: it comes off the cell
 /// `set_provider` publishes into, and the two profiles here state different ones.
@@ -19536,11 +19534,11 @@ fn a_patch_of_a_level_and_an_unknown_profile_changes_nothing_and_announces_nothi
     assert_eq!(fence["permission"], "read", "{fence}");
 }
 
-/// A sub-agent's transcript can be rewound over HTTP, the way `meka session rewind` always could.
+/// A sub-agent's transcript can be rewound over HTTP, the way `meka session rewind` can.
 ///
 /// Rewind is deliberately on the other side of the line from `/turns` and `/compact`: those drive a
 /// conversation only the worker's parent may drive, while this edits an event log the same caller
-/// can already read in full through `/export`. Leaving it refused made the HTTP surface disagree
+/// can already read in full through `/export`. Refusing it would make the HTTP surface disagree
 /// with the CLI about the same operation on the same row, which is a difference nobody chose.
 ///
 /// Asserts the log actually shrank, not just the 200: a handler that answered without writing
@@ -19903,9 +19901,9 @@ fn a_worker_session_refuses_a_turn_posted_straight_at_it() {
 /// A `[web]` client that cannot be built fails the process at startup, with the message at the
 /// terminal.
 ///
-/// The registry built one per session, so a `ca_cert_file` that is not there surfaced on the first
-/// turn of every session, per host, as whatever that host reports a registry failure as -- which on
-/// `serve` was a 422 handing the operator's filesystem path to whoever holds a token. Building it
+/// Built once per session, a `ca_cert_file` that is not there would surface on the first turn of
+/// every session, per host, as whatever that host reports a registry failure as -- which on
+/// `serve` is a 422 handing the operator's filesystem path to whoever holds a token. Building it
 /// once in `Assembly::build` is what makes the operator the one who reads it, before a session
 /// exists to be answered at all.
 ///
@@ -19974,13 +19972,12 @@ scopes = ["sessions:r", "sessions:w"]
 
 /// A lock file Meka cannot open is a server fault, not another process holding the session.
 ///
-/// Both dormant write paths mapped every `lock_session` failure to `409 session-locked` with the
-/// error's text in `detail`, so an unreadable lock file answered "another Meka process is running
-/// this session" -- advice no retry ever satisfies -- and published the lock directory's path while
-/// doing it. Only the variant that means what the 409 says keeps it.
+/// Mapping every `lock_session` failure to `409 session-locked` with the error's text in `detail`
+/// would answer an unreadable lock file with "another Meka process is running this session" --
+/// advice no retry ever satisfies -- and publish the lock directory's path while doing it. Only
+/// the variant that means what the 409 says keeps it.
 ///
-/// Both doors in one test, because they are one rule with two sites: the rewind path was written
-/// after the repin path and arrived with a copy of its mistake.
+/// Both doors in one test, because they are one rule with two sites.
 #[cfg(unix)]
 #[test]
 fn an_unopenable_lock_is_a_server_fault_rather_than_a_conflict() {
@@ -20004,7 +20001,7 @@ fn an_unopenable_lock_is_a_server_fault_rather_than_a_conflict() {
         .join("locks")
         .join(format!("{id}.lock"));
     // Unopenable rather than held: a held lock is the case the 409 is *for*, and it already has a
-    // test. This is the other branch of the same `Result`, which was folded into it.
+    // test. This is the other branch of the same `Result`, which a blanket mapping folds into it.
     std::fs::set_permissions(&lock_path, std::fs::Permissions::from_mode(0o000))
         .expect("seal the lock file");
 
@@ -20114,9 +20111,9 @@ fn a_session_another_process_runs_is_refused_a_move_and_a_rewind_in_their_words(
 
 /// A skill whose file stops being readable between the catalog and the turn is a sanitized 500.
 ///
-/// The reason names the file, so composing it into `detail` published the skills directory -- and
-/// Meka's config directory with it -- to whoever holds `sessions:w`. It is a server fault either
-/// way; the operator reads the reason in the log.
+/// The reason names the file, so composing it into `detail` would publish the skills directory --
+/// and Meka's config directory with it -- to whoever holds `sessions:w`. It is a server fault
+/// either way; the operator reads the reason in the log.
 #[cfg(unix)]
 #[test]
 fn a_skill_that_cannot_be_read_mid_turn_is_a_sanitized_500() {
@@ -20167,10 +20164,10 @@ fn a_skill_that_cannot_be_read_mid_turn_is_a_sanitized_500() {
 
 /// A session whose row has gone answers 404 rather than 200 with an empty profile.
 ///
-/// `session_info(...).ok().flatten()` folded "the store failed" and "the row is not there" into
-/// "no title and no profile", so both doors reported a live-looking session on a profile named
-/// `""` -- which is not a profile, and which a client cannot tell from a real answer. The row is
-/// the billing record; a reader that cannot produce it has no answer to give.
+/// `session_info(...).ok().flatten()` would fold "the store failed" and "the row is not there"
+/// into "no title and no profile", so both doors would report a live-looking session on a profile
+/// named `""` -- which is not a profile, and which a client cannot tell from a real answer. The row
+/// is the billing record; a reader that cannot produce it has no answer to give.
 ///
 /// The row is deleted underneath a *resident* entry, which is the only way to reach the branch:
 /// these are the two handlers that answer from the live map and consult the row for the fields the
@@ -20368,7 +20365,7 @@ fn a_relayed_upstream_body_is_size_bounded() {
 
     let relayed = body["provider_response"].as_str().expect("the member");
     // The documented cap exactly, not a loose multiple of it. At `< 8 KiB` the constant could be
-    // doubled with this test still green while the API reference went on promising 4 KiB.
+    // doubled with this test still green while the API reference goes on promising 4 KiB.
     assert!(
         relayed.len() <= 4 * 1024,
         "a 64 KiB upstream body must be cut to the documented 4 KiB; got {} bytes",
@@ -20386,7 +20383,7 @@ fn a_relayed_upstream_body_is_size_bounded() {
 }
 
 /// `POST /v1/sessions/{id}/fork` refuses a source another process is writing, like `meka session
-/// fork` always has: `Agent::run_turn` persists the user message before the provider answers, so a
+/// fork` does: `Agent::run_turn` persists the user message before the provider answers, so a
 /// copy taken mid-turn ends on a message nothing answered. The probe lives in the store's one fork
 /// door, so the HTTP door gets it without remembering to ask. A second descriptor from this test
 /// stands in for the other process: `flock` conflicts across descriptors either way.

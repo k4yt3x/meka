@@ -130,8 +130,8 @@ fn an_unestablished_level_is_not_reported_as_healthy() {
 /// The verdict answers three things, and each says which it is.
 ///
 /// This listing has no MCP manager, so it cannot resolve a tool gate at all. Rendering that as
-/// blank put "I cannot tell" in the same cell as "it will fire", under a header that reads as
-/// the latter.
+/// blank would put "I cannot tell" in the same cell as "it will fire", under a header that reads
+/// as the latter.
 #[test]
 fn the_verdict_distinguishes_cannot_fire_from_cannot_tell() {
     let held = withheld_summary(
@@ -202,7 +202,7 @@ fn the_table_holds_its_budget_against_the_widest_row_it_can_draw() {
     schedule.prompt = "x".repeat(400);
     schedule.timing = Timing::parse_every("31536000s").expect("parses");
     // A horizon past the clamp, and one just under it: the second is the wider cell.
-    // The middle one is the case that overran: four-digit days with a two-digit hour renders
+    // The middle one is the case that would overrun: four-digit days with a two-digit hour renders
     // `9990d 14h`, nine columns against the eight the budget reserves. It is only reachable
     // below a clamp set at four digits, which is why the clamp sits at three.
     for offset in [
@@ -311,8 +311,8 @@ fn an_id_widens_only_far_enough_to_stay_unique() {
 /// Repeating an id is ordinary, and must not be mistaken for a collision.
 ///
 /// One session with several schedules fills the whole `Session` column with itself. Counting
-/// rows rather than distinct ids made that unsatisfiable, so the column widened to a full UUID
-/// to distinguish an id from itself, and charged the prompt 28 columns for it.
+/// rows rather than distinct ids would make that unsatisfiable, so the column would widen to a
+/// full UUID to distinguish an id from itself, and charge the prompt 28 columns for it.
 #[test]
 fn one_session_with_several_schedules_does_not_widen_the_session_column() {
     let session = uuid::Uuid::new_v4();

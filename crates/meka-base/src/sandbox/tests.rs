@@ -256,7 +256,7 @@ fn pinning_the_restricted_token_silences_the_fallback_warning() {
     );
 }
 
-/// Every backend holds `host`; the Unix backends hold `none` and, this release, `remote` as
+/// Every backend holds `host`; the Unix backends hold `none` and `remote` as
 /// `none`, never as `host`; the restricted token holds every setting as `host`; an unavailable
 /// backend states the setting as configured, since it spawns nothing.
 #[test]
@@ -684,7 +684,7 @@ fn is_sensitive_env_name_matches_known_secret_patterns() {
     assert!(is_sensitive_env_name("my_bearer_auth"));
     assert!(is_sensitive_env_name("DATABASE_PASSWORD"));
     assert!(is_sensitive_env_name("GPG_PASSPHRASE"));
-    // `_KEY` catches non-API-key creds that don't match the older
+    // `_KEY` catches non-API-key creds that don't match the
     // `API_KEY`/`PRIVATE_KEY`/`SESSION_KEY`/`ACCESS_KEY` patterns.
     assert!(is_sensitive_env_name("SIGNING_KEY"));
     assert!(is_sensitive_env_name("ENCRYPTION_KEY"));
@@ -708,7 +708,7 @@ fn is_sensitive_env_name_catches_pointer_vars() {
 
 #[test]
 fn is_sensitive_env_name_catches_service_prefixes() {
-    // AI provider namespaces beyond the original list.
+    // AI provider namespaces beyond the first-party ones.
     assert!(is_sensitive_env_name("OPENROUTER_API_KEY"));
     assert!(is_sensitive_env_name("GROQ_API_KEY"));
     assert!(is_sensitive_env_name("MISTRAL_API_KEY"));
@@ -1506,9 +1506,9 @@ fn the_layer_pin_probes_to_bubblewrap_with_the_layer_where_both_exist() {
 
 /// Every level maps to exactly one confinement, and only `unrestricted` maps to none.
 ///
-/// The table is spelled out rather than derived because this is the one decision in the change
-/// whose mistakes fail *open*: a level that should confine but resolves to `Unconfined` runs
-/// the shell with no sandbox at all, and nothing downstream would report it.
+/// The table is spelled out rather than derived because this is a decision whose mistakes fail
+/// *open*: a level that should confine but resolves to `Unconfined` runs the shell with no
+/// sandbox at all, and nothing downstream would report it.
 #[test]
 fn every_level_resolves_to_exactly_one_confinement() {
     let temp = tempfile::tempdir().expect("tempdir");
@@ -1670,7 +1670,7 @@ fn a_workspace_with_no_resolvable_root_writes_nowhere() {
     assert!(confinement.is_sandboxed(), "it must still be sandboxed");
     assert!(
         // Not `is_sandboxed()`, which holds by construction for any `Workspace(_)` and so
-        // said nothing. What matters is that the root list came back empty, because that is
+        // says nothing. What matters is that the root list came back empty, because that is
         // what every dialect turns into "no write may land anywhere".
         confinement.writable().is_empty(),
         "and must grant no writable root, which is read-only in effect"

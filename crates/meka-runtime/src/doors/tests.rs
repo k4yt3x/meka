@@ -243,7 +243,7 @@ async fn a_memory_name_the_write_rule_refuses_is_refused_and_nothing_lands() {
     );
 }
 
-/// What the tool alone checked: a description that is given and renders as nothing.
+/// A description that is given and renders as nothing is refused, by the write every door makes.
 #[tokio::test(start_paused = true)]
 async fn a_given_memory_description_that_renders_as_nothing_is_refused() {
     let installation = Installation::new().await;
@@ -258,7 +258,7 @@ async fn a_given_memory_description_that_renders_as_nothing_is_refused() {
     assert!(stored(&installation, "note").await.is_none());
 }
 
-/// What the tool lacked: it clamps a priority, which is how it reads its argument, and the write
+/// The tool clamps a priority, which is how it reads its argument, and the write
 /// refuses one past nine for every door.
 #[tokio::test(start_paused = true)]
 async fn a_memory_priority_past_nine_is_refused() {
@@ -279,7 +279,7 @@ async fn a_memory_priority_past_nine_is_refused() {
     assert!(stored(&installation, "note").await.is_none());
 }
 
-/// What the tool lacked: a project the store does not have is refused, in the write's own
+/// A project the store does not have is refused at every door, in the write's own
 /// transaction.
 #[tokio::test(start_paused = true)]
 async fn a_memory_filed_under_a_project_the_store_lacks_is_refused() {
@@ -318,7 +318,7 @@ async fn a_memory_filed_under_a_project_the_store_lacks_is_refused() {
     assert_eq!(filed.project, "alpha");
 }
 
-/// What HTTP and the tool lacked: a write that will not overwrite refuses a name a memory holds,
+/// At every door, a write that will not overwrite refuses a name a memory holds,
 /// in the shell's words; one that replaces updates it.
 #[tokio::test(start_paused = true)]
 async fn a_memory_name_already_held_is_refused_unless_the_write_replaces_it() {
@@ -821,7 +821,7 @@ async fn the_inbox_retry_ceiling_is_the_serve_key_or_the_hour() {
     }
 }
 
-/// What HTTP lacked: the door reads and writes skills whatever `[skills].enabled` says, which is
+/// The door reads and writes skills whatever `[skills].enabled` says, which is
 /// the agent's switch.
 #[tokio::test(start_paused = true)]
 async fn the_skills_door_writes_and_lists_with_skills_switched_off() {
@@ -863,7 +863,7 @@ async fn with_skills_off_the_door_walks_the_roots_at_its_first_read_and_once() {
     );
 }
 
-/// What the tool lacked: it clamps a priority, and the write refuses one past nine.
+/// The tool clamps a priority, and the write refuses one past nine.
 #[tokio::test(start_paused = true)]
 async fn a_skill_priority_past_nine_is_refused() {
     let installation = Installation::new().await;
@@ -886,7 +886,7 @@ async fn a_skill_priority_past_nine_is_refused() {
     assert!(!installation.skills_root().join("deploy").exists());
 }
 
-/// Every door refused a name a read-only root holds; the shell's write now asks the same index,
+/// Every door refuses a name a read-only root holds, the shell's write asking the same index,
 /// and a delete is refused with its own remedy.
 #[tokio::test(start_paused = true)]
 async fn a_skill_in_a_read_only_root_is_neither_written_nor_deleted() {
@@ -941,7 +941,7 @@ async fn a_skill_in_a_read_only_root_is_neither_written_nor_deleted() {
     assert!(installation.read_only_root().join("shared").is_dir());
 }
 
-/// What HTTP lacked: a file of Meka's own that does not parse is refused ahead of the description,
+/// A file of Meka's own that does not parse is refused ahead of the description,
 /// which would otherwise say no such skill exists.
 #[tokio::test(start_paused = true)]
 async fn a_skill_that_does_not_parse_is_refused_ahead_of_its_description() {
@@ -962,8 +962,8 @@ async fn a_skill_that_does_not_parse_is_refused_ahead_of_its_description() {
     );
 }
 
-/// What HTTP lacked: an omitted description is the stored one, cut to the spec's ceiling, and
-/// what the shell lacked: an omitted priority is the stored one.
+/// An omitted description is the stored one, cut to the spec's ceiling, and an omitted priority
+/// is the stored one.
 #[tokio::test(start_paused = true)]
 async fn a_skill_update_keeps_what_it_omits() {
     let installation = Installation::new().await;
@@ -1000,7 +1000,7 @@ async fn a_skill_update_keeps_what_it_omits() {
     }
 }
 
-/// What the tool lacked: a given description is normalized before the ceiling judges it.
+/// A given description is normalized before the ceiling judges it.
 #[tokio::test(start_paused = true)]
 async fn a_skill_description_is_normalized_before_its_length_is_judged() {
     let installation = Installation::new().await;
@@ -1013,7 +1013,7 @@ async fn a_skill_description_is_normalized_before_its_length_is_judged() {
     assert_eq!(saved.written.skill.description, "deploy carefully");
 }
 
-/// What HTTP and the tool lacked: a whole file is refused on a taken name, in the shell's words,
+/// At every door, a whole file is refused on a taken name, in the shell's words,
 /// unless it replaces the skill, bundled files and all.
 #[tokio::test(start_paused = true)]
 async fn a_whole_skill_file_is_refused_on_a_taken_name_unless_it_replaces_the_skill() {
@@ -1108,7 +1108,7 @@ async fn a_whole_skill_file_is_refused_for_what_it_says() {
     assert!(!installation.skills_root().join("deploy").exists());
 }
 
-/// Checked under the store's lock now, where the shell checked it before taking the lock.
+/// A name that differs from another only by case is refused, checked under the store's lock.
 ///
 /// Only representable where the volume tells the two names apart: elsewhere `deploy` is the
 /// planted directory itself, and the write is refused as taken.
@@ -1134,7 +1134,7 @@ async fn a_whole_skill_file_differing_from_another_only_by_case_is_refused() {
     assert!(!installation.skills_root().join("deploy").exists());
 }
 
-/// What the shell lacked: the file inside a skill's directory is refused as a link too, as the
+/// The shell's write refuses the file inside a skill's directory as a link too, as the
 /// other doors refuse it.
 #[cfg(unix)]
 #[tokio::test(start_paused = true)]

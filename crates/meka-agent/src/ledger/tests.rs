@@ -315,7 +315,7 @@ async fn a_turn_is_announced_only_once_its_row_is_written() {
 
 /// A turn whose opening finds everything it was handed taken back is announced and on record, so
 /// its row is closed from its ledger as a turn somebody stopped, the ending is the ledger's, and
-/// it says no more than it ever did: its start, and nothing of its end, which its driver closes.
+/// it says no more than its start, and nothing of its end, which its driver closes.
 #[tokio::test]
 async fn an_opening_left_with_nothing_closes_its_row_from_the_ledger_and_says_no_more() {
     let (agent, provider, store, session_id, recorder) =

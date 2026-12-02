@@ -111,9 +111,8 @@ use super::*;
 
 /// Drive the SSE decoder over a canned body, returning what it emitted and how it ended.
 ///
-/// Built from an `http::Response` rather than a socket: these are decoder properties, and the
-/// audit's standing complaint about this module was that every test sat above the
-/// `StreamEvent` boundary and so could not see them at all.
+/// Built from an `http::Response` rather than a socket: these are decoder properties, which a
+/// test above the `StreamEvent` boundary cannot see at all.
 async fn decode_sse(body: &str) -> (Vec<StreamEvent>, Result<()>) {
     let response: reqwest::Response = http::Response::builder()
         .status(200)
@@ -132,7 +131,8 @@ async fn decode_sse(body: &str) -> (Vec<StreamEvent>, Result<()>) {
 }
 
 /// A gateway that forwards the data and drops the `event:` lines still delivers the turn: the
-/// frame is named by its `type`. Dispatching on the `event:` line alone discarded every frame.
+/// frame is named by its `type`. Dispatching on the `event:` line alone would discard every
+/// frame.
 #[tokio::test]
 async fn a_stream_without_event_lines_is_read_by_its_data_types() {
     let (events, outcome) = decode_sse(concat!(
@@ -220,7 +220,7 @@ fn an_invocation_and_a_resource_are_read_in_place() {
 }
 
 /// The breakpoint lands on the last block that is actually sent. Attached before the trailing
-/// thinking strip, it left with the block it was on.
+/// thinking strip, it would leave with the block it was on.
 #[test]
 fn the_breakpoint_survives_the_trailing_thinking_strip() {
     let message = Message {
@@ -383,11 +383,11 @@ fn the_request_ceiling_is_the_profiles() {
         "{refused}"
     );
     // The variant the turn's `rejection_may_blame_content` keys on: as `Provider` the refusal
-    // ended the turn with nothing degraded, and the next turn carried the same body.
+    // would end the turn with nothing degraded, and the next turn would carry the same body.
     //
     // `RequestTooLarge` rather than `InvalidRequest`, which means the *provider* refused a
-    // body: nothing was sent here, so a host publishing this as a provider failure sent its
-    // caller looking for an upstream response that does not exist. It arms the same retry.
+    // body: nothing was sent here, so a host publishing this as a provider failure would send
+    // its caller looking for an upstream response that does not exist. It arms the same retry.
     assert!(
         matches!(refused, MekaError::RequestTooLarge(_)),
         "the refusal must arm the degrade-and-retry: {refused:?}"
@@ -397,9 +397,9 @@ fn the_request_ceiling_is_the_profiles() {
 /// A gateway that forwards every delta and closes without Anthropic's final framing event has
 /// delivered a complete message: `message_delta` already carried the stop reason.
 ///
-/// Requiring `message_stop` itself made Meka stricter than the format needs and broke every
-/// turn through such a shim, for a check whose actual subject -- a response cut mid-content --
-/// never reaches a stop reason at all.
+/// Requiring `message_stop` itself would make Meka stricter than the format needs and break
+/// every turn through such a shim, for a check whose actual subject -- a response cut
+/// mid-content -- never reaches a stop reason at all.
 #[tokio::test]
 async fn a_stream_that_stops_after_its_stop_reason_is_complete() {
     let (events, outcome) = decode_sse(concat!(
@@ -511,8 +511,8 @@ fn thinking_opaque(events: &[StreamEvent]) -> Option<OpaqueReasoning> {
 
 /// A signature carried only by `content_block_start` must survive to the echo. OpenRouter sends
 /// it there and no `signature_delta` at all for a non-Anthropic model, and its schema, like
-/// Anthropic's, makes the field required on the way back. Dropping it rejected every request
-/// after the first with `invalid_union` at `messages[n].content`, killing the session.
+/// Anthropic's, makes the field required on the way back. Dropped, every request after the
+/// first is rejected with `invalid_union` at `messages[n].content`, killing the session.
 #[tokio::test]
 async fn a_thinking_signature_sent_only_on_the_start_event_is_kept() {
     let (events, outcome) = decode_sse(concat!(
@@ -1203,7 +1203,7 @@ fn redact_oldest_images_redacts_input_image() {
 
 #[test]
 fn each_thinking_mode_writes_its_own_encoding_and_ceiling() {
-    // The encoding now comes from the profile, not from the model name, so the same model can
+    // The encoding comes from the profile, not from the model name, so the same model can
     // legitimately be asked for either form - which is what an arbitrary Anthropic-compatible
     // endpoint needs.
     let mut adaptive = serde_json::Map::new();
@@ -1333,7 +1333,7 @@ fn temperature_is_sent_only_to_the_allowlisted_models() {
         assert!(!model_supports_temperature(model), "{model}");
     }
     // The allowlist fails safe: anything it doesn't recognize (a model newer than this list)
-    // omits `temperature` rather than earning a 400. This is what a denylist got wrong.
+    // omits `temperature` rather than earning a 400. This is what a denylist gets wrong.
     for model in [
         "claude-opus-6",
         "claude-sonnet-6-0",
@@ -2480,11 +2480,11 @@ fn downscale_no_op_when_all_within_cap() {
 
 /// The same oversized image is downscaled once, not once per turn.
 ///
-/// It rides in the conversation for as long as it is in the window, and the request-building
-/// path ran a decode, a resize and a PNG encode over it on every turn -- identical work for an
-/// identical result. Asserted by counting the encodes: a cached hit must produce byte-identical
-/// output *and* not have gone through the encoder to get it, which is the part a naive
-/// equality check cannot see.
+/// It rides in the conversation for as long as it is in the window, and uncached, the
+/// request-building path runs a decode, a resize and a PNG encode over it on every turn --
+/// identical work for an identical result. Asserted by counting the encodes: a cached hit must
+/// produce byte-identical output *and* not have gone through the encoder to get it, which is the
+/// part a naive equality check cannot see.
 #[test]
 fn a_repeated_image_is_downscaled_once_and_then_served_from_the_cache() {
     let big = synthesize_png_base64(2400, 1200);

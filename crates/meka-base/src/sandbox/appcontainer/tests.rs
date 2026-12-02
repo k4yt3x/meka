@@ -319,8 +319,8 @@ fn the_blob_decodes_to_the_policy_it_encodes() {
 }
 
 /// Not a test but the recipe that checks the encoder against the official reader after a
-/// change: prints each sample blob as hex, which the spike's `spec-tool verify` parses with
-/// mxc's generated bindings over the `flatbuffers` crate. Run with `--ignored --nocapture`.
+/// change: prints each sample blob as hex, for a verifier built on mxc's generated bindings
+/// over the `flatbuffers` crate to parse. Run with `--ignored --nocapture`.
 #[test]
 #[ignore = "a recipe for the official verifier, not a check"]
 fn dump_sample_blobs_for_the_official_verifier() {
@@ -352,8 +352,8 @@ fn the_blob_s_scalars_are_aligned() {
     }
 }
 
-/// The blobs mxc's generated encoder produces for the same four policies (the spike's
-/// `spec-tool dump`), decoded by the same reader, carry the same fields as Meka's: the two
+/// The blobs mxc's generated encoder produces for the same four policies, decoded by the same
+/// reader, carry the same fields as Meka's: the two
 /// encoders agree on the schema's slots, enums and defaults, whatever bytes they lay them
 /// out in.
 #[test]

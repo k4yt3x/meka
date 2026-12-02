@@ -499,8 +499,8 @@ impl Drop for AcpTestHarness {
 /// of a test is a stopwatch, not a timeout: it is checked *before* each `read_line`, so once it
 /// passes, every later read returns nothing instantly and the test fails with an empty transcript
 /// naming a request the child was never given time to answer. On a loaded runner a slow child start
-/// spent the whole budget during `initialize` and `session/new`, and the first real assertion of
-/// nine different tests failed on Windows CI for a timeout none of them had actually reached.
+/// can spend the whole budget during `initialize` and `session/new`, and the first real assertion
+/// of a test then fails for a timeout it never actually reached.
 fn window(seconds: u64) -> Instant {
     Instant::now() + Duration::from_secs(seconds)
 }
@@ -954,9 +954,8 @@ enum PermissionAnswer {
 
 /// An ACP session at `workspace` writes inside its cwd and is refused outside it.
 ///
-/// The ACP surface had no `workspace` session at all: its three mentions of the word are about ACP
-/// *workspace folders*, which are unrelated. So the fence could stop being applied to a session
-/// `session/new` created and nothing on this surface would notice.
+/// Without it, the fence could stop being applied to a session `session/new` created and nothing
+/// on this surface would notice.
 ///
 /// Asserts disk state rather than the tool-call status, because a tool that never ran and one the
 /// fence refused report the same way.
@@ -1462,8 +1461,8 @@ fn wait_for_exit(child: &mut Child, timeout: Duration) -> Option<std::process::E
     }
 }
 
-/// Regression: `meka acp` must exit (releasing its session `flock`) when the client disconnects
-/// (stdin EOF), instead of lingering as an orphan that pins the lock. Run 1 takes the lock via
+/// `meka acp` must exit (releasing its session `flock`) when the client disconnects (stdin EOF),
+/// instead of lingering as an orphan that pins the lock. Run 1 takes the lock via
 /// `session/new` + a prompt, then drops stdin WITHOUT `session/close` or `kill`; the process must
 /// exit on its own. Run 2 then loads the same session from a fresh process and must succeed (not
 /// `SessionLocked`), proving run 1 released the lock by exiting.
@@ -1993,7 +1992,7 @@ fn acp_session_close_clears_slot_for_subsequent_new() {
     let mut harness = AcpTestHarness::spawn(ACP_INVALID_PARAMS_CONFIG, None);
     let first_id = harness.new_session();
 
-    // Second session/new without close: must succeed (multi-session ACP now allows N concurrent
+    // Second session/new without close: must succeed (multi-session ACP allows N concurrent
     // sessions per process).
     let second_id = harness.new_session();
     assert_ne!(
@@ -2343,9 +2342,9 @@ model = "claude-sonnet-4-5"
 }
 
 /// A `session/prompt` whose first text token *looks* like a skill invocation but doesn't match an
-/// installed skill must pass through to the model rather than erroring. The original rejection
-/// broke paste UX: pasted text like `/usr local lib` or the start of a sentence like `/etc and so
-/// on` would be parsed as `name="usr"` / `name="etc"`, validated as a syntactically-OK skill name,
+/// installed skill must pass through to the model rather than erroring. A rejection would break
+/// paste UX: pasted text like `/usr local lib` or the start of a sentence like `/etc and so on`
+/// would be parsed as `name="usr"` / `name="etc"`, validated as a syntactically-OK skill name,
 /// then rejected with `InvalidParams "unknown skill"`. The model can respond with "I don't know
 /// that command" if the user genuinely meant `/skill-name`.
 #[test]
@@ -2855,8 +2854,8 @@ enabled = ["read", "unrestricted"]
 /// A command's output reaches the client while it is still running, not only when it exits. The
 /// scripted command prints, sleeps past the throttle interval, then prints again, so a correct
 /// implementation emits at least one `tool_call_update` carrying `first` but not yet `second`.
-/// Before live output existed, the only update for a tool call was the one at completion, and a
-/// long build showed a bare spinner for its whole duration.
+/// Without live output, the only update for a tool call would be the one at completion, and a
+/// long build would show a bare spinner for its whole duration.
 #[test]
 fn acp_execute_command_streams_output_while_running() {
     let script = serde_json::json!([
@@ -3220,8 +3219,8 @@ model = "claude-sonnet-4-5"
 
     // Round 1: a short "starting" delta so the test knows the turn started, then a 5s sleep that
     // races against cancel. If cancel arrives in time the mock returns early; the agent loop's
-    // post-stream cancellation check breaks with Interrupted. If cancel is starved (bug regressed),
-    // the sleep finishes, the text "done" + end_turn fires, and the response carries `end_turn`.
+    // post-stream cancellation check breaks with Interrupted. If cancel is starved, the sleep
+    // finishes, the text "done" + end_turn fires, and the response carries `end_turn`.
     // The assertion below catches that.
     let script = serde_json::json!([
         [
@@ -3295,7 +3294,7 @@ model = "claude-sonnet-4-5"
         line.contains("starting...")
     });
 
-    // Fire session/cancel. If the bug regressed, this notification would queue behind the state
+    // Fire session/cancel. Were cancel starved, this notification would queue behind the state
     // mutex; the assertion below would see stopReason=end_turn after the 5s sleep finishes.
     let cancel_notif = serde_json::json!({
         "jsonrpc": "2.0",
@@ -4026,8 +4025,8 @@ model = "claude-sonnet-4-5"
 }
 
 /// `allow_always` sticks: a subsequent `session/prompt` that hits the same write tool MUST NOT
-/// trigger another `session/request_permission` round-trip. Regression guard for the sticky-allow
-/// store. Two consecutive prompts in one session.
+/// trigger another `session/request_permission` round-trip. Guards the sticky-allow store. Two
+/// consecutive prompts in one session.
 #[test]
 fn acp_permission_allow_always_skips_second_prompt() {
     let config_toml = r#"
@@ -4111,8 +4110,8 @@ enabled = ["read", "unrestricted"]
     let _ = harness.await_response_with_dispatch(id_2, |value| {
         if value["method"] == "session/request_permission" {
             prompts_for_turn_2 += 1;
-            // Defensive answer just in case, but the assertion below catches the sticky-allow
-            // regression.
+            // Defensive answer just in case, but the assertion below catches a sticky allow that
+            // does not stick.
             Some(serde_json::json!({
                 "jsonrpc": "2.0",
                 "id": value["id"].clone(),
@@ -4276,9 +4275,8 @@ model = "claude-sonnet-4-5"
     writeln!(stdin, "{prompt_a}").expect("prompt A");
 
     // Wait for A's "A starting" delta to surface before firing B, so we know A holds the runtime
-    // mutex and isn't merely queued. A blind `sleep(300ms)` was the previous approach, but it was
-    // flake-prone on loaded CI; the deterministic marker mirrors what
-    // `acp_session_cancel_interrupts_running_prompt` already does.
+    // mutex and isn't merely queued. A blind `sleep(300ms)` would be flake-prone on loaded CI;
+    // the deterministic marker mirrors what `acp_session_cancel_interrupts_running_prompt` does.
     let barrier = Instant::now() + Duration::from_secs(5);
     let _ = read_until(&mut reader, barrier, |line| line.contains("A starting"));
 
@@ -4847,8 +4845,8 @@ fn initialize_by_hand(params: serde_json::Value) -> serde_json::Value {
 
 // === Mock-provider-driven coverage ==================================
 //
-// These tests round-trip features that the mock provider couldn't emit before (`ThinkingDelta` /
-// `ThinkingComplete` and the `MaxTokens` stop reason) through the full ACP pipeline.
+// These tests round-trip features of the mock provider (`ThinkingDelta` / `ThinkingComplete` and
+// the `MaxTokens` stop reason) through the full ACP pipeline.
 
 /// A `ThinkingDelta` + `ThinkingComplete` pair from the provider maps to a `session/update`
 /// notification with `sessionUpdate: "agent_thought_chunk"` carrying the thinking text. The text
@@ -4955,8 +4953,7 @@ fn acp_session_prompt_nudges_thinking_only_turn() {
 }
 
 /// `MockStopReason::MaxTokens` propagates end-to-end as `stopReason: "max_tokens"` on the
-/// `PromptResponse`. The mock already had the enum variant; this test plugs the gap in integration
-/// coverage.
+/// `PromptResponse`.
 #[test]
 fn acp_session_prompt_max_tokens_stop_reason() {
     let script = serde_json::json!([[
@@ -4974,7 +4971,7 @@ fn acp_session_prompt_max_tokens_stop_reason() {
 }
 
 /// Per-session routing: a thinking block scripted for session A produces an
-/// `agent_thought_chunk` on A's notifications and *not* on B's. Regression guard against
+/// `agent_thought_chunk` on A's notifications and *not* on B's. Guards against
 /// cross-session leakage of `session/update` traffic. The mock drains rounds in FIFO order across
 /// sessions, so we send the only round to session A first then drive B's prompt through an empty
 /// round (no `thinking_*` events).
@@ -5064,10 +5061,10 @@ fn acp_session_prompt_surfaces_provider_error_as_jsonrpc_error() {
 
 /// What an editor is told about a failed turn follows the operator's switch, as it does over HTTP.
 ///
-/// `meka acp` formatted every failure as `meka turn failed: {error}`, so an upstream body naming
-/// the operator's account with the provider went to the client whatever `[serve]
-/// relay_provider_errors` said -- and a deployment that had turned it off believed the text was
-/// withheld everywhere, because the only surface it had checked was the HTTP one.
+/// Formatting every failure as `meka turn failed: {error}` would send an upstream body naming the
+/// operator's account with the provider to the client whatever `[serve] relay_provider_errors`
+/// says -- and a deployment that turned it off would believe the text withheld everywhere,
+/// because the only surface it checked was the HTTP one.
 ///
 /// Both settings, because only one of them is the default. Meka's own sentence is asserted in both,
 /// which is what makes the member additive rather than a replacement for it.
@@ -5396,11 +5393,11 @@ enabled = ["read", "unrestricted"]
 /// With `[acp].client_filesystem` on, `file_read` asks the editor for the whole document even when
 /// the model passed `start`/`end`, and windows what comes back locally.
 ///
-/// Pushing the window down to `fs/read_text_file` looked tidier and cost two things. The freshness
-/// stamp recorded the slice rather than the document, so the next `file_edit` compared a slice
-/// against the whole buffer and refused with a false "changed in the editor". And a response of
-/// exactly the window's lines was indistinguishable from a file that ended there, so a truncated
-/// read was handed to the model with no notice.
+/// Pushing the window down to `fs/read_text_file` looks tidier and costs two things. The freshness
+/// stamp would record the slice rather than the document, so the next `file_edit` would compare a
+/// slice against the whole buffer and refuse with a false "changed in the editor". And a response
+/// of exactly the window's lines is indistinguishable from a file that ends there, so a truncated
+/// read would be handed to the model with no notice.
 #[test]
 fn acp_fs_read_text_file_fetches_the_whole_document_and_windows_locally() {
     let on_disk_marker = "DO-NOT-READ-ME-FROM-DISK\n".repeat(100);
@@ -5661,7 +5658,7 @@ fn acp_canceling_a_running_turn_leaves_the_next_one_alone() {
     // Cancel only once the turn is provably streaming, so this tests the in-flight door rather
     // than racing the between-turns one it is meant to be distinguished from. The wait ends at
     // the first token, so a wide barrier costs nothing on a fast runner and everything is lost
-    // without it on a slow one, which Windows CI has been.
+    // without it on a slow one, which Windows CI can be.
     let id_1 = harness.prompt(&session_id, "first");
     let barrier = Instant::now() + Duration::from_secs(10);
     let started = read_until(&mut harness.reader, barrier, |line| {
@@ -5781,7 +5778,7 @@ fn acp_a_refused_prompt_spends_the_cancel_latched_for_it() {
 /// Repeated because one pass is not reliably the case under test. The arming only happens if the
 /// cancel is dequeued before the refused prompt's own turn reaches the check that refuses it, and
 /// the two orderings are externally identical, so a single pass silently tests nothing about one
-/// time in ten. Measured at 45 of 50 with the fix reverted; over ten passes an escape needs every
+/// time in ten. Measured at 45 of 50 without the guard; over ten passes an escape needs every
 /// one of them to fall the same way.
 #[test]
 fn acp_a_refused_prompt_does_not_hand_its_cancel_to_the_next_one() {
@@ -5978,7 +5975,7 @@ fn acp_session_prompt_rejects_concurrent_prompt_same_session() {
 }
 
 /// Refusal stop reason: Claude `stop_reason: "refusal"` is mapped to `MockStopReason::Refusal` and
-/// surfaces as the spec's `refusal` stop reason in the response. Mock needs the variant; add it.
+/// surfaces as the spec's `refusal` stop reason in the response.
 #[test]
 fn acp_session_prompt_refusal_stop_reason() {
     let script = serde_json::json!([[
@@ -6019,7 +6016,7 @@ fn acp_empty_refusal_stops_as_a_refusal_and_streams_no_words() {
     );
 }
 
-/// Regression: tool calls must run off the *presence* of `tool_use` blocks, not the reported stop
+/// Tool calls must run off the *presence* of `tool_use` blocks, not the reported stop
 /// reason. Providers mislabel it - OpenAI Codex reports `completed` for a tool turn, and Claude
 /// occasionally reports `end_turn` with `tool_use` present. Here the mock emits a complete
 /// `file_read` call but ends the turn with `stop_reason: "end_turn"`; Meka must still execute the
@@ -6290,9 +6287,9 @@ fn acp_session_fork_refuses_a_sub_agent_before_copying_it() {
 
 /// `session/load` refuses a sub-agent before it locks or writes its row.
 ///
-/// The sibling of the `session/fork` test above, and the door that most needed one: the guard was
-/// written for `session/load` and landed on `session/resume`, so the method editors actually call
-/// kept every side effect. Nothing caught it, because no test existed for either handler's guard.
+/// The sibling of the `session/fork` test above, and the door that most needs one: `session/load`
+/// is the method editors actually call, so a guard on `session/resume` alone would leave it every
+/// side effect.
 ///
 /// Asserts the write, not only the refusal. A load that went on to open the sub-agent's session
 /// would by then have taken its file lock, rewritten `cwd`, retired the background work its parent
@@ -7950,12 +7947,13 @@ enabled = ["read", "unrestricted"]
 
 /// A level set through `session/set_mode` survives a reload.
 ///
-/// Two halves of one invariant. `set_mode` only moved the in-memory cell, so the session row kept
-/// whatever it was created with; the scheduler's live gate re-check reads that row, which meant a
-/// gate authored after cycling to `unrestricted` was refused forever and one authored before
-/// cycling down to `read` kept firing. Persisting alone is not enough either: a reloaded session
-/// that took its level from the process config would run at the default while its row claimed the
-/// level the gate check would then trust -- the same fail-open from the other side.
+/// Two halves of one invariant. A `set_mode` that only moved the in-memory cell would leave the
+/// session row with whatever it was created with; the scheduler's live gate re-check reads that
+/// row, so a gate authored after cycling to `unrestricted` would be refused forever and one
+/// authored before cycling down to `read` would keep firing. Persisting alone is not enough
+/// either: a reloaded session that took its level from the process config would run at the default
+/// while its row claimed the level the gate check would then trust -- the same fail-open from the
+/// other side.
 ///
 /// Asserted through `currentModeId`, which is the client-visible form of the live cell, so this
 /// fails if either the write or the restore is dropped.
@@ -8148,9 +8146,9 @@ fn agent_text(updates: &[serde_json::Value]) -> String {
 /// session was created.
 ///
 /// `docs/book/src/usage/acp.md` promises that a session moved onto a text-only profile refuses
-/// attachments even on a connection whose `initialize` advertised `image`, and nothing defended it:
-/// the entry carried a `vision` boolean that `session/set_config_option` pushed at, so every test
-/// that moved a profile also moved the flag by hand and could not tell the two apart.
+/// attachments even on a connection whose `initialize` advertised `image`. A `vision` boolean
+/// cached on the entry, which `session/set_config_option` would push at, cannot be told apart from
+/// the row by a test that moves a profile through that door.
 ///
 /// The row is moved here by a second connection to the store, exactly as
 /// `an_acp_turn_follows_the_provider_its_row_names` does and for the same reason: what is being
@@ -8553,8 +8551,8 @@ enabled = ["read", "unrestricted"]
 
 /// An ACP scheduled fire carries a cancellation that was waiting, as `meka serve`'s does.
 ///
-/// The ACP half of the third door, and the half with no coverage: deleting the fold there left the
-/// suite green. The schedule row is seeded directly so the fire is due immediately; what is under
+/// The ACP half of the third door: without this test, deleting the fold there leaves the suite
+/// green. The schedule row is seeded directly so the fire is due immediately; what is under
 /// test is what the turn's prompt carries, not the scheduler's arithmetic.
 #[test]
 fn an_acp_scheduled_fire_carries_a_cancellation_that_was_waiting() {
@@ -9868,7 +9866,7 @@ fn acp_session_fork_refuses_a_source_with_a_prompt_in_flight() {
     );
     drop(store);
 
-    // Between turns the same request is what it always was.
+    // Between turns the same request forks.
     let forked = harness.request(
         "session/fork",
         serde_json::json!({
@@ -11386,8 +11384,8 @@ vision = false
     );
 }
 
-/// A prompt sent while a turn holds the session is refused in the words an editor has always been
-/// given, and a local command sent then goes to its own door: one that waits for the session to be
+/// A prompt sent while a turn holds the session is refused in the words this door has for it, and
+/// a local command sent then goes to its own door: one that waits for the session to be
 /// idle is refused in the runtime's words for what it asked, an export writing nothing, and the
 /// rest are answered as a turn's end that spent nothing. The turn goes on to its end.
 #[test]
@@ -11759,10 +11757,10 @@ fn acp_task_and_schedule_reach_no_other_session_s() {
     assert_eq!(schedules, 1, "the other session's schedule stays");
 }
 
-/// A switch of the profile or of the project while a turn runs is refused in the words an editor
-/// has always been given for each.
+/// A switch of the profile or of the project while a turn runs is refused in the words this door
+/// has for each.
 #[test]
-fn a_switch_while_a_turn_runs_is_refused_in_today_s_words() {
+fn a_switch_while_a_turn_runs_is_refused_in_this_door_s_words() {
     let script = serde_json::json!([
         [
             { "type": "tool_use_start", "id": "call_hold", "name": "shell_execute" },

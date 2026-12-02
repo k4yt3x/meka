@@ -83,7 +83,7 @@ fn cli_prompt_flag() {
     assert_eq!(cli.prompt.as_deref(), Some("hello world"));
 }
 
-/// The bare positional is gone: a mistyped subcommand is an error, not a session opened with
+/// There is no bare positional: a mistyped subcommand is an error, not a session opened with
 /// the typo as its first turn.
 #[test]
 fn an_unknown_subcommand_is_refused_rather_than_taken_as_a_prompt() {
@@ -851,7 +851,7 @@ fn a_refused_default_is_deferred_only_where_the_profile_comes_later() {
     assert!(config.validate_default_profile().is_ok());
 }
 
-/// The registry gating is tested in `meka_tools`, but nothing joined the two: a key that
+/// The registry gating is tested in `meka_tools`, but nothing there joins the two: a key that
 /// never reaches `ResolvedConfig` leaves the tools correctly gated on a flag that is always
 /// false, and every test on either side still passes.
 #[test]
@@ -1012,7 +1012,7 @@ command = "ida-mcp"
 }
 
 /// The status row's facts come from the list, in its order; a word that is not a fact is
-/// refused by name, and so are the two booleans the list replaced.
+/// refused by name.
 #[test]
 fn the_turn_end_summary_is_a_list_of_facts_in_order() {
     let parsed = toml::from_str::<ConfigFile>(
@@ -1419,7 +1419,7 @@ model = "m"
     }
 }
 
-/// The lease was the one schedule duration nothing checked.
+/// The claim lease must outlast the gate budget.
 ///
 /// Zero is the obvious mistake and is not the only one: any lease shorter than the gate budget
 /// can expire while the host that took it is still running its own probe, which hands the same
@@ -1577,8 +1577,8 @@ fn a_fallback_must_carry_what_its_profile_holds() {
 }
 
 /// Carrying the parse failure is only half of it: `validate` is what turns it into an exit.
-/// Without this, deleting the `config_error` arm leaves the whole suite green while Meka goes
-/// back to silently running the agent on defaults.
+/// Without this, deleting the `config_error` arm leaves the whole suite green while Meka
+/// silently runs the agent on defaults.
 #[test]
 fn validate_rejects_an_unparseable_config() {
     let resolved = resolve_with_config("[session]\nnot_a_key = 1\n");
@@ -1865,7 +1865,7 @@ fn a_level_or_backend_no_run_can_start_on_is_refused_by_validate() {
 ///
 /// `session_context_window` is the seed `ProviderRegistry` hands `resolve_profile` for *each*
 /// profile, so folding the selected profile into it here applies that profile twice: a profile
-/// stating no window inherited the default profile's, which is the exact defect per-profile
+/// stating no window would inherit the default profile's, which is the exact defect per-profile
 /// windows exist to prevent, observable as `GET /v1/sessions/{id}/context` reporting the
 /// default profile's number for a session on another profile.
 #[test]

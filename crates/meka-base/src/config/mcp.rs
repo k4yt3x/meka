@@ -98,10 +98,10 @@ pub struct McpServerConfig {
     ///
     /// A refused hint deliberately skips `[mcp].default_permission` on the way. That is a global
     /// convenience and this is a per-server audit decision, so the per-server one wins, the same
-    /// direction the two overrides above already run. Falling through to it meant that with
-    /// `default_permission = "read"` the knob changed nothing at all: the tool landed back on
-    /// `Read` and dispatched unapproved at `--permission read`, which is precisely the outcome
-    /// setting it to `false` was meant to prevent.
+    /// direction the two overrides above already run. Falling through to it would mean that with
+    /// `default_permission = "read"` the knob changes nothing at all: the tool lands back on
+    /// `Read` and dispatches unapproved at `--permission read`, which is precisely the outcome
+    /// setting it to `false` is meant to prevent.
     ///
     /// Defaulting to true keeps existing configurations working and keeps the `read` level useful
     /// with well-behaved servers; the trade is that the `read` level's filesystem guarantee covers

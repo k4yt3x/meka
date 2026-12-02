@@ -699,9 +699,9 @@ fn an_approval_s_own_card_opens_with_the_ask_and_closes_with_its_answer() {
     assert_eq!(said, ["closed expired=false"]);
 }
 
-/// An elicitation the editor cannot show is declined in the words it has always been given.
+/// An elicitation the editor cannot show is declined in the port's own words for it.
 #[test]
-fn an_elicitation_the_editor_cannot_show_is_declined_in_today_s_words() {
+fn an_elicitation_the_editor_cannot_show_is_declined_in_the_port_s_words() {
     let mut updates = translator();
     let said = lines(&updates.take(&Event::Notice(Notice {
         level: NoticeLevel::Warn,

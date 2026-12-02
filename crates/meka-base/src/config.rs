@@ -180,7 +180,7 @@ pub struct ResolvedScheduleConfig {
     /// row outlives the configuration that produced it. Without this filter, narrowing
     /// `[permissions].enabled` and restarting would leave an `unrestricted` row firing its gate
     /// forever while the live session re-attaches at `read`: the exact fail-open the live re-check
-    /// exists to prevent, reached from the one reader that did not apply it.
+    /// exists to prevent, reached from the one reader that would not apply it.
     pub enabled_permissions: crate::permission::EnabledPermissions,
     pub poll_interval: std::time::Duration,
     pub missed_grace: std::time::Duration,
@@ -965,7 +965,7 @@ impl WebClientConfig {
                 .as_ref()
                 .map_or_else(default_web_headers, |headers| headers.0.clone()),
             // A zero is carried through rather than filtered: `ResolvedConfig::validate` refuses
-            // it, and filtering here is what let a `0` silently mean "the default".
+            // it, and filtering here would let a `0` silently mean "the default".
             request_timeout: file.request_timeout.unwrap_or(DEFAULT_WEB_REQUEST_TIMEOUT),
             connect_timeout: file.connect_timeout,
             read_timeout: file.read_timeout,
@@ -974,8 +974,8 @@ impl WebClientConfig {
                 .map(|n| usize::try_from(n).unwrap_or(usize::MAX))
                 .unwrap_or(10),
             proxy: file.proxy.clone(),
-            // Through the same `~` expansion as every other path setting; a `~/certs/x.pem` was
-            // read verbatim and failed at the web client build with "No such file". A form the
+            // Through the same `~` expansion as every other path setting; read verbatim, a
+            // `~/certs/x.pem` fails at the web client build with "No such file". A form the
             // expansion does not take (`~user/...`) is kept as written.
             ca_cert_file: file.ca_cert_file.as_deref().map(|path| {
                 expand_user_path(path).unwrap_or_else(|| std::path::PathBuf::from(path))
@@ -1450,8 +1450,8 @@ impl Backend {
     /// [`Self::takes_thinking`] answers for the request *field*, which is the right question for
     /// `thinking` and `thinking_budget` and the wrong one for `thinking_display`. That key shapes a
     /// request only `claude-subscription` sends: the display values are a first-party feature
-    /// the Messages API backend never asks for. So `profile set apikey thinking_display
-    /// summarized` reported success and did nothing, which is exactly what
+    /// the Messages API backend never asks for. Answered by the field, `profile set apikey
+    /// thinking_display summarized` would report success and do nothing, which is exactly what
     /// `refuse_an_inert_key` exists to stop one field over.
     ///
     /// Every other key is read by every backend that has it, so the fallback is `true` rather than
@@ -1767,8 +1767,8 @@ pub fn validate_fallback_chains(
 ///
 /// The write doors refuse such a key, but a hand-written `config.toml` is another door
 /// with no check at all, and AGENTS.md's profile rule is that no field may state a mismatch
-/// silently: a profile on an `openai-responses` account with `thinking = "off"` read as reasoning
-/// turned off while the backend ignored the key. Asked once at load, not in `resolve_profile`,
+/// silently: a profile on an `openai-responses` account with `thinking = "off"` reads as reasoning
+/// turned off while the backend ignores the key. Asked once at load, not in `resolve_profile`,
 /// which runs per request. An unrecognized `backend`, and a profile whose account is missing, are
 /// reported elsewhere and skipped here.
 fn warn_about_inert_profile_keys(
@@ -1982,10 +1982,11 @@ impl From<PromptPadding> for String {
 ///
 /// A real type rather than an `Option<String>` with a `"last"` sentinel: the sentinel makes `-c`
 /// take an optional value, which would make it the only flag on the root command that can swallow
-/// the following argument. `meka -c "fix the bug"` read the prompt as a session prefix and failed
-/// with either a confusing lookup error or, under `--oneshot`, a claim that no prompt was given.
-/// Splitting the two intents into a boolean and a value-taking flag puts both in line with every
-/// other root flag and removes the ambiguity at the parser rather than guessing at it afterwards.
+/// the following argument. `meka -c "fix the bug"` would read the prompt as a session prefix and
+/// fail with either a confusing lookup error or, under `--oneshot`, a claim that no prompt was
+/// given. Splitting the two intents into a boolean and a value-taking flag puts both in line with
+/// every other root flag and removes the ambiguity at the parser rather than guessing at it
+/// afterwards.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SessionResume {
     /// `--continue`: the most recently updated session.
@@ -2340,8 +2341,8 @@ pub struct ResolvedConfig {
     /// Non-secret projection of the configured profiles, for `GET /v1/profiles`.
     ///
     /// A projection rather than the profiles themselves, so a field added to [`ProfileConfig`]
-    /// later cannot start appearing on the API by accident. Credentials were never in here to
-    /// begin with; they live in the database keyed by account name.
+    /// later cannot start appearing on the API by accident. Credentials are not in here at all;
+    /// they live in the database keyed by account name.
     pub profile_summaries: Vec<ProfileSummary>,
     /// The files `[instructions].files` names, tilde-expanded and otherwise as written: a relative
     /// entry stays relative because each session resolves it against its own working directory
@@ -2651,7 +2652,7 @@ thread_local! {
     /// resuming on another worker thread would break both halves at once: a nested acquisition
     /// there would see depth 0 and block on an `flock` this process already holds, and the guard
     /// would decrement the wrong thread's counter, leaving the original stuck above zero so every
-    /// later acquisition on it silently took no lock at all.
+    /// later acquisition on it would silently take no lock at all.
     static CONFIG_LOCK_DEPTH: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
@@ -3537,9 +3538,9 @@ impl ResolvedConfig {
 
     /// Every directory skills are read from, in precedence order.
     ///
-    /// A method rather than the four `skill_roots(&config.skills_additional_directories)` spellings
-    /// it replaces: the derivation is "Meka's own first, then the configured extras", and a
-    /// caller that assembled it itself was a caller that could get the order wrong.
+    /// A method rather than a `skill_roots(&config.skills_additional_directories)` spelling at
+    /// each caller: the derivation is "Meka's own first, then the configured extras", and a
+    /// caller that assembles it itself is a caller that can get the order wrong.
     pub fn skill_roots(&self) -> Vec<PathBuf> {
         self.directories
             .skill_roots(&self.skills_additional_directories)
@@ -3619,8 +3620,7 @@ impl ResolvedConfig {
                 self.context_ceiling_percent
             )));
         }
-        // A zero timeout fails every request before it is sent. The integer keys these replaced
-        // read `0` as "the default", so a file converted by hand may still say it and has to be
+        // A zero timeout fails every request before it is sent, so a file that says it has to be
         // told, rather than handed a client that cannot fetch anything.
         for (key, timeout) in [
             ("request_timeout", Some(self.web_client.request_timeout)),
@@ -3772,14 +3772,13 @@ impl BuiltinToolFilter {
         }
     }
 
-    /// The block-list half alone, for tools that `allowed_tools` was never able to reach.
+    /// The block-list half alone, for the tools `allowed_tools` does not reach.
     ///
-    /// `allowed_tools` is exhaustive: naming five tools removes everything else. Anyone who wrote
-    /// one before the MCP meta-tools were filterable wrote it against a world where those seven
-    /// registered unconditionally, so applying the allow-list to them now would delete
-    /// `mcp_resource_read` and friends from working installations on upgrade, with nothing in the
-    /// config to explain it. `disabled_tools` has no such problem: naming a tool there has always
-    /// meant "remove this one", so honoring it is what the user already asked for.
+    /// `allowed_tools` is exhaustive: naming five tools removes everything else. The MCP
+    /// meta-tools register whatever it says, since they are how the agent reaches a configured
+    /// server's resources and prompts at all, and applying the allow-list to them would delete
+    /// `mcp_resource_read` and friends from an installation with nothing in the config to explain
+    /// it. `disabled_tools` has no such problem: naming a tool there means "remove this one".
     pub fn denies(&self, name: &str) -> bool {
         self.disabled.contains(name)
     }
@@ -4033,9 +4032,9 @@ impl From<ThinkingDisplay> for String {
 }
 
 /// `headers` and `env` are the two places a user is most likely to put a bearer token, and a
-/// `{:?}` on this struct (in a connect error, a `tracing::debug!`, a panic message) printed them.
-/// Names are kept: knowing that `Authorization` was set is the diagnostic; knowing its value is the
-/// leak.
+/// `{:?}` on this struct (in a connect error, a `tracing::debug!`, a panic message) would print
+/// them. Names are kept: knowing that `Authorization` was set is the diagnostic; knowing its value
+/// is the leak.
 pub(super) fn redact_map(
     map: &Option<std::collections::HashMap<String, String>>,
 ) -> Option<std::collections::BTreeMap<&str, String>> {

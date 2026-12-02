@@ -34,9 +34,9 @@ fn a_worker_refusal_reaches_the_client_verbatim_as_422() {
 /// verbatim.
 ///
 /// It arrives here the same way a `Config` refusal does -- from a builder, in Meka's own words
-/// -- which is exactly why the rule is by kind rather than by "is this Meka's own sentence". A
-/// `[web]` client that cannot be built named the operator's `ca_cert_file` in a 422
-/// `invalid-body`, telling a client to correct a payload that was never wrong.
+/// -- which is exactly why the rule is by kind rather than by "is this Meka's own sentence". By
+/// the sentence, a `[web]` client that cannot be built would name the operator's `ca_cert_file` in
+/// a 422 `invalid-body`, telling a client to correct a payload that was never wrong.
 #[test]
 fn an_installation_fault_is_sanitized_rather_than_answered_as_a_refusal() {
     let problem = agent_build_problem(

@@ -1,8 +1,8 @@
 /// A stored tag is either kept as written or dropped, never quietly rewritten into a different
 /// tag.
 ///
-/// Filtering character by character looked conservative and was the opposite: `Infra` came out
-/// as `nfra` and `Q3-2026` as `3-2026`, both of them valid tags that nobody stored, rendered
+/// Filtering character by character looks conservative and is the opposite: `Infra` would come
+/// out as `nfra` and `Q3-2026` as `3-2026`, both of them valid tags that nobody stored, rendered
 /// into the tag histogram and the world-state diff with nothing marking them as altered.
 ///
 /// The kept set is exactly what `validate_tag` accepts, so a read agrees with a write instead
@@ -39,9 +39,8 @@ fn a_stored_tag_is_kept_or_dropped_but_never_rewritten() {
 use super::*;
 
 /// A write that states every field, for fixtures that only care about the text.
-/// A whole memory. Priority 0 is written as inline, the way the migration maps a row written
-/// before `load` existed, so the tests here can keep speaking of "the standing band" by its
-/// priority.
+/// A whole memory. Priority 0 is written as inline, so the tests here can keep speaking of "the
+/// standing band" by its priority.
 fn full(name: &str, priority: u8, description: &str, body: &str) -> WriteRequest {
     WriteRequest {
         name: name.to_string(),
@@ -195,11 +194,11 @@ async fn the_schema_keeps_what_a_write_does_not_mention() {
 
 /// Opening a store whose triggers are already this build's does no schema work and no rebuild.
 ///
-/// The property [`sync_triggers`]'s doc comment asserts, which was false on every run and had
-/// no test: SQLite hands back trigger text with `IF NOT EXISTS` stripped and the trailing `;`
-/// dropped, so the comparison never matched and every process open dropped three triggers and
-/// rebuilt the whole index. Measured at 306 ms for a point lookup on 20,000 memories. Deleting
-/// the whole of `sync_triggers` left all 2,485 tests green, which is why it shipped.
+/// The property [`sync_triggers`]'s doc comment asserts: SQLite hands back trigger text with
+/// `IF NOT EXISTS` stripped and the trailing `;` dropped, so a comparison against the submitted
+/// text never matches, and every process open drops three triggers and rebuilds the whole index,
+/// measured at 306 ms for a point lookup on 20,000 memories. Without this test, deleting the
+/// whole of `sync_triggers` leaves every other test green.
 #[tokio::test]
 async fn a_second_open_replaces_nothing_and_rebuilds_nothing() {
     let store = store_with(&[("note", 5, "a note", "xylophone")]).await;
@@ -222,9 +221,9 @@ async fn a_second_open_replaces_nothing_and_rebuilds_nothing() {
         .await
         .expect("read the schema");
 
-    // `create_tables`, not its internals. Calling `sync_triggers` directly is what let a
-    // regression through: the real second start ran a `CREATE TRIGGER IF NOT EXISTS` pass
-    // first, which this test never saw and which disarmed the repair it exists to prove.
+    // `create_tables`, not its internals. Calling `sync_triggers` directly would miss what a
+    // real second start runs first, such as a `CREATE TRIGGER IF NOT EXISTS` pass, which would
+    // disarm the repair this test exists to prove.
     connection
         .call(|connection| -> rusqlite::Result<_> { create_tables(connection) })
         .await
@@ -255,20 +254,21 @@ async fn a_second_open_replaces_nothing_and_rebuilds_nothing() {
     );
 }
 
-/// A trigger left over from another build is replaced, and the index rebuilt with it.
+/// A trigger that differs from this build's is replaced, and the index rebuilt with it.
 ///
 /// The other half of [`sync_triggers`]: it must still act when there is something to do, and
 /// the rebuild has to be part of the same commit. A crash between the DDL and a separate
-/// rebuild left triggers that matched over an index built by the old ones, so every later open
-/// took the early return and search answered superseded text for good -- undetectably, because
-/// the document counts still agree and FTS5's `integrity-check` passes.
+/// rebuild would leave triggers that match over an index built by the old ones, so every later
+/// open would take the early return and search answer superseded text for good -- undetectably,
+/// because the document counts still agree and FTS5's `integrity-check` passes.
 #[tokio::test]
 async fn a_foreign_trigger_is_replaced_and_the_index_rebuilt_with_it() {
     let store = store_with(&[("note", 5, "a note", "xylophone")]).await;
     let connection = store.writable().expect("connected");
 
-    // An older build's update trigger: present, plausible, and doing nothing. The body then
-    // moves without the index hearing about it, which is the state the crash window leaves.
+    // An update trigger other than this build's: present, plausible, and doing nothing. The
+    // body then moves without the index hearing about it, which is the state the crash window
+    // leaves.
     connection
         .call(|connection| -> rusqlite::Result<_> {
             connection.execute_batch(
@@ -313,10 +313,10 @@ async fn a_foreign_trigger_is_replaced_and_the_index_rebuilt_with_it() {
 /// index.
 ///
 /// The sibling above plants a *different* trigger; this one plants none, which is the state a
-/// `CREATE TRIGGER IF NOT EXISTS` pass in `create_tables` silently papered over -- putting the
-/// trigger back before anything noticed it had been gone, so no rebuild ran and the edit stayed
-/// unfindable for good. Neither `repair_a_desynced_index` nor `meka memory verify` can see it:
-/// a missed update leaves the document counts equal.
+/// `CREATE TRIGGER IF NOT EXISTS` pass in `create_tables` would silently paper over -- putting
+/// the trigger back before anything noticed it had been gone, so no rebuild would run and the
+/// edit would stay unfindable for good. Neither `repair_a_desynced_index` nor `meka memory
+/// verify` can see it: a missed update leaves the document counts equal.
 #[tokio::test]
 async fn a_missing_trigger_is_restored_and_the_writes_it_slept_through_reindexed() {
     let store = store_with(&[("note", 5, "a note", "xylophone")]).await;
@@ -411,12 +411,12 @@ async fn an_index_that_lost_its_documents_is_rebuilt_at_open() {
 
 /// Tags reach the search index, and a tags-only edit reaches it too.
 ///
-/// Two mutations survived the whole suite here: blanking `tags` in all three triggers, and
-/// dropping the `tags` arm from `memories_after_update`'s `WHEN`. The suite writes tags and
-/// renders them, and never once *searches* by one -- so the column could have been
-/// unindexed since the day it was added and every test would still be green. The module's
-/// own doc says "Every indexed column has to appear in the `WHEN` or an edit to the one
-/// left out stops reaching the index"; this is what makes that sentence checkable.
+/// Without this test, two mutations survive every other test: blanking `tags` in all three
+/// triggers, and dropping the `tags` arm from `memories_after_update`'s `WHEN`. The rest of the
+/// suite writes tags and renders them, and never *searches* by one -- so the column could be
+/// unindexed and every other test would still be green. The module's own doc says "Every
+/// indexed column has to appear in the `WHEN` or an edit to the one left out stops reaching the
+/// index"; this is what makes that sentence checkable.
 #[tokio::test]
 async fn a_tag_reaches_the_index_when_it_is_written_and_when_it_is_changed() {
     let store = MemoryStore::for_test().await.expect("store");
@@ -491,17 +491,17 @@ async fn a_tag_reaches_the_index_when_it_is_written_and_when_it_is_changed() {
 
 /// A rename reaches the index, including one that changes only case.
 ///
-/// Nothing in Meka renames a memory today, so this is latent rather than live -- but dropping
-/// the `name` arm from `memories_after_update`'s `WHEN` survived the whole suite, and a rename
-/// that never reaches the index is a search that cannot find a memory by the name it now
-/// has.
+/// Nothing in Meka renames a memory today, so this is latent rather than live -- but without
+/// this test, dropping the `name` arm from `memories_after_update`'s `WHEN` survives every other
+/// test, and a rename that never reaches the index is a search that cannot find a memory by the
+/// name it now has.
 ///
 /// The case-only rename is exercised but *not* asserted on, and the distinction is the point.
 /// `unicode61` folds case when it tokenizes, so `guideline` and `GUIDELINE` index identically
 /// and skipping the re-index for a case-only change cannot be observed through search. The
 /// `COLLATE BINARY` that makes the trigger fire for one is defense in depth; claiming a test
-/// covers it would be the fake guard this suite has been burned by before. What the second
-/// round does check is that a rename through a case change leaves the index in step at all.
+/// covers it would be a fake guard. What the second round does check is that a rename through a
+/// case change leaves the index in step at all.
 #[tokio::test]
 async fn a_rename_reaches_the_index_even_when_only_the_case_changes() {
     let store = MemoryStore::for_test().await.expect("store");
@@ -543,8 +543,8 @@ async fn a_rename_reaches_the_index_even_when_only_the_case_changes() {
 /// Both document counts come from one snapshot, so a concurrent commit cannot make a healthy
 /// store look desynced.
 ///
-/// As two `query_row` calls in autocommit mode they straddled any commit landing between them.
-/// Measured on a file database under a live writer: 2,381 spurious disagreements in 20,000
+/// As two `query_row` calls in autocommit mode they would straddle any commit landing between
+/// them. Measured on a file database under a live writer: 2,381 spurious disagreements in 20,000
 /// probes, which is a full index rebuild on ~12% of process starts and a `meka memory verify`
 /// that fails at the same rate.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -724,11 +724,10 @@ fn merged_results_put_a_memory_found_by_both_halves_first() {
 
 /// The substring tier ranks before it cuts, and a read does not reindex the document.
 ///
-/// Two defects an audit measured. The literal scan had no `ORDER BY` before its `LIMIT`, so
-/// its pool was an arbitrary rowid window and `Ranking::score` could only reorder that: a
-/// store of filler notes hid the priority-0 standing directive that was the only real answer.
-/// And the update trigger was ungated, so bumping `read_count` rewrote all four indexed
-/// columns.
+/// Without an `ORDER BY` before its `LIMIT`, the literal scan's pool would be an arbitrary rowid
+/// window that `Ranking::score` could only reorder: a store of filler notes would hide the
+/// priority-0 standing directive that is the only real answer. And an ungated update trigger
+/// would rewrite all four indexed columns on every bump of `read_count`.
 #[tokio::test]
 async fn the_substring_tier_ranks_before_it_cuts() {
     let store = MemoryStore::for_test().await.expect("store");
@@ -928,11 +927,11 @@ async fn write_body_does_not_carry_a_stale_description_back() {
 /// An edit refuses rather than overwriting when the *body* moved while the editor was open.
 ///
 /// The sibling test above pins that other columns survive; this one pins the column
-/// `write_body` actually writes. Naming one column fixed the description case and left the
-/// body an unlocked read-modify-write across a window as long as an editing session: measured
-/// through the real binary, an agent's `memory_write` mid-edit was replaced by the pre-editor
-/// text plus the human's line, both commands reporting success and nothing said. A refusal is
-/// recoverable -- the text is still in the editor's buffer -- where the overwrite was not.
+/// `write_body` actually writes. Naming one column covers the description and leaves the body an
+/// unlocked read-modify-write across a window as long as an editing session: unchecked, an
+/// agent's `memory_write` mid-edit would be replaced by the pre-editor text plus the human's
+/// line, both commands reporting success and nothing said. A refusal is recoverable -- the text
+/// is still in the editor's buffer -- where the overwrite is not.
 #[tokio::test]
 async fn an_edit_refuses_when_the_body_moved_under_it() {
     let store = store_with(&[("race", 5, "d", "ORIGINAL")]).await;
@@ -1076,7 +1075,7 @@ async fn the_index_is_ordered_and_carries_only_standing_bodies() {
 ///
 /// Sanitizing here makes `meka memory edit` a data-loss door: it reads a body, gives it to
 /// `$EDITOR` and writes back the result, so an edit to one unrelated word destroys every format
-/// character in the note. Neutralising now happens at each render boundary instead -- see
+/// character in the note. Neutralising happens at each render boundary instead -- see
 /// `meka_base::memory::render_for_model` and the tests around it.
 #[tokio::test]
 async fn the_store_returns_stored_bytes_not_a_rendering() {
@@ -1225,10 +1224,10 @@ fn query_terms_are_neutralised_not_interpreted() {
     );
 }
 
-/// The prefix tier only ever worked in one direction. A live model searched `deployment`
-/// against a memory tagged `deploy` and got "No memories matched": the porter stemmer strips
-/// `-s` and `-ing` but not `-ment`, `deployment*` cannot match a shorter word, and the edit
-/// distance is 4 against a threshold of 3. Trimming the *query* is what closes it.
+/// The prefix tier alone works in one direction. `deployment` searched against a memory tagged
+/// `deploy` would get "No memories matched": the porter stemmer strips `-s` and `-ing` but not
+/// `-ment`, `deployment*` cannot match a shorter word, and the edit distance is 4 against a
+/// threshold of 3. Trimming the *query* is what closes it.
 #[test]
 fn a_query_longer_than_the_stored_word_is_trimmed_progressively() {
     let expressions = Terms::parse(&["deployment".to_string()]).trimmed_prefix_match_expressions();
@@ -1320,10 +1319,10 @@ async fn an_operator_laden_query_searches_rather_than_erroring() {
 
 /// The tool tells the model that supplying synonyms costs nothing. It has to stay true.
 ///
-/// It is true of a handful and was not of a thousand: the substring tier builds one `OR` clause
-/// per term over four columns, and a few pasted paragraphs pushed the expression past SQLite's
-/// depth limit -- so the model got a raw `Expression tree is too large (maximum depth 1000)`
-/// back from doing exactly what the description encouraged.
+/// It is true of a handful and, uncapped, not of a thousand: the substring tier builds one `OR`
+/// clause per term over four columns, and a few pasted paragraphs push the expression past
+/// SQLite's depth limit -- so the model gets a raw `Expression tree is too large (maximum depth
+/// 1000)` back from doing exactly what the description encouraged.
 #[tokio::test]
 async fn a_query_of_pasted_prose_degrades_rather_than_erroring() {
     let store = store_with(&[("policy", 5, "the retention window", "keep for thirty days")]).await;
@@ -1349,10 +1348,10 @@ async fn a_query_of_pasted_prose_degrades_rather_than_erroring() {
 /// Tags are read back through the same kind of guard the other stored values have.
 ///
 /// `clamp_priority` and `clamp_read_count` both exist against a row that reached this table
-/// without going through Meka's write doors; tags were the one field with none, and unlike
-/// those two they are *rendered* -- into the tag histogram and the world-state diff, both of
-/// which reach the model's context and the operator's terminal. `split_whitespace` already
-/// stopped a newline, but an escape sequence or a bidi override is not whitespace.
+/// without going through Meka's write doors; tags need one as much, and unlike those two they
+/// are *rendered* -- into the tag histogram and the world-state diff, both of which reach the
+/// model's context and the operator's terminal. `split_whitespace` already stops a newline, but
+/// an escape sequence or a bidi override is not whitespace.
 #[tokio::test]
 async fn a_tag_written_past_the_write_door_is_still_safe_to_render() {
     let store = MemoryStore::for_test().await.expect("store");
@@ -1377,8 +1376,8 @@ async fn a_tag_written_past_the_write_door_is_still_safe_to_render() {
     // Dropped, not repaired. Filtering instead of refusing hands back `in31mfra`, the printable
     // remains of the escape sequence spliced into a tag that reads as real and that nobody
     // wrote, and reduces `dep\u{202e}loy` to `deploy`. Neither is a tag a write door would have
-    // accepted, and nothing downstream marks a tag as altered, so both rendered as fact.
-    // `UPPER` is gone for the same reason it always was: `validate_tag` refuses uppercase.
+    // accepted, and nothing downstream marks a tag as altered, so both would render as fact.
+    // `UPPER` is gone because `validate_tag` refuses uppercase.
     assert!(
         tags.is_empty(),
         "a tag outside the alphabet must drop whole rather than be rewritten: {tags:?}"
@@ -1393,9 +1392,9 @@ async fn a_tag_written_past_the_write_door_is_still_safe_to_render() {
 
 /// The excerpt has to contain the thing it says it contains.
 ///
-/// There is no `snippet()` outside a `MATCH`, so this tier chose the body's *opening* and the
-/// renderer presented it under a preamble asserting the text held the search term. It was true
-/// only when the match happened to be near the start, and reliably false for the case the tier
+/// There is no `snippet()` outside a `MATCH`, and the renderer presents the excerpt under a
+/// preamble asserting the text holds the search term. The body's *opening* would make that true
+/// only when the match happens to be near the start, and reliably false for the case the tier
 /// exists for: a long CJK body, one token to `unicode61`, whose match sits wherever the author
 /// put it.
 #[tokio::test]
@@ -1450,7 +1449,7 @@ async fn a_substring_excerpt_contains_the_term_it_matched() {
 
 /// The tokenizer's blind spot. `unicode61` splits only on non-alphanumerics, so a contiguous
 /// CJK run is one token and is unreachable at every full-text tier. The literal scan is what
-/// keeps this from being a plain regression against the regex search it replaced.
+/// reaches it.
 #[tokio::test]
 async fn a_literal_substring_reaches_text_the_tokenizer_does_not_split() {
     let store = store_with(&[("office", 5, "办公室位置", "办公室在深圳南山区的科技园")]).await;
@@ -1488,7 +1487,7 @@ async fn a_literal_substring_reaches_text_the_tokenizer_does_not_split() {
 }
 
 /// Reading a memory raises it for next time, and a deleted name does not bequeath its standing
-/// to whatever is written under it next. Both counters live on the row itself now, which is
+/// to whatever is written under it next. Both counters live on the row itself, which is
 /// what makes the second half true by construction.
 #[tokio::test]
 async fn a_read_memory_outranks_an_equally_relevant_unread_one() {
@@ -1661,10 +1660,9 @@ async fn a_store_of_thousands_stays_whole_and_searchable() {
     store.integrity_check().await.expect("integrity");
 }
 
-/// A trigger under a name an earlier build used is replaced with the rest rather than left
-/// beside the new set. Comparing only the three names this build writes made a fourth trigger
-/// on the table invisible: it survived the rebuild and fed the index a second copy of every
-/// write.
+/// A trigger under another name is replaced with the rest rather than left beside the new set.
+/// Comparing only the three names this build writes would make a fourth trigger on the table
+/// invisible: it would survive the rebuild and feed the index a second copy of every write.
 #[tokio::test]
 async fn a_trigger_under_an_earlier_build_s_name_is_removed() {
     let store = store_with(&[("note", 5, "a note", "xylophone")]).await;
@@ -1712,7 +1710,7 @@ async fn a_trigger_under_an_earlier_build_s_name_is_removed() {
     );
 }
 
-/// Every new field keeps its stored value when a write omits it, so a reword cannot cost a
+/// Each of these fields keeps its stored value when a write omits it, so a reword cannot cost a
 /// note its load, its dependencies, its source or its expiry; the explicit empties clear.
 #[tokio::test]
 async fn omitting_a_new_field_keeps_it_and_the_explicit_empty_clears_it() {

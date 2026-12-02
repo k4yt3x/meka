@@ -37,7 +37,7 @@ pub(super) fn invalid_params_error(message: impl ToString) -> agent_client_proto
 ///   *operator's* account with the provider and its rate-limit posture, and an editor is a client
 ///   like any other. Bounded by [`meka_base::error::bounded_upstream_body`], the same bound the
 ///   HTTP host applies, since a misconfigured `base_url` can answer with megabytes.
-/// - An MCP connector's reason never travels. It is Meka's own subprocess text and has carried a
+/// - An MCP connector's reason never travels. It is Meka's own subprocess text and can carry a
 ///   spawn failure complete with its command line and path; the server *names* do travel, which is
 ///   the part an operator acts on.
 /// - `Database` and `Io` never travel: they name Meka's own store path or the operator's
@@ -94,7 +94,7 @@ pub(super) fn acp_error_for(
             &error.sentence(),
             error.upstream_body().unwrap_or_default(),
         )),
-        // The names travel and the reasons do not: a connector's reason has carried a spawn
+        // The names travel and the reasons do not: a connector's reason can carry a spawn
         // failure complete with the command line and its path.
         meka_base::error::ErrorKind::McpUnavailable => {
             tracing::warn!("an MCP server kept the request from running: {error}");

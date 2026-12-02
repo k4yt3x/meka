@@ -409,8 +409,8 @@ fn unsettable_key_refusal(key: &str) -> anyhow::Error {
 /// Refuse a key this command will not write, naming the ones it will.
 ///
 /// Asked before the value is looked at, so `--unset modle` is refused for the same reason and in
-/// the same words as `set modle x`. Checking it inside the value branch instead left `--unset` to
-/// accept any spelling and report success, having changed nothing.
+/// the same words as `set modle x`. Checking it inside the value branch instead would leave
+/// `--unset` to accept any spelling and report success, having changed nothing.
 fn ensure_settable_key(key: &str) -> anyhow::Result<()> {
     if SETTABLE_PROFILE_KEYS.contains(&key) || key.starts_with("parameters.") {
         return Ok(());

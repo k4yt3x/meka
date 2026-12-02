@@ -123,7 +123,7 @@ const SUBSTRING_EXCERPT_CHARS: usize = 160;
 ///
 /// The renderer presents this under a preamble saying the text contains the search term, so an
 /// excerpt that does not is a statement the tool makes and the body contradicts. Taking the body's
-/// opening satisfied that only when the match happened to be near the start, and reliably failed
+/// opening would satisfy that only when the match happens to be near the start, and reliably fails
 /// for the case this tier exists for: a long CJK body, which `unicode61` tokenizes as a single
 /// token so `MATCH` cannot reach it, where the match sits wherever the author put it.
 ///
@@ -297,7 +297,7 @@ pub(super) fn canonical_trigger_sql(sql: &str) -> String {
         .to_string()
 }
 
-/// Replace the FTS triggers when a previous build left different ones behind. Reports whether it
+/// Replace the FTS triggers when the database holds different ones. Reports whether it
 /// rebuilt the index, so the caller can skip a probe that just became redundant.
 ///
 /// The reconciliation `CREATE TRIGGER IF NOT EXISTS` cannot do, without the window that dropping
@@ -337,9 +337,8 @@ fn sync_triggers(connection: &rusqlite::Connection) -> rusqlite::Result<bool> {
         })?;
         rows.collect::<rusqlite::Result<_>>()?
     };
-    // Every trigger on the table is compared, not only the three by this build's names: one an
-    // earlier build left under another name would otherwise stay beside the new set and feed the
-    // index twice.
+    // Every trigger on the table is compared, not only the three by this build's names: one under
+    // another name would otherwise stay beside the new set and feed the index twice.
     if existing.len() == TRIGGER_DEFINITIONS.len()
         && TRIGGER_DEFINITIONS
             .iter()
@@ -541,9 +540,9 @@ impl Terms {
     ///
     /// Capped at [`MAX_TERMS`]. The tool tells the model that supplying synonyms costs nothing,
     /// which is true of a handful and not of a thousand: the substring tier builds one `OR` clause
-    /// per term, and a few pasted paragraphs pushed the expression past SQLite's depth limit so the
-    /// model got a raw `Expression tree is too large (maximum depth 1000)` back from what it had
-    /// been encouraged to do.
+    /// per term, and uncapped, a few pasted paragraphs push the expression past SQLite's depth
+    /// limit so the model gets a raw `Expression tree is too large (maximum depth 1000)` back from
+    /// what it has been encouraged to do.
     pub fn parse(queries: &[String]) -> Self {
         let mut terms: Vec<String> = Vec::new();
         for query in queries {
@@ -1422,7 +1421,7 @@ impl MemoryStore {
     /// needs it is the advisory check, which is a read followed by a report: a model emits several
     /// tool calls in one message and Meka runs them concurrently, so without this two
     /// `memory_write`s in one turn both query the store before either lands, each sees no
-    /// duplicate, and the check that exists to catch exactly this says nothing. Observed live.
+    /// duplicate, and the check that exists to catch exactly this says nothing.
     ///
     /// That shape is not rare. A compaction checkpoint saves several memories at once, which is
     /// precisely when near-copies are most likely.
@@ -1449,8 +1448,8 @@ impl MemoryStore {
         connection
             .call(|connection| -> std::result::Result<_, MekaError> {
                 let plan = crate::migrations::plan(connection)?;
-                // Nothing to carry forward: this store is created empty by this very call, so the
-                // step that gives existing sessions a provider has no rows to give one to.
+                // Nothing to carry forward: this store is created empty by this very call, so no
+                // step that reads the context has a row to read it for.
                 crate::migrations::apply(connection, plan, &crate::migrations::Context::default())?;
                 reconcile_index(connection).map_err(|error| {
                     MekaError::Database(format!("failed to reconcile the memory index: {error}"))
@@ -1743,7 +1742,7 @@ impl MemoryStore {
 
     /// One memory by name within the view, body included. `None` when there is none.
     ///
-    /// The lookup is case-insensitive because the column is: `NOTE` and `note` were never allowed
+    /// The lookup is case-insensitive because the column is: `NOTE` and `note` are never allowed
     /// to be two memories of one tier, and this is the same rule read from the other side. A
     /// session's view holds a name at most once, since a global name is never also a project's;
     /// the operator's whole-store view can hold it in several projects, and then nothing is
@@ -1788,7 +1787,7 @@ impl MemoryStore {
     /// inline_max_bytes`, and larger than they were, is refused inside the same transaction with
     /// [`MekaError::InvalidRequest`], so nothing of it lands; see [`inline_budget_refusal`].
     ///
-    /// Three of this subsystem's defects were omit-to-keep bugs. None of them is expressible here.
+    /// An omit-to-keep defect is not expressible here.
     pub async fn write(&self, request: WriteRequest) -> Result<Memory> {
         self.upsert(request, None).await
     }

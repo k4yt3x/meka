@@ -978,9 +978,9 @@ const OUTCOME_RETRY_DELAY: std::time::Duration = std::time::Duration::from_milli
 /// Record a finished task's outcome so its row is never left `running` with no task behind it.
 ///
 /// A failed write is retried once, and a second failure marks the row `failed` with the error as
-/// its outcome. Warning and moving on left the row `running`, which the next session open swept
-/// to `interrupted`: the model was then told the work died, when it finished and merely went
-/// unrecorded.
+/// its outcome. Warning and moving on would leave the row `running`, which the next session open
+/// sweeps to `interrupted`: the model would then be told the work died, when it finished and
+/// merely went unrecorded.
 pub(super) async fn record_background_outcome(
     store: &meka_store::Store,
     task_id: &str,

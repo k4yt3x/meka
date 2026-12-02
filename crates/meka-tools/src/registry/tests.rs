@@ -2139,15 +2139,15 @@ async fn registry_admits_covers_the_directly_registered_tools() {
     assert!(registry.admits("mcp_resource_list"));
 }
 
-/// `allowed_tools` is exhaustive, and before the MCP meta-tools were filterable at all they
-/// registered regardless of it. Applying it to them now would delete seven tools from every
-/// install that has an allow-list, on upgrade, with nothing in the config naming them. The
-/// block-list half does apply, because naming a tool there has always meant "remove this one".
+/// `allowed_tools` is exhaustive, and the MCP meta-tools stay outside it: applied to them it
+/// would delete seven tools from every install that has an allow-list, with nothing in the
+/// config naming them. The block-list half does apply, because naming a tool there means
+/// "remove this one".
 #[tokio::test]
 async fn allowed_tools_does_not_reach_the_mcp_meta_tools() {
-    // Asserted through `register_all` rather than the predicate alone: the regression this
-    // guards was in the wiring (which predicate `register_all` calls), so a test that only
-    // exercised `admits_infrastructure` would pass with the wiring wrong.
+    // Asserted through `register_all` rather than the predicate alone: what this guards is the
+    // wiring (which predicate `register_all` calls), so a test that only exercised
+    // `admits_infrastructure` would pass with the wiring wrong.
     let manager = meka_mcp::McpClientManager::prepare(
         &[meka_base::config::McpServerConfig::for_test("notes")],
         None,

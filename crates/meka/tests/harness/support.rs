@@ -307,7 +307,7 @@ impl TimedLines {
         }
     }
 
-    /// `BufRead::read_line`'s shape, for the loops that were written against a `BufReader`:
+    /// `BufRead::read_line`'s shape, for the loops written against a `BufReader`:
     /// `Ok(0)` at EOF, and a `TimedOut` error when the child says nothing for
     /// [`Self::DEFAULT_TIMEOUT`]. Loops that treat any error as EOF (`unwrap_or(0)`, `Err(_) =>
     /// break`) therefore end on a hang instead of blocking, and the test fails on whatever it

@@ -188,7 +188,7 @@ async fn persist_oversized_results_replaces_large_text() {
 }
 
 /// The column is cut by characters: an imported archive's stamp may put a multi-byte
-/// character where Meka's own stamps never have one, and a byte slice there panicked the
+/// character where Meka's own stamps never have one, and a byte slice there would panic the
 /// listing and the turn with it.
 #[test]
 fn the_created_column_is_cut_by_characters() {
@@ -264,8 +264,8 @@ async fn a_spill_never_replaces_an_entry_the_model_still_holds() {
 }
 
 /// The read tool's reply is what the dispatcher records as sized, and the spill pass must then
-/// leave it alone however large: spilling it again handed the model a 2 KB preview of what it
-/// had just asked for, and a fresh copy of the entry in the store every time.
+/// leave it alone however large: spilling it again would hand the model a 2 KB preview of what
+/// it had just asked for, and a fresh copy of the entry in the store every time.
 #[tokio::test]
 async fn a_read_back_of_a_spilled_output_stays_inline() {
     let store = Store::for_test().await;
@@ -653,7 +653,7 @@ async fn explicit_scratchpad_save() {
 }
 
 /// The universal `scratchpad` parameter is the eighth write door for an inherited name, and
-/// the one that let a worker shadow the parent's entry with a local row of the same name.
+/// unguarded it would let a worker shadow the parent's entry with a local row of the same name.
 #[tokio::test]
 async fn an_explicit_save_under_an_inherited_name_writes_nothing_and_says_why() {
     let manager = Store::for_test().await;
@@ -1090,7 +1090,7 @@ async fn a_line_larger_than_what_fits_is_cut_on_a_character_boundary_and_says_so
 }
 
 /// A grant that ends exactly where a line ends holds that line whole: the newline at its edge
-/// is the boundary. Searching for one only inside the grant reported the line as too large
+/// is the boundary. Searching for one only inside the grant would report the line as too large
 /// to fit while showing all of it.
 #[tokio::test]
 async fn a_grant_that_ends_exactly_at_a_line_end_keeps_the_line_whole() {
@@ -1761,8 +1761,8 @@ async fn inherited_scratchpad_list_respects_allowlist() {
 
 #[tokio::test]
 async fn inherited_scratchpad_list_handles_child_only_when_empty_allowlist() {
-    // When no inheritance is configured, the list behaves exactly as before: no extra section,
-    // no parent enumeration.
+    // When no inheritance is configured, the list has no extra section and no parent
+    // enumeration.
     let manager = Store::for_test().await;
     let parent = manager
         .create_session(None, "test-profile".to_string())
@@ -1851,7 +1851,7 @@ async fn inherited_scratchpad_list_unified_table_has_origin_column() {
         .expect("list")
         .text_content();
 
-    // Single header (not two sections) with the new `Origin` column.
+    // Single header (not two sections) with the `Origin` column.
     assert_eq!(
         text.matches("Origin").count(),
         1,
@@ -1861,7 +1861,7 @@ async fn inherited_scratchpad_list_unified_table_has_origin_column() {
     assert!(text.contains("own"));
     assert!(text.contains("build_log"));
     assert!(text.contains("inherited"));
-    // Old multi-section markers must be gone.
+    // No multi-section markers.
     assert!(!text.contains("inherited from parent"));
     assert!(!text.contains("inherited entries"));
     assert!(text.contains("2 entries total"));

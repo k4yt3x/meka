@@ -93,8 +93,8 @@ fn a_turn_that_started_between_two_idle_presses_starts_the_count_over() {
     assert_eq!(ladder.press(None), Escalation::CancelBackgroundTasks);
 }
 
-/// Today's rule kept: a press in a turn, the turn ends, then two presses that find none: the first
-/// rung, the first again, then the second.
+/// A press in a turn, the turn ends, then two presses that find none: the first rung, the first
+/// again, then the second.
 #[test]
 fn a_press_that_finds_no_turn_after_one_that_did_starts_a_ladder_of_its_own() {
     let turn = uuid::Uuid::new_v4();

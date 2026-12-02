@@ -1841,7 +1841,7 @@ impl Claimant {
 // The turns.
 
 /// How long a turn refused at the cap is told to wait before it is asked for again: the value
-/// every host has answered with.
+/// every host answers with.
 const TURN_RETRY_AFTER: Duration = Duration::from_secs(1);
 
 /// How long a shutdown waits, beyond the grace, for a session that gave up on its turn at the grace

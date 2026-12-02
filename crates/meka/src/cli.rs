@@ -1420,7 +1420,7 @@ pub(crate) struct TerminalLogin;
 impl meka_base::oauth::LoginPrompt for TerminalLogin {
     fn authorize_at(&self, url: &str) {
         // The URL, exactly once, and no browser launched: which browser, and on which machine, is
-        // the user's to decide, and a launch from an SSH session or a container reached nothing or
+        // the user's to decide, and a launch from an SSH session or a container reaches nothing or
         // the wrong desktop.
         meka_base::streams::write_stderr_line(format!(
             "To authorize, open this URL in your browser:\n\n{url}\n"

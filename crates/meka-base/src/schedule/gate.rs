@@ -56,9 +56,9 @@ impl GateProbe {
     /// HTTP view are read by parties who did not author the schedule.
     ///
     /// The kind is named because the two are otherwise indistinguishable where a tool's name would
-    /// also be a valid command: `web_fetch` as a shell gate and `web_fetch` as a tool gate rendered
-    /// identically, and they are an unsandboxed `sh -c` and a structured call. The model needs the
-    /// difference to recreate the schedule it is reading back.
+    /// also be a valid command: `web_fetch` as a shell gate and `web_fetch` as a tool gate would
+    /// render identically, and they are an unsandboxed `sh -c` and a structured call. The model
+    /// needs the difference to recreate the schedule it is reading back.
     pub fn detail(&self) -> String {
         match self {
             Self::Shell { command } => format!("shell {command}"),
@@ -523,7 +523,8 @@ pub fn gate_probe_is_authorized(
                 return Err(GateRefusal::ToolUnavailable);
             };
             // At most `read`, not exactly `read`: a tool an operator pinned to `none` asks even
-            // less of the session, and refusing it read as a complaint that it was too dangerous.
+            // less of the session, and refusing it would read as a complaint that it was too
+            // dangerous.
             if !crate::permission::Permission::Read.allows(required) {
                 return Err(GateRefusal::ToolNotReadOnly(required));
             }

@@ -185,7 +185,7 @@ fn the_listing_reports_external_skills_without_changing_shape() {
         "--paths adds exactly one column, and Description stays last"
     );
     // Joined rather than spelled, because the rendered path uses the host separator and the
-    // literal only matched on Unix.
+    // literal only matches on Unix.
     let expected = std::path::Path::new("/elsewhere/skills").join("theirs");
     assert!(
         with_paths.contains(&expected.display().to_string()),
@@ -194,7 +194,7 @@ fn the_listing_reports_external_skills_without_changing_shape() {
 }
 
 /// `format_table` pads to the widest cell, so an untruncated author indents every other
-/// column on every row. This is the layout bug, not merely a long cell.
+/// column on every row. That is a layout bug, not merely a long cell.
 #[test]
 fn a_long_author_cannot_widen_the_whole_table() {
     let native = std::path::PathBuf::from("/config/skills");
@@ -287,9 +287,9 @@ fn fields(table: &str) -> Vec<&str> {
 
 /// The `--paths` column is a path, and a path's leaf is a directory name someone else chose.
 ///
-/// Every other cell went through the sanitizer and this one did not, so a directory whose name
-/// carried a newline split its row in two, in a table this module's own docs advertise as
-/// pipeable, which makes the extra line a fabricated record rather than a smudge.
+/// Every other cell goes through the sanitizer, and were this one to skip it, a directory whose
+/// name carries a newline would split its row in two, in a table this module's own docs
+/// advertise as pipeable, which makes the extra line a fabricated record rather than a smudge.
 #[test]
 fn the_paths_column_cannot_fabricate_a_row() {
     let root = Path::new("/tmp/skills");

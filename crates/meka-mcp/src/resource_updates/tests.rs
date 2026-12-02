@@ -23,8 +23,8 @@ fn a_recorded_update_appears_in_the_snapshot() {
 }
 
 /// The ledger lives as long as its context and is fed by a *server's* notifications, so an
-/// unbounded one is memory a remote peer decides the size of. Raising `MAX_LEDGER_ENTRIES` to
-/// `usize::MAX` left every suite green.
+/// unbounded one is memory a remote peer decides the size of, and without this test raising
+/// `MAX_LEDGER_ENTRIES` to `usize::MAX` leaves every suite green.
 #[test]
 fn the_ledger_stops_growing_at_its_ceiling() {
     let updates = ResourceUpdates::default();

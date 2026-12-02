@@ -49,9 +49,9 @@ fn carries_workspace_ace(root: &std::path::Path) -> bool {
 /// the ACE at all and every `workspace` write would be denied on a tree Meka believed it
 /// had granted.
 ///
-/// The specific traps are the mask and the flags, and both were settled by dumping a real
-/// ACL rather than by reasoning: the mask comes back as the `GENERIC_WRITE | DELETE` that
-/// was written and is *not* mapped to `FILE_GENERIC_WRITE`, while the flags come back as
+/// The specific traps are the mask and the flags, both as a dump of a real ACL shows them
+/// rather than as reasoning would have them: the mask comes back as the `GENERIC_WRITE | DELETE`
+/// that was written and is *not* mapped to `FILE_GENERIC_WRITE`, while the flags come back as
 /// `0xb`, carrying an `INHERIT_ONLY_ACE` bit nothing in Meka asked for. A check written
 /// from the documentation alone would have tested for flag equality and never matched.
 #[test]
@@ -101,17 +101,17 @@ fn the_workspace_sid_is_deterministic_and_per_path() {
 /// Every caller shares one ledger, so no teardown can revoke another's grant.
 ///
 /// The failure this guards is quiet: with a ledger per `ToolRegistry`, a sub-agent finishing
-/// its task dropped its registry and took the parent's ACEs with it, leaving a parent still at
-/// `workspace` unable to write to its own root.
+/// its task would drop its registry and take the parent's ACEs with it, leaving a parent still
+/// at `workspace` unable to write to its own root.
 #[test]
 fn the_process_shares_one_grant_ledger() {
     let temp = tempfile::tempdir().expect("tempdir");
     let root = crate::workspace::canonical_for_test(temp.path());
 
     // A sub-agent's handle, taken and dropped the way its `ToolRegistry` is dropped the
-    // moment its task finishes. Identity alone (`Arc::ptr_eq` on two calls) was the whole
-    // test and could not fail: a `OnceLock` returns itself by construction, so it held
-    // equally well for the per-registry ledger this exists to rule out.
+    // moment its task finishes. Identity alone (`Arc::ptr_eq` on two calls) could not fail
+    // as a test: a `OnceLock` returns itself by construction, so it would hold equally well
+    // for the per-registry ledger this exists to rule out.
     {
         let borrowed = std::sync::Arc::clone(process_grants());
         borrowed.ensure(&root).expect("grant");
@@ -167,12 +167,11 @@ fn icacls(path: &std::path::Path) -> String {
 ///
 /// **What this covers and what it cannot.** It calls `allocate_hidden_console` rather than
 /// `ensure_console`, because a `cargo test` process always has a console and `ensure_console`
-/// returns early: the previous version of this test never reached the code it was named after.
+/// returns early, so a test of `ensure_console` would never reach the code it is named after.
 /// Calling the inner function does run the snapshot-and-restore, but `AllocConsole` itself
 /// fails with `ERROR_ACCESS_DENIED` in a process that already has one, so the branch where the
 /// allocation *succeeds* and rebinds the handles is still not reachable from a test binary.
-/// That branch is verified by running Meka headless on Windows hardware, which is where the
-/// feasibility probe measured it in the first place.
+/// That branch is verified by running Meka headless on Windows hardware.
 #[test]
 fn allocating_a_console_leaves_the_standard_handles_alone() {
     use windows_sys::Win32::System::Console::{GetStdHandle, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE};

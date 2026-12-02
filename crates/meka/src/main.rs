@@ -148,7 +148,7 @@ fn main() -> anyhow::Result<()> {
     // And the payload, not the kind. `BrokenPipe` says a pipe broke, not *which*, and the one that
     // earns a zero is the reader of the answer walking away. A `session export --output <fifo>`
     // whose reader leaves raises the same kind from a destination the user named, and reporting
-    // success over data that never landed is worse than the crash this replaced.
+    // success over data that never landed is worse than the failed exit it would otherwise have.
     if let Err(error) = &result
         && error.chain().any(|link| {
             // A `MekaError` holds its `io::Error` shared, so the link is the `Arc` around it.
@@ -417,8 +417,8 @@ fn run_on_runtime(
 
     // Refused rather than ignored. All three name *this run's session*, and a long-lived host has
     // no such thing: it creates a session per `session/new` or `POST /v1/sessions`. Accepting them
-    // silently was worse than it sounds, because `-c` / `-r` set `session_resume`, which switches
-    // off the default-profile check a host with no default needs most.
+    // silently would be worse than it sounds, because `-c` / `-r` set `session_resume`, which
+    // switches off the default-profile check a host with no default needs most.
     //
     // `--profile` is deliberately not in this list: it selects which configured profile the host
     // defaults to, which is a property of the host rather than of one session.

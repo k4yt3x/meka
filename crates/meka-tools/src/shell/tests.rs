@@ -410,7 +410,7 @@ async fn execute_command_timeout_kills_grandchild() {
     assert!(text.contains("timed out"), "got: {text:?}");
 
     // Wait well past the grandchild's sleep-3s. If the marker materializes, the grandchild
-    // wasn't killed; the bug is back.
+    // wasn't killed.
     tokio::time::sleep(std::time::Duration::from_secs(5)).await;
     assert!(
         !marker.exists(),
@@ -619,8 +619,8 @@ async fn a_command_ending_just_past_the_bound_is_never_reported_clean() {
     );
 }
 
-/// A command killed at its timeout keeps what it printed before the kill. A build that logged
-/// for twenty-nine seconds and died at thirty used to come back as the timeout line alone.
+/// A command killed at its timeout keeps what it printed before the kill. A build that logs for
+/// twenty-nine seconds and dies at thirty must not come back as the timeout line alone.
 #[cfg(unix)]
 #[tokio::test]
 async fn a_timed_out_command_keeps_the_output_it_printed() {
@@ -720,7 +720,7 @@ async fn execute_command_failure() {
 ///
 /// The failure this guards is silent and one-sided: the config key unconfines the shell while
 /// the file tools stay fenced, so `workspace` keeps reporting a boundary it is only half
-/// holding. `read` never had the problem, because `Read.allows(Unrestricted)` is false and the
+/// holding. `read` does not have the problem, because `Read.allows(Unrestricted)` is false and the
 /// tool simply disappears; `Workspace.allows` is true for everything, so the refusal has to be
 /// here.
 #[tokio::test]
@@ -955,8 +955,7 @@ mod windows_sandbox {
 
     /// Marks the probe child's one line of output, so the parent can tell a real verdict from
     /// a child that never ran. Without it a host where the re-entry silently failed would read
-    /// as "no read happened", which is the same shape as success. It earned its keep on the
-    /// first hardware run, catching a filter that selected zero tests.
+    /// as "no read happened", which is the same shape as success.
     const PROBE_VERDICT_PREFIX: &str = "MEKA-PROBE-VERDICT ";
 
     /// The probe child's libtest name, which `--exact` needs in full.
@@ -1004,9 +1003,9 @@ mod windows_sandbox {
 
     /// The `workspace` restricted-token path, end to end, on real Windows.
     ///
-    /// This is the whole Windows half of the level and nothing in the suite reached it: the two
-    /// tests below drive the Low-integrity path, which is a different token, a different set of
-    /// spawn flags, and no ACE at all. Everything specific to `workspace` -- the
+    /// This is the whole Windows half of the level and nothing else in the suite reaches it: the
+    /// two tests below drive the Low-integrity path, which is a different token, a different set
+    /// of spawn flags, and no ACE at all. Everything specific to `workspace` -- the
     /// `WRITE_RESTRICTED` token, the synthesized capability SID, the inheritable ACE, the
     /// console a restricted child must inherit rather than create, and `lpCurrentDirectory` --
     /// only runs here.
@@ -1063,9 +1062,7 @@ mod windows_sandbox {
     /// Re-entered as a child process rather than shelled out to, because the natural scripted
     /// probe cannot be trusted here: at `workspace` the `WRITE_RESTRICTED` token puts
     /// PowerShell into ConstrainedLanguage mode, where constructing the .NET types such a probe
-    /// needs fails outright, and that failure is indistinguishable from a denied handle. This
-    /// ran as a hand-cross-compiled C binary until the staging step became the only thing
-    /// keeping the parent `#[ignore]`d.
+    /// needs fails outright, and that failure is indistinguishable from a denied handle.
     ///
     /// Stays ignored so a plain suite run never selects it, and no-ops when the handoff file is
     /// absent so selecting it by hand does nothing either. The parent passes the target through
@@ -1252,9 +1249,9 @@ mod windows_sandbox {
     }
 
     /// A command that produces well over the default Windows pipe buffer (~4 KB) of output must
-    /// complete without deadlocking and without truncation. Before the concurrent-drain fix,
-    /// the child would block in `WriteFile` past the buffer, the wait would never return, and
-    /// the tool would report a spurious timeout.
+    /// complete without deadlocking and without truncation. Without the concurrent drain, the
+    /// child would block in `WriteFile` past the buffer, the wait would never return, and the
+    /// tool would report a spurious timeout.
     #[tokio::test]
     async fn windows_sandbox_large_output_under_sandbox() {
         let tool = windows_test_tool(read_permission());
@@ -1347,9 +1344,9 @@ mod windows_sandbox {
         }
     }
 
-    /// Regression test for the parent-env-inheritance leak: secrets set in the parent (API
-    /// keys, OAuth tokens) must not appear in the sandboxed child's environment, because a
-    /// Low-integrity child can still open outbound sockets and exfiltrate them.
+    /// Secrets set in the parent (API keys, OAuth tokens) must not appear in the sandboxed
+    /// child's environment, because a Low-integrity child can still open outbound sockets and
+    /// exfiltrate them.
     #[tokio::test]
     async fn windows_sandbox_scrubs_provider_api_keys() {
         // SAFETY: tests run under `cargo test`, which is single-threaded per target by default
@@ -1406,11 +1403,10 @@ mod windows_sandbox {
 
 /// The Bubblewrap workspace binding, exercised against a real `bwrap`.
 ///
-/// The Landlock dialect had a live confinement test and Bubblewrap had none, which left the
-/// ordering rule in `bwrap_args` unguarded: bind before the tmpfs masks and every workspace
-/// under `/tmp` silently comes out read-only, with bwrap reporting success. Both halves are
-/// checked here, the order in the argument list and the outcome on disk, because the first
-/// is what a future edit would break and the second is what a user would feel.
+/// This is what guards the ordering rule in `bwrap_args`: bind before the tmpfs masks and every
+/// workspace under `/tmp` silently comes out read-only, with bwrap reporting success. Both
+/// halves are checked here, the order in the argument list and the outcome on disk, because
+/// the first is what a future edit would break and the second is what a user would feel.
 #[cfg(target_os = "linux")]
 mod bubblewrap_boundary {
     use std::path::PathBuf;
@@ -1889,9 +1885,8 @@ mod bubblewrap_boundary {
         .join(format!("meka-bwrap-probe-{}", uuid::Uuid::new_v4()));
         assert!(!outside.exists(), "the probe target must start absent");
 
-        // `base` is under `/tmp` on virtually every machine, so this is also the regression:
-        // the root has to survive the `--tmpfs /tmp` that the recipe applies before
-        // binding it.
+        // `base` is under `/tmp` on virtually every machine, so this also checks that the root
+        // survives the `--tmpfs /tmp` that the recipe applies before binding it.
         let script = format!(
             "echo in > {}/inside.txt 2>/dev/null || exit 3\n\
                  if echo out > {} 2>/dev/null; then exit 4; fi\n\
@@ -2787,8 +2782,7 @@ mod workspace_shell_boundary {
 
     /// A shell under Landlock alone has no temporary directory: `TMPDIR` is not set for it and
     /// `mktemp` is refused at `read`. Below `unrestricted` Meka writes to nothing but its
-    /// store, and a real directory under the real `/tmp` was the one thing the Landlock dialect
-    /// wrote outside it.
+    /// store, and a real directory under the real `/tmp` would be a write outside it.
     #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn a_landlock_shell_has_no_temp_space() {

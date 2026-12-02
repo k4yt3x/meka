@@ -33,10 +33,10 @@ fn the_edit_door_reads_each_change_the_same_way_for_every_surface() {
 
 /// A profile setting past `i64::MAX` is refused rather than wrapped into the file.
 ///
-/// TOML has one integer type and it is signed, so `as i64` turned `u64::MAX` into `-1` and
-/// wrote it. `profile add brick --context-window 18446744073709551615` then exited 0 having
-/// bricked the config: every later command, including the `profile set` that would have
-/// repaired it, refused the file with `invalid value: integer -1, expected u64`.
+/// TOML has one integer type and it is signed, so `as i64` would turn `u64::MAX` into `-1` and
+/// write it. `profile add brick --context-window 18446744073709551615` would then exit 0 having
+/// bricked the config: every later command, including the `profile set` that would
+/// repair it, would refuse the file with `invalid value: integer -1, expected u64`.
 #[test]
 fn an_integer_too_large_for_toml_is_refused_rather_than_wrapped() {
     for field in ["context_window", "thinking_budget", "max_output_tokens"] {
@@ -486,8 +486,8 @@ model = "untouched"
 /// The shared refusal both write doors ask, checked directly.
 ///
 /// Reached only through `write_profile` and `run_set`, which both touch the real config path,
-/// so nothing exercised it: `cargo mutants` replaced the whole function with `Ok(())` and the
-/// suite stayed green. It is a pure function of the two documents and a name, so it does not
+/// so nothing else exercises it: the whole function replaced with `Ok(())` would leave the
+/// suite green. It is a pure function of the two documents and a name, so it does not
 /// need the filesystem to be tested, only to be called.
 #[test]
 fn a_profile_that_could_not_start_is_refused_by_both_write_doors() {
@@ -861,7 +861,7 @@ fn the_flag_only_settings_reach_the_profile_and_only_when_given() {
         assert!(!rendered.contains(key), "{key} written unasked: {rendered}");
     }
     // `use` sets the default; a sole profile is the default by the selection rule, and writing
-    // the key here rebound every new session on a config whose key had been deleted by hand.
+    // the key here would rebind every new session on a config whose key was deleted by hand.
     assert!(
         !rendered.contains("default_profile"),
         "add must not set the default: {rendered}"

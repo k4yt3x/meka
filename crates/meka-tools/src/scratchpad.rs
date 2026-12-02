@@ -74,8 +74,8 @@ fn large_output(scratchpad_entry: String, text: &str) -> ToolResultContent {
 ///
 /// `inherited_names` are the entries a parent lent this session read-only. The
 /// `scratchpad_*` tools refuse to write those, and this door has to as well: it is the universal
-/// parameter every tool takes, so `shell_execute({.., scratchpad: "<inherited>"})` wrote a local
-/// row under the parent's name and every later `scratchpad_read` found the shadow first. The
+/// parameter every tool takes, so `shell_execute({.., scratchpad: "<inherited>"})` would write a
+/// local row under the parent's name and every later `scratchpad_read` find the shadow first. The
 /// result stays inline, with the same refusal the tools give, so the model learns why.
 ///
 /// `inline` names the calls whose result is a word about the call rather than the tool's output
@@ -630,7 +630,7 @@ fn read_mode(
         cut_short = true;
         // A newline at the grant's edge ends a line the grant holds whole; otherwise the last
         // newline inside the grant ends the last whole line. Searching only inside the grant
-        // reported a line that fit exactly as one that did not.
+        // would report a line that fit exactly as one that did not.
         let boundary = if wanted.as_bytes().get(granted) == Some(&b'\n') {
             Some(granted)
         } else {
@@ -1450,7 +1450,8 @@ impl Tool for ScratchpadSaveFileTool {
         .await?;
 
         // Shared with `file_write` rather than mirrored, because the two must agree on the file
-        // they name and on the lock they take, and a copy of the resolution here agreed on neither.
+        // they name and on the lock they take, and a copy of the resolution here would agree on
+        // neither.
         // Both are dispatched concurrently from one assistant message and both write through a temp
         // file derived from the target, so two calls naming one path could interleave.
         let (target, _write_guard) = super::file::resolve_write_target(

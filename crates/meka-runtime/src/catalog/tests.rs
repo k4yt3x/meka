@@ -1892,7 +1892,7 @@ async fn a_claim_s_end_takes_only_its_own_entry() {
     );
 }
 
-// The audit's batch.
+// More of the reads and the edits.
 
 /// A listing builds each record from its own row: a title a person set is told as set, and one
 /// its first words give it as none. The store's tests have no count of the calls a read makes, so
