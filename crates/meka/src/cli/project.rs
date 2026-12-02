@@ -51,8 +51,10 @@ pub(crate) async fn run(action: &ProjectAction, runtime: &Runtime) -> anyhow::Re
     Ok(())
 }
 
-/// What followed a project to `name`, its new name, as the tail of the line that says the rename:
-/// what is on it now, since a rename takes a name no project has. Nothing when it cannot be read.
+/// What is on a project under `name`, its new name, as the tail of the line that says the rename:
+/// the sessions and memories `meka project list` counts on it, which are what followed it, since
+/// a rename takes a name no project has. A sub-agent's session follows its root and is not
+/// counted, there or here. Nothing when it cannot be read.
 async fn followed(runtime: &Runtime, name: &str) -> String {
     let projects = match runtime.installation().projects().await {
         Ok(projects) => projects,
@@ -66,7 +68,7 @@ async fn followed(runtime: &Runtime, name: &str) -> String {
         .find(|project| project.name == name)
         .map(|project| {
             format!(
-                "; {} session(s) and {} memor(ies) follow",
+                "; it holds {} session(s) and {} memor(ies)",
                 project.sessions, project.memories
             )
         })

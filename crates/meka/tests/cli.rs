@@ -5097,7 +5097,7 @@ fn project_rename_moves_its_rows_and_remove_refuses_while_any_remain() {
     let said = String::from_utf8_lossy(&renamed.stderr);
     assert!(renamed.status.success(), "{said}");
     assert!(
-        said.contains("renamed project 'alpha' to 'beta'; 1 session(s) and 1 memor(ies) follow"),
+        said.contains("renamed project 'alpha' to 'beta'; it holds 1 session(s) and 1 memor(ies)"),
         "{said}"
     );
     let listed = run_isolated(&install, &["project", "list", "--format", "json"]);
