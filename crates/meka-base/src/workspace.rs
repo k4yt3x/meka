@@ -215,7 +215,8 @@ struct ResolvesElsewhere {
 /// Whether a directory held as `held`, the canonical spelling it was accepted in, still resolves
 /// to itself: its spelling when it does, where it leads when it does not, and `None` when it does
 /// not resolve at all. The one definition of the comparison, which [`pinned_root`] asks of a
-/// root and [`accept_recorded_worker_scope`] of a directory a sub-agent's spawn recorded.
+/// root, [`accept_recorded_worker_scope`] of a directory a sub-agent's spawn recorded and
+/// [`still_resolves_to_itself`] of a working directory a sandbox would bind.
 fn resolves_to_itself(held: &Path) -> Option<Result<PathBuf, ResolvesElsewhere>> {
     let resolved = std::fs::canonicalize(held).ok().map(strip_verbatim)?;
     let held = strip_verbatim(held.to_path_buf());
@@ -224,6 +225,13 @@ fn resolves_to_itself(held: &Path) -> Option<Result<PathBuf, ResolvesElsewhere>>
     } else {
         Err(ResolvesElsewhere { held, resolved })
     })
+}
+
+/// Whether a directory held as `held` is there and still resolves to itself
+/// ([`resolves_to_itself`]): the comparison a root is pinned by, for a caller that holds one
+/// directory and no list of roots.
+pub fn still_resolves_to_itself(held: &Path) -> bool {
+    matches!(resolves_to_itself(held), Some(Ok(_)))
 }
 
 /// A directory named before it is accepted anywhere else (an `--additional-workspace-directory`
@@ -762,7 +770,9 @@ fn procfs_mounts_in(mount_table: &[u8]) -> Vec<ProcMount> {
 /// `maps` and `mem` (readable for a child under the default ptrace scope) hold the rest.
 ///
 /// A confined command is held by its sandbox instead, and not to the same line everywhere. Under
-/// Bubblewrap it sees no other process. Under Landlock alone it sees them all, and Landlock's
+/// Bubblewrap it sees no other process through its own `/proc`; a second mount of procfs on the
+/// host, where it lies within what the command reads, shows it the host's processes, each one's
+/// `cmdline` and never its `environ`. Under Landlock alone it sees them all, and Landlock's
 /// ptrace scoping keeps `environ`, `mem` and what each entry of `fd` leads to from it, but not
 /// `cmdline`, `status` or `stat`.
 fn is_process_proc_entry(target: &Path, procfs: &ProcMounts) -> bool {
@@ -791,10 +801,28 @@ fn is_process_proc_entry(target: &Path, procfs: &ProcMounts) -> bool {
     !(is_own && matches!(entry, Some("mounts" | "net")))
 }
 
+/// Whether `target` names one of this process's own descriptors as macOS spells them: the
+/// directory `/dev/fd`, an entry in it, or `/dev/stdin`, `/dev/stdout` or `/dev/stderr`, the links
+/// to its first three.
+///
+/// Opening an entry there duplicates the descriptor, whatever it is open on: a read of one takes
+/// the bytes off a stream Meka itself is reading, an editor's requests to `meka acp` or an MCP
+/// server's answers, and reaches a file Meka holds open past every rule on the file's own path.
+/// Linux spells the same thing as links into `/proc/<pid>/fd`, which [`is_process_proc_entry`]
+/// refuses, so only macOS asks this.
+#[cfg(any(target_os = "macos", test))]
+fn is_own_descriptor_entry(target: &Path) -> bool {
+    target.starts_with("/dev/fd")
+        || ["/dev/stdin", "/dev/stdout", "/dev/stderr"]
+            .iter()
+            .any(|link| target == Path::new(link))
+}
+
 /// What a read below `unrestricted` may not reach: Meka's own directories, less the part of them
-/// that stays readable, a process's own `/proc` entries, and, when reads are confined, anything
-/// outside the readable directories; and of what it may reach, the contents of a device or a
-/// socket ([`Self::refusal_of_contents`]). None of it at `unrestricted`, so a walk there resolves
+/// that stays readable, a process's own `/proc` entries, on macOS this process's own descriptors
+/// by their `/dev/fd` names, and, when reads are confined, anything outside the readable
+/// directories; and of what it may reach, the contents of a device or a socket
+/// ([`Self::refusal_of_contents`]). None of it at `unrestricted`, so a walk there resolves
 /// nothing.
 ///
 /// Built once per tool call by [`ReadScope::fence`] and asked once per path, so the roots are
@@ -843,9 +871,9 @@ impl ReadFence {
     }
 
     /// Why `path` may not be read, or `None` when it may: it lies inside a private directory and
-    /// outside the readable part of it, it is a process's own `/proc` entry, or reads are confined
-    /// and it lies outside the readable directories. The path is judged with every component that
-    /// exists
+    /// outside the readable part of it, it is a process's own `/proc` entry or, on macOS, one of
+    /// this process's own descriptors, or reads are confined and it lies outside the readable
+    /// directories. The path is judged with every component that exists
     /// resolved and the rest as spelled ([`resolve_existing_prefix`]), so one outside the roots is
     /// refused the same way whether or not it exists, and the refusal names the path as spelled
     /// rather than where a link leads: the boundary keeps names as well as contents. A path that
@@ -873,6 +901,13 @@ impl ReadFence {
             return Some(format!(
                 "'{}' is a process's `/proc` entry, which only `unrestricted` reads: `environ`, \
                  `cmdline`, `fd` and `mem` carry what the process was given.",
+                shown.display()
+            ));
+        }
+        #[cfg(target_os = "macos")]
+        if is_own_descriptor_entry(judged) {
+            return Some(format!(
+                "'{}' names one of Meka's own descriptors, which only `unrestricted` reads.",
                 shown.display()
             ));
         }
@@ -2149,7 +2184,7 @@ fn reached_by_both(own: &[PathBuf], bound: &[PathBuf]) -> Vec<PathBuf> {
 /// from two directions, `canonicalize` (verbatim on Windows) and lexical normalization of a path
 /// that does not exist yet (never verbatim), and a comparison that assumed either one would be
 /// wrong half the time.
-pub(crate) fn is_within_roots(path: &std::path::Path, roots: &[PathBuf]) -> bool {
+pub fn is_within_roots(path: &std::path::Path, roots: &[PathBuf]) -> bool {
     let path = strip_verbatim(path.to_path_buf());
     roots
         .iter()

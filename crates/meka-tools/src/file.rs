@@ -132,21 +132,75 @@ async fn stale_read_complaint(
     }
 }
 
+/// A local file open for reading.
+type Reading = Box<dyn tokio::io::AsyncRead + Send + Unpin>;
+
 /// Open a file for reading, refusing to follow a symlink on Unix. Callers pass a canonicalized
 /// `PathBuf` so the check closes the canonicalize→open TOCTOU window: if the target was replaced by
 /// a symlink after we canonicalized, the open errors out instead of silently redirecting.
-async fn open_read_nofollow(path: &Path) -> std::io::Result<tokio::fs::File> {
+///
+/// On Linux a pipe is opened without waiting and read through the runtime's reactor, not on the
+/// blocking pool. Opening a pipe nobody writes waits for a writer inside `open(2)`, and a read of
+/// one whose writer says nothing waits inside `read(2)`: on a thread no stop reaches, which stays
+/// there after the call is gone, one per call, out of the pool every file operation of the
+/// process shares. Read through the reactor a pipe still reads from its first writer to that
+/// writer's close, and dropping the read closes it. Anything else is opened and read as a file
+/// is, and so is a path that becomes a pipe between the question and the open, which then waits
+/// there for a writer: that takes someone replacing the file at that instant.
+///
+/// On other Unix systems a pipe is opened and read as a file is too, and a stop that ends its call
+/// ([`unless_stopped`]) leaves that thread behind: kqueue on macOS reports nothing to a pipe's
+/// reader when its last writer closes, so a read through the reactor there would never end.
+async fn open_read_nofollow(path: &Path) -> std::io::Result<Reading> {
     #[cfg(unix)]
-    {
-        tokio::fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NOFOLLOW)
-            .open(path)
-            .await
-    }
+    let reading: Reading = {
+        use std::os::unix::fs::FileTypeExt;
+
+        let mut options = tokio::fs::OpenOptions::new();
+        options.read(true);
+        // Asked without following a link, as the open is made.
+        let is_pipe = cfg!(target_os = "linux")
+            && tokio::fs::symlink_metadata(path)
+                .await
+                .is_ok_and(|entry| entry.file_type().is_fifo());
+        if is_pipe {
+            let pipe = options
+                .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+                .open(path)
+                .await?;
+            Box::new(tokio::net::unix::pipe::Receiver::from_file(
+                pipe.into_std().await,
+            )?)
+        } else {
+            Box::new(options.custom_flags(libc::O_NOFOLLOW).open(path).await?)
+        }
+    };
     #[cfg(not(unix))]
-    {
-        tokio::fs::File::open(path).await
+    let reading: Reading = Box::new(tokio::fs::File::open(path).await?);
+    #[cfg(test)]
+    OPENED_FOR_READING.with(|opened| opened.set(opened.get() + 1));
+    Ok(reading)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many files the reads on this thread have opened: what tells a test that a read it
+    /// started has its file open and waits on nothing but the file's bytes.
+    static OPENED_FOR_READING: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// `read` to its end, or `Interrupted` once `stop` fires, whichever comes first. The one place a
+/// read of a local file is raced against its call's stop, and every read below goes through it,
+/// so no door waits past one: a path can be a pipe that is never written, a device that never
+/// ends at `unrestricted`, or a file on a mount that has stopped answering, and a call that
+/// ignored the token there would hold its turn for the life of the process.
+async fn unless_stopped<T>(
+    stop: &tokio_util::sync::CancellationToken,
+    read: impl Future<Output = std::io::Result<T>>,
+) -> Result<std::io::Result<T>> {
+    tokio::select! {
+        () = stop.cancelled() => Err(MekaError::Interrupted),
+        read = read => Ok(read),
     }
 }
 
@@ -307,50 +361,64 @@ pub(super) const MAX_READ_FILE_BYTES: usize = 16 * meka_base::text::MIB;
 /// for the description and the runtime default.
 const DEFAULT_WINDOW_LINES: usize = 2000;
 
-/// Read a file's bytes, bounded by [`MAX_READ_FILE_BYTES`] exactly as the text path is.
+/// Read a file's bytes, bounded by [`MAX_READ_FILE_BYTES`] exactly as the text path is, or answer
+/// `Interrupted` once `stop` fires ([`unless_stopped`]).
 ///
 /// The image branch of `file_read` selects on the extension alone, so a 3 GB `.tga` of non-image
 /// data would otherwise go fully resident here before failing `classify_bytes` and falling through
 /// to the text read that applies the ceiling.
-pub(super) async fn read_file_bytes(path: &Path) -> std::io::Result<Vec<u8>> {
-    let file = open_read_nofollow(path).await?;
-    let mut buffer = Vec::new();
-    // One past the cap, so hitting it exactly is distinguishable from exceeding it.
-    file.take(MAX_READ_FILE_BYTES as u64 + 1)
-        .read_to_end(&mut buffer)
-        .await?;
-    if buffer.len() > MAX_READ_FILE_BYTES {
-        return Err(std::io::Error::other(format!(
-            "file is larger than the {} read ceiling",
-            meka_base::text::format_size(MAX_READ_FILE_BYTES)
-        )));
-    }
-    Ok(buffer)
+pub(super) async fn read_file_bytes(
+    path: &Path,
+    stop: &tokio_util::sync::CancellationToken,
+) -> Result<std::io::Result<Vec<u8>>> {
+    unless_stopped(stop, async {
+        let file = open_read_nofollow(path).await?;
+        let mut buffer = Vec::new();
+        // One past the cap, so hitting it exactly is distinguishable from exceeding it.
+        file.take(MAX_READ_FILE_BYTES as u64 + 1)
+            .read_to_end(&mut buffer)
+            .await?;
+        if buffer.len() > MAX_READ_FILE_BYTES {
+            return Err(std::io::Error::other(format!(
+                "file is larger than the {} read ceiling",
+                meka_base::text::format_size(MAX_READ_FILE_BYTES)
+            )));
+        }
+        Ok(buffer)
+    })
+    .await
 }
 
-/// Read at most [`MAX_READ_FILE_BYTES`], erroring rather than filling memory.
+/// Read at most [`MAX_READ_FILE_BYTES`], erroring rather than filling memory, or answer
+/// `Interrupted` once `stop` fires ([`unless_stopped`]).
 ///
-/// The cancellation race at the call site makes a `/dev/zero` read *interruptible*; it does not
-/// make it *bounded*, and an unattended `serve` or ACP session has nobody to press stop. A cap is
-/// what turns "the process died" into "the tool said no", and the model can act on the second.
+/// The race against `stop` makes a `/dev/zero` read *interruptible*; it does not make it
+/// *bounded*, and an unattended `serve` or ACP session has nobody to press stop. A cap is what
+/// turns "the process died" into "the tool said no", and the model can act on the second.
 ///
 /// Reads one byte past the cap so hitting it exactly is distinguishable from exceeding it.
-async fn read_file_to_string(path: &Path) -> std::io::Result<String> {
-    let file = open_read_nofollow(path).await?;
-    let mut buffer = String::new();
-    let read = file
-        .take(MAX_READ_FILE_BYTES as u64 + 1)
-        .read_to_string(&mut buffer)
-        .await?;
-    if read > MAX_READ_FILE_BYTES {
-        return Err(std::io::Error::other(format!(
-            "file is larger than the {} file_read ceiling; pass start and end to read it a \
-             window at a time, or use shell_execute with a tool that streams (head, tail, grep, \
-             sed)",
-            meka_base::text::format_size(MAX_READ_FILE_BYTES),
-        )));
-    }
-    Ok(buffer)
+async fn read_file_to_string(
+    path: &Path,
+    stop: &tokio_util::sync::CancellationToken,
+) -> Result<std::io::Result<String>> {
+    unless_stopped(stop, async {
+        let file = open_read_nofollow(path).await?;
+        let mut buffer = String::new();
+        let read = file
+            .take(MAX_READ_FILE_BYTES as u64 + 1)
+            .read_to_string(&mut buffer)
+            .await?;
+        if read > MAX_READ_FILE_BYTES {
+            return Err(std::io::Error::other(format!(
+                "file is larger than the {} file_read ceiling; pass start and end to read it a \
+                 window at a time, or use shell_execute with a tool that streams (head, tail, \
+                 grep, sed)",
+                meka_base::text::format_size(MAX_READ_FILE_BYTES),
+            )));
+        }
+        Ok(buffer)
+    })
+    .await
 }
 
 /// Describe a window read out of a file too large to hold, in the same terms the in-memory path
@@ -418,65 +486,69 @@ fn render_windowed_read(
 ///
 /// A line ends at `\n`, with a `\r` before it dropped, and a final unterminated line counts when
 /// it is non-empty, which is what `tokio::io::Lines` yields; the window is UTF-8 or the read fails
-/// as a whole-file read would.
+/// as a whole-file read would. Answers `Interrupted` once `stop` fires ([`unless_stopped`]).
 async fn read_file_window(
     path: &Path,
     offset: usize,
     limit: usize,
     ceiling: usize,
-) -> std::io::Result<(String, usize, usize, bool)> {
+    stop: &tokio_util::sync::CancellationToken,
+) -> Result<std::io::Result<(String, usize, usize, bool)>> {
     use tokio::io::AsyncBufReadExt;
 
-    let file = open_read_nofollow(path).await?;
-    let mut reader = tokio::io::BufReader::new(file);
-    let mut scan = WindowScan {
-        offset,
-        limit,
-        ceiling,
-        window: Vec::new(),
-        shown_lines: 0,
-        total_lines: 0,
-        cut_by_ceiling: false,
-        current: Vec::new(),
-        current_len: 0,
-    };
-    loop {
-        let consumed = {
-            let buffer = reader.fill_buf().await?;
-            if buffer.is_empty() {
-                break;
-            }
-            let mut consumed = 0;
-            while let Some(rest) = buffer.get(consumed..)
-                && !rest.is_empty()
-            {
-                match rest.iter().position(|&byte| byte == b'\n') {
-                    Some(at) => {
-                        scan.push(rest.get(..at).unwrap_or_default());
-                        scan.end_line(true);
-                        consumed += at + 1;
-                    }
-                    None => {
-                        scan.push(rest);
-                        consumed += rest.len();
+    unless_stopped(stop, async {
+        let file = open_read_nofollow(path).await?;
+        let mut reader = tokio::io::BufReader::new(file);
+        let mut scan = WindowScan {
+            offset,
+            limit,
+            ceiling,
+            window: Vec::new(),
+            shown_lines: 0,
+            total_lines: 0,
+            cut_by_ceiling: false,
+            current: Vec::new(),
+            current_len: 0,
+        };
+        loop {
+            let consumed = {
+                let buffer = reader.fill_buf().await?;
+                if buffer.is_empty() {
+                    break;
+                }
+                let mut consumed = 0;
+                while let Some(rest) = buffer.get(consumed..)
+                    && !rest.is_empty()
+                {
+                    match rest.iter().position(|&byte| byte == b'\n') {
+                        Some(at) => {
+                            scan.push(rest.get(..at).unwrap_or_default());
+                            scan.end_line(true);
+                            consumed += at + 1;
+                        }
+                        None => {
+                            scan.push(rest);
+                            consumed += rest.len();
+                        }
                     }
                 }
-            }
-            consumed
-        };
-        reader.consume(consumed);
-    }
-    if scan.current_len > 0 {
-        scan.end_line(false);
-    }
-    let window = String::from_utf8(scan.window)
-        .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
-    Ok((
-        window,
-        scan.shown_lines,
-        scan.total_lines,
-        scan.cut_by_ceiling,
-    ))
+                consumed
+            };
+            reader.consume(consumed);
+        }
+        if scan.current_len > 0 {
+            scan.end_line(false);
+        }
+        let window = String::from_utf8(scan.window)
+            .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
+        Ok((
+            window,
+            scan.shown_lines,
+            scan.total_lines,
+            scan.cut_by_ceiling,
+        ))
+    })
+    .await
 }
 
 /// The state of one pass over a file for [`read_file_window`]: the window so far, the counts, and
@@ -878,26 +950,34 @@ impl FileRoute {
 }
 
 /// The file's current contents for `file_write`'s diff metadata: `Ok(None)` when it does not exist,
-/// `Err` when it exists and cannot be read.
+/// `Err` when it exists and cannot be read, and `Interrupted` ahead of either once `stop` fires.
 ///
 /// Collapsed to `None`, the two are indistinguishable, and the staleness guard runs only on `Some`:
 /// a file that exists but cannot be re-read (past the 16 MiB ceiling, or not valid UTF-8) would
 /// skip the check entirely and be overwritten from a stale copy without a word. That is fail-open
 /// on exactly the files where a blind overwrite costs most. `file_edit` refuses when it cannot
 /// verify; this is the same posture, and `force` remains the escape hatch for both.
-async fn local_old_text(target: &Path) -> std::result::Result<Option<String>, std::io::Error> {
-    match read_file_to_string(target).await {
+async fn local_old_text(
+    target: &Path,
+    stop: &tokio_util::sync::CancellationToken,
+) -> Result<std::io::Result<Option<String>>> {
+    Ok(match read_file_to_string(target, stop).await? {
         Ok(text) => Ok(Some(text)),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error),
-    }
+    })
 }
 
 /// Read a file off the local filesystem, reporting failures as `tool_name`'s error with the path
-/// the caller supplied rather than the canonicalized one.
-async fn read_local_text(canonical: &Path, tool_name: &str, path: &str) -> Result<String> {
-    read_file_to_string(canonical)
-        .await
+/// the caller supplied rather than the canonicalized one, and a stop as `Interrupted`.
+async fn read_local_text(
+    canonical: &Path,
+    tool_name: &str,
+    path: &str,
+    stop: &tokio_util::sync::CancellationToken,
+) -> Result<String> {
+    read_file_to_string(canonical, stop)
+        .await?
         .map_err(|error| MekaError::ToolExecution {
             tool_name: tool_name.to_string(),
             message: format!("failed to read '{path}': {error}"),
@@ -1032,18 +1112,12 @@ impl Tool for ReadFileTool {
             .unwrap_or(ImageHandling::Unsupported);
 
         if !matches!(handling, ImageHandling::Unsupported) {
-            // Raced against the token for the same reason the text read is: the bound above stops
-            // this filling memory, but on a slow or blocking path (a fuse mount, a device file with
-            // an image extension) it is still the thing standing between a stop keypress and the
-            // turn ending.
-            let data = tokio::select! {
-                _ = cancellation.cancelled() => return Err(MekaError::Interrupted),
-                read = read_file_bytes(&canonical) => read,
-            }
-            .map_err(|error| MekaError::ToolExecution {
-                tool_name: "file_read".to_string(),
-                message: format!("failed to read '{path}': {error}"),
-            })?;
+            let data = read_file_bytes(&canonical, &cancellation)
+                .await?
+                .map_err(|error| MekaError::ToolExecution {
+                    tool_name: "file_read".to_string(),
+                    message: format!("failed to read '{path}': {error}"),
+                })?;
 
             // The extension only gates whether to *try* the image path; the bytes decide both the
             // media type and whether this is an image at all. A `.png` holding something else
@@ -1165,15 +1239,18 @@ impl Tool for ReadFileTool {
                 {
                     let start = range.first_index();
                     let span = range.count().unwrap_or(DEFAULT_WINDOW_LINES);
-                    let (window, shown_lines, total_lines, cut_by_ceiling) = tokio::select! {
-                        _ = cancellation.cancelled() => return Err(MekaError::Interrupted),
-                        result = read_file_window(&canonical, start, span, MAX_READ_FILE_BYTES) => {
-                            result.map_err(|error| MekaError::ToolExecution {
-                                tool_name: "file_read".to_string(),
-                                message: format!("failed to read '{path}': {error}"),
-                            })?
-                        }
-                    };
+                    let (window, shown_lines, total_lines, cut_by_ceiling) = read_file_window(
+                        &canonical,
+                        start,
+                        span,
+                        MAX_READ_FILE_BYTES,
+                        &cancellation,
+                    )
+                    .await?
+                    .map_err(|error| MekaError::ToolExecution {
+                        tool_name: "file_read".to_string(),
+                        message: format!("failed to read '{path}': {error}"),
+                    })?;
                     // Deliberately not stamped for freshness: this read saw a window, and a stamp
                     // taken from one would make every later `file_edit` on the file report a false
                     // change. The whole-document stamping the delegated path does exists for the
@@ -1191,19 +1268,12 @@ impl Tool for ReadFileTool {
                     ));
                 }
 
-                // Raced against cancellation because a path can be a device rather than a file:
-                // `file_read("/dev/zero")` never returns, and without this the tool would ignore
-                // the turn's token and Ctrl+C alike, leaving the read running for the life of the
-                // process while it consumed memory.
-                let content = tokio::select! {
-                    _ = cancellation.cancelled() => return Err(MekaError::Interrupted),
-                    result = read_file_to_string(&canonical) => {
-                        result.map_err(|error| MekaError::ToolExecution {
-                            tool_name: "file_read".to_string(),
-                            message: format!("failed to read '{path}': {error}"),
-                        })?
-                    }
-                };
+                let content = read_file_to_string(&canonical, &cancellation)
+                    .await?
+                    .map_err(|error| MekaError::ToolExecution {
+                        tool_name: "file_read".to_string(),
+                        message: format!("failed to read '{path}': {error}"),
+                    })?;
                 record_read(&self.read_tracker, canonical).await;
                 content
             }
@@ -1469,7 +1539,7 @@ impl Tool for EditFileTool {
             // The write will land on disk, so the edit is computed from disk: one computed from
             // the buffer would carry the buffer's text over every edit already written.
             Delegation::Served(_) if !context.files.accepts_writes() => (
-                read_local_text(&canonical, "file_edit", &path).await?,
+                read_local_text(&canonical, "file_edit", &path, &context.cancellation).await?,
                 FileRoute::LocalWriteUnsupported,
             ),
             Delegation::Served(text) => (text, FileRoute::Delegated),
@@ -1482,7 +1552,7 @@ impl Tool for EditFileTool {
                     "file_edit: client cannot serve '{displayed}' ({error}); editing it locally"
                 );
                 (
-                    read_local_text(&canonical, "file_edit", &path).await?,
+                    read_local_text(&canonical, "file_edit", &path, &context.cancellation).await?,
                     FileRoute::LocalUnservable,
                 )
             }
@@ -1493,7 +1563,7 @@ impl Tool for EditFileTool {
             }
             // The write goes to disk whatever the probe said, so disk is what the edit reads.
             Delegation::Failed(_) if !context.files.accepts_writes() => (
-                read_local_text(&canonical, "file_edit", &path).await?,
+                read_local_text(&canonical, "file_edit", &path, &context.cancellation).await?,
                 FileRoute::LocalWriteUnsupported,
             ),
             // Any other failure has to short-circuit. The client may own this file and hold
@@ -1507,7 +1577,7 @@ impl Tool for EditFileTool {
                 });
             }
             Delegation::Local => (
-                read_local_text(&canonical, "file_edit", &path).await?,
+                read_local_text(&canonical, "file_edit", &path, &context.cancellation).await?,
                 FileRoute::Local,
             ),
         };
@@ -1770,7 +1840,7 @@ impl Tool for WriteFileTool {
         let (old_text, route) = match context.files.read(&target, None, None).await {
             // As in `file_edit`: the write lands on disk, so disk is what it is judged against.
             Delegation::Served(_) if !context.files.accepts_writes() => (
-                local_old_text(&target).await,
+                local_old_text(&target, &context.cancellation).await?,
                 FileRoute::LocalWriteUnsupported,
             ),
             Delegation::Served(text) => {
@@ -1787,7 +1857,10 @@ impl Tool for WriteFileTool {
                 tracing::debug!(
                     "file_write: client cannot serve '{path}' ({error}); writing it locally"
                 );
-                (local_old_text(&target).await, FileRoute::LocalUnservable)
+                (
+                    local_old_text(&target, &context.cancellation).await?,
+                    FileRoute::LocalUnservable,
+                )
             }
             // Not a degraded probe: the user stopped the turn, so there is no write to do. Falling
             // through here would carry on and write the file after the stop.
@@ -1796,7 +1869,7 @@ impl Tool for WriteFileTool {
             }
             // As above: the write goes to disk, so disk is the text it is judged against.
             Delegation::Failed(_) if !context.files.accepts_writes() => (
-                local_old_text(&target).await,
+                local_old_text(&target, &context.cancellation).await?,
                 FileRoute::LocalWriteUnsupported,
             ),
             // The client did not disown the path, it just failed this probe. The write still goes
@@ -1813,9 +1886,15 @@ impl Tool for WriteFileTool {
                      local read for the diff"
                 );
                 degraded_pre_read = true;
-                (local_old_text(&target).await, FileRoute::Delegated)
+                (
+                    local_old_text(&target, &context.cancellation).await?,
+                    FileRoute::Delegated,
+                )
             }
-            Delegation::Local => (local_old_text(&target).await, FileRoute::Local),
+            Delegation::Local => (
+                local_old_text(&target, &context.cancellation).await?,
+                FileRoute::Local,
+            ),
         };
 
         // A file that exists but could not be read is refused rather than silently overwritten.

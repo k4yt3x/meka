@@ -946,6 +946,60 @@ fn a_device_s_and_a_socket_s_contents_are_refused_below_unrestricted() {
     }
 }
 
+/// The names macOS gives this process's own descriptors are `/dev/fd`, every entry in it, and
+/// the three links to its first entries, and nothing beside them: not a floppy's `/dev/fd0`, not
+/// another device, not a directory of the same name elsewhere.
+#[test]
+fn this_process_s_own_descriptors_are_named_by_dev_fd_and_the_links_into_it() {
+    for own in [
+        "/dev/fd",
+        "/dev/fd/0",
+        "/dev/fd/12",
+        "/dev/stdin",
+        "/dev/stdout",
+        "/dev/stderr",
+    ] {
+        assert!(is_own_descriptor_entry(Path::new(own)), "{own}");
+    }
+    for other in [
+        "/dev",
+        "/dev/fd0",
+        "/dev/fdescfs/0",
+        "/dev/null",
+        "/dev/stdinput",
+        "/dev/shm/fd/0",
+        "/proc/self/fd/0",
+        "/tmp/dev/fd/0",
+        "dev/fd/0",
+    ] {
+        assert!(!is_own_descriptor_entry(Path::new(other)), "{other}");
+    }
+}
+
+/// On macOS the read fence refuses this process's own descriptors by those names below
+/// `unrestricted`, the links as the entries they lead to, and reads them at `unrestricted`.
+#[cfg(target_os = "macos")]
+#[test]
+fn the_read_fence_refuses_this_process_s_own_descriptors_on_macos() {
+    use crate::permission::Permission;
+    let installation = Directories::new(None, None);
+    let fence = ReadFence::at(Permission::Read, &installation);
+    for name in ["/dev/fd", "/dev/fd/0", "/dev/stdin", "/dev/stderr"] {
+        let refusal = fence
+            .refusal(Path::new(name))
+            .unwrap_or_else(|| panic!("{name} is refused"));
+        assert!(
+            refusal.contains(&format!("'{name}' names one of Meka's own descriptors"))
+                && refusal.contains("`unrestricted`"),
+            "{refusal}"
+        );
+    }
+    assert_eq!(
+        ReadFence::at(Permission::Unrestricted, &installation).refusal(Path::new("/dev/fd/0")),
+        None
+    );
+}
+
 /// A process's own `/proc` entries are refused below `unrestricted` whether or not any of Meka's
 /// directories resolves, and read at `unrestricted` by either of the fence's two judgments.
 #[cfg(target_os = "linux")]

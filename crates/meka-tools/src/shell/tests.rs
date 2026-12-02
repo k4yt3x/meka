@@ -1805,13 +1805,26 @@ mod bubblewrap_boundary {
         );
     }
 
-    /// With reads confined the readable paths are every read-only bind there is: a working
-    /// directory outside them gets none of its own, and is still where the child is told to
-    /// start, so a command there is refused its start rather than moved.
+    /// The paths bound read-only by `args`, in their order.
+    fn bound_read_only(args: &[String]) -> Vec<&str> {
+        args.windows(2)
+            .filter(|pair| pair[0] == "--ro-bind-try")
+            .map(|pair| pair[1].as_str())
+            .collect()
+    }
+
+    /// With reads confined, a working directory outside the readable paths gets no bind of its
+    /// own, though it is there and is no link, and is still where the child is told to start, so
+    /// a command there is not moved.
     #[test]
-    fn with_reads_confined_the_working_directory_gets_no_bind_of_its_own() {
-        let cwd = PathBuf::from("/home/someone/left-out");
-        let readable = [PathBuf::from("/usr"), PathBuf::from("/home/someone/work")];
+    fn with_reads_confined_a_working_directory_outside_the_readable_paths_gets_no_bind() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let base = meka_base::workspace::canonical_for_test(temp.path());
+        let (work, cwd) = (base.join("work"), base.join("left-out"));
+        for directory in [&work, &cwd] {
+            std::fs::create_dir(directory).expect("a directory");
+        }
+        let readable = [PathBuf::from("/usr"), work.clone()];
         let text = strings(&super::bwrap_args(
             &[],
             Some(&readable),
@@ -1819,18 +1832,92 @@ mod bubblewrap_boundary {
             &[],
             meka_base::config::Network::Host,
         ));
-        let bound: Vec<&str> = text
-            .windows(2)
-            .filter(|pair| pair[0] == "--ro-bind-try")
-            .map(|pair| pair[1].as_str())
-            .collect();
-        assert_eq!(bound, ["/usr", "/home/someone/work"], "{text:?}");
+        assert_eq!(
+            bound_read_only(&text),
+            ["/usr".into(), work.to_string_lossy()],
+            "{text:?}"
+        );
         let chdir = text.iter().position(|arg| arg == "--chdir");
         assert_eq!(
             chdir.and_then(|at| text.get(at + 1)).map(String::as_str),
-            Some("/home/someone/left-out"),
+            Some(cwd.to_string_lossy().as_ref()),
             "{text:?}"
         );
+    }
+
+    /// With reads confined, a working directory within the readable paths is bound wherever it
+    /// lies. `/dev` is a readable path the loop over them leaves to the sandbox's own mount, so
+    /// a directory under it has no bind but this one, and without it a command cannot start
+    /// where the file tools read. `/dev` itself is a masked root and is never bound.
+    #[test]
+    fn with_reads_confined_a_working_directory_within_the_readable_paths_is_bound() {
+        // A directory under `/dev` that is there and is no link; nothing is opened or written.
+        let Some(under_dev) = ["/dev/shm", "/dev/pts", "/dev/mqueue"]
+            .into_iter()
+            .find(|directory| meka_base::workspace::still_resolves_to_itself(directory.as_ref()))
+        else {
+            eprintln!("skipping: no directory under /dev to stand in a working directory's place");
+            return;
+        };
+        let readable = [PathBuf::from("/usr"), PathBuf::from("/dev")];
+        let bound_in = |cwd: &str| {
+            let text = strings(&super::bwrap_args(
+                &[],
+                Some(&readable),
+                std::path::Path::new(cwd),
+                &[],
+                meka_base::config::Network::Host,
+            ));
+            bound_read_only(&text)
+                .into_iter()
+                .map(str::to_string)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            bound_in(under_dev),
+            ["/usr", under_dev],
+            "a working directory under `/dev` has its own bind"
+        );
+        assert_eq!(
+            bound_in("/dev"),
+            ["/usr"],
+            "the host's `/dev` is never bound over the sandbox's own"
+        );
+    }
+
+    /// With reads confined, a working directory a link stands at gets no bind, though its own
+    /// spelling lies within the readable paths: it no longer resolves to itself. The bind follows
+    /// its source, so wherever nothing else is mounted at the path a link that leads out of the
+    /// readable paths would put what the read fence refuses at the working directory; and where
+    /// the link itself is mounted, as within a bound path it is, bwrap refuses to mount on it,
+    /// so a link that leads to another readable directory would cost every command its start.
+    #[test]
+    fn with_reads_confined_a_link_at_the_working_directory_gets_no_bind() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let base = meka_base::workspace::canonical_for_test(temp.path());
+        let (readable, outside) = (base.join("readable"), base.join("outside"));
+        let other = readable.join("other");
+        for directory in [&other, &outside] {
+            std::fs::create_dir_all(directory).expect("a directory");
+        }
+        for leads_to in [&outside, &other] {
+            let cwd = readable.join("work");
+            std::os::unix::fs::symlink(leads_to, &cwd).expect("the link");
+            let text = strings(&super::bwrap_args(
+                &[],
+                Some(std::slice::from_ref(&readable)),
+                &cwd,
+                &[],
+                meka_base::config::Network::Host,
+            ));
+            assert_eq!(
+                bound_read_only(&text),
+                [readable.to_string_lossy()],
+                "a link to {}: {text:?}",
+                leads_to.display()
+            );
+            std::fs::remove_file(&cwd).expect("the link goes");
+        }
     }
 
     #[test]
@@ -2543,8 +2630,8 @@ mod workspace_shell_boundary {
 
     /// With reads confined, a working directory a link has replaced since it was accepted is
     /// outside the read boundary: the read fence refuses a file under it, and under
-    /// Bubblewrap's mounts alone a command is not started there, so nothing is read through
-    /// the link.
+    /// Bubblewrap's mounts alone nothing is read through the link. No readable path lies
+    /// beneath the directory here, so the command is not started there at all.
     #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn with_reads_confined_a_command_reads_nothing_through_a_link_at_its_working_directory() {
@@ -2586,7 +2673,8 @@ mod workspace_shell_boundary {
 
     /// With reads confined, a sub-agent whose parent has moved to another directory reads its
     /// own no longer: the read fence refuses a file there, and under Bubblewrap's mounts alone
-    /// its command is not started there either.
+    /// its command reads none either. The parent moved to a sibling here, so no readable path
+    /// lies beneath the sub-agent's directory and its command is not started there at all.
     #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn with_reads_confined_a_sub_agent_s_command_narrows_with_its_parent_s_directory() {
@@ -2626,6 +2714,56 @@ mod workspace_shell_boundary {
             !said.contains("FIRST-WORDS") && !said.contains("STARTED"),
             "the sub-agent's command still reads the directory its parent left: {said}"
         );
+    }
+
+    /// With reads confined, a session at `read` in a directory under `/dev` reads it through the
+    /// file tools, since `/dev` is among the system read paths, and its commands see the same
+    /// directory: the shell's confinement is built from the boundary the read fence judges by.
+    /// `/dev/shm` itself stands in for a directory under it, and nothing is written there; the
+    /// names asked about are those it holds both before and after the command.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn with_reads_confined_a_command_in_dev_shm_sees_what_the_read_fence_admits() {
+        let Some(capability) = bubblewrap_without_the_layer() else {
+            eprintln!("skipping: bwrap is needed");
+            return;
+        };
+        let shm = std::path::Path::new("/dev/shm");
+        let names = || -> std::collections::BTreeSet<String> {
+            std::fs::read_dir(shm)
+                .map(|entries| {
+                    entries
+                        .flatten()
+                        .filter_map(|entry| entry.file_name().into_string().ok())
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        let site = a_site_with_confined_reads(shm).with_permission(
+            meka_base::permission::SharedPermission::new(
+                Permission::Read,
+                meka_base::permission::EnabledPermissions::ALL,
+            ),
+        );
+        let before = names();
+        let said = said_under(&capability, &site, "ls -A").await;
+        let held: Vec<String> = before.intersection(&names()).cloned().collect();
+        if held.is_empty() {
+            eprintln!("skipping: nothing in /dev/shm to see");
+            return;
+        }
+        let fence = site.read_scope().fence(&site.cwd);
+        for name in &held {
+            assert!(
+                fence.refusal(&shm.join(name)).is_none(),
+                "the premise: the read fence admits '{name}' in the working directory"
+            );
+            assert!(
+                said.lines().any(|line| line == name),
+                "a command in the working directory does not see '{name}', which the file \
+                 tools read: {said}"
+            );
+        }
     }
 
     /// The layer reaches the tool's own spawn, not only the argv helpers: a `read` call under

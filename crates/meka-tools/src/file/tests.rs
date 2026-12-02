@@ -2287,7 +2287,10 @@ async fn a_windows_leading_blank_lines_survive_and_are_counted() {
     let path = temp_dir.path().join("blank-led.txt");
     std::fs::write(&path, "\n\nKEEP\nmore\n").expect("write");
 
-    let (window, shown, total, cut) = read_file_window(&path, 0, 3, 64).await.expect("read");
+    let (window, shown, total, cut) = read_file_window(&path, 0, 3, 64, &CancellationToken::new())
+        .await
+        .expect("not stopped")
+        .expect("read");
     assert_eq!(window, "\n\nKEEP");
     assert_eq!((shown, total, cut), (3, 4, false));
     let rendered = render_windowed_read("blank-led.txt", window, shown, 0, total, cut);
@@ -2298,7 +2301,10 @@ async fn a_windows_leading_blank_lines_survive_and_are_counted() {
 
     // A window that reaches the end still names its range and the count, without a
     // continuation.
-    let (window, shown, total, cut) = read_file_window(&path, 3, 5, 64).await.expect("read");
+    let (window, shown, total, cut) = read_file_window(&path, 3, 5, 64, &CancellationToken::new())
+        .await
+        .expect("not stopped")
+        .expect("read");
     assert_eq!((window.as_str(), shown, total, cut), ("more", 1, 4, false));
     let rendered = render_windowed_read("blank-led.txt", window, shown, 3, total, cut);
     assert_eq!(rendered, "more\n\n... (showing lines 4-4 of 4)");
@@ -2356,11 +2362,17 @@ async fn a_line_past_the_ceiling_is_passed_over_outside_the_window_and_cuts_it_i
     let long = "x".repeat(300);
     std::fs::write(&path, format!("{long}\nshort\r\nlast")).expect("write");
 
-    let (window, shown, total, cut) = read_file_window(&path, 1, 2, 64).await.expect("read");
+    let (window, shown, total, cut) = read_file_window(&path, 1, 2, 64, &CancellationToken::new())
+        .await
+        .expect("not stopped")
+        .expect("read");
     assert_eq!(window, "short\nlast");
     assert_eq!((shown, total, cut), (2, 3, false));
 
-    let (window, shown, total, cut) = read_file_window(&path, 0, 3, 64).await.expect("read");
+    let (window, shown, total, cut) = read_file_window(&path, 0, 3, 64, &CancellationToken::new())
+        .await
+        .expect("not stopped")
+        .expect("read");
     assert_eq!(window, "");
     assert_eq!((shown, total, cut), (0, 3, true));
     let rendered = render_windowed_read("long.txt", window, shown, 0, total, cut);
@@ -2378,7 +2390,10 @@ async fn a_final_carriage_return_without_a_newline_is_kept() {
     let path = temp_dir.path().join("cr.txt");
     std::fs::write(&path, "first\r\nKEEP\r").expect("write");
 
-    let (window, shown, total, cut) = read_file_window(&path, 0, 2, 64).await.expect("read");
+    let (window, shown, total, cut) = read_file_window(&path, 0, 2, 64, &CancellationToken::new())
+        .await
+        .expect("not stopped")
+        .expect("read");
     assert_eq!(window, "first\nKEEP\r");
     assert_eq!((shown, total, cut), (2, 2, false));
 }
@@ -2390,13 +2405,20 @@ async fn a_crlf_line_that_fits_once_normalized_is_kept() {
     let temp_dir = tempfile::tempdir().expect("tempdir");
     let fits = temp_dir.path().join("fits.txt");
     std::fs::write(&fits, format!("{}\r\nnext\n", "x".repeat(63))).expect("write");
-    let (window, shown, total, cut) = read_file_window(&fits, 0, 1, 64).await.expect("read");
+    let (window, shown, total, cut) = read_file_window(&fits, 0, 1, 64, &CancellationToken::new())
+        .await
+        .expect("not stopped")
+        .expect("read");
     assert_eq!(window, "x".repeat(63));
     assert_eq!((shown, total, cut), (1, 2, false));
 
     let overflows = temp_dir.path().join("overflows.txt");
     std::fs::write(&overflows, format!("{}\r\nnext\n", "x".repeat(64))).expect("write");
-    let (window, shown, total, cut) = read_file_window(&overflows, 0, 1, 64).await.expect("read");
+    let (window, shown, total, cut) =
+        read_file_window(&overflows, 0, 1, 64, &CancellationToken::new())
+            .await
+            .expect("not stopped")
+            .expect("read");
     assert_eq!(window, "");
     assert_eq!((shown, total, cut), (0, 2, true));
 }
@@ -2434,8 +2456,9 @@ async fn read_file_bytes_refuses_a_file_past_the_ceiling() {
     let path = dir.path().join("huge.tga");
     std::fs::write(&path, vec![0u8; MAX_READ_FILE_BYTES + 1]).expect("write");
 
-    let error = read_file_bytes(&path)
+    let error = read_file_bytes(&path, &CancellationToken::new())
         .await
+        .expect("not stopped")
         .expect_err("a file past the ceiling must be refused, not read whole");
     assert!(error.to_string().contains("ceiling"), "{error}");
 
@@ -2443,7 +2466,11 @@ async fn read_file_bytes_refuses_a_file_past_the_ceiling() {
     let ok = dir.path().join("big.tga");
     std::fs::write(&ok, vec![0u8; MAX_READ_FILE_BYTES]).expect("write");
     assert_eq!(
-        read_file_bytes(&ok).await.expect("at the ceiling").len(),
+        read_file_bytes(&ok, &CancellationToken::new())
+            .await
+            .expect("not stopped")
+            .expect("at the ceiling")
+            .len(),
         MAX_READ_FILE_BYTES
     );
 }
@@ -4314,7 +4341,7 @@ async fn a_confined_read_refuses_a_file_outside_the_roots() {
 }
 
 /// `file_read` at `level` in the process's directory, for the tests of what a read takes.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn a_reader_at(level: Permission) -> ReadFileTool {
     ReadFileTool {
         read_tracker: tracker_for_test(),
@@ -4382,6 +4409,57 @@ async fn file_read_takes_nothing_typed_at_another_terminal_below_unrestricted() 
         "the refusal took nothing, so the words are still there: {}",
         read.text_content()
     );
+}
+
+/// A descriptor Meka holds open has a name of its own, `/dev/fd/<n>`, and a read by that name
+/// would take the bytes off a stream Meka itself reads: an editor's requests, an MCP server's
+/// answers. Below `unrestricted` `file_read` refuses the name and takes nothing: what was written
+/// to the pipe is all still there for the pipe's own reader. On macOS the name is the
+/// descriptor's own and the read fence refuses it as such; on Linux it leads into this process's
+/// `/proc` directory, which the fence refuses.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[tokio::test]
+async fn file_read_takes_nothing_off_a_descriptor_meka_holds_below_unrestricted() {
+    use std::{
+        io::{Read, Write},
+        os::fd::{AsRawFd, FromRawFd},
+    };
+
+    let mut descriptors = [0 as libc::c_int; 2];
+    // SAFETY: `pipe` fills the two descriptors of the array it is handed.
+    assert_eq!(unsafe { libc::pipe(descriptors.as_mut_ptr()) }, 0, "a pipe");
+    // SAFETY: both descriptors are open, and each is owned by the one `File` made of it here.
+    let (mut reader, mut writer) = unsafe {
+        (
+            std::fs::File::from_raw_fd(descriptors[0]),
+            std::fs::File::from_raw_fd(descriptors[1]),
+        )
+    };
+    // Written and closed, so a read that is let through ends instead of waiting for more.
+    writer.write_all(b"an editor's request\n").expect("write");
+    drop(writer);
+
+    let name = format!("/dev/fd/{}", reader.as_raw_fd());
+    let refused = a_reader_at(Permission::Read)
+        .execute(
+            serde_json::json!({"path": name}),
+            crate::ToolContext::for_test(CancellationToken::new()),
+        )
+        .await
+        .expect_err("a descriptor of Meka's own is not read at `read`")
+        .to_string();
+    assert!(
+        refused.contains(&format!("'{name}'")) && refused.contains("`unrestricted`"),
+        "{refused}"
+    );
+    #[cfg(target_os = "macos")]
+    assert!(refused.contains("Meka's own descriptors"), "{refused}");
+
+    let mut left = String::new();
+    reader
+        .read_to_string(&mut left)
+        .expect("the pipe's own reader");
+    assert_eq!(left, "an editor's request\n", "the refusal took nothing");
 }
 
 /// `file_edit` and `file_write` read a file before they write it, and hold `file_read`'s line on
@@ -4452,4 +4530,196 @@ async fn an_edit_and_a_write_refuse_a_socket_below_unrestricted() {
         std::fs::symlink_metadata(&socket).is_ok_and(|entry| entry.file_type().is_socket()),
         "the socket is left as it is"
     );
+}
+
+/// A writer of `pipe` that does not wait for a reader: its open succeeds only while a reader is
+/// at the pipe, in its open or holding it open.
+#[cfg(unix)]
+fn a_writer_that_does_not_wait(pipe: &std::path::Path) -> std::io::Result<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+
+    std::fs::OpenOptions::new()
+        .write(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(pipe)
+}
+
+/// A pipe at `path`, which a test's own directory holds.
+#[cfg(unix)]
+fn a_pipe_at(path: &std::path::Path) {
+    use std::os::unix::ffi::OsStrExt;
+
+    let name = std::ffi::CString::new(path.as_os_str().as_bytes()).expect("a path");
+    // SAFETY: a NUL-terminated path in a directory the calling test owns.
+    assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0, "a pipe");
+}
+
+/// Run the other tasks of this test until a read has opened one file more than `before`, or
+/// `while_waiting` says to stop: the read then waits on nothing but that file's bytes. `false`
+/// when it stopped first, or five seconds passed.
+#[cfg(unix)]
+async fn until_a_read_has_opened_its_file(
+    before: usize,
+    mut while_waiting: impl FnMut() -> bool,
+) -> bool {
+    let started = std::time::Instant::now();
+    while OPENED_FOR_READING.with(std::cell::Cell::get) == before {
+        if !while_waiting() || started.elapsed() > std::time::Duration::from_secs(5) {
+            return false;
+        }
+        tokio::task::yield_now().await;
+    }
+    true
+}
+
+/// A pipe is the one special file a reader below `unrestricted` opens, and a pipe that is never
+/// written keeps its reader waiting. A stop ends the call that waits, at every door that reads a
+/// local file, and on Linux, where a pipe is read through the reactor, nothing of the call stays
+/// at the pipe afterwards: no thread is left in the pipe's open or its read, where it would wait
+/// for a writer that may never come or never speak.
+///
+/// Each call is stopped once it has the pipe open and a writer that writes nothing is at the
+/// other end, the state every way of reading a pipe waits in.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_stop_ends_every_call_that_waits_on_a_pipe_and_leaves_nothing_at_it() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let work = meka_base::workspace::canonical_for_test(temp.path()).join("work");
+    std::fs::create_dir(&work).expect("work");
+    let store = meka_store::Store::for_test().await;
+    let session = store
+        .create_session(None, "test-profile".to_string())
+        .await
+        .expect("a session");
+    let site = crate::session::ToolSite::for_test()
+        .with_cwd(meka_base::workspace::SharedCwd::new(work.clone()))
+        .with_session_id(crate::session::SharedSessionId::new(Some(session)))
+        .with_permission(meka_base::permission::SharedPermission::new(
+            Permission::Workspace,
+            meka_base::permission::EnabledPermissions::ALL,
+        ));
+    let scope = || meka_base::workspace::WriteScope::confined(vec![work.clone()]);
+    let doors: Vec<(&str, Arc<dyn Tool>, serde_json::Value)> = vec![
+        (
+            "file_read",
+            Arc::new(ReadFileTool {
+                read_tracker: tracker_for_test(),
+                site: site.clone(),
+            }),
+            serde_json::json!({}),
+        ),
+        (
+            "scratchpad_load_file",
+            Arc::new(crate::scratchpad::ScratchpadLoadFileTool {
+                store: store.clone(),
+                site: site.clone(),
+                inherited_names: Vec::new(),
+            }),
+            serde_json::json!({"name": "loaded"}),
+        ),
+        (
+            "file_edit",
+            Arc::new(EditFileTool {
+                scope: scope(),
+                read_tracker: tracker_for_test(),
+                site: site.clone(),
+            }),
+            serde_json::json!({"old_string": "a", "new_string": "b", "force": true}),
+        ),
+        (
+            "file_write",
+            Arc::new(WriteFileTool {
+                scope: scope(),
+                read_tracker: tracker_for_test(),
+                site: site.clone(),
+            }),
+            serde_json::json!({"content": "words"}),
+        ),
+    ];
+
+    let mut failures = Vec::new();
+    for (door, tool, mut input) in doors {
+        let pipe = work.join(format!("{door}.pipe"));
+        a_pipe_at(&pipe);
+        input["path"] = serde_json::json!(pipe.to_string_lossy());
+
+        let stop = CancellationToken::new();
+        let before = OPENED_FOR_READING.with(std::cell::Cell::get);
+        let call = tokio::spawn({
+            let context = crate::ToolContext::for_test(stop.clone());
+            async move { tool.execute(input, context).await }
+        });
+        // An open that waited for a writer would never return without one, so one is offered
+        // while the call makes its way to the pipe, and held from then on, saying nothing.
+        let mut writer = None;
+        let opened = until_a_read_has_opened_its_file(before, || {
+            if writer.is_none() {
+                writer = a_writer_that_does_not_wait(&pipe).ok();
+            }
+            !call.is_finished()
+        })
+        .await;
+        let writer = writer.or_else(|| a_writer_that_does_not_wait(&pipe).ok());
+        if !opened || writer.is_none() {
+            failures.push(format!("{door} answered, or never came to read the pipe"));
+            continue;
+        }
+
+        stop.cancel();
+        match tokio::time::timeout(std::time::Duration::from_secs(5), call).await {
+            Ok(Ok(Err(MekaError::Interrupted))) => {}
+            Ok(answer) => failures.push(format!("{door} answered {answer:?} to a stop")),
+            Err(_) => failures.push(format!("{door} did not answer a stop")),
+        }
+        if cfg!(target_os = "linux") && a_writer_that_does_not_wait(&pipe).is_ok() {
+            failures.push(format!("{door} left a reader at the pipe"));
+        }
+        // What a reader left behind waits for: the end of what is written.
+        drop(writer);
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
+/// On Linux a pipe is opened without waiting and reads as one opened the other way does: nothing
+/// while no writer has come, then what a writer writes, up to its close. An open that waited for
+/// the writer would hold a thread of the blocking pool until one came; a read that took the lack
+/// of a writer for the end of the pipe would answer with nothing before anything was written.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_pipe_is_read_from_its_first_writer_to_that_writer_s_close() {
+    use std::io::Write;
+
+    let temp = tempfile::tempdir().expect("tempdir");
+    let pipe = meka_base::workspace::canonical_for_test(temp.path()).join("pipe");
+    a_pipe_at(&pipe);
+
+    let before = OPENED_FOR_READING.with(std::cell::Cell::get);
+    let reading = tokio::spawn({
+        let pipe = pipe.clone();
+        async move { read_file_to_string(&pipe, &CancellationToken::new()).await }
+    });
+    let opened = until_a_read_has_opened_its_file(before, || !reading.is_finished()).await;
+    // The scheduler asks the reactor for what has happened every few dozen turns, so by the end
+    // of these the read has been told of anything the pipe had to say with no writer at it.
+    for _ in 0..200 {
+        tokio::task::yield_now().await;
+    }
+    let waited = opened && !reading.is_finished();
+    // A writer either way, so an open or a read that waits for one is let go before the verdict.
+    let writer = a_writer_that_does_not_wait(&pipe);
+    assert!(
+        waited,
+        "the pipe was not opened without a writer, or its read ended before one came"
+    );
+    let mut writer = writer.expect("a reader is at the pipe");
+    writer.write_all(b"what was written\n").expect("write");
+    drop(writer);
+
+    let read = tokio::time::timeout(std::time::Duration::from_secs(5), reading)
+        .await
+        .expect("the read ends at the writer's close")
+        .expect("the read's task")
+        .expect("not stopped")
+        .expect("read");
+    assert_eq!(read, "what was written\n");
 }

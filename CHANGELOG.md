@@ -216,6 +216,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A feed client reconnecting after a restart or an eviction is handed the last turn's terminal.
 - A follow-up holds a sub-agent to a `[subagents].max_depth` lowered since its spawn.
 - A sub-agent spawn cut off by its turn's end no longer leaves an empty sub-agent behind.
+- A stop ends `file_edit`, `file_write` and `scratchpad_load_file` waiting on a named pipe.
 - Opening or editing a stored session no longer fails as locked when a server checks its lock.
 - A session whose profile a shell renamed is refused its next turn, naming the reload or restart.
 
@@ -226,6 +227,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A confined command could read Meka's own directories through a second mount of them on Linux.
 - A confined command could move the workspace boundary with a symlink at a workspace directory.
 - Below `unrestricted`, `file_read` could read another terminal and take what was typed there.
+- On macOS, below `unrestricted`, `file_read` could read Meka's own descriptors through `/dev/fd`.
 - A follow-up could resume a sub-agent where a symlink at one of its directories led.
 - The read tools could read Meka's own directories under `$XDG_RUNTIME_DIR` below `unrestricted`.
 - A process's `/proc` entries were readable below `unrestricted` with no Meka directory present.

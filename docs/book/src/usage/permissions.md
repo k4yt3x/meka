@@ -205,7 +205,9 @@ Meka's own environment and an MCP server's credential included, whether or not a
 directories exists, and wherever procfs is mounted: a second mount of it, or a process's
 directory bound elsewhere, is refused the same way. The system-wide files beside them
 (`/proc/meminfo`, `/proc/cpuinfo`, `/proc/mounts`, `/proc/net/*`) stay readable. A confined
-command is held by its sandbox instead: under Bubblewrap it sees no other process, and under
+command is held by its sandbox instead: under Bubblewrap it sees no other process through its own
+`/proc`, though a second mount of procfs on the host, where it lies within what the command
+reads, shows it the host's processes, each one's `cmdline` and never its `environ`; and under
 Landlock alone it sees them all, where Landlock keeps a process's `environ`, `mem` and what its
 `fd` entries lead to from the command but not its `cmdline`, `status` or `stat`. Landlock
 rules only add access, so Meka hides its own directories there by never covering them: reading
@@ -227,7 +229,10 @@ virtual consoles, their terminals (`/dev/tty0` and on) and screens (`/dev/vcs*`)
 grants, and `sandbox-exec` refuses `/dev/ttys*` but for a pty the command opened itself.
 A command Meka runs has no terminal to need: it starts in a session of its own with stdin closed.
 The file tools hold the same line: below `unrestricted` a device or a socket is refused before it
-is opened, so they read only a file or a pipe.
+is opened, so they read only a file or a pipe. Nor do they read Meka's own open descriptors by
+name, a pipe to an editor or to an MCP server among them: on macOS `/dev/fd` is refused with
+`/dev/stdin`, `/dev/stdout` and `/dev/stderr`, and on Linux those names lead into Meka's `/proc`
+directory, which is refused already.
 
 The Windows restricted token works differently enough to be worth stating; none of this applies
 under the AppContainer backend, where the environment grants the workspace directories and nothing
@@ -281,8 +286,8 @@ carrying that capability. Its consequences:
   A `workspace` child gets neither: a restricted token cannot create a console, only inherit one,
   and the integrity label is deliberately left alone so ordinary tooling keeps working. The child
   can therefore write to the terminal outside Meka's own rendering, and window messages between the
-  two are not blocked. It is confined on the filesystem as far as the first point above says, and
-  it is not isolated from the Meka process itself.
+  two are not blocked. It is confined on the filesystem as far as the point on deleting above
+  says, and it is not isolated from the Meka process itself.
 
 - **A `workspace` command can read Meka's process memory, and a `read` command cannot.** With
   deleting, this is an axis on which `workspace` is *weaker* than the level below it, so it is

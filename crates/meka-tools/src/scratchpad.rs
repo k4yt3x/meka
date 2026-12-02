@@ -1307,7 +1307,7 @@ impl Tool for ScratchpadLoadFileTool {
     async fn execute(
         &self,
         input: serde_json::Value,
-        _context: crate::ToolContext,
+        context: crate::ToolContext,
     ) -> Result<ToolOutput> {
         let path = super::util::require_str(&input, "path", "scratchpad_load_file")?;
         let name = &super::util::require_str(&input, "name", "scratchpad_load_file")?;
@@ -1323,8 +1323,8 @@ impl Tool for ScratchpadLoadFileTool {
         // Raw bytes rather than a `String`, so a UTF-8 failure can be sniffed once and the model
         // told what kind of binary it tried to load. The happy path pays one extra allocation,
         // negligible at the sizes this tool is meant for.
-        let bytes = super::file::read_file_bytes(&canonical)
-            .await
+        let bytes = super::file::read_file_bytes(&canonical, &context.cancellation)
+            .await?
             .map_err(|error| MekaError::ToolExecution {
                 tool_name: "scratchpad_load_file".to_string(),
                 message: format!("failed to read '{path}': {error}"),
