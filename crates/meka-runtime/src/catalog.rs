@@ -192,8 +192,8 @@ pub struct Blob {
 }
 
 /// What an import binds that its archive does not carry: the profile every session it holds takes,
-/// none for the one each records, else the configured default; and the level its root sessions
-/// start at, none for the configured one.
+/// none for the one each records; and the level its root sessions start at, none for the
+/// configured one.
 #[derive(Debug, Clone, Default)]
 pub struct ImportBinding {
     pub profile: Option<String>,

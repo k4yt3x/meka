@@ -407,9 +407,9 @@ running, as a fork does.
 #### Importing an archive
 
 `POST /v1/sessions/import` recreates a session tree from a `meka session export` archive under fresh
-ids, on the same terms as the CLI's `meka session import`. An archive naming no profile takes the
-server's default, the same one `POST /v1/sessions` applies to a body with no `profile`; a
-long-lived host always has one, since it refuses to start without it. Whatever the archive says,
+ids, on the same terms as the CLI's `meka session import`, with one difference: the route takes no
+profile for the import. An archive in which a session names no profile is refused with a `422`,
+and `meka --profile <name> session import` is what imports it. Whatever the archive says,
 every session takes the server's approvals switch, a root session the level the server starts a
 new session at, and a sub-agent the lower of that and the level it recorded; a directory the
 archive names that `POST /v1/sessions` would refuse is left out. A profile or project the server

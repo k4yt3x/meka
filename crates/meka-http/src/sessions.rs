@@ -524,8 +524,8 @@ pub(crate) struct SessionCapabilities {
     /// plus an explanatory notice), which is the same outcome without the stall and legible in
     /// the response rather than only in the timing.
     ///
-    /// Defaults to `true`, so a client that declares nothing and an imported `capabilities_json`
-    /// that omits the flag both park rather than refuse without asking.
+    /// Defaults to `true`, so a client that declares nothing parks rather than refuses without
+    /// asking.
     pub(crate) supports_permission_prompts: bool,
     /// When `true`, a prompt raised in a turn no request holds parks whether or not anyone is
     /// attending, and closes only on an answer, the turn's cancellation or its expiry: the

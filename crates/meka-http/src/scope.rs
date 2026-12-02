@@ -5,7 +5,7 @@
 //! [`crate::auth`] for how a token resolves to a [`Principal`].
 //!
 //! The catalog lives here rather than next to the router because two very distant places need to
-//! agree on it: the handlers, which demand a scope, and config resolution, which warns about a
+//! agree on it: the handlers, which demand a scope, and config resolution, which refuses a
 //! configured scope no handler will ever ask for.
 
 use axum::http::StatusCode;

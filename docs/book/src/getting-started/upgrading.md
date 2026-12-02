@@ -91,8 +91,9 @@ for it. The refusal names the scope and the scopes there are: correct it or remo
 
 **An archive's session that names no profile needs `--profile`.** `meka session import` refuses
 an archive in which a session names no profile, where it gave the session `default_profile`:
-import it with `meka --profile <name> session import`. An archive written by 0.59 through 0.64,
-before sessions recorded their profile, still takes the default.
+import it with `meka --profile <name> session import`. `POST /v1/sessions/import` refuses it too
+and takes no profile, so such an archive is imported from the shell. An archive written by 0.59
+through 0.64, before sessions recorded their profile, still takes the default.
 
 **An archive carries every field.** An archive at `format_version` 32 that lacks a field 0.97
 writes, one it writes as `null` included, is refused at import, where a missing field was read as

@@ -105,7 +105,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Over ACP, `/compact`, `/rewind` and `/export` during a turn are refused naming what they ask.
 - On the screen, `/status`, `/usage`, `/import`, `/remove` and the `/mcp` verbs work during a turn.
 - On the screen, a fork whose copy cannot be opened leaves no copy behind.
-- Session archives are `format_version` 31; older archives are brought forward on import.
+- Session archives are `format_version` 32; older archives are brought forward on import.
 - **Breaking:** Over ACP, closing a session that is not open answers `{}`, not an error.
 - **Breaking:** ACP refuses an `additionalDirectories` entry that is missing, a file or masked.
 - ACP records and lists `additionalDirectories` in their canonical spelling, as it does `cwd`.

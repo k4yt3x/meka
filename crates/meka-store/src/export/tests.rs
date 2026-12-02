@@ -243,8 +243,7 @@ fn an_archive_of_another_version_is_refused_by_its_version_before_its_shape() {
 /// The reader takes the current shape alone: a current-version archive missing a field the
 /// exporter always writes is refused by that field, never defaulted. Anything older reaches
 /// the migration module's conversion instead, which is the one place that may fill one in.
-/// `subagent_spec_json` is not in the list: an absent `Option` reads as `null` by serde's own
-/// rule, the same way `title` and `pinned_at` do.
+/// These fields stand for the rest, which `every_key_an_archive_writes_is_required` holds.
 #[test]
 fn a_current_archive_missing_a_field_is_refused_rather_than_defaulted() {
     let mut archive = serde_json::to_value(archive_on("work")).expect("serialize");
