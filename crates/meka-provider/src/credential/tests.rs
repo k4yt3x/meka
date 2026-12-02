@@ -336,116 +336,92 @@ fn a_refresh_that_states_no_expiry_is_not_due_again_immediately() {
     );
 }
 
-/// A refresh as `scope` shapes it, against `endpoint`, read as the one member the tests need.
+/// A refresh that asks under each of `scopes` in turn, against `endpoint`. The request is a
+/// stand-in for a backend's: it says nothing but the scope it was handed, `null` for none.
 async fn refresh_with(
-    endpoint: &testing::ScriptedTokenEndpoint,
-    scope: Option<RefreshScope<'_>>,
+    endpoint: &testing::ScriptedEndpoint,
+    scopes: &[Option<&str>],
 ) -> Result<serde_json::Value> {
+    let scopes: Vec<Option<String>> = scopes
+        .iter()
+        .map(|scope| scope.map(str::to_string))
+        .collect();
+    let client = reqwest::Client::new();
     exchange_refresh_token(RefreshExchange {
-        client: &reqwest::Client::new(),
-        token_url: &endpoint.url,
-        client_id: "a-client",
-        refresh_token: "rt",
+        request: |scope: Option<&str>| {
+            client
+                .post(endpoint.token_url())
+                .json(&serde_json::json!({ "scope": scope }))
+        },
+        scopes: &scopes,
         account: "work",
         context: "OAuth token refresh",
-        scope,
     })
     .await
 }
 
-/// A refresh names a scope only when its backend gives it one: a backend that names none sends
-/// no `scope`, which asks the issuer for the grant as it stands. The whole body is pinned, order
-/// included, since no other test reads it.
+/// An issuer that refuses the scope a refresh names is asked again under the next, which may be
+/// no scope at all. Read from both shapes the official client reads the refusal from.
 #[tokio::test]
-async fn a_refresh_names_a_scope_only_when_its_backend_gives_it_one() {
-    let granted = ("200 OK", r#"{"access_token":"fresh"}"#);
-    let endpoint = testing::ScriptedTokenEndpoint::answering(&[granted, granted]).await;
-
-    refresh_with(&endpoint, None).await.expect("a refresh");
-    refresh_with(
-        &endpoint,
-        Some(RefreshScope {
-            requested: "user:profile user:inference",
-            after_invalid_scope: Some("user:inference"),
-        }),
-    )
-    .await
-    .expect("a refresh");
-
-    assert_eq!(endpoint.requests(), [
-        r#"{"client_id":"a-client","grant_type":"refresh_token","refresh_token":"rt"}"#,
-        r#"{"client_id":"a-client","grant_type":"refresh_token","refresh_token":"rt","scope":"user:profile user:inference"}"#,
-    ]);
-}
-
-/// An issuer that refuses the scope a refresh names is asked once more, for the other scope the
-/// backend gave, with the same refresh token: the refusal spent nothing. Read from both shapes
-/// the official client reads the code from.
-#[tokio::test]
-async fn a_refused_scope_is_asked_for_once_more_as_the_other_scope() {
-    for refusal in [
-        r#"{"error":"invalid_scope","error_description":"no such scope"}"#,
-        r#"{"error":{"type":"invalid_scope","message":"no such scope"}}"#,
+async fn a_refused_scope_is_asked_for_again_as_the_next() {
+    for (refusal, next, asked) in [
+        (
+            r#"{"error":"invalid_scope","error_description":"no such scope"}"#,
+            Some("narrow"),
+            r#"{"scope":"narrow"}"#,
+        ),
+        (
+            r#"{"error":{"type":"invalid_scope","message":"no such scope"}}"#,
+            None,
+            r#"{"scope":null}"#,
+        ),
     ] {
-        let endpoint = testing::ScriptedTokenEndpoint::answering(&[
+        let endpoint = testing::ScriptedEndpoint::answering(&[
             ("400 Bad Request", refusal),
             ("200 OK", r#"{"access_token":"fresh"}"#),
         ])
         .await;
 
-        let answer = refresh_with(
-            &endpoint,
-            Some(RefreshScope {
-                requested: "wide narrow",
-                after_invalid_scope: Some("narrow"),
-            }),
-        )
-        .await
-        .expect("the second request is granted");
+        let answer = refresh_with(&endpoint, &[Some("wide narrow"), next])
+            .await
+            .expect("the second request is granted");
 
         assert_eq!(answer["access_token"], "fresh");
-        assert_eq!(endpoint.requests(), [
-            r#"{"client_id":"a-client","grant_type":"refresh_token","refresh_token":"rt","scope":"wide narrow"}"#,
-            r#"{"client_id":"a-client","grant_type":"refresh_token","refresh_token":"rt","scope":"narrow"}"#,
-        ]);
+        assert_eq!(endpoint.bodies(), [r#"{"scope":"wide narrow"}"#, asked]);
     }
 }
 
 /// A refusal stands, as the login to redo it is everywhere else, when there is nothing left to
-/// ask: no other scope was given, the other scope was refused too, or the refusal is of something
-/// other than the scope, which no other scope answers.
+/// ask: no other scope was given, the last was refused too, or the refusal is of something other
+/// than the scope, which no other scope answers.
 #[tokio::test]
 async fn a_refusal_stands_when_no_other_scope_answers_it() {
     let refused_scope = ("400 Bad Request", r#"{"error":"invalid_scope"}"#);
     let refused_grant = ("400 Bad Request", r#"{"error":"invalid_grant"}"#);
     let unavailable = ("503 Service Unavailable", r#"{"error":"invalid_scope"}"#);
-    for (answers, other, requests, spent) in [
-        (vec![refused_scope], None, 1, true),
-        (vec![refused_scope, refused_scope], Some("narrow"), 2, true),
-        (vec![refused_grant], Some("narrow"), 1, true),
-        (vec![unavailable], Some("narrow"), 1, false),
+    let one: &[Option<&str>] = &[Some("wide narrow")];
+    let two: &[Option<&str>] = &[Some("wide narrow"), Some("narrow")];
+    for (answers, scopes, requests, spent) in [
+        (vec![refused_scope], one, 1, true),
+        (vec![refused_scope, refused_scope], two, 2, true),
+        (vec![refused_grant], two, 1, true),
+        (vec![unavailable], two, 1, false),
     ] {
-        let endpoint = testing::ScriptedTokenEndpoint::answering(&answers).await;
+        let endpoint = testing::ScriptedEndpoint::answering(&answers).await;
 
-        let error = refresh_with(
-            &endpoint,
-            Some(RefreshScope {
-                requested: "wide narrow",
-                after_invalid_scope: other,
-            }),
-        )
-        .await
-        .expect_err("nothing was granted");
+        let error = refresh_with(&endpoint, scopes)
+            .await
+            .expect_err("nothing was granted");
 
         assert_eq!(
             matches!(error, MekaError::AccountLoginSpent { .. }),
             spent,
-            "{answers:?} with {other:?}: {error}"
+            "{answers:?} under {scopes:?}: {error}"
         );
         assert_eq!(
             endpoint.requests().len(),
             requests,
-            "{answers:?} with {other:?}"
+            "{answers:?} under {scopes:?}"
         );
     }
 }

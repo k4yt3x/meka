@@ -894,6 +894,48 @@ async fn what_the_codex_token_endpoint_answered_decides_whether_a_refresh_is_ret
     }
 }
 
+/// A refresh names no scope, as Codex names none. The whole body is pinned, since nothing else
+/// reads it.
+#[tokio::test]
+async fn a_refresh_names_no_scope() {
+    let endpoint = crate::credential::testing::ScriptedEndpoint::answering(&[(
+        "200 OK",
+        r#"{"access_token":"fresh"}"#,
+    )])
+    .await;
+    let provider = ChatGptSubscriptionProvider::from_settings(
+        crate::ProviderBuilder::new(
+            meka_base::config::Backend::ChatGptSubscription,
+            AuthCredential::OAuthToken {
+                access_token: "stale".to_string(),
+                refresh_token: Some("rt".to_string()),
+                expires_at: Some(crate::credential::now_epoch_millis()),
+                account_id: None,
+                scopes: None,
+            },
+            "gpt-5".to_string(),
+        )
+        .base_url(None)
+        .client_id(None)
+        .oauth_token_url(Some(endpoint.token_url()))
+        .token_store(None)
+        .credential_key(Some("work".to_string()))
+        .effort(None)
+        .max_output_tokens(None),
+    )
+    .expect("build test provider");
+
+    provider
+        .ensure_valid_credential()
+        .await
+        .expect("the refresh is granted");
+
+    assert_eq!(endpoint.bodies(), [format!(
+        r#"{{"client_id":"{}","grant_type":"refresh_token","refresh_token":"rt"}}"#,
+        crate::DEFAULT_CHATGPT_SUBSCRIPTION_CLIENT_ID
+    )]);
+}
+
 #[tokio::test]
 async fn aggregate_stream_folds_events_into_message() {
     // chatgpt-subscription is streaming-only; it satisfies `complete` by folding its own SSE.

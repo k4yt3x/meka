@@ -464,7 +464,7 @@ fn a_workers_turn_names_the_general_purpose_agent_type() {
         "Bearer x",
         "session",
         None,
-        Some(&worker),
+        &worker,
     )
     .build()
     .unwrap();
@@ -485,7 +485,7 @@ fn request_hints_sit_between_x_app_and_the_client_request_id() {
             "Bearer x",
             "session",
             Some("oauth-2025-04-20"),
-            Some(&attribution),
+            &attribution,
         )
         .build()
         .unwrap();
@@ -593,7 +593,7 @@ fn the_first_party_class_is_main_but_for_a_workers_turn() {
             "Bearer x",
             "session",
             Some("oauth-2025-04-20"),
-            Some(&attribution),
+            &attribution,
         )
         .build()
         .unwrap();

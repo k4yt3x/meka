@@ -116,6 +116,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A failure that is Meka's own reads `internal error; the reason is in the Meka log` everywhere.
 - `claude-subscription` matches Claude Code 2.1.334, its new header and login scopes included.
 - A `claude-subscription` token refresh names its scopes, as Claude Code's does.
+- `claude-subscription` logins, refreshes and account reads are worded as Claude Code words them.
 - `chatgpt-subscription` sends Codex 0.173.0's user agent.
 
 ### Removed

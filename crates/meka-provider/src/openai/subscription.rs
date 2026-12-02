@@ -341,6 +341,13 @@ impl ChatGptSubscriptionProvider {
     ) -> Result<AuthCredential> {
         tracing::info!("refreshing Codex OAuth token");
 
+        #[derive(serde::Serialize)]
+        struct RefreshRequest<'a> {
+            client_id: &'a str,
+            grant_type: &'static str,
+            refresh_token: &'a str,
+        }
+
         #[derive(Deserialize)]
         struct RefreshResponse {
             id_token: Option<String>,
@@ -349,17 +356,23 @@ impl ChatGptSubscriptionProvider {
         }
 
         // The exchange itself is shared with the Claude backend; what is this backend's own is
-        // everything below, because ChatGPT's issuer states neither an expiry nor an account and
-        // both have to be read out of the JWTs it returns.
+        // the request and everything below, because ChatGPT's issuer states neither an expiry nor
+        // an account and both have to be read out of the JWTs it returns.
         let data: RefreshResponse =
             crate::credential::exchange_refresh_token(crate::credential::RefreshExchange {
-                client: &self.client,
-                token_url: &self.oauth_token_url,
-                client_id: &self.client_id,
-                refresh_token,
+                // No scope: Codex names none.
+                request: |_scope: Option<&str>| {
+                    self.client
+                        .post(&self.oauth_token_url)
+                        .json(&RefreshRequest {
+                            client_id: &self.client_id,
+                            grant_type: "refresh_token",
+                            refresh_token,
+                        })
+                },
+                scopes: &[None],
                 account: self.credential.account(),
                 context: "Codex OAuth token refresh",
-                scope: None,
             })
             .await?;
 

@@ -1154,16 +1154,25 @@ async fn exchange_claude_code(
     // the reply is read under the same bound as every other.
     let client = meka_provider::build_http_client("claude-subscription", |builder| builder)?;
     let never = tokio_util::sync::CancellationToken::new();
-    let response = client
-        .post(token_url)
-        .json(&serde_json::json!({
-            "grant_type": "authorization_code",
-            "code": code,
-            "code_verifier": code_verifier,
-            "redirect_uri": REDIRECT_URI,
-            "client_id": client_id,
-            "state": state,
-        }))
+    /// The exchange's body, in Claude Code 2.1.334's key order.
+    #[derive(serde::Serialize)]
+    struct CodeExchange<'a> {
+        grant_type: &'static str,
+        code: &'a str,
+        redirect_uri: &'static str,
+        client_id: &'a str,
+        code_verifier: &'a str,
+        state: &'a str,
+    }
+    let response = meka_provider::claude_token_headers(client.post(token_url))
+        .json(&CodeExchange {
+            grant_type: "authorization_code",
+            code,
+            redirect_uri: REDIRECT_URI,
+            client_id,
+            code_verifier,
+            state,
+        })
         .send()
         .await
         .map_err(|error| ExchangeFailed(error.into()))?;

@@ -650,8 +650,9 @@ fn stainless_os() -> &'static str {
 /// transport's own `Connection` / `Host` / `Accept-Encoding` / `Content-Length` after it.
 /// `reqwest`'s `HeaderMap` iterates in insertion order, so inserting in that order reproduces it.
 ///
-/// `attribution` adds what Claude Code says about the request itself; the OAuth account
-/// endpoints pass `None`, since a GET there has no request to classify.
+/// `attribution` adds what Claude Code says about the request itself. The account reads and the
+/// token endpoint's requests are not worded here: the client makes those outside the SDK, with
+/// [`AccountRead::apply_headers`] and [`apply_token_headers`].
 ///
 /// Two parts of it are outside Meka's reach and stay different. Header *names* go out lowercased
 /// (`http::HeaderName` normalizes, and HTTP/2 requires it anyway, so this is invisible on the real
@@ -672,7 +673,7 @@ pub(super) fn apply_headers(
     auth_header_value: &str,
     session_id: &str,
     betas: Option<&str>,
-    attribution: Option<&crate::Attribution>,
+    attribution: &crate::Attribution,
 ) -> reqwest::RequestBuilder {
     let mut request = request
         .header("Accept", "application/json")
@@ -696,17 +697,100 @@ pub(super) fn apply_headers(
         request = request.header("anthropic-beta", betas);
     }
 
-    let mut request = request
+    let request = request
         .header("anthropic-dangerous-direct-browser-access", "true")
         .header("anthropic-version", "2023-06-01")
         .header("x-app", "cli");
-    if let Some(attribution) = attribution {
-        request = apply_request_hints(request, attribution);
-    }
-    request
+    apply_request_hints(request, attribution)
         // Per-request, not from an SDK helper.
         .header("x-client-request-id", Uuid::new_v4().to_string())
         .header("Accept-Encoding", "gzip, deflate, br, zstd")
+}
+
+/// What Claude Code 2.1.334's HTTP library puts on every request made through it, the token
+/// endpoint's and the account reads': the library's own `Accept` and the encodings it decodes.
+/// These go through axios over the Node HTTP adapter, not through the Stainless SDK a completion
+/// uses, so they carry none of [`apply_headers`]' set (2.1.334 token capture).
+const HTTP_LIBRARY_ACCEPT: &str = "application/json, text/plain, */*";
+const HTTP_LIBRARY_ACCEPT_ENCODING: &str = "gzip, compress, deflate, br";
+/// The user agent of that library, which Claude Code 2.1.334 leaves on the requests to its token
+/// endpoint and replaces on every other. Moves with the client, like the Stainless versions.
+const HTTP_LIBRARY_USER_AGENT: &str = "axios/1.15.2";
+
+/// The headers Claude Code 2.1.334 sends to its token endpoint, on a login's code exchange and on
+/// a refresh alike, in its order.
+pub fn apply_token_headers(request: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+    request
+        .header("Accept", HTTP_LIBRARY_ACCEPT)
+        .header("Content-Type", "application/json")
+        .header("User-Agent", HTTP_LIBRARY_USER_AGENT)
+        .header("Accept-Encoding", HTTP_LIBRARY_ACCEPT_ENCODING)
+}
+
+/// A refresh's body, in Claude Code 2.1.334's key order.
+#[derive(serde::Serialize)]
+pub(super) struct RefreshRequest<'a> {
+    pub(super) grant_type: &'static str,
+    pub(super) refresh_token: &'a str,
+    pub(super) client_id: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) scope: Option<&'a str>,
+}
+
+/// An account read Claude Code 2.1.334 makes, each with the headers its capture shows: the client
+/// words the four differently, and none of them as it words a completion.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum AccountRead {
+    /// The usage windows, which the client reads for `/usage`.
+    Usage,
+    /// The account's profile, which the client reads at a login.
+    Profile,
+    /// The account's role in its organization, which the client reads at a login.
+    Roles,
+    /// The day the organization first used Claude Code.
+    FirstTokenDate,
+}
+
+impl AccountRead {
+    /// The read's path under the API's origin.
+    pub(super) const fn path(self) -> &'static str {
+        match self {
+            Self::Usage => "/api/oauth/usage",
+            Self::Profile => "/api/oauth/profile",
+            Self::Roles => "/api/oauth/claude_cli/roles",
+            Self::FirstTokenDate => "/api/organization/claude_code_first_token_date",
+        }
+    }
+
+    /// The read's headers, in the client's order. Two reads name the CLI as a completion does and
+    /// carry the OAuth beta; the two a login makes name the product alone and carry none, and the
+    /// profile's asks past any cache. A `Content-Type` goes where the client sends one, though no
+    /// read has a body.
+    pub(super) fn apply_headers(
+        self,
+        request: reqwest::RequestBuilder,
+        authorization: &str,
+    ) -> reqwest::RequestBuilder {
+        let mut request = request.header("Accept", HTTP_LIBRARY_ACCEPT);
+        if matches!(self, Self::Usage | Self::Profile) {
+            request = request.header("Content-Type", "application/json");
+        }
+        let user_agent = match self {
+            Self::Usage | Self::FirstTokenDate => claude_user_agent(),
+            Self::Profile | Self::Roles => format!("claude-code/{CC_VERSION}"),
+        };
+        let request = request
+            .header("User-Agent", user_agent)
+            .header("Authorization", authorization);
+        let request = match self {
+            Self::Usage | Self::FirstTokenDate => {
+                request.header("anthropic-beta", "oauth-2025-04-20")
+            }
+            Self::Profile => request.header("Cache-Control", "no-cache"),
+            Self::Roles => request,
+        };
+        request.header("Accept-Encoding", HTTP_LIBRARY_ACCEPT_ENCODING)
+    }
 }
 
 /// The headers Claude Code 2.1.334 adds about the request itself, in the sorted position the

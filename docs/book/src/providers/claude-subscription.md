@@ -107,7 +107,7 @@ The OAuth client id defaults to Claude Code's client id but can be overridden pe
 
 **Token refresh URL:** defaults to `https://platform.claude.com/v1/oauth/token`. Configurable via `oauth_token_url` on the account.
 
-**Refresh scope:** a refresh names its scope as Claude Code's does. A token that carries `user:inference`, on an account that keeps Claude Code's client id, asks for `user:profile`, `user:inference`, `user:sessions:claude_code`, `user:mcp_servers`, `user:file_upload` and `user:plugins`, then those of `user:projects:read`, `user:projects:write` and `user:privacy_consents:write` it already carries; when the authorization server answers `invalid_scope`, Meka asks once more, for the scopes the token carries. Any other token asks for the scopes it carries. Those are what the server stated when it issued the token, at the login or the last refresh, and are kept with it in the store; a token whose scopes the server has not stated is refreshed without naming any, which asks for the grant as it stands.
+**Refresh scope:** a refresh names its scope as Claude Code's does. On an account that keeps Claude Code's client id it asks for `user:profile`, `user:inference`, `user:sessions:claude_code`, `user:mcp_servers`, `user:file_upload` and `user:plugins`, then those of `user:projects:read`, `user:projects:write` and `user:privacy_consents:write` the token already carries. When the authorization server answers `invalid_scope`, Meka asks once more: for the scopes the token carries, or with no scope when none are recorded, which asks for the grant as it stands. On an account with a `client_id` of its own a refresh asks for the scopes the token carries, and names none until they are recorded. The scopes a token carries are what the server stated when it issued the token, at the login or the last refresh, and are kept with it in the store.
 
 ## Supported models
 
@@ -126,7 +126,7 @@ Meka forwards the model string verbatim and doesn't gate which strings are valid
 - `anthropic-beta: <comma-separated beta list>` (computed per request, see below)
 - `x-app: cli`
 - `User-Agent: claude-cli/<version> (external, cli)`
-- `X-Claude-Code-Session-Id: <uuid>`: the session's id, and on a sub-agent's request the id of the session at the root of its family, so a conversation and its sub-agents are one session to the endpoint; an account call (usage, profile), which belongs to no session, carries an id minted once per process
+- `X-Claude-Code-Session-Id: <uuid>`: the session's id, and on a sub-agent's request the id of the session at the root of its family, so a conversation and its sub-agents are one session to the endpoint
 - Stainless SDK identification headers (`x-stainless-*`)
 - `x-claude-code-request-class`: `main` for a turn of the conversation, `subagent` for a sub-agent's turn (with `x-claude-code-agent-type: general-purpose`, the built-in agent an `Agent` call without a custom definition runs), `compaction` for a compaction's requests
 - `x-claude-1p-request-class`: the same request under Claude Code's first-party name for its class: `main` for a turn of the conversation and for every compaction's requests, `blocking-subagent` for a sub-agent's turn
@@ -138,6 +138,20 @@ Meka forwards the model string verbatim and doesn't gate which strings are valid
 - `x-claude-code-sandy-plover`: on every request, the tools the session and its sub-agents have called, each once and first call first (a call counts once it reaches its tool, refused or not; a name no tool answers to never does, nor a tool this backend does not carry), as a JSON array of `{"name": …}` with `"mcp": true` on an MCP server's tool; `[]` before the first call. The list survives a compaction and a resume. A name outside `A-Z`, `a-z`, `0-9` and `_.:-`, or longer than 256 bytes, is listed as `unreadable-tools-used-before-summary`. Past 64 entries or 7168 bytes the list opens on that name and carries as many of the rest as fit
 
 These are what Claude Code 2.1.334 says about each request; for the two compaction facts it keeps a first-party name and a gateway-hint name and sends both.
+
+### Account and token requests
+
+The requests outside a conversation are the ones Claude Code 2.1.334 makes through its HTTP library rather than its API client, and Meka words them the same way. Each carries `Accept: application/json, text/plain, */*` and `Accept-Encoding: gzip, compress, deflate, br`, none of the headers above, and:
+
+| Request | Made by | Also carries |
+|---|---|---|
+| `POST {oauth_token_url}` | a login's code exchange, a refresh | `Content-Type: application/json`, `User-Agent: axios/1.15.2` |
+| `GET /api/oauth/usage` | `meka account usage`, `/usage` | `Content-Type: application/json`, `User-Agent: claude-cli/<version> (external, cli)`, `Authorization`, `anthropic-beta: oauth-2025-04-20` |
+| `GET /api/oauth/profile` | `meka account whoami` | `Content-Type: application/json`, `User-Agent: claude-code/<version>`, `Authorization`, `Cache-Control: no-cache` |
+| `GET /api/oauth/claude_cli/roles` | `meka account whoami` | `User-Agent: claude-code/<version>`, `Authorization` |
+| `GET /api/organization/claude_code_first_token_date` | `meka account stats` | `User-Agent: claude-cli/<version> (external, cli)`, `Authorization`, `anthropic-beta: oauth-2025-04-20` |
+
+The body of a token request lists its members in Claude Code's order: `grant_type`, `code`, `redirect_uri`, `client_id`, `code_verifier`, `state` for a code exchange, and `grant_type`, `refresh_token`, `client_id`, `scope` for a refresh.
 
 ### Beta header
 

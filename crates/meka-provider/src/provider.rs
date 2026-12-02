@@ -65,6 +65,9 @@ use meka_base::{
 };
 use meka_store::AuthCredential;
 
+/// The headers Claude Code sends to its token endpoint, which a `claude-subscription` login's
+/// code exchange carries as a refresh does.
+pub use self::anthropic::subscription::apply_token_headers as claude_token_headers;
 pub use self::{registry::*, types::*};
 
 /// Claude Code's OAuth client id, which the `claude-subscription` backend authenticates as.
@@ -466,8 +469,8 @@ impl Attribution {
     }
 
     /// Whether this request reports `diagnostics.previous_message_id`: a turn of the conversation,
-    /// a worker's included, or a compaction carrying copies of the turn's slots. A request built
-    /// with no attribution, as the account calls are, carries no message slot and reports none.
+    /// a worker's included, or a compaction carrying copies of the turn's slots. A request nothing
+    /// attributes carries no message slot and reports none.
     pub(crate) fn is_conversation_turn(&self) -> bool {
         self.previous_message.is_some()
     }

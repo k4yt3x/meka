@@ -3029,64 +3029,44 @@ const LOGIN_SCOPES: &str = "org:create_api_key user:profile user:inference \
 const CLIENT_SCOPES: &str = "user:profile user:inference user:sessions:claude_code \
                              user:mcp_servers user:file_upload user:plugins";
 
-/// The scope Claude Code 2.1.334 names on a refresh, read from the client. A token that can run a
-/// turn, under the client's own id, names the client's six and then the project and consent
-/// scopes it already carries, in its order, and has its own scopes to ask for when that is
-/// refused, unless they are the same scopes in any order. A token that cannot run a turn, or one
-/// issued to another client, names its own and has nothing else to ask for.
+/// The scope each request of a refresh names, read from Claude Code 2.1.334 and seen in its
+/// requests. Under the client's own id the first is the client's six, then the project and
+/// consent scopes the token carries, in its order, whatever else it carries or whether anything
+/// is recorded of it; the next is what the token is recorded as carrying, or no scope when
+/// nothing is, and there is none when that would be the same scopes in any order. Under an
+/// account's own client id the only request names what the token carries, or nothing.
 #[test]
-fn a_refresh_names_the_scope_claude_code_names_for_the_token() {
-    let named = |scopes: &str, issued_to_claude_code: bool| {
-        let held = meka_base::oauth::stated_scopes(Some(scopes)).expect("scopes");
-        let (requested, after_invalid_scope) = refresh_scope(&held, issued_to_claude_code);
-        if let Some(other) = &after_invalid_scope {
-            assert_eq!(other, scopes, "the other scope is the token's own");
-        }
-        (requested, after_invalid_scope.is_some())
+fn a_refresh_names_the_scopes_claude_code_names_and_then_the_tokens_own() {
+    let named = |held: Option<&str>, issued_to_claude_code: bool| {
+        let held = held.map(|held| meka_base::oauth::stated_scopes(Some(held)).expect("scopes"));
+        refresh_scopes(held.as_deref(), issued_to_claude_code)
     };
+    let scope = |scope: &str| Some(scope.to_string());
 
-    assert_eq!(
-        named(LOGIN_SCOPES, true),
-        (format!("{CLIENT_SCOPES} user:privacy_consents:write"), true)
-    );
-    assert_eq!(
-        named("user:inference", true),
-        (CLIENT_SCOPES.to_string(), true)
-    );
-    assert_eq!(
-        named(
-            "user:projects:write user:inference user:projects:read user:projects:write",
-            true
-        ),
-        (
-            format!("{CLIENT_SCOPES} user:projects:write user:projects:read"),
-            true
-        )
-    );
-    assert_eq!(
-        named(CLIENT_SCOPES, true),
-        (CLIENT_SCOPES.to_string(), false)
-    );
-    assert_eq!(
-        named(
-            "user:file_upload user:inference user:mcp_servers user:plugins user:profile \
-             user:sessions:claude_code",
-            true
-        ),
-        (CLIENT_SCOPES.to_string(), false)
-    );
-    assert_eq!(
-        named("user:inference user:inference user:profile", true),
-        (CLIENT_SCOPES.to_string(), true)
-    );
-    assert_eq!(
-        named("user:profile org:desktop_config", true),
-        ("user:profile org:desktop_config".to_string(), false)
-    );
-    assert_eq!(
-        named(LOGIN_SCOPES, false),
-        (LOGIN_SCOPES.to_string(), false)
-    );
+    assert_eq!(named(Some(LOGIN_SCOPES), true), [
+        scope(&format!("{CLIENT_SCOPES} user:privacy_consents:write")),
+        scope(LOGIN_SCOPES)
+    ]);
+    assert_eq!(named(None, true), [scope(CLIENT_SCOPES), None]);
+    assert_eq!(named(Some("user:profile org:desktop_config"), true), [
+        scope(CLIENT_SCOPES),
+        scope("user:profile org:desktop_config")
+    ]);
+    let twice = "user:projects:write user:inference user:projects:read user:projects:write";
+    assert_eq!(named(Some(twice), true), [
+        scope(&format!(
+            "{CLIENT_SCOPES} user:projects:write user:projects:read"
+        )),
+        scope(twice)
+    ]);
+    assert_eq!(named(Some(CLIENT_SCOPES), true), [scope(CLIENT_SCOPES)]);
+    let as_the_issuer_states_them = "user:file_upload user:inference user:mcp_servers \
+                                     user:plugins user:profile user:sessions:claude_code";
+    assert_eq!(named(Some(as_the_issuer_states_them), true), [scope(
+        CLIENT_SCOPES
+    )]);
+    assert_eq!(named(Some(LOGIN_SCOPES), false), [scope(LOGIN_SCOPES)]);
+    assert_eq!(named(None, false), [None]);
 }
 
 /// A Claude provider whose token is due, built from `scopes` as its row records them and issued
@@ -3099,9 +3079,9 @@ async fn provider_due_a_refresh(
 ) -> (
     ClaudeSubscriptionProvider,
     Arc<meka_store::TokenStore>,
-    crate::credential::testing::ScriptedTokenEndpoint,
+    crate::credential::testing::ScriptedEndpoint,
 ) {
-    let endpoint = crate::credential::testing::ScriptedTokenEndpoint::answering(answers).await;
+    let endpoint = crate::credential::testing::ScriptedEndpoint::answering(answers).await;
     let credential = AuthCredential::OAuthToken {
         access_token: "stale".to_string(),
         refresh_token: Some("rt".to_string()),
@@ -3122,7 +3102,7 @@ async fn provider_due_a_refresh(
         )
         .base_url(None)
         .client_id(client_id.map(str::to_string))
-        .oauth_token_url(Some(endpoint.url.clone()))
+        .oauth_token_url(Some(endpoint.token_url()))
         .token_store(Some(Arc::clone(&token_store)))
         .credential_key(Some("work".to_string()))
         .thinking(ThinkingMode::Off, 10000)
@@ -3149,12 +3129,46 @@ async fn recorded_scopes(token_store: &meka_store::TokenStore) -> Option<Vec<Str
     }
 }
 
-/// A refresh names the scope the official client names for the token it holds, and the row
-/// records the scopes the answer states, which the next refresh is built from. A token whose
-/// scopes no answer has stated is refreshed without naming any, and stays that way while the
-/// issuer states none; one issued to an account's own client names the scopes it carries.
+/// A refresh is the request Claude Code 2.1.334 sends its token endpoint, as its capture shows
+/// it: the body's members in the client's order, and the four headers of the HTTP library the
+/// client reaches that endpoint with, none of a completion's among them.
 #[tokio::test]
-async fn a_refresh_names_its_scopes_once_the_issuer_has_stated_them() {
+async fn a_refresh_is_worded_as_claude_code_words_it() {
+    let (provider, _token_store, endpoint) =
+        provider_due_a_refresh(Some(CLIENT_SCOPES), None, &[(
+            "200 OK",
+            r#"{"access_token":"fresh","refresh_token":"rt-2","expires_in":3600}"#,
+        )])
+        .await;
+
+    provider
+        .ensure_valid_credential()
+        .await
+        .expect("the refresh is granted");
+
+    let header = |name: &str, value: &str| (name.to_string(), value.to_string());
+    assert_eq!(endpoint.requests(), [
+        crate::credential::testing::ReceivedRequest {
+            line: "POST /token".to_string(),
+            headers: vec![
+                header("accept", "application/json, text/plain, */*"),
+                header("content-type", "application/json"),
+                header("user-agent", "axios/1.15.2"),
+                header("accept-encoding", "gzip, compress, deflate, br"),
+            ],
+            body: format!(
+                r#"{{"grant_type":"refresh_token","refresh_token":"rt","client_id":"{DEFAULT_CLAUDE_SUBSCRIPTION_CLIENT_ID}","scope":"{CLIENT_SCOPES}"}}"#
+            ),
+        }
+    ]);
+}
+
+/// A refresh names the scope the official client names for the token it holds, and the row
+/// records the scopes the answer states, which the next refresh is built from. A token nothing
+/// is recorded of asks for the client's six all the same, as the client does; one issued to an
+/// account's own client names the scopes it carries, and none until they are recorded.
+#[tokio::test]
+async fn a_refresh_names_its_scopes_and_records_what_the_issuer_states() {
     const NARROWED: &str = "user:profile user:inference user:sessions:claude_code \
                             user:mcp_servers user:file_upload user:plugins \
                             user:privacy_consents:write";
@@ -3166,12 +3180,14 @@ async fn a_refresh_names_its_scopes_once_the_issuer_has_stated_them() {
     let silent = r#"{"access_token":"fresh","refresh_token":"rt-2","expires_in":3600}"#;
     let login = Some(LOGIN_SCOPES);
     let narrowed = Some(NARROWED);
+    let six = Some(CLIENT_SCOPES);
     for (recorded, client_id, answer, named, then_recorded) in [
         (login, None, stating, narrowed, narrowed),
-        (None, None, stating, None, narrowed),
-        (None, None, silent, None, None),
+        (None, None, stating, six, narrowed),
+        (None, None, silent, six, None),
         (login, None, silent, narrowed, None),
         (login, OWN_CLIENT, silent, login, None),
+        (None, OWN_CLIENT, stating, None, narrowed),
     ] {
         let (provider, token_store, endpoint) =
             provider_due_a_refresh(recorded, client_id, &[("200 OK", answer)]).await;
@@ -3195,8 +3211,9 @@ async fn a_refresh_names_its_scopes_once_the_issuer_has_stated_them() {
 }
 
 /// An issuer that refuses the client's scopes is asked for the token's own, as the official
-/// client asks; a token that named its own scopes to begin with has nothing else to ask for, and
-/// the refusal is the login to redo.
+/// client asks, and for the grant as it stands when nothing is recorded of the token. A token
+/// that named its own scopes to begin with has nothing else to ask for, and the refusal is the
+/// login to redo.
 #[tokio::test]
 async fn a_refused_refresh_scope_falls_back_to_the_tokens_own() {
     let refused = ("400 Bad Request", r#"{"error":"invalid_scope"}"#);
@@ -3205,24 +3222,43 @@ async fn a_refused_refresh_scope_falls_back_to_the_tokens_own() {
         r#"{"access_token":"fresh","refresh_token":"rt-2","expires_in":3600}"#,
     );
 
-    let (provider, _token_store, endpoint) =
-        provider_due_a_refresh(Some("user:inference user:profile"), None, &[
-            refused, granted,
-        ])
-        .await;
-    let (_, header) = provider
-        .ensure_valid_credential()
-        .await
-        .expect("the token's own scopes are granted");
-    assert_eq!(header, "Bearer fresh");
-    assert_eq!(endpoint.scopes(), [
-        Some(CLIENT_SCOPES.to_string()),
-        Some("user:inference user:profile".to_string())
-    ]);
-
-    for own in ["user:profile user:mcp_servers", CLIENT_SCOPES] {
+    for (recorded, then) in [
+        (
+            Some("user:inference user:profile"),
+            Some("user:inference user:profile"),
+        ),
+        (
+            Some("user:profile org:desktop_config"),
+            Some("user:profile org:desktop_config"),
+        ),
+        (None, None),
+    ] {
         let (provider, _token_store, endpoint) =
-            provider_due_a_refresh(Some(own), None, &[refused, granted]).await;
+            provider_due_a_refresh(recorded, None, &[refused, granted]).await;
+        let (_, header) = provider
+            .ensure_valid_credential()
+            .await
+            .expect("the second request is granted");
+        assert_eq!(header, "Bearer fresh", "{recorded:?}");
+        assert_eq!(
+            endpoint.scopes(),
+            [Some(CLIENT_SCOPES.to_string()), then.map(str::to_string)],
+            "{recorded:?}"
+        );
+        assert_eq!(
+            endpoint
+                .bodies()
+                .get(1)
+                .is_some_and(|body| body.contains("scope")),
+            then.is_some(),
+            "a request that names no scope has no such member: {:?}",
+            endpoint.bodies()
+        );
+    }
+
+    for (own, client_id) in [(CLIENT_SCOPES, None), (LOGIN_SCOPES, Some("an-own-client"))] {
+        let (provider, _token_store, endpoint) =
+            provider_due_a_refresh(Some(own), client_id, &[refused, granted]).await;
         let error = provider
             .ensure_valid_credential()
             .await
@@ -3232,6 +3268,68 @@ async fn a_refused_refresh_scope_falls_back_to_the_tokens_own() {
             "{own}: {error}"
         );
         assert_eq!(endpoint.scopes(), [Some(own.to_string())], "{own}");
+    }
+}
+
+/// Each account read goes out as Claude Code 2.1.334 words that read, which is none of the ways
+/// it words a completion: to its own path, under the user agent the client gives it, with the
+/// OAuth beta only where the client sends it.
+#[tokio::test]
+async fn each_account_read_is_worded_as_claude_code_words_it() {
+    let endpoint = crate::credential::testing::ScriptedEndpoint::answering(&[
+        ("200 OK", "{}"),
+        ("200 OK", r#"{"account":{"email":"user@example.com"}}"#),
+        ("200 OK", r#"{"organization_role":"admin"}"#),
+        ("200 OK", r#"{"first_token_date":"2026-01-01"}"#),
+    ])
+    .await;
+    let provider = provider_with_a_live_token(endpoint.base_url.clone());
+
+    provider.fetch_usage().await.expect("usage");
+    let identity = provider
+        .fetch_identity()
+        .await
+        .expect("identity")
+        .expect("this backend has one");
+    assert_eq!(identity.role.as_deref(), Some("admin"));
+    provider.fetch_usage_stats().await.expect("stats");
+
+    const ACCEPT: (&str, &str) = ("accept", "application/json, text/plain, */*");
+    const JSON: (&str, &str) = ("content-type", "application/json");
+    const CLI: (&str, &str) = ("user-agent", "claude-cli/2.1.334 (external, cli)");
+    const PRODUCT: (&str, &str) = ("user-agent", "claude-code/2.1.334");
+    const BEARER: (&str, &str) = ("authorization", "Bearer access-test");
+    const BETA: (&str, &str) = ("anthropic-beta", "oauth-2025-04-20");
+    const ENCODINGS: (&str, &str) = ("accept-encoding", "gzip, compress, deflate, br");
+    let expected: [(&str, &[(&str, &str)]); 4] = [
+        ("GET /api/oauth/usage", &[
+            ACCEPT, JSON, CLI, BEARER, BETA, ENCODINGS,
+        ]),
+        ("GET /api/oauth/profile", &[
+            ACCEPT,
+            JSON,
+            PRODUCT,
+            BEARER,
+            ("cache-control", "no-cache"),
+            ENCODINGS,
+        ]),
+        ("GET /api/oauth/claude_cli/roles", &[
+            ACCEPT, PRODUCT, BEARER, ENCODINGS,
+        ]),
+        ("GET /api/organization/claude_code_first_token_date", &[
+            ACCEPT, CLI, BEARER, BETA, ENCODINGS,
+        ]),
+    ];
+    let seen = endpoint.requests();
+    assert_eq!(seen.len(), expected.len(), "{seen:?}");
+    for (request, (line, headers)) in seen.iter().zip(expected) {
+        assert_eq!(request.line, line);
+        let sent: Vec<(&str, &str)> = request
+            .headers
+            .iter()
+            .map(|(name, value)| (name.as_str(), value.as_str()))
+            .collect();
+        assert_eq!(sent, headers, "{line}");
     }
 }
 

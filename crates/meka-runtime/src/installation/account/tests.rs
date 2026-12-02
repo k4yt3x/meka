@@ -882,6 +882,53 @@ async fn the_codex_exchange_posts_to_the_profiles_token_endpoint() {
     );
 }
 
+/// A token endpoint that answers one request with `answer` and hands back what it was sent: the
+/// header lines but `host` and `content-length`, and the body.
+fn answering_token_endpoint(
+    answer: String,
+) -> (String, std::thread::JoinHandle<(Vec<String>, String)>) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    let port = listener.local_addr().expect("addr").port();
+    let received = std::thread::spawn(move || {
+        use std::io::{Read, Write};
+        let (mut stream, _) = listener.accept().expect("accept");
+        let mut request = Vec::new();
+        let mut chunk = [0_u8; 1024];
+        // The whole request, so the answer is not written over a body still arriving.
+        let (head, body) = loop {
+            let read = stream.read(&mut chunk).expect("the request");
+            request.extend_from_slice(&chunk[..read]);
+            let text = String::from_utf8_lossy(&request).to_string();
+            let Some((head, body)) = text.split_once("\r\n\r\n") else {
+                continue;
+            };
+            let length = head
+                .lines()
+                .find_map(|line| line.strip_prefix("content-length: "))
+                .and_then(|length| length.parse::<usize>().ok())
+                .unwrap_or(0);
+            if body.len() >= length {
+                break (head.to_string(), body.to_string());
+            }
+        };
+        write!(
+            stream,
+            "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: \
+             {}\r\nconnection: close\r\n\r\n{answer}",
+            answer.len()
+        )
+        .expect("answer the exchange");
+        let headers = head
+            .lines()
+            .skip(1)
+            .filter(|line| !line.starts_with("host: ") && !line.starts_with("content-length: "))
+            .map(str::to_string)
+            .collect();
+        (headers, body)
+    });
+    (format!("http://127.0.0.1:{port}/token"), received)
+}
+
 /// A Claude login records the scopes the issuer says it granted, which a refresh of the token
 /// builds its own `scope` from, and one whose answer states none records none.
 #[tokio::test]
@@ -896,58 +943,52 @@ async fn a_claude_login_records_the_scopes_it_was_granted() {
         ),
         ("", None),
     ] {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
-        let port = listener.local_addr().expect("addr").port();
-        let answered = std::thread::spawn(move || {
-            use std::io::{Read, Write};
-            let (mut stream, _) = listener.accept().expect("accept");
-            let mut request = Vec::new();
-            let mut chunk = [0_u8; 1024];
-            // The whole request, so the answer is not written over a body still arriving.
-            loop {
-                let read = stream.read(&mut chunk).expect("the request");
-                request.extend_from_slice(&chunk[..read]);
-                let text = String::from_utf8_lossy(&request).to_ascii_lowercase();
-                let Some((head, body)) = text.split_once("\r\n\r\n") else {
-                    continue;
-                };
-                let length = head
-                    .lines()
-                    .find_map(|line| line.strip_prefix("content-length:"))
-                    .and_then(|length| length.trim().parse::<usize>().ok())
-                    .unwrap_or(0);
-                if body.len() >= length {
-                    break;
-                }
-            }
-            let body = format!(
-                r#"{{"access_token":"at","refresh_token":"rt","expires_in":3600{scope_member}}}"#
-            );
-            write!(
-                stream,
-                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: \
-                 {}\r\nconnection: close\r\n\r\n{body}",
-                body.len()
-            )
-            .expect("answer the exchange");
-        });
+        let (endpoint, received) = answering_token_endpoint(format!(
+            r#"{{"access_token":"at","refresh_token":"rt","expires_in":3600{scope_member}}}"#
+        ));
 
-        let credential = exchange_claude_code(
-            "code",
-            "verifier",
-            "a-client",
-            "state",
-            &format!("http://127.0.0.1:{port}/token"),
-        )
-        .await
-        .expect("the exchange is granted");
-        answered.join().expect("the stub thread");
+        let credential = exchange_claude_code("code", "verifier", "a-client", "state", &endpoint)
+            .await
+            .expect("the exchange is granted");
+        received.join().expect("the stub thread");
 
         let AuthCredential::OAuthToken { scopes, .. } = credential else {
             panic!("a login mints an OAuth credential");
         };
         assert_eq!(scopes, recorded, "answered with `{scope_member}`");
     }
+}
+
+/// A login's code exchange is the request Claude Code 2.1.334 sends its token endpoint, as its
+/// capture shows it: the body's members in the client's order, under the headers of the HTTP
+/// library the client reaches that endpoint with.
+#[tokio::test]
+async fn a_claude_code_exchange_is_worded_as_claude_code_words_it() {
+    let (endpoint, received) = answering_token_endpoint(
+        r#"{"access_token":"at","refresh_token":"rt","expires_in":3600}"#.to_string(),
+    );
+
+    exchange_claude_code(
+        "the-code",
+        "the-verifier",
+        "a-client",
+        "the-state",
+        &endpoint,
+    )
+    .await
+    .expect("the exchange is granted");
+
+    let (headers, body) = received.join().expect("the stub thread");
+    assert_eq!(headers, [
+        "accept: application/json, text/plain, */*",
+        "content-type: application/json",
+        "user-agent: axios/1.15.2",
+        "accept-encoding: gzip, compress, deflate, br",
+    ]);
+    assert_eq!(
+        body,
+        r#"{"grant_type":"authorization_code","code":"the-code","redirect_uri":"https://platform.claude.com/oauth/code/callback","client_id":"a-client","code_verifier":"the-verifier","state":"the-state"}"#
+    );
 }
 
 /// The code exchange goes to the account's endpoint, not the built-in one.

@@ -236,51 +236,23 @@ pub(crate) fn row_is_at_least_as_new(memory: &AuthCredential, row: &AuthCredenti
 /// of connecting, so a value under 30 seconds would abandon a connection the client is still
 /// willing to spend 30 seconds establishing.
 pub(crate) const ACCOUNT_READ_TIMEOUT: Duration = Duration::from_secs(30);
-/// Everything an OAuth refresh-token exchange needs, named rather than positional.
-///
-/// A struct because the alternative is six parameters of which five are `&str`, where transposing
-/// two of them still compiles and produces a request that fails at the issuer with a message about
-/// the wrong thing. Named fields make the two call sites say which is which.
-pub(crate) struct RefreshExchange<'a> {
-    pub(crate) client: &'a reqwest::Client,
-    /// The issuer's token endpoint.
-    pub(crate) token_url: &'a str,
-    /// The OAuth client this profile authenticated as.
-    pub(crate) client_id: &'a str,
-    /// The grant being spent. Single-use under rotation; see
-    /// [`meka_base::error::oauth_refresh_error`].
-    pub(crate) refresh_token: &'a str,
+/// What an OAuth refresh-token exchange is made of. The request is the backend's, since each
+/// official client words its body and its headers its own way; sending it, judging the answer and
+/// asking again under another scope are the same act for every issuer.
+pub(crate) struct RefreshExchange<'a, F> {
+    /// The request that spends the grant, as the backend's official client sends it: a POST to the
+    /// issuer's token endpoint that names the scope it is handed, and none for `None`.
+    pub(crate) request: F,
+    /// The scope each request names, in turn: the next goes out when the issuer refuses the one
+    /// before as `invalid_scope`. `None` names no scope, which asks for the grant as it stands
+    /// (RFC 6749 §6), and a backend whose client names none passes that alone.
+    pub(crate) scopes: &'a [Option<String>],
     /// The account whose credential this is, named in the error so a user knows which one to log
     /// back in to.
     pub(crate) account: &'a str,
     /// The call site's own description of the request ("OAuth token refresh", "Codex OAuth token
     /// refresh"), so its messages do not all read alike.
     pub(crate) context: &'a str,
-    /// The scope the request names, for a backend whose official client names one on a refresh.
-    /// `None` sends no `scope`, which asks for the grant as it stands (RFC 6749 §6).
-    pub(crate) scope: Option<RefreshScope<'a>>,
-}
-/// The `scope` a refresh names, and what it names instead when the issuer refuses that.
-#[derive(Clone, Copy)]
-pub(crate) struct RefreshScope<'a> {
-    /// The `scope` the request carries.
-    pub(crate) requested: &'a str,
-    /// The `scope` one more request carries when the issuer answers the first with
-    /// `invalid_scope`; `None` lets that answer stand.
-    pub(crate) after_invalid_scope: Option<&'a str>,
-}
-/// The body of a refresh, in one key order for both backends, which otherwise list the same fields
-/// in two different orders. `serde_json` writes a struct's fields as declared, so this does change
-/// the bytes the Claude endpoint receives; it cannot change what they mean, because a JSON object
-/// is an unordered collection (RFC 8259 §1) and nothing here is signed over. Worth saying only
-/// because this is the backend whose request shape is otherwise reproduced from a capture.
-#[derive(serde::Serialize)]
-struct RefreshRequest<'a> {
-    client_id: &'a str,
-    grant_type: &'static str,
-    refresh_token: &'a str,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    scope: Option<&'a str>,
 }
 /// Whether a token endpoint's answer refuses the `scope` a request named: a 400 whose `error` is
 /// `invalid_scope` (RFC 6749 §5.2), read as Claude Code 2.1.334 reads it, which takes an `error`
@@ -300,9 +272,10 @@ fn is_invalid_scope(status: reqwest::StatusCode, body: &str) -> bool {
 }
 /// Spend a refresh token at an issuer's token endpoint and hand back its decoded response.
 ///
-/// One copy for both subscription backends: POST the grant, classify the answer, decode the
-/// payload. Only the payload differs (Claude's issuer states `expires_in` and an account uuid,
-/// ChatGPT's states neither and has to be read out of the JWTs), so that is the generic parameter.
+/// One copy for both subscription backends: send the grant, classify the answer, decode the
+/// payload. The request differs, as each official client words it, and so does the payload
+/// (Claude's issuer states `expires_in` and an account uuid, ChatGPT's states neither and has to
+/// be read out of the JWTs), so those are the two generic parameters.
 /// Two hand-written copies of a classification are two chances to get it wrong and two places to
 /// remember when it changes. Both call sites keep a test of their own even so, since each still
 /// has to prove it reaches this function at all.
@@ -312,29 +285,23 @@ fn is_invalid_scope(status: reqwest::StatusCode, body: &str) -> bool {
 /// [`meka_base::error::oauth_refresh_error`], which is the function that knows a spent grant from
 /// an unwell server.
 ///
-/// One answer is not final: `invalid_scope` to a request whose [`RefreshScope`] names a scope to
-/// ask for instead. The same refresh token goes once more under that scope, as the official
-/// client sends it, which holds the refusal of a scope to leave the grant unspent.
-pub(crate) async fn exchange_refresh_token<T: serde::de::DeserializeOwned>(
-    exchange: RefreshExchange<'_>,
-) -> Result<T> {
-    let mut scope = exchange.scope.map(|scope| scope.requested);
-    let mut after_invalid_scope = exchange.scope.and_then(|scope| scope.after_invalid_scope);
+/// One answer is not final: `invalid_scope` to a request the exchange has another scope to ask
+/// after. The same refresh token goes out again under that scope, as the official client sends
+/// it, which holds the refusal of a scope to leave the grant unspent.
+pub(crate) async fn exchange_refresh_token<T, F>(exchange: RefreshExchange<'_, F>) -> Result<T>
+where
+    T: serde::de::DeserializeOwned,
+    F: Fn(Option<&str>) -> reqwest::RequestBuilder,
+{
+    let mut scopes = exchange.scopes.iter();
+    let mut scope = scopes.next().and_then(|scope| scope.as_deref());
     // Through the bounded reader like every other reply. The token nothing fires: the exchange is
     // bounded by `REFRESH_TIMEOUT` rather than by a turn's stop, for the reason that constant
     // gives.
     let never = tokio_util::sync::CancellationToken::new();
     let (response, status) = loop {
-        let response = exchange
-            .client
-            .post(exchange.token_url)
+        let response = (exchange.request)(scope)
             .timeout(meka_base::oauth::REFRESH_TIMEOUT)
-            .json(&RefreshRequest {
-                client_id: exchange.client_id,
-                grant_type: "refresh_token",
-                refresh_token: exchange.refresh_token,
-                scope,
-            })
             .send()
             .await
             .map_err(|error| {
@@ -363,14 +330,14 @@ pub(crate) async fn exchange_refresh_token<T: serde::de::DeserializeOwned>(
                 String::new()
             });
         if is_invalid_scope(status, &body)
-            && let Some(other) = after_invalid_scope.take()
+            && let Some(next) = scopes.next()
         {
             tracing::info!(
                 "the issuer refused the scope of the refresh for '{account}'; asking for the \
-                 other scope",
+                 next",
                 account = exchange.account
             );
-            scope = Some(other);
+            scope = next.as_deref();
             continue;
         }
         return Err(meka_base::error::oauth_refresh_error(
@@ -853,7 +820,7 @@ impl SubscriptionCredential {
 }
 
 /// An endpoint that stops answering, for the tests of every request [`ACCOUNT_READ_TIMEOUT`]
-/// bounds, and a token endpoint that answers from a script, for the tests of what a refresh sends.
+/// bounds, and one that answers from a script, for the tests of what a request says.
 #[cfg(test)]
 pub(crate) mod testing {
     use std::sync::{
@@ -863,22 +830,33 @@ pub(crate) mod testing {
 
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-    /// A token endpoint that answers each request with the next of its scripted answers and keeps
-    /// the body of every request it was sent.
-    pub(crate) struct ScriptedTokenEndpoint {
-        pub(crate) url: String,
-        requests: Arc<Mutex<Vec<String>>>,
+    /// An endpoint that answers each request with the next of its scripted answers and keeps what
+    /// every request said.
+    pub(crate) struct ScriptedEndpoint {
+        /// The endpoint's origin, `http://127.0.0.1:<port>`.
+        pub(crate) base_url: String,
+        requests: Arc<Mutex<Vec<ReceivedRequest>>>,
         peer: tokio::task::JoinHandle<()>,
     }
 
-    impl ScriptedTokenEndpoint {
+    /// One request a [`ScriptedEndpoint`] was sent.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub(crate) struct ReceivedRequest {
+        /// The method and the path, `POST /token`.
+        pub(crate) line: String,
+        /// Every header but `host` and `content-length`, as sent and in the order sent.
+        pub(crate) headers: Vec<(String, String)>,
+        pub(crate) body: String,
+    }
+
+    impl ScriptedEndpoint {
         /// An endpoint that answers one request with each of `answers`, a status line and a JSON
         /// body, in the order the requests arrive, and a request past the last of them with a 500.
         pub(crate) async fn answering(answers: &[(&str, &str)]) -> Self {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
                 .await
                 .expect("bind");
-            let url = format!("http://{}/token", listener.local_addr().expect("address"));
+            let base_url = format!("http://{}", listener.local_addr().expect("address"));
             let answers: Vec<(String, String)> = answers
                 .iter()
                 .map(|(status_line, body)| (status_line.to_string(), body.to_string()))
@@ -891,7 +869,7 @@ pub(crate) mod testing {
                         let (mut socket, _) = listener.accept().await.expect("accept");
                         let mut request = Vec::new();
                         let mut chunk = [0u8; 1024];
-                        let body = loop {
+                        let received = loop {
                             match socket.read(&mut chunk).await {
                                 Ok(0) | Err(_) => break None,
                                 Ok(read) => request.extend_from_slice(&chunk[..read]),
@@ -901,29 +879,44 @@ pub(crate) mod testing {
                             else {
                                 continue;
                             };
-                            let head =
-                                String::from_utf8_lossy(&request[..head_end]).to_ascii_lowercase();
-                            let length = head
-                                .lines()
-                                .find_map(|line| line.strip_prefix("content-length:"))
-                                .and_then(|length| length.trim().parse::<usize>().ok())
+                            let head = String::from_utf8_lossy(&request[..head_end]).to_string();
+                            let mut lines = head.split("\r\n");
+                            let line = lines
+                                .next()
+                                .and_then(|line| line.rsplit_once(' '))
+                                .map(|(line, _version)| line.to_string())
+                                .expect("a request line");
+                            let all: Vec<(String, String)> = lines
+                                .filter_map(|line| line.split_once(": "))
+                                .map(|(name, value)| (name.to_string(), value.to_string()))
+                                .collect();
+                            let length = all
+                                .iter()
+                                .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
+                                .and_then(|(_, length)| length.parse::<usize>().ok())
                                 .unwrap_or(0);
                             let body_start = head_end + 4;
                             if request.len() >= body_start + length {
-                                break Some(
-                                    String::from_utf8_lossy(
-                                        &request[body_start..body_start + length],
-                                    )
-                                    .to_string(),
-                                );
+                                let body = &request[body_start..body_start + length];
+                                break Some(ReceivedRequest {
+                                    line,
+                                    headers: all
+                                        .into_iter()
+                                        .filter(|(name, _)| {
+                                            !name.eq_ignore_ascii_case("host")
+                                                && !name.eq_ignore_ascii_case("content-length")
+                                        })
+                                        .collect(),
+                                    body: String::from_utf8_lossy(body).to_string(),
+                                });
                             }
                         };
-                        let Some(body) = body else {
+                        let Some(received) = received else {
                             continue;
                         };
                         let index = {
                             let mut requests = requests.lock().expect("lock");
-                            requests.push(body);
+                            requests.push(received);
                             requests.len() - 1
                         };
                         let (status_line, answer) = answers.get(index).cloned().unwrap_or((
@@ -943,32 +936,46 @@ pub(crate) mod testing {
                 }
             });
             Self {
-                url,
+                base_url,
                 requests,
                 peer,
             }
         }
 
-        /// The body of every request so far, in the order they arrived.
-        pub(crate) fn requests(&self) -> Vec<String> {
+        /// The endpoint as a token endpoint's URL.
+        pub(crate) fn token_url(&self) -> String {
+            format!("{}/token", self.base_url)
+        }
+
+        /// Every request so far, in the order they arrived.
+        pub(crate) fn requests(&self) -> Vec<ReceivedRequest> {
             self.requests.lock().expect("lock").clone()
+        }
+
+        /// The body of every request so far.
+        pub(crate) fn bodies(&self) -> Vec<String> {
+            self.requests()
+                .into_iter()
+                .map(|request| request.body)
+                .collect()
         }
 
         /// The `scope` each request so far named, `None` for one that named none.
         pub(crate) fn scopes(&self) -> Vec<Option<String>> {
-            self.requests()
+            self.bodies()
                 .iter()
                 .map(|body| {
                     serde_json::from_str::<serde_json::Value>(body)
                         .expect("a JSON body")
                         .get("scope")
-                        .map(|scope| scope.as_str().expect("a string scope").to_string())
+                        .and_then(|scope| scope.as_str())
+                        .map(str::to_string)
                 })
                 .collect()
         }
     }
 
-    impl Drop for ScriptedTokenEndpoint {
+    impl Drop for ScriptedEndpoint {
         fn drop(&mut self) {
             self.peer.abort();
         }

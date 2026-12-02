@@ -9,6 +9,7 @@
 mod attestation;
 
 use async_trait::async_trait;
+pub use attestation::apply_token_headers;
 use meka_base::{
     config::ThinkingMode,
     conversation::Message,
@@ -49,52 +50,58 @@ const CC_IDENTITY_NOTE: &str = "The identity line above is what this API require
 /// The window at which a profile asks for the 1M-context beta.
 const CONTEXT_1M_TOKENS: u64 = 1_000_000;
 
-/// The scopes Claude Code 2.1.334 names on the refresh of a token that can run a turn, in its
-/// order.
+/// The scopes Claude Code 2.1.334 names on every refresh, in its order.
 const REFRESH_SCOPES: [&str; 6] = [
     "user:profile",
-    INFERENCE_SCOPE,
+    "user:inference",
     "user:sessions:claude_code",
     "user:mcp_servers",
     "user:file_upload",
     "user:plugins",
 ];
-/// The scopes Claude Code 2.1.334 names on such a refresh only when the token already carries
-/// them.
+/// The scopes Claude Code 2.1.334 names on a refresh only when the token already carries them.
 const REFRESH_SCOPES_WHEN_HELD: [&str; 3] = [
     "user:projects:read",
     "user:projects:write",
     "user:privacy_consents:write",
 ];
-/// The scope a token runs a turn under.
-const INFERENCE_SCOPE: &str = "user:inference";
 
-/// The `scope` a refresh of a token carrying `held` names, and the one it names instead when the
-/// issuer refuses that, as Claude Code 2.1.334 chooses them.
+/// The scope each request of a refresh names, in turn, for a token recorded as carrying `held`:
+/// what Claude Code 2.1.334 asks for, then what to ask for when the issuer refuses that.
 ///
-/// A token that can run a turn, issued to the client's own id, asks for the client's set:
-/// [`REFRESH_SCOPES`], then those of [`REFRESH_SCOPES_WHEN_HELD`] it carries, in its order. An
-/// issuer may refuse a scope of that set the token was never granted, and the token's own scopes
-/// are asked for then. Any other token asks for its own alone. The client asks for its set on the
-/// strength of a subscription type as well, which Meka does not keep.
-fn refresh_scope(held: &[String], issued_to_claude_code: bool) -> (String, Option<String>) {
-    let own = held.join(" ");
-    if !issued_to_claude_code || !held.iter().any(|scope| scope == INFERENCE_SCOPE) {
-        return (own, None);
+/// A token issued to the client's own id asks for the client's set whatever it carries, as the
+/// client does for every credential it refreshes: [`REFRESH_SCOPES`], then those of
+/// [`REFRESH_SCOPES_WHEN_HELD`] the token carries, in its order. An issuer refuses a scope of that
+/// set the token was never granted, and the next request asks for what the token is recorded as
+/// carrying, or names no scope when nothing is recorded, which asks for the grant as it stands.
+/// The client asks again that way only for a token it knows can run a turn; here every token
+/// does, since the one that cannot would need a login each time it expires.
+///
+/// A token issued to an account's own client id asks for what it carries, as the client does
+/// under a client id of its own, and names no scope until an answer has stated them.
+fn refresh_scopes(held: Option<&[String]>, issued_to_claude_code: bool) -> Vec<Option<String>> {
+    let own = held.map(|held| held.join(" "));
+    if !issued_to_claude_code {
+        return vec![own];
     }
     let mut scopes: Vec<&str> = REFRESH_SCOPES.to_vec();
-    for scope in held {
+    for scope in held.unwrap_or_default() {
         if REFRESH_SCOPES_WHEN_HELD.contains(&scope.as_str()) && !scopes.contains(&scope.as_str()) {
             scopes.push(scope);
         }
     }
     // The same scopes again, in whatever order the issuer states them, would be the same refusal.
-    let is_what_the_token_carries = held.iter().all(|scope| scopes.contains(&scope.as_str()))
-        && scopes
-            .iter()
-            .all(|scope| held.iter().any(|held| held == scope));
-    let requested = scopes.join(" ");
-    (requested, (!is_what_the_token_carries).then_some(own))
+    let is_what_the_token_carries = held.is_some_and(|held| {
+        held.iter().all(|scope| scopes.contains(&scope.as_str()))
+            && scopes
+                .iter()
+                .all(|scope| held.iter().any(|held| held == scope))
+    });
+    let mut requests = vec![Some(scopes.join(" "))];
+    if !is_what_the_token_carries {
+        requests.push(own);
+    }
+    requests
 }
 
 /// The two values `thinking.display` can carry on the wire; the `redacted` mode sends none.
@@ -115,8 +122,8 @@ impl WireThinkingDisplay {
     }
 }
 
-/// The session id of a request that belongs to no session: an account call, and a completion
-/// nothing attributes. One for the process, as Claude Code mints one for a run.
+/// The session id of a completion nothing attributes to a session. One for the process, as Claude
+/// Code mints one for a run.
 static SESSIONLESS_ID: std::sync::LazyLock<String> =
     std::sync::LazyLock::new(|| Uuid::new_v4().to_string());
 
@@ -421,13 +428,17 @@ impl ClaudeSubscriptionProvider {
         self.credential.note_rejected(sent_authorization).await;
     }
 
-    /// GET one of the OAuth account endpoints (usage, profile, stats) as text.
+    /// Make one of the account reads (usage, profile, stats) and hand back its reply as text.
     ///
-    /// The three share everything but the path and the word in their error messages, and each
-    /// needs the same one retry after a 401 that a completion gets. `what` names the call in a
-    /// transport error and in a refused status, which is how a user tells a usage probe from a
-    /// profile read.
-    async fn fetch_oauth_endpoint(&self, path: &str, what: &str) -> Result<String> {
+    /// The three share everything but what the client's own request for each looks like and the
+    /// word in their error messages, and each needs the same one retry after a 401 that a
+    /// completion gets. `what` names the call in a transport error and in a refused status, which
+    /// is how a user tells a usage probe from a profile read.
+    async fn fetch_account_read(
+        &self,
+        read: attestation::AccountRead,
+        what: &str,
+    ) -> Result<String> {
         // A token nothing fires: these calls answer a command, not a turn, so no stop reaches
         // them and the request's own timeout is their bound. Held for the whole reply so the body
         // is read through the same door as every other.
@@ -443,16 +454,12 @@ impl ClaudeSubscriptionProvider {
                 )
             },
             || async {
-                let (auth_name, auth_value) = self.ensure_valid_credential().await?;
-                Ok(attestation::apply_headers(
+                let (_, authorization) = self.ensure_valid_credential().await?;
+                Ok(read.apply_headers(
                     self.client
-                        .get(format!("{}{}", self.base_url, path))
+                        .get(format!("{}{}", self.base_url, read.path()))
                         .timeout(crate::credential::ACCOUNT_READ_TIMEOUT),
-                    auth_name,
-                    &auth_value,
-                    &SESSIONLESS_ID,
-                    Some("oauth-2025-04-20"),
-                    None,
+                    &authorization,
                 ))
             },
             &cancellation,
@@ -489,40 +496,36 @@ impl ClaudeSubscriptionProvider {
             uuid: String,
         }
 
-        // Only the shape of the answer is this backend's own; posting the grant and judging what
-        // came back is the same act for every issuer, and lives in one place so it cannot drift
-        // between the two subscription backends (see
-        // `crate::credential::exchange_refresh_token`).
-        //
-        // The scope is the client's too, and is built from the scopes the token carries, which a
-        // credential records once an answer of the issuer's has stated them. Until then no scope
-        // is named: the client's set, asked for a token that may not carry all of it, is a
-        // refusal with no scope of the token's own to ask for instead.
+        // The request and the shape of the answer are this backend's own; sending the grant and
+        // judging what came back is the same act for every issuer, and lives in one place so it
+        // cannot drift between the two subscription backends (see
+        // `crate::credential::exchange_refresh_token`). The request is the client's: its body in
+        // the client's key order, under the headers its HTTP library sends, naming the scope the
+        // client names for the token.
         let crate::credential::RefreshGrant {
             refresh_token,
             account_id: prior_account_id,
             scopes: held,
         } = grant;
-        let scope = held.as_deref().map(|held| {
-            refresh_scope(
-                held,
-                self.client_id == DEFAULT_CLAUDE_SUBSCRIPTION_CLIENT_ID,
-            )
-        });
+        let scopes = refresh_scopes(
+            held.as_deref(),
+            self.client_id == DEFAULT_CLAUDE_SUBSCRIPTION_CLIENT_ID,
+        );
         let data: RefreshResponse =
             crate::credential::exchange_refresh_token(crate::credential::RefreshExchange {
-                client: &self.client,
-                token_url: &self.oauth_token_url,
-                client_id: &self.client_id,
-                refresh_token: &refresh_token,
+                request: |scope: Option<&str>| {
+                    attestation::apply_token_headers(self.client.post(&self.oauth_token_url)).json(
+                        &attestation::RefreshRequest {
+                            grant_type: "refresh_token",
+                            refresh_token: &refresh_token,
+                            client_id: &self.client_id,
+                            scope,
+                        },
+                    )
+                },
+                scopes: &scopes,
                 account: self.credential.account(),
                 context: "OAuth token refresh",
-                scope: scope.as_ref().map(|(requested, after_invalid_scope)| {
-                    crate::credential::RefreshScope {
-                        requested,
-                        after_invalid_scope: after_invalid_scope.as_deref(),
-                    }
-                }),
             })
             .await?;
 
@@ -560,7 +563,7 @@ impl ClaudeSubscriptionProvider {
                 .map(|account| account.uuid)
                 .or(prior_account_id),
             // What this answer states and nothing carried over: the token it describes is a new
-            // one, and one whose scopes nobody stated is refreshed without naming any.
+            // one.
             scopes: meka_base::oauth::stated_scopes(data.scope.as_deref()),
         })
     }
@@ -779,7 +782,7 @@ impl shared::ClaudeBackend for ClaudeSubscriptionProvider {
                 attribution.worker.is_some(),
             )
             .as_deref(),
-            Some(attribution),
+            attribution,
         ))
     }
 
@@ -839,10 +842,8 @@ impl Provider for ClaudeSubscriptionProvider {
     }
 
     async fn fetch_usage(&self) -> Result<Option<AccountUsage>> {
-        // Reuse the full Claude Code header set; the `oauth-2025-04-20` beta is what unlocks the
-        // usage endpoint for OAuth tokens.
         let response_text = self
-            .fetch_oauth_endpoint("/api/oauth/usage", "usage")
+            .fetch_account_read(attestation::AccountRead::Usage, "usage")
             .await?;
         let parsed: OAuthUsageResponse = serde_json::from_str(&response_text)
             .map_err(|error| MekaError::Provider(format!("invalid usage JSON: {error}")))?;
@@ -852,25 +853,22 @@ impl Provider for ClaudeSubscriptionProvider {
     async fn fetch_identity(&self) -> Result<Option<AccountIdentity>> {
         // Required: the profile (identity + plan/tier/org).
         let profile_text = self
-            .fetch_oauth_endpoint("/api/oauth/profile", "profile")
+            .fetch_account_read(attestation::AccountRead::Profile, "profile")
             .await?;
         // The credential the profile read succeeded with, for the best-effort call below.
-        let (auth_name, auth_value) = self.ensure_valid_credential().await?;
+        let (_, authorization) = self.ensure_valid_credential().await?;
         let profile: OAuthProfileResponse = serde_json::from_str(&profile_text)
             .map_err(|error| MekaError::Provider(format!("invalid profile JSON: {error}")))?;
 
         // Best-effort: the org/workspace role. A failure here (missing scope, network) must not
         // sink the whole command, so any error degrades `role` to `None`.
         let role = {
-            let request = attestation::apply_headers(
+            let roles = attestation::AccountRead::Roles;
+            let request = roles.apply_headers(
                 self.client
-                    .get(format!("{}/api/oauth/claude_cli/roles", self.base_url))
+                    .get(format!("{}{}", self.base_url, roles.path()))
                     .timeout(crate::credential::ACCOUNT_READ_TIMEOUT),
-                auth_name,
-                &auth_value,
-                &SESSIONLESS_ID,
-                Some("oauth-2025-04-20"),
-                None,
+                &authorization,
             );
             match request.send().await {
                 Ok(response) if response.status().is_success() => {
@@ -891,7 +889,7 @@ impl Provider for ClaudeSubscriptionProvider {
     async fn fetch_usage_stats(&self) -> Result<Option<UsageStats>> {
         // Anthropic exposes only a first-used date, not the rich Codex-style stats.
         let text = self
-            .fetch_oauth_endpoint("/api/organization/claude_code_first_token_date", "stats")
+            .fetch_account_read(attestation::AccountRead::FirstTokenDate, "stats")
             .await?;
         #[derive(Deserialize)]
         struct FirstTokenDate {
