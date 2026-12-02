@@ -1254,3 +1254,21 @@ fn the_schedule_door_s_refusals_are_classed_as_http_answers_them() {
         assert_eq!(refusal.sentence(), said);
     }
 }
+
+/// A refusal a turn's row records is read only in the shape this build writes it.
+#[test]
+fn every_key_a_recorded_refusal_writes_is_required() {
+    for refusal in [
+        super::RecordedRefusal::AccountLoginSpent {
+            account: "a".to_string(),
+        },
+        super::RecordedRefusal::AccountCredentialGone {
+            account: "a".to_string(),
+        },
+    ] {
+        assert_eq!(
+            crate::conversation::testing::keys_a_decode_fills_in(&refusal),
+            Vec::<String>::new()
+        );
+    }
+}

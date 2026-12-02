@@ -108,9 +108,8 @@ impl ResolvedWebhook {
         // which `meka_base`, the parser, cannot name.
         for event in &raw.events {
             if !crate::webhook::WebhookEvent::ALL.contains(&event.as_str()) {
-                // Rejected rather than warned, unlike an unknown token scope: a scope that grants
-                // nothing still leaves the token working for whatever else it holds, whereas an
-                // endpoint whose only subscription is a typo is silently never called at all.
+                // Refused rather than warned: an endpoint whose only subscription is a typo is
+                // silently never called at all.
                 return Err(format!(
                     "[serve.webhooks] {}",
                     meka_base::text::unknown_name(
@@ -375,9 +374,9 @@ impl ResolvedServeConfig {
 }
 impl ResolvedServeConfig {
     /// What resolving found worth saying and not refusing: a token or a webhook secret in a file
-    /// others can read, a scope that grants nothing, a webhook whose deliveries go unsigned or in
-    /// plaintext. Apart from [`Self::resolve`], which serving the file asks again on every write,
-    /// so `meka serve` says them once, at startup.
+    /// others can read, a webhook whose deliveries go unsigned or in plaintext. Apart from
+    /// [`Self::resolve`], which serving the file asks again on every write, so `meka serve` says
+    /// them once, at startup.
     ///
     /// A webhook is named by its host alone: these lines land in logs an operator may well paste
     /// elsewhere, and for a Slack- or Discord-style endpoint the URL path *is* the credential.
@@ -392,17 +391,6 @@ impl ResolvedServeConfig {
                      on it",
                     path = path.display()
                 ));
-            }
-            for unknown in crate::scope::unknown_scopes(&token.scopes) {
-                advisories.push(match &token.description {
-                    Some(description) => format!(
-                        "serve token '{description}' declares a scope that grants nothing: \
-                         {unknown}"
-                    ),
-                    None => {
-                        format!("a serve token declares a scope that grants nothing: {unknown}")
-                    }
-                });
             }
         }
         for webhook in &self.webhooks {
@@ -432,6 +420,18 @@ impl ResolvedServeConfig {
 }
 impl ResolvedServeToken {
     fn resolve(raw: ServeTokenConfig) -> Result<Self, String> {
+        // Refused rather than granted nothing: a token whose scope is a typo would start the
+        // server holding less than its file says, told only in a line of the log.
+        if let Some(unknown) = raw
+            .scopes
+            .iter()
+            .find(|scope| !crate::scope::KNOWN_SCOPES.contains(&scope.as_str()))
+        {
+            return Err(format!(
+                "[serve.tokens] {}",
+                meka_base::text::unknown_name("scope", unknown, crate::scope::KNOWN_SCOPES)
+            ));
+        }
         let (token, source) = match (raw.token, raw.token_file) {
             (Some(_), Some(_)) => {
                 return Err(

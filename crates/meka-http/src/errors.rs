@@ -176,10 +176,10 @@ fn api_sentence(error: &MekaError) -> Option<String> {
             "{}; the archive names it, so add it with `POST /v1/profiles` first",
             meka_base::text::unknown_name("profile", name, known)
         ),
-        MekaError::ImportNamesNoProfile => "this archive names no profile and no default profile \
-                                            is set; make one the default with `PATCH \
-                                            /v1/profiles/{name}` and `\"default\": true`"
-            .to_string(),
+        MekaError::ImportNamesNoProfile => {
+            "a session in this archive names no profile, and this route cannot choose one for it"
+                .to_string()
+        }
         MekaError::ImportNamesUnknownProject { name, known } => format!(
             "{}; the archive names it, so add it with `POST /v1/projects` first",
             meka_base::text::unknown_name("project", name, known)

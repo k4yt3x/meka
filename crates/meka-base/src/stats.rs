@@ -204,7 +204,10 @@ impl SessionStats {
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct SessionStatsSnapshot {
     pub turns: u64,
-    /// The position of the last turn opened, or `None` for a session that numbers nothing.
+    /// The position of the last turn opened, or `None` for a session that numbers nothing,
+    /// which an archive writes as `null`: required on read, as every key an archive's writer
+    /// writes is.
+    #[serde(deserialize_with = "Option::deserialize")]
     pub turn_position: Option<TurnPosition>,
     pub input_tokens: u64,
     pub output_tokens: u64,

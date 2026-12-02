@@ -20,6 +20,21 @@ use meka_store::export::{
 
 /// The planner with no installation behind it: nothing selected, nothing to check against,
 /// and whatever default the test states.
+/// Profiles of these names, for a planner that holds an archive's names to them.
+fn configured_profiles(
+    names: &[&str],
+) -> std::collections::BTreeMap<String, meka_base::config::ProfileConfig> {
+    names
+        .iter()
+        .map(|name| {
+            (name.to_string(), meka_base::config::ProfileConfig {
+                account: name.to_string(),
+                ..Default::default()
+            })
+        })
+        .collect()
+}
+
 fn planner_profiles(default: Option<&str>) -> ImportInstallation<'_> {
     ImportInstallation {
         selected: None,
@@ -369,7 +384,7 @@ async fn session_export_import_round_trip() {
 
     // A sub-agent child of the root, with the spawn terms `agent_followup` reconstructs from.
     // An archive that drops these imports a sub-agent nobody can resume.
-    let child_spec = r#"{"permission":"read","enabled_permissions":["read"],"denied_servers":["mekabridge"],"denied_tools":[],"memory":"none","inherited_scratchpad":[],"remaining_depth":0,"absolute_depth":1}"#;
+    let child_spec = r#"{"permission":"read","enabled_permissions":["read"],"denied_servers":["mekabridge"],"denied_tools":[],"allowed_servers":null,"allowed_tools":null,"memory":"none","instructions":"none","inherited_scratchpad":[],"remaining_depth":0,"absolute_depth":1,"network":"none"}"#;
     let child = manager
         .create_child_session_for_test(
             root,
@@ -597,11 +612,13 @@ async fn session_export_preserves_additional_roots() {
     );
 }
 
-/// An export written before `additional_roots` existed, at the version those releases wrote,
-/// still imports: the migration module fills the field at the door, and the planner reads the
-/// current shape alone.
+/// An archive 0.60 through 0.64 wrote, before sessions recorded their profile or their
+/// additional roots, imports: the migration module fills each field at the door, the profile
+/// with this installation's default as the planner hands it over, and the planner reads the
+/// current shape alone. Where nothing can supply a profile, the session is refused by the name it
+/// is left with, with the flag that moves it.
 #[test]
-fn plan_import_accepts_an_export_from_before_additional_roots_existed() {
+fn an_archive_from_before_profiles_were_recorded_takes_the_default_at_import() {
     let json = serde_json::json!({
         "format_version": 4,
         "meka_version": "0.0.0",
@@ -626,24 +643,38 @@ fn plan_import_accepts_an_export_from_before_additional_roots_existed() {
         export.format_version_for_test(),
         SESSION_EXPORT_FORMAT_VERSION_FOR_TEST
     );
+    let profiles = configured_profiles(&["work", "other"]);
     let meka_store::export::ImportPlan {
         records,
         blobs: _,
         root_new_id: _,
-    } = plan_import(export, planner_profiles(Some("work"))).expect("plan");
+    } = plan_import(export, ImportInstallation {
+        configured: Some(&profiles),
+        ..planner_profiles(Some("work"))
+    })
+    .expect("plan");
     assert!(records[0].additional_roots_for_test().is_empty());
     assert_eq!(
         records[0].profile_for_test(),
         "work",
-        "an archive naming no profile adopts this installation's default"
+        "an archive from before profiles were recorded adopts this installation's default"
     );
+    let export = meka_store::export::parse_session_export(json.to_string().as_bytes())
+        .expect("brought forward at the door");
+    let Err(error) = plan_import(export, ImportInstallation {
+        configured: Some(&profiles),
+        ..planner_profiles(None)
+    }) else {
+        panic!("with no default to give, the session names no configured profile");
+    };
+    assert!(error.to_string().contains("--profile"), "{error}");
 }
 
-/// An archive naming no profile, imported where nothing can supply one, is refused: a row with
-/// an empty profile cannot run, and its existence would force every reader to know about a
-/// state nothing else produces.
+/// An archive at this build's version naming the empty profile is refused, a default or none: a
+/// row with an empty profile cannot run, and its existence would force every reader to know about
+/// a state nothing else produces.
 #[test]
-fn an_archive_with_no_profile_is_refused_when_nothing_can_supply_one() {
+fn an_archive_naming_the_empty_profile_is_refused() {
     let json = serde_json::json!({
         "format_version": SESSION_EXPORT_FORMAT_VERSION_FOR_TEST,
         "meka_version": "0.0.0",
@@ -668,14 +699,20 @@ fn an_archive_with_no_profile_is_refused_when_nothing_can_supply_one() {
         }],
         "blobs": [],
     });
-    let export: SessionExport = serde_json::from_value(json).expect("deserialize");
-    let Err(error) = plan_import(export, planner_profiles(None)) else {
-        panic!("no default and no recorded profile must refuse the import");
-    };
-    assert!(
-        error.to_string().contains("--profile"),
-        "the refusal must name what supplies one: {error}"
-    );
+    let profiles = configured_profiles(&["work"]);
+    for default in [Some("work"), None] {
+        let export: SessionExport = serde_json::from_value(json.clone()).expect("deserialize");
+        let Err(error) = plan_import(export, ImportInstallation {
+            configured: Some(&profiles),
+            ..planner_profiles(default)
+        }) else {
+            panic!("an archive naming the empty profile must refuse the import");
+        };
+        assert!(
+            error.to_string().contains("--profile"),
+            "the refusal must name what supplies one: {error}"
+        );
+    }
 }
 
 /// An archive cannot choose where a session's turns are sent.

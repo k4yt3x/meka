@@ -14,10 +14,12 @@ and `-shm` companions with the file.
 
 The store moves forward on its first open, behind the automatic backup: a turn or a compaction can
 now fail because its account was renamed or removed while in use, and records that refusal, each
-session's working directory and workspace directories take their canonical spelling, and a Claude
-subscription's credential records the scopes its token carries. 0.96 refuses a store 0.97 has
-opened; downgrading means restoring the backup the upgrade took. Session archives are
-`format_version` 31; a 0.96 archive (30) is read as it is, and 0.96 refuses a 31.
+session's working directory and workspace directories take their canonical spelling, a Claude
+subscription's credential records the scopes its token carries, and a record an older version
+wrote without a field 0.97 reads (a session's client capabilities, a sub-agent's terms) is given
+it. 0.96 refuses a store 0.97 has opened; downgrading means restoring the backup the upgrade took.
+Session archives are `format_version` 32; a 0.96 archive (30) is brought forward on import, and
+0.96 refuses a 32.
 
 **A session's directories are recorded in the spelling the filesystem gives them.** 0.97 holds a
 session's working directory and workspace directories in their canonical spelling, and leaves one
@@ -82,6 +84,21 @@ its sign reads `GET /v1/sessions/{id}/inbox`, or the `inbox.deferred` and `inbox
 that is not loaded writes the change and answers `200` even when the session cannot be brought
 up, where it answered that refusal as a `422` and wrote nothing. A client that took the `422` as
 its sign learns it from the session's next turn, which is refused with the reason.
+
+**A `[serve.tokens]` scope Meka does not have is refused.** `meka serve` does not start with a
+token whose `scopes` names one it does not have, where it logged a warning and granted nothing
+for it. The refusal names the scope and the scopes there are: correct it or remove it.
+
+**An archive's session that names no profile needs `--profile`.** `meka session import` refuses
+an archive in which a session names no profile, where it gave the session `default_profile`:
+import it with `meka --profile <name> session import`. An archive written by 0.59 through 0.64,
+before sessions recorded their profile, still takes the default.
+
+**An archive carries every field.** An archive at `format_version` 32 that lacks a field 0.97
+writes, one it writes as `null` included, is refused at import, where a missing field was read as
+its default; so is one whose session holds a `capabilities_json` without all four flags, and that
+refusal names the session. A tool that writes archives writes every field. Archives older versions
+wrote are brought forward and need nothing.
 
 **A sub-agent at work answers `turn-in-flight`, not `session-locked`.** A `DELETE`, fork, rewind
 or export of a sub-agent its parent is running on this server is refused with `409`

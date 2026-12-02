@@ -33,8 +33,7 @@ use meka_base::{
 /// own bound on its way out leaves room for.
 pub use meka_mcp::SHUTDOWN_BUDGET;
 use meka_provider::ResolvedProfile;
-use meka_store::{SessionPatch, SessionSummary, Store};
-use serde::{Deserialize, Serialize};
+use meka_store::{SessionPatch, SessionSummary, Store, export::RecordedAnswers};
 use tokio::{
     sync::{mpsc, oneshot, watch},
     task::AbortHandle,
@@ -2696,83 +2695,64 @@ async fn discard(store: &Store, id: Uuid) {
 
 // What a session's row says of its answers.
 
-/// What a session's row holds of its answers, `capabilities_json`, read only through
-/// [`recorded_answers`] and the opening's `stored_answers`: named as the HTTP API's `capabilities`
-/// are, field for field, with the defaults a client that declares none is given.
-#[derive(Debug, Serialize, Deserialize)]
-#[serde(default)]
-struct StoredAnswers {
-    supports_reasoning_stream: bool,
-    supports_permission_prompts: bool,
-    answers_prompts_on_return: bool,
-    supports_elicitation: bool,
-}
-
-impl Default for StoredAnswers {
-    fn default() -> Self {
-        Self {
-            supports_reasoning_stream: false,
-            supports_permission_prompts: true,
-            answers_prompts_on_return: false,
-            supports_elicitation: false,
-        }
+/// The answers of a client that declared nothing: it answers approvals and nothing else. What a
+/// session whose row records none runs with, and one whose record cannot be read.
+fn declared_nothing() -> ClientAnswers {
+    ClientAnswers {
+        approvals: true,
+        ..ClientAnswers::default()
     }
 }
 
-impl From<StoredAnswers> for ClientAnswers {
-    fn from(stored: StoredAnswers) -> Self {
-        Self {
-            approvals: stored.supports_permission_prompts,
-            elicitations: stored.supports_elicitation,
-            on_return: stored.answers_prompts_on_return,
-            shows_reasoning: stored.supports_reasoning_stream,
-        }
+/// The answers a row records, as the session runs with them.
+fn answers_of(recorded: RecordedAnswers) -> ClientAnswers {
+    ClientAnswers {
+        approvals: recorded.supports_permission_prompts,
+        elicitations: recorded.supports_elicitation,
+        on_return: recorded.answers_prompts_on_return,
+        shows_reasoning: recorded.supports_reasoning_stream,
     }
 }
 
-impl From<&ClientAnswers> for StoredAnswers {
-    fn from(answers: &ClientAnswers) -> Self {
-        Self {
-            supports_reasoning_stream: answers.shows_reasoning,
-            supports_permission_prompts: answers.approvals,
-            answers_prompts_on_return: answers.on_return,
-            supports_elicitation: answers.elicitations,
-        }
-    }
-}
-
-/// Who answers the prompts of the session `row` is, as its row records them: the defaults of a
+/// Who answers the prompts of the session `row` is, as its row records them: the answers of a
 /// client that declared nothing where there is no row, or it records none or what cannot be read.
 /// The one read of the record a host makes; only the opening of a session on a record that cannot
 /// be read warns of it (`stored_answers`), so a record shown again and again is not warned of each
 /// time.
 pub fn recorded_answers(row: Option<&SessionSummary>) -> ClientAnswers {
     read_answers(row.and_then(|row| row.capabilities_json.as_deref()))
-        .unwrap_or_else(|_| StoredAnswers::default().into())
+        .unwrap_or_else(|_| declared_nothing())
 }
 
-/// The answers a session's row records, or the defaults for one that records none or what cannot
-/// be read, which is warned about.
+/// The answers a session's row records, or those of a client that declared nothing for one that
+/// records none or what cannot be read, which is warned about.
 fn stored_answers(stored: Option<&str>, session: Uuid) -> ClientAnswers {
     read_answers(stored).unwrap_or_else(|error| {
         tracing::warn!(
             "failed to parse the capabilities of session {session}; using the defaults: {error}"
         );
-        StoredAnswers::default().into()
+        declared_nothing()
     })
 }
 
-/// The answers `stored` holds, the defaults for none, or why it cannot be read.
+/// The answers `stored` holds, those of a client that declared nothing for none, or why it cannot
+/// be read: a record that lacks a flag is one this build never wrote, and is not read in part.
 fn read_answers(stored: Option<&str>) -> serde_json::Result<ClientAnswers> {
     match stored {
-        Some(stored) => serde_json::from_str::<StoredAnswers>(stored).map(ClientAnswers::from),
-        None => Ok(StoredAnswers::default().into()),
+        Some(stored) => RecordedAnswers::read(stored).map(answers_of),
+        None => Ok(declared_nothing()),
     }
 }
 
 /// `answers` as a session's row records them.
 fn stored_answers_json(answers: &ClientAnswers) -> String {
-    serde_json::to_string(&StoredAnswers::from(answers)).unwrap_or_else(|error| {
+    let recorded = RecordedAnswers {
+        supports_reasoning_stream: answers.shows_reasoning,
+        supports_permission_prompts: answers.approvals,
+        answers_prompts_on_return: answers.on_return,
+        supports_elicitation: answers.elicitations,
+    };
+    serde_json::to_string(&recorded).unwrap_or_else(|error| {
         tracing::warn!("failed to encode a session's capabilities; storing none: {error}");
         "{}".to_string()
     })

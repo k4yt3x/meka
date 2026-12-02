@@ -198,18 +198,5 @@ fn admitted(principal: &Principal, scopes: &[&str]) -> Result<(), ProblemDetail>
     }
 }
 
-/// The configured scopes no handler will ever demand, each said with the scopes there are.
-///
-/// Said rather than refused, in both directions: refusing would mean a config written for a newer
-/// Meka cannot start an older binary, and staying silent would mean a plausible typo like
-/// `sessions:write` grants nothing at all while looking like it grants everything.
-pub(crate) fn unknown_scopes(scopes: &[String]) -> Vec<String> {
-    scopes
-        .iter()
-        .filter(|scope| !KNOWN_SCOPES.contains(&scope.as_str()))
-        .map(|scope| meka_base::text::unknown_name("scope", scope, KNOWN_SCOPES))
-        .collect()
-}
-
 #[cfg(test)]
 mod tests;

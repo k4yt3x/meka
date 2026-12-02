@@ -1436,9 +1436,6 @@ fn system_prompt_describes_permission_model() {
     assert!(prompt.contains("`read`"));
     assert!(prompt.contains("`workspace`"));
     assert!(prompt.contains("`unrestricted`"));
-    // Four rungs, and `ask` is none of them: approvals are a switch, and a model told about a
-    // fifth rung asks the user for one they cannot set.
-    assert!(!prompt.contains("`ask`"), "{prompt}");
     assert!(!prompt.contains("no approval required, but"), "{prompt}");
     assert!(
         prompt.contains("With approvals on, a call above the level"),

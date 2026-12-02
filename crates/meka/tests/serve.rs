@@ -8041,13 +8041,12 @@ fn schedule_fires_without_a_client_request() {
     );
 }
 
-/// A schedule request carrying `isolated` is refused, and the client is told so.
-///
-/// `CreateScheduleRequest` denies unknown fields, so this is a 422 naming
-/// `isolated` rather than a silently ignored key -- which matters because the two failures look
-/// identical from the client's side until the fire lands somewhere it did not expect.
+/// A schedule request carrying a field the route does not have is refused, and the client is told
+/// which: `CreateScheduleRequest` denies unknown fields, so this is a 422 naming the field rather
+/// than a silently ignored key, which a client would otherwise learn of only when the fire lands
+/// somewhere it did not expect.
 #[test]
-fn a_request_still_asking_for_isolation_is_refused_by_name() {
+fn a_schedule_request_naming_a_field_it_does_not_have_is_refused_by_name() {
     let harness = ServeTestHarness::spawn_with(
         "",
         "[schedule]\nenabled = true\npoll_interval = \"1s\"\n",
@@ -8070,7 +8069,7 @@ fn a_request_still_asking_for_isolation_is_refused_by_name() {
         .json(&serde_json::json!({"session_id": id,
             "prompt": "check the feed",
             "every": "1h",
-            "isolated": true,
+            "not_a_field": true,
         }))
         .send()
         .expect("send");
@@ -8078,8 +8077,8 @@ fn a_request_still_asking_for_isolation_is_refused_by_name() {
     let text = refused.text().expect("text");
     assert_eq!(status, 422, "{text}");
     assert!(
-        text.contains("isolated"),
-        "the refusal must name the retired field so the fix is obvious: {text}"
+        text.contains("not_a_field"),
+        "the refusal must name the field so the fix is obvious: {text}"
     );
 
     // And the same schedule without it is still perfectly ordinary.
@@ -8091,10 +8090,6 @@ fn a_request_still_asking_for_isolation_is_refused_by_name() {
     let status = accepted.status();
     let text = accepted.text().expect("text");
     assert_eq!(status, 201, "{text}");
-    assert!(
-        !text.contains("isolated"),
-        "and the schedule it returns no longer carries the field either: {text}"
-    );
 }
 
 // --------------------------------------------------------------------------- Session capability

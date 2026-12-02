@@ -2649,39 +2649,6 @@ fn profile_set_writes_the_key_and_leaves_a_config_the_next_run_can_start_on() {
     );
 }
 
-/// The root command takes no per-profile override flag: each is refused by the parser, not
-/// ignored.
-///
-/// A flag that parses and does nothing is worse than one that does not parse: a script pinning a
-/// model would keep exiting 0 while every turn ran on the profile's own. clap's unknown-argument
-/// error is the honest answer, and it is what tells the user to look for another door.
-#[test]
-fn the_retired_profile_override_flags_no_longer_parse() {
-    let install = Install::new();
-    write_provider_config(&install, "alpha", &["alpha"]);
-    for flag in [
-        vec!["--model", "pinned-model"],
-        vec!["--base-url", "https://example.invalid"],
-        vec!["--thinking", "off"],
-        vec!["--thinking-budget", "2048"],
-    ] {
-        let mut args = flag.clone();
-        args.extend(["--oneshot", "-p", "hi"]);
-        let output = run_isolated(&install, &args);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(
-            !output.status.success(),
-            "meka {} must not run: {stderr}",
-            flag.join(" ")
-        );
-        assert!(
-            stderr.contains("unexpected argument") && stderr.contains(flag[0]),
-            "meka {} must be refused by name: {stderr}",
-            flag.join(" ")
-        );
-    }
-}
-
 /// A setup failure that is *not* a missing profile must not offer to repin the session.
 ///
 /// The gate could be replaced with `true` and nothing would notice, which turns every failed start
@@ -4536,19 +4503,6 @@ fn schedule_list_and_show_print_the_schedule_as_json() {
         "json",
     ]));
     assert_eq!(shown, *row, "show prints the object the listing carries");
-}
-
-/// `meka history` is no command: the word is the conversation's, and the screen's recall is
-/// `meka recall`.
-#[test]
-fn history_is_no_command() {
-    let output = meka()
-        .args(["history", "list"])
-        .output()
-        .expect("failed to spawn Meka");
-    assert!(!output.status.success(), "meka history must be refused");
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("unrecognized subcommand"), "{stderr}");
 }
 
 /// `recall list --format json` is `{"recall": [...]}`, oldest first like the plain lines.

@@ -473,9 +473,8 @@ pub struct ImportSessionRecord {
     /// root sessions and for an archive that carries none; an imported sub-agent without it can
     /// be read and deleted but not resumed.
     pub(crate) subagent_spec_json: Option<String>,
-    /// What the imported session runs on. The caller settles this: an archive that carries a
-    /// profile keeps it, and one that carries none adopts the importing installation's default,
-    /// which is the only thing that can be known about it here.
+    /// What the imported session runs on, which the planner settles: the profile the import
+    /// chose, else the one the archive names, held to this installation's profiles.
     pub(crate) profile: String,
     /// The project the archive recorded, checked by the planner against the projects the store has
     /// as the profile is, so no row names one this installation lacks.

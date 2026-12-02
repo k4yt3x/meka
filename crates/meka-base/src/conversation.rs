@@ -3598,5 +3598,93 @@ pub(crate) fn write_message_markdown(
 /// shortcut reference link only when a matching definition exists, and none does.
 pub const REDACTED_THINKING: &str = "[redacted thinking]";
 
+/// What the tests of a type a store row or an archive holds share, in whichever crate owns it.
+#[cfg(any(test, feature = "testing"))]
+pub mod testing {
+    /// The keys of `value`'s JSON that a decode of `T` reads without being given them, each as its
+    /// path from the top (`sessions.0.turns.0.profile`): the guard of the rule that only the
+    /// migration module may know what another Meka wrote (`AGENTS.md`, "Schema and migrations"),
+    /// which holds every reader to the shape this build writes.
+    ///
+    /// Each key of every object in `value`'s serialization is taken out in turn, and what is left
+    /// is decoded. A decode that refuses holds the key required, and one that reads back to
+    /// exactly what is left met a shape the writer writes itself: a key it leaves out when it has
+    /// nothing to say, or an entry of a map. Any other decode filled the key in, which is a reader
+    /// carrying a shape this build never writes, and that key's path is answered.
+    pub fn keys_a_decode_fills_in<T>(value: &T) -> Vec<String>
+    where
+        T: serde::Serialize + serde::de::DeserializeOwned,
+    {
+        let written = match serde_json::to_value(value) {
+            Ok(written) => written,
+            Err(error) => return vec![format!("<the value does not serialize: {error}>")],
+        };
+        let mut paths = Vec::new();
+        key_paths(&written, &mut Vec::new(), &mut paths);
+        paths
+            .into_iter()
+            .filter(|path| {
+                let mut left = written.clone();
+                if !remove_key(&mut left, path) {
+                    return false;
+                }
+                match serde_json::from_value::<T>(left.clone()) {
+                    Err(_) => false,
+                    Ok(read) => serde_json::to_value(&read).ok().as_ref() != Some(&left),
+                }
+            })
+            .map(|path| path.join("."))
+            .collect()
+    }
+
+    /// The path of every key of every object under `value`, an array's items named by index.
+    fn key_paths(value: &serde_json::Value, at: &mut Vec<String>, into: &mut Vec<Vec<String>>) {
+        match value {
+            serde_json::Value::Object(fields) => {
+                for (key, inner) in fields {
+                    at.push(key.clone());
+                    into.push(at.clone());
+                    key_paths(inner, at, into);
+                    at.pop();
+                }
+            }
+            serde_json::Value::Array(items) => {
+                for (index, inner) in items.iter().enumerate() {
+                    at.push(index.to_string());
+                    key_paths(inner, at, into);
+                    at.pop();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Take the key `path` ends in out of the object the rest of it names, reporting whether there
+    /// was one.
+    fn remove_key(value: &mut serde_json::Value, path: &[String]) -> bool {
+        let Some((key, parents)) = path.split_last() else {
+            return false;
+        };
+        let mut holder = value;
+        for step in parents {
+            let next = match holder {
+                serde_json::Value::Object(fields) => fields.get_mut(step),
+                serde_json::Value::Array(items) => step
+                    .parse::<usize>()
+                    .ok()
+                    .and_then(|index| items.get_mut(index)),
+                _ => None,
+            };
+            let Some(next) = next else {
+                return false;
+            };
+            holder = next;
+        }
+        holder
+            .as_object_mut()
+            .is_some_and(|fields| fields.remove(key).is_some())
+    }
+}
+
 #[cfg(test)]
 mod tests;

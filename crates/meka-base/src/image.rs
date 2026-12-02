@@ -555,6 +555,9 @@ impl ImageSource {
 pub struct RedactedImage {
     pub from_end: usize,
     pub block: usize,
+    /// Written `null` for an input image block, and required on read: the migration module gives
+    /// one to every redaction that names none.
+    #[serde(deserialize_with = "Option::deserialize")]
     pub item: Option<usize>,
 }
 

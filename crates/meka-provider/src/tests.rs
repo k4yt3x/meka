@@ -868,28 +868,6 @@ fn user_with_images_appends_image_blocks_after_text() {
     assert_eq!(Message::user_with_images("hi", vec![]).content.len(), 1);
 }
 
-/// A `tool_result` whose `content` is a bare string is refused, not silently wrapped.
-///
-/// `content` is a list, and the bare-string form must stay unparseable: only the migration
-/// module knows a shape Meka does not write, and a silent wrap here would be a second place that
-/// knows it.
-#[test]
-fn a_tool_result_content_written_as_a_string_no_longer_parses() {
-    let stored =
-        r#"{"type":"tool_result","tool_use_id":"toolu_1","content":"bare","is_error":false}"#;
-    assert!(
-        serde_json::from_str::<ContentBlock>(stored).is_err(),
-        "the string form must not resurrect as a silent wrap"
-    );
-
-    let converted = r#"{"type":"tool_result","tool_use_id":"toolu_1","content":[{"type":"text","text":"bare"}],"is_error":false}"#;
-    let block: ContentBlock = serde_json::from_str(converted).expect("the converted shape");
-    assert!(matches!(
-        block,
-        ContentBlock::ToolResult { ref content, .. } if content.len() == 1
-    ));
-}
-
 /// Every shape survives a round trip, and `Sealed` omits an id it does not have.
 ///
 /// Named for what it can actually check: serde reads only this shape, and only the migration

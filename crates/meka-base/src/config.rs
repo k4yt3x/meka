@@ -415,12 +415,6 @@ impl MemoryAccess {
         }
     }
 
-    /// `None`, as a `#[serde(default)]` target for a persisted spec that lost the field: an absent
-    /// grant must cost the sub-agent its memory tools rather than hand it the store.
-    pub fn none() -> Self {
-        Self::None
-    }
-
     /// Parse a `agent_spawn` grant, in whatever case the model wrote it. `"write"` is refused
     /// with its reason rather than clamped, so a parent asking for it learns that no sub-agent can
     /// have it instead of silently getting `read`.
@@ -1304,11 +1298,6 @@ impl Network {
             Self::None => "none",
             Self::Remote => "remote",
         }
-    }
-
-    /// The restrictive reading of a spec that lost the field.
-    pub const fn none() -> Self {
-        Self::None
     }
 
     /// How far down [`Self::LADDER`] a setting sits.

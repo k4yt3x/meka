@@ -779,29 +779,38 @@ fn a_profile_flag_moves_every_imported_session_onto_it() {
     assert!(message.contains("'ghost'"), "{message}");
 }
 
-/// An archive recording no profile adopts the installation's default, and is refused when there
-/// is none.
+/// An archive at this build's version whose session names no profile is refused as that, with
+/// the flag that moves a session, whatever the default and whether or not there are profiles to
+/// hold a name to: such a session ran on no profile where it was exported either, and the default
+/// is only the migration module's to give, to a session of an archive from before profiles were
+/// recorded. The flag moves it as it moves any.
 #[test]
-fn an_archive_naming_no_profile_takes_the_default_or_is_refused() {
+fn an_archive_naming_no_profile_is_refused_whatever_the_default() {
     let profiles = configured(&["other"]);
+    for default in [Some("other"), None] {
+        for configured in [Some(&profiles), None] {
+            let message = refusal(plan_import(archive_on(""), ImportInstallation {
+                selected: None,
+                default,
+                configured,
+                projects: Vec::new(),
+                ..ImportInstallation::for_test()
+            }));
+            assert!(
+                message.contains("names no profile") && message.contains("--profile"),
+                "{default:?}: {message}"
+            );
+        }
+    }
     let plan = plan_import(archive_on(""), ImportInstallation {
-        selected: None,
-        default: Some("other"),
-        configured: Some(&profiles),
-        projects: Vec::new(),
-        ..ImportInstallation::for_test()
-    })
-    .expect("the default supplies one");
-    assert_eq!(plan.records[0].profile, "other");
-
-    let message = refusal(plan_import(archive_on(""), ImportInstallation {
-        selected: None,
+        selected: Some("other"),
         default: None,
         configured: Some(&profiles),
         projects: Vec::new(),
         ..ImportInstallation::for_test()
-    }));
-    assert!(message.contains("--profile"), "{message}");
+    })
+    .expect("the flag moves it");
+    assert_eq!(plan.records[0].profile, "other");
 }
 
 /// `archive_on("work")` with `sessions` in place of its one session: each a session object
@@ -931,5 +940,198 @@ fn parents_first_order_treats_external_parent_as_root() {
     assert_eq!(
         crate::export::parents_first_order(&nodes).expect("order"),
         vec![0]
+    );
+}
+
+/// The exporter writes every key of a turn, `null` where the row holds nothing, so a turn of a
+/// current archive that lacks `cancel_reason`, `profile` or `refusal` is no archive this build
+/// wrote, and is refused by the key, as a session lacking `profile` is: the migration module
+/// gives a turn of an older archive each key it lacks before the reader sees it.
+#[test]
+fn a_current_archive_s_turn_missing_a_key_the_exporter_writes_is_refused() {
+    let written = serde_json::to_value(ExportedTurn::from(meka_base::turn::TurnRecord {
+        id: uuid::Uuid::new_v4(),
+        source: meka_base::turn::TurnSource::Client,
+        started_at: "2020-01-01T00:00:00+00:00".to_string(),
+        permission: meka_base::permission::Permission::Read,
+        ended_at: Some("2020-01-01T00:00:01+00:00".to_string()),
+        status: Some(meka_base::turn::TurnStatus::Succeeded),
+        stop_reason: None,
+        error: None,
+        reason: None,
+        profile: None,
+        usage: meka_base::turn::TurnUsage::default(),
+    }))
+    .expect("serialize");
+    for field in ["cancel_reason", "profile", "refusal"] {
+        assert!(
+            written.get(field).is_some_and(serde_json::Value::is_null),
+            "the exporter writes `{field}` as null: {written}"
+        );
+    }
+    let mut archive = serde_json::to_value(archive_on("work")).expect("serialize");
+    archive["sessions"][0]["turns"] = serde_json::json!([written.clone()]);
+    parse_session_export(archive.to_string().as_bytes()).expect("the exporter's own shape reads");
+    let mut accepted = Vec::new();
+    for field in ["cancel_reason", "profile", "refusal"] {
+        let mut lacking = archive.clone();
+        lacking["sessions"][0]["turns"][0]
+            .as_object_mut()
+            .expect("turn")
+            .remove(field);
+        if parse_session_export(lacking.to_string().as_bytes()).is_ok() {
+            accepted.push(field);
+        }
+    }
+    assert!(
+        accepted.is_empty(),
+        "a current-version archive whose turn lacks {accepted:?} is read rather than refused"
+    );
+}
+
+/// An archive is read only in the shape this build writes it, at every depth: its sessions,
+/// their turns and events, every kind of event, and the record a reply carries.
+#[test]
+fn every_key_an_archive_writes_is_required() {
+    let reply = serde_json::json!({
+        "stop": {"reason": "end_turn", "word": "end_turn"},
+        "model": "m",
+        "profile": "p",
+        "usage": {"input_tokens": 1, "output_tokens": 2, "cache_creation_input_tokens": 0,
+                  "cache_read_input_tokens": 0},
+    });
+    let user = serde_json::json!({"role": "user", "content": [{"type": "text", "text": "hi"}]});
+    let at = "2020-01-01T00:00:00Z";
+    let boundary = serde_json::json!({"CompactBoundary": {
+        "summary": {"role": "user", "content": [{"type": "summary", "text": "s"}]},
+        "replaced_count": 1,
+        "loaded_tools_snapshot": [],
+        "checklist_snapshot": {"next_id": 1, "items": []},
+        "trigger": "manual",
+        "source": "summarizer",
+        "memories_written": [],
+        "kept_recent": false,
+        "checkpoint": [],
+        "written_summary": "s",
+    }});
+    let events = serde_json::json!([
+        {"at": at, "event": {"Append": user},
+         "turn_id": "33333333-3333-4333-8333-333333333333", "copy_of": null},
+        {"at": at,
+         "event": {"Append": {"role": "assistant", "content": [{"type": "text", "text": "yo"}]}},
+         "turn_id": null, "copy_of": null, "reply": reply},
+        {"at": at, "event": {"Append": user}, "turn_id": null, "copy_of": 0,
+         "said_turn_id": "33333333-3333-4333-8333-333333333333", "said_at": at},
+        {"at": at, "event": boundary, "turn_id": null, "copy_of": null},
+        {"at": at, "event": {"Repair": {"replaced_count": 1, "messages": [user]}},
+         "turn_id": null, "copy_of": null},
+        {"at": at, "event": {"Redact": {"images": [{"from_end": 1, "block": 0, "item": null}]}},
+         "turn_id": null, "copy_of": null},
+        {"at": at,
+         "event": {"CompactionFailed": {"trigger": "manual", "memories_written": [], "error": "e"}},
+         "turn_id": null, "copy_of": null},
+        {"at": at, "event": "Unsign", "turn_id": null, "copy_of": null},
+    ]);
+    let turn = serde_json::json!({
+        "id": "33333333-3333-4333-8333-333333333333",
+        "source": "client",
+        "started_at": "2020-01-01T00:00:00Z",
+        "ended_at": "2020-01-01T00:00:01Z",
+        "status": "failed",
+        "stop_reason": "end_turn",
+        "error_type": "invalid-body",
+        "detail": "d",
+        "refusal": {"refusal": "account_login_spent", "account": "a"},
+        "cancel_reason": "client",
+        "profile": "fallback",
+        "permission": "read",
+        "usage": {"input_tokens": 1, "output_tokens": 1,
+                  "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0},
+    });
+    let session = serde_json::json!({
+        "id": "11111111-1111-4111-8111-111111111111",
+        "parent_id": "22222222-2222-4222-8222-222222222222",
+        "created_at": "2020-01-01T00:00:00Z",
+        "updated_at": "2020-01-01T00:00:00Z",
+        "working_directory": "/w",
+        "permission": "read",
+        "approvals": true,
+        "capabilities_json": "{}",
+        "additional_workspace_directories": ["/w/x"],
+        "subagent_spec_json": "{}",
+        "profile": "work",
+        "project": "p",
+        "title": "t",
+        "pinned_at": "2020-01-01T00:00:00Z",
+        "stats": meka_base::stats::SessionStatsSnapshot::default(),
+        "turns": [turn],
+        "events": events,
+        "scratchpad_entries": {"notes": "n"},
+    });
+    let archive: SessionExport = serde_json::from_value(serde_json::json!({
+        "format_version": SESSION_EXPORT_FORMAT_VERSION,
+        "meka_version": "test",
+        "exported_at": "2020-01-01T00:00:00Z",
+        "root_session_id": "11111111-1111-4111-8111-111111111111",
+        "sessions": [session],
+        "blobs": [{"hash": "h", "media_type": "image/png", "data": "AA=="}],
+    }))
+    .expect("an archive in the shape this build writes");
+    assert_eq!(
+        meka_base::conversation::testing::keys_a_decode_fills_in(&archive),
+        Vec::<String>::new()
+    );
+}
+
+/// A session's recorded answers are read only whole, every flag their writer writes.
+#[test]
+fn every_key_a_session_s_answers_write_is_required() {
+    let answers = RecordedAnswers {
+        supports_reasoning_stream: true,
+        supports_permission_prompts: false,
+        answers_prompts_on_return: true,
+        supports_elicitation: false,
+    };
+    assert_eq!(
+        meka_base::conversation::testing::keys_a_decode_fills_in(&answers),
+        Vec::<String>::new()
+    );
+}
+
+/// An archive's session whose recorded answers lack a flag is refused at import, naming the
+/// session, rather than stored for every opening of it to read as a client that declared
+/// nothing; whole answers are stored as this build writes them.
+#[test]
+fn an_archive_s_answers_that_lack_a_flag_are_refused_at_import() {
+    let profiles = configured(&["work"]);
+    let install = || ImportInstallation {
+        selected: None,
+        default: None,
+        configured: Some(&profiles),
+        projects: Vec::new(),
+        ..ImportInstallation::for_test()
+    };
+    let mut archive = archive_on("work");
+    archive.sessions[0].capabilities_json =
+        Some(r#"{"supports_reasoning_stream":true,"supports_permission_prompts":false}"#.into());
+    let message = refusal(plan_import(archive, install()));
+    assert!(
+        message.contains("11111111-1111-4111-8111-111111111111")
+            && message.contains("capabilities_json"),
+        "{message}"
+    );
+
+    let mut archive = archive_on("work");
+    archive.sessions[0].capabilities_json = Some(
+        r#"{ "supports_reasoning_stream": true, "supports_permission_prompts": false,
+             "answers_prompts_on_return": false, "supports_elicitation": true }"#
+            .into(),
+    );
+    let plan = plan_import(archive, install()).expect("whole answers import");
+    assert_eq!(
+        plan.records[0].capabilities_json.as_deref(),
+        Some(
+            r#"{"supports_reasoning_stream":true,"supports_permission_prompts":false,"answers_prompts_on_return":false,"supports_elicitation":true}"#
+        )
     );
 }

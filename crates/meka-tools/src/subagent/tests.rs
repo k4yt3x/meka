@@ -2,9 +2,10 @@
 /// the key it names; this is the spec whose serialization that key has to match.
 #[test]
 fn the_spec_records_its_profile_under_the_key_the_store_renames() {
-    let spec: SubagentSpec =
-        serde_json::from_str(r#"{"permission":"read","tools":[],"profile":"work"}"#)
-            .expect("a pinned spec");
+    let spec = SubagentSpec {
+        profile: Some("work".to_string()),
+        ..spec_for_test(Permission::Read)
+    };
     let document = serde_json::to_value(&spec).expect("serialize");
     assert_eq!(
         document[meka_store::Store::SUBAGENT_SPEC_PROFILE_KEY_FOR_TEST],
@@ -480,27 +481,66 @@ fn subagent_spec_round_trips_through_json() {
     assert!(encoded.contains("\"memory\":\"none\""), "{encoded}");
 }
 
-/// A spec missing fields still decodes rather than failing, but every absent field takes its
-/// *restrictive* value: losing a field must cost the worker authority, never grant it.
+/// A spec is read only whole: every term its writer writes is required, so a spec that lost
+/// one, by hand or in an archive, is a decode error `agent_followup` refuses, never a term filled
+/// in for a worker its spawn call did not describe. The spec the ledger's own tests start from is
+/// such a spec, and the migration module gives it every term before any reader sees it.
 #[test]
-fn subagent_spec_decodes_a_minimal_document_and_fails_closed() {
-    let decoded: SubagentSpec =
-        serde_json::from_str(r#"{"permission":"unrestricted"}"#).expect("decode");
-    assert_eq!(decoded.permission, Permission::Unrestricted);
-    assert_eq!(
-        decoded.memory,
-        MemoryAccess::None,
-        "an absent memory level must cost the worker the store, not hand it over"
+fn a_spec_missing_a_term_its_writer_writes_is_refused() {
+    let written = serde_json::to_value(spec_for_test(Permission::Read)).expect("encode");
+    let terms = [
+        "enabled_permissions",
+        "denied_servers",
+        "denied_tools",
+        "allowed_servers",
+        "allowed_tools",
+        "memory",
+        "instructions",
+        "inherited_scratchpad",
+        "remaining_depth",
+        "absolute_depth",
+        "network",
+    ];
+    let mut read = Vec::new();
+    for term in terms {
+        let mut lacking = written.clone();
+        lacking
+            .as_object_mut()
+            .expect("a spec is an object")
+            .remove(term)
+            .unwrap_or_else(|| panic!("the writer writes `{term}`: {written}"));
+        if serde_json::from_value::<SubagentSpec>(lacking).is_ok() {
+            read.push(term);
+        }
+    }
+    assert!(
+        read.is_empty(),
+        "a spec lacking {read:?} is read rather than refused"
     );
-    assert_eq!(decoded.remaining_depth, 0, "and must not let it spawn");
-    assert_eq!(
-        decoded.profile, None,
-        "an absent profile is a worker that follows its parent"
-    );
-    // The deny lists are the one pair that can't fail closed on their own (an empty list is
-    // indistinguishable from "nothing was denied"), which is why `agent_followup` re-unions
-    // them with current config rather than trusting the spec alone.
-    assert!(decoded.denied_servers.is_empty());
+    let older = r#"{"permission":"read","denied_tools":["file_write"],"network":"host","allowed_servers":null,"allowed_tools":null}"#;
+    assert!(serde_json::from_str::<SubagentSpec>(older).is_err());
+}
+
+/// A spec is read only in the shape this build writes it, its scope and its profile present or
+/// left out.
+#[test]
+fn every_key_a_spec_writes_is_required() {
+    let bare = spec_for_test(Permission::Read);
+    let scoped = SubagentSpec {
+        working_directory: Some(PathBuf::from("/w")),
+        additional_workspace_directories: vec![PathBuf::from("/w/x")],
+        additional_readable_directories: vec![PathBuf::from("/r")],
+        allowed_servers: Some(vec!["s".to_string()]),
+        allowed_tools: Some(vec!["file_read".to_string()]),
+        profile: Some("work".to_string()),
+        ..spec_for_test(Permission::Workspace)
+    };
+    for spec in [bare, scoped] {
+        assert_eq!(
+            meka_base::conversation::testing::keys_a_decode_fills_in(&spec),
+            Vec::<String>::new()
+        );
+    }
 }
 
 /// `permission` is the one field with no default: a spec that lost it cannot be second-guessed,

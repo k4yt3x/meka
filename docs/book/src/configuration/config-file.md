@@ -1826,7 +1826,7 @@ scopes = [
 ]
 ```
 
-Scopes are flat: `memory:r` does not imply `memory:w`, and neither implies the other. See the [HTTP API scope table](../usage/http-api.md#scopes) for what each permits. An unrecognized scope logs a warning at startup and grants nothing, so a typo like `sessions:write` is visible rather than silently inert.
+Scopes are flat: `memory:r` does not imply `memory:w`, and neither implies the other. See the [HTTP API scope table](../usage/http-api.md#scopes) for what each permits. A scope Meka does not have, a typo like `sessions:write` among them, is a startup **error** that names the scopes there are.
 
 ### `[[serve.webhooks]]`
 
@@ -1850,6 +1850,6 @@ max_retries = 3
 | `timeout` | `duration` | `"10s"` | Per attempt; `"0s"` is refused at startup |
 | `max_retries` | `integer` | `3` | Retries after the first attempt, capped at 10 |
 
-`events` is required and every name must be recognized. An unknown event is a startup **error**, not a warning, unlike an unknown token scope: a scope that grants nothing leaves the token working for whatever else it holds, whereas an endpoint whose only subscription is a typo is silently never called at all.
+`events` is required and every name must be recognized. An unknown event is a startup **error**, as an unknown token scope is: an endpoint whose only subscription is a typo would silently never be called at all.
 
 Payloads carry identifiers and metadata, never message content. Omitting `secret` sends unsigned deliveries and logs a warning. See [Webhooks](../usage/http-api.md#webhooks) for the payload shape and the signature-verification recipe.

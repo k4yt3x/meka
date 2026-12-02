@@ -8,7 +8,7 @@ use super::*;
 /// taken away included: the reader takes this version's shape alone, and an older archive the
 /// migration module knows is brought forward before it is read. `meka session import` refuses any
 /// other version.
-pub(crate) const SESSION_EXPORT_FORMAT_VERSION: u32 = 31;
+pub(crate) const SESSION_EXPORT_FORMAT_VERSION: u32 = 32;
 
 /// [`SESSION_EXPORT_FORMAT_VERSION`], for a test above.
 #[cfg(any(test, feature = "testing"))]
@@ -40,7 +40,9 @@ pub fn parse_session_export(raw: &[u8]) -> meka_base::error::Result<SessionExpor
     ) {
         return Err(unsupported_format_version(envelope.format_version));
     }
-    serde_json::from_value(document).map_err(invalid)
+    let mut export: SessionExport = serde_json::from_value(document).map_err(invalid)?;
+    export.brought_from = Some(u64::from(envelope.format_version));
+    Ok(export)
 }
 
 /// Whether this build reads archives of `version` as they are.
@@ -82,6 +84,12 @@ pub struct SessionExport {
     pub sessions: Vec<ExportedSession>,
     /// The bytes behind every image block in `sessions`, once each; empty when there are none.
     pub(crate) blobs: Vec<ExportedBlob>,
+    /// The `format_version` an older archive was written at, for one [`parse_session_export`]
+    /// brought forward: what the migration module settles a session's profile by against the
+    /// importing installation ([`plan_import`]), which the archive's door cannot know. Never
+    /// written.
+    #[serde(skip)]
+    pub(crate) brought_from: Option<u64>,
 }
 /// One image's bytes in an archive, under the content hash its blocks reference.
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -105,8 +113,9 @@ pub struct ImportInstallation<'a> {
     /// `--profile <name>`, when it was passed: every imported session takes it, whatever the
     /// archive recorded.
     pub selected: Option<&'a str>,
-    /// What a session the archive records no profile for adopts when no flag was passed: this
-    /// installation's default, which is the only thing that can be known about such a session.
+    /// This installation's default profile, which the migration module gives a session of an
+    /// archive written before sessions recorded one, when no flag was passed: the only thing that
+    /// can be known about such a session.
     pub default: Option<&'a str>,
     /// The profiles this installation configures, which every name written has to be among.
     /// `None` only where there is no installation to check against, which is the planner's own
@@ -153,29 +162,67 @@ pub struct ImportPlan {
     pub blobs: Vec<super::blobs::StoredBlob>,
     pub root_new_id: uuid::Uuid,
 }
+/// What a session's `capabilities_json` holds, on its row and in an archive: who answers its
+/// prompts, named as the HTTP API's `capabilities` are, field for field. Read only whole, every
+/// flag its client was given, as this build writes it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct RecordedAnswers {
+    pub supports_reasoning_stream: bool,
+    pub supports_permission_prompts: bool,
+    pub answers_prompts_on_return: bool,
+    pub supports_elicitation: bool,
+}
+impl RecordedAnswers {
+    /// The answers `recorded` holds, or why they cannot be read.
+    pub fn read(recorded: &str) -> serde_json::Result<Self> {
+        serde_json::from_str(recorded)
+    }
+}
+/// A session's answers as an archive carries them, written as this build writes them, or refused
+/// naming the session when they cannot be read: stored as they are, every opening of the session
+/// would read them as a client that declared nothing.
+fn recorded_answers_in(session: &str, answers: &str) -> meka_base::error::Result<String> {
+    let read = RecordedAnswers::read(answers).map_err(|error| {
+        MekaError::Usage(format!(
+            "session {session} in the archive records `capabilities_json` Meka cannot read: \
+             {error}"
+        ))
+    })?;
+    serde_json::to_string(&read).map_err(|error| {
+        MekaError::Internal(format!(
+            "failed to encode the answers of session {session}: {error}"
+        ))
+    })
+}
+/// One session of an archive. Every key the exporter writes, `null` included, is required on read:
+/// an archive written before one existed is given it by the migration module as it is brought
+/// forward, and one at this version that lacks it is no archive this build wrote.
 #[derive(serde::Serialize, serde::Deserialize)]
 pub struct ExportedSession {
     pub id: String,
+    #[serde(deserialize_with = "Option::deserialize")]
     pub(crate) parent_id: Option<String>,
     pub(crate) created_at: String,
     pub(crate) updated_at: String,
     /// A string in the archive, a path in the struct, like `additional_workspace_directories`
     /// below.
+    #[serde(deserialize_with = "Option::deserialize")]
     pub(crate) working_directory: Option<std::path::PathBuf>,
     /// The level the session ran at, as its one spelling; an archive naming anything else is
     /// refused at parse rather than written to a row no reader could resolve.
+    #[serde(deserialize_with = "Option::deserialize")]
     pub(crate) permission: Option<meka_base::permission::Permission>,
     /// Whether calls above the level were submitted for approval.
     pub(crate) approvals: bool,
+    #[serde(deserialize_with = "Option::deserialize")]
     pub(crate) capabilities_json: Option<String>,
     /// The workspace beyond the working directory; empty for a single-directory session.
     pub(crate) additional_workspace_directories: Vec<std::path::PathBuf>,
-    /// A sub-agent's spawn terms; `null` for a session nothing spawned, which an absent key also
-    /// reads as, by serde's rule for an `Option`.
+    /// A sub-agent's spawn terms; `null` for a session nothing spawned.
+    #[serde(deserialize_with = "Option::deserialize")]
     pub(crate) subagent_spec_json: Option<String>,
-    /// The profile the session ran on; empty when the archive names none, which [`plan_import`]
-    /// settles against the importing installation's default rather than storing a profile no
-    /// configuration can name.
+    /// The profile the session ran on, which [`plan_import`] holds to this installation's
+    /// profiles, and refuses when it names none.
     pub(crate) profile: String,
     /// The project the session was on; absent for none.
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -192,15 +239,18 @@ pub struct ExportedSession {
     pub(crate) events: Vec<ExportedEvent>,
     pub(crate) scratchpad_entries: std::collections::BTreeMap<String, String>,
 }
+/// One event of an archive's session, its keys required on read as an [`ExportedSession`]'s are.
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(crate) struct ExportedEvent {
     /// RFC 3339 timestamp the event row was persisted; preserved across import.
     pub(crate) at: String,
     pub(crate) event: meka_base::conversation::Event,
     /// The turn that added the row, one of the session's `turns`, or none.
+    #[serde(deserialize_with = "Option::deserialize")]
     pub(crate) turn_id: Option<String>,
     /// For a copy a compaction kept, the position among the session's `events` of the one it
     /// copies, always an earlier one: history shows that one and the model reads this.
+    #[serde(deserialize_with = "Option::deserialize")]
     pub(crate) copy_of: Option<usize>,
     /// For a copy a compaction kept, the turn that said it, one of the session's `turns`; absent
     /// for one whose row names none.
@@ -215,21 +265,30 @@ pub(crate) struct ExportedEvent {
     pub(crate) reply: Option<meka_base::conversation::ReplyRecord>,
 }
 /// A turn as its row records it: the stored names (`status`, `error_type`) rather than the API's
-/// spellings, so an import writes the row back as it was.
+/// spellings, so an import writes the row back as it was. Its keys are required on read as an
+/// [`ExportedSession`]'s are.
 #[derive(serde::Serialize, serde::Deserialize)]
 pub struct ExportedTurn {
     pub(crate) id: String,
     pub(crate) source: String,
     pub(crate) started_at: String,
+    #[serde(deserialize_with = "Option::deserialize")]
     pub(crate) ended_at: Option<String>,
+    #[serde(deserialize_with = "Option::deserialize")]
     pub(crate) status: Option<String>,
+    #[serde(deserialize_with = "Option::deserialize")]
     pub(crate) stop_reason: Option<String>,
+    #[serde(deserialize_with = "Option::deserialize")]
     pub(crate) error_type: Option<String>,
+    #[serde(deserialize_with = "Option::deserialize")]
     pub(crate) detail: Option<String>,
     /// What a turn that failed on a refusal records in place of `detail`.
+    #[serde(deserialize_with = "Option::deserialize")]
     pub(crate) refusal: Option<meka_base::error::RecordedRefusal>,
+    #[serde(deserialize_with = "Option::deserialize")]
     pub(crate) cancel_reason: Option<String>,
     /// The profile that served the turn when it was not the session's own.
+    #[serde(deserialize_with = "Option::deserialize")]
     pub(crate) profile: Option<String>,
     /// The permission level the turn ran under.
     pub(crate) permission: String,
@@ -365,6 +424,7 @@ pub async fn build_session_export(
         root_session_id: root.to_string(),
         sessions,
         blobs,
+        brought_from: None,
     })
 }
 /// An archive stamp as the store writes one: RFC 3339 in UTC, the shape every reader compares as
@@ -493,6 +553,7 @@ pub fn plan_import(
         });
     }
 
+    let brought_from = export.brought_from;
     let mut slots: Vec<Option<ExportedSession>> = export.sessions.into_iter().map(Some).collect();
     let mut records = Vec::with_capacity(order.len());
     for index in order {
@@ -724,18 +785,22 @@ pub fn plan_import(
             Some(recorded) if spawned => recorded.greatest_within_both(installation.permission),
             _ => installation.permission,
         };
-        let profile = match (
-            installation.selected,
-            session.profile.is_empty(),
-            installation.default,
-        ) {
-            (Some(name), ..) => name.to_string(),
-            // Refused rather than written: a row naming a profile this installation lacks is a
-            // session every resume refuses by name, and a state no other door can produce.
-            (None, false, _) => {
+        let profile = match installation.selected {
+            Some(name) => name.to_string(),
+            // Refused rather than written: a row naming a profile this installation lacks, or
+            // none, is a session every resume refuses, and a state no other door can produce.
+            None => {
+                let named = super::migrations::archive_profile_0_65(
+                    brought_from,
+                    &session.profile,
+                    installation.default,
+                );
+                if named.is_empty() {
+                    return Err(meka_base::error::MekaError::ImportNamesNoProfile);
+                }
                 if let Some(configured) = installation.configured {
-                    meka_base::config::require_profile(&session.profile, configured).map_err(
-                        |refusal| match refusal {
+                    meka_base::config::require_profile(&named, configured).map_err(|refusal| {
+                        match refusal {
                             meka_base::error::MekaError::ProfileNotConfigured { name, known } => {
                                 meka_base::error::MekaError::ImportNamesUnknownProfile {
                                     name,
@@ -743,16 +808,10 @@ pub fn plan_import(
                                 }
                             }
                             other => other,
-                        },
-                    )?;
+                        }
+                    })?;
                 }
-                session.profile
-            }
-            (None, true, Some(default)) => default.to_string(),
-            // Refused rather than left blank, for the same reason: a session with no profile
-            // cannot run, and a blank is a state no other door can produce.
-            (None, true, None) => {
-                return Err(meka_base::error::MekaError::ImportNamesNoProfile);
+                named
             }
         };
         // A directory this installation would refuse from a client is left out rather than
@@ -790,7 +849,11 @@ pub fn plan_import(
                 .and_then(|directory| accepted("working directory", directory)),
             permission,
             approvals: installation.approvals,
-            capabilities_json: session.capabilities_json,
+            capabilities_json: session
+                .capabilities_json
+                .as_deref()
+                .map(|answers| recorded_answers_in(&session.id, answers))
+                .transpose()?,
             additional_roots: session
                 .additional_workspace_directories
                 .iter()
@@ -893,6 +956,7 @@ impl SessionExport {
             root_session_id: "r".into(),
             sessions: Vec::new(),
             blobs: Vec::new(),
+            brought_from: None,
         }
     }
 

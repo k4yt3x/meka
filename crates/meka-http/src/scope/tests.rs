@@ -68,8 +68,8 @@ fn known_scopes_are_sorted_and_unique() {
     assert_eq!(sorted.as_slice(), KNOWN_SCOPES);
 }
 
-/// Pins the classification `unknown_scopes` says so a rename of a real scope cannot silently
-/// start flagging every token that uses it.
+/// Pins the scopes a token is refused for, so a rename of a real scope cannot silently start
+/// refusing every token that uses it.
 #[test]
 fn typo_scopes_are_not_in_the_catalog() {
     for typo in ["sessions:write", "session:r", "skills", "memory:rw", ""] {

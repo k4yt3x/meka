@@ -218,11 +218,10 @@ pub struct ToolBuilderParams {
 /// turning a second question into a one-call privilege escalation. The same holds for the deny
 /// lists and the memory level: every restriction the spawn call chose has to outlive the call.
 ///
-/// The `#[serde(default)]` on every field but `permission` is an integrity guard, not tolerance
-/// for an older shape: `meka session import` writes this JSON verbatim from a user-supplied
-/// archive, and a hand-edited row can drop any field. Each default is the *restrictive* value, so a
-/// spec that lost a field lost authority rather than gaining it; a spec missing `permission` has no
-/// restrictive reading and is a hard decode error, which `agent_followup` turns into a refusal.
+/// Read only whole: every term the writer writes is required, so a spec that lost one, by hand
+/// or in an archive, is a decode error that `agent_followup` turns into a refusal rather than a
+/// term filled in for a worker its spawn call never described. The migration module gives a spec
+/// an older build wrote every term before any reader sees it.
 ///
 /// What is deliberately *not* here: the task (already in the event log), and the cwd of a bare
 /// worker, which works where its parent did (already on the session row). A worker whose spawn
@@ -234,39 +233,27 @@ pub struct SubagentSpec {
     pub(crate) permission: Permission,
     /// The clamped enabled-permission set, so a rebuilt worker cannot climb past the ceiling its
     /// spawn call set even if a future runtime switch path appears.
-    #[serde(default)]
     pub(crate) enabled_permissions: Vec<Permission>,
-    #[serde(default)]
     pub(crate) denied_servers: Vec<String>,
-    #[serde(default)]
     pub(crate) denied_tools: Vec<String>,
-    /// The allow-lists in force, sorted, or `None` for a side the spawn left unrestricted, which
-    /// is what a spec that lost the key reads as too: the one default here that is not the
-    /// restrictive one, and safe because an allow-list only ever narrows what the deny lists
-    /// leave, so a lost key widens nothing past them.
-    #[serde(default)]
+    /// The allow-lists in force, sorted, or `None` for a side the spawn left unrestricted.
+    #[serde(deserialize_with = "Option::deserialize")]
     pub(crate) allowed_servers: Option<Vec<String>>,
-    #[serde(default)]
+    #[serde(deserialize_with = "Option::deserialize")]
     pub(crate) allowed_tools: Option<Vec<String>>,
-    /// A spec that somehow lacks the field costs the worker its memory tools rather than handing
-    /// it the store. [`MemoryAccess`] has no `Default` for the same reason: the only sensible one
-    /// would be `Write`, which is the root agent's level and the wrong answer everywhere else.
-    #[serde(default = "MemoryAccess::none")]
+    /// What of the memory store the worker holds. [`MemoryAccess`] has no `Default`: the only
+    /// sensible one would be `Write`, which is the root agent's level and the wrong answer
+    /// everywhere else.
     pub(crate) memory: MemoryAccess,
-    /// Whether the worker was handed the installation's instructions file. Defaults to `None` for
-    /// a spec that lost the field, for the same fail-closed reason as `memory`.
-    #[serde(default)]
+    /// Whether the worker was handed the installation's instructions file.
     pub instructions: InstructionAccess,
     /// Parent scratchpad names the worker may read. Persisted because it is baked into both the
     /// registry and the system prompt at spawn; without it a follow-up would silently lose the
     /// entries the first turn was working from.
-    #[serde(default)]
     pub inherited_scratchpad: Vec<String>,
     /// The worker's own recursion budgets, so a followed-up worker can spawn exactly what it could
     /// have spawned on its first turn.
-    #[serde(default)]
     pub remaining_depth: usize,
-    #[serde(default)]
     pub absolute_depth: usize,
     /// Where the worker works, when its spawn stated a scope: the working directory the call
     /// named, canonical. `None` for a bare worker, which works where its parent did and follows
@@ -286,9 +273,7 @@ pub struct SubagentSpec {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) additional_readable_directories: Vec<PathBuf>,
     /// What the worker's shell and `web_fetch` may reach, never wider than its parent's at the
-    /// spawn, and narrowed to the parent's setting now on a follow-up. A spec that lost the field
-    /// holds `none`, the restrictive reading.
-    #[serde(default = "meka_base::config::Network::none")]
+    /// spawn, and narrowed to the parent's setting now on a follow-up.
     pub(crate) network: meka_base::config::Network,
     /// The profile the spawn call chose, when it chose one. Absent for a worker that runs on what
     /// its parent runs on now and follows it across a switch; named, it pins the worker to that

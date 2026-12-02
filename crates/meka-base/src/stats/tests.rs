@@ -259,3 +259,39 @@ fn cache_hit_pct_rounds() {
     // total = 100, hit = 85
     assert_eq!(stats.snapshot().cache_hit_pct(), 85);
 }
+
+/// A session's counters, as an archive carries them, and the tools it called, as its row does,
+/// are read only in the shape this build writes them.
+#[test]
+fn every_key_the_counters_write_is_required() {
+    let snapshot = SessionStatsSnapshot {
+        turns: 2,
+        turn_position: Some(TurnPosition {
+            prompt_index: 1,
+            turn_index: 2,
+        }),
+        input_tokens: 1,
+        output_tokens: 1,
+        cache_creation_input_tokens: 1,
+        cache_read_input_tokens: 1,
+        redactions: 1,
+        redacted_images: 1,
+        redacted_bytes: 1,
+        tools_used: vec![ToolUsed {
+            name: "file_read".to_string(),
+            mcp: false,
+        }],
+    };
+    assert_eq!(
+        crate::conversation::testing::keys_a_decode_fills_in(&snapshot),
+        Vec::<String>::new()
+    );
+    let unnumbered = SessionStatsSnapshot {
+        turn_position: None,
+        ..snapshot
+    };
+    assert_eq!(
+        crate::conversation::testing::keys_a_decode_fills_in(&unnumbered),
+        Vec::<String>::new()
+    );
+}

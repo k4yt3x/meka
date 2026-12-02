@@ -21,7 +21,6 @@ pub enum GateProbe {
     /// level. See [`gate_probe_is_authorized`].
     Tool {
         name: String,
-        #[serde(default)]
         arguments: serde_json::Value,
     },
 }

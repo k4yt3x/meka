@@ -633,18 +633,21 @@ variant or a column value an older build would drop or misread takes a ledger st
 wrong, as a content change moves an archive's `format_version`.
 
 Rules 2 and 4 are enforced by `the_ledger_is_append_only` and `no_migration_calls_meka_s_own_code`;
-rules 1 and 3 are not, and decay silently. The first digests *every* entry, so a legitimate append
-fires it too: add the new entry's line to `SHIPPED`, never paste current values over the existing
-ones.
+rule 3 is not, and decays silently. The first digests *every* entry, so a legitimate append fires it
+too: add the new entry's line to `SHIPPED`, never paste current values over the existing ones. Rule
+1 is held for keys: each type a store row or an archive holds has a test, through
+`conversation::testing::keys_a_decode_fills_in`, that every key its writer writes is required on
+read, so no serde default carries a shape this build never writes; what it cannot see is a reader's
+branch on a value, such as an empty name only an older build left.
 
-Rule 1 has two sanctioned exceptions, both of which converge on the current shape rather than
+Rule 1 has three sanctioned exceptions, each of which converges on the current shape rather than
 interpreting an old one: `classify_by_shape`, which runs once per store and stamps its answer, and
-`store::memory::reconcile_index`, which makes this database's FTS triggers the ones this build
-requires. Rule 1 is also about *the store*, which has a ledger. `config.toml` has none and gets no
-tolerance either: a reader accepts the current shape alone, never a serde alias or a parse-door
-fallback. A retired or renamed key stops being modeled, `deny_unknown_fields` names it and its line,
-and the upgrade guide carries the remedy. Tolerance for what a model might emit is out of scope
-entirely.
+`store::memory::reconcile_index` and `store::search::reconcile_index`, which make this database's
+FTS triggers the ones this build requires. Rule 1 is also about *the store*, which has a ledger.
+`config.toml` has none and gets no tolerance either: a reader accepts the current shape alone, never
+a serde alias or a parse-door fallback. A retired or renamed key stops being modeled,
+`deny_unknown_fields` names it and its line, and the upgrade guide carries the remedy. Tolerance for
+what a model might emit is out of scope entirely.
 
 A standalone migration script exists only for a conversion the migration module cannot make on its
 own, such as one that must guess (which provider wrote a thinking block) and wants a human reading

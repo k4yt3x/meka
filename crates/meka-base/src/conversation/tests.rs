@@ -2536,3 +2536,141 @@ fn export_without_compaction_renders_plain_turns() {
     // No compaction happened, so no boundary marker.
     assert!(!markdown.contains("Session compaction"));
 }
+
+/// Every block a message row can hold, each with whatever it says only when it has something to
+/// say, for the tests below that hold a stored shape to what this build writes.
+fn every_block() -> Vec<ContentBlock> {
+    serde_json::from_value(serde_json::json!([
+        {"type": "text", "text": "t", "provider_fields": {"annotations": []}},
+        {"type": "refusal", "text": "no", "provider_fields": {"x": 1}},
+        {"type": "unrecognized", "parts": [{"kind": "z"}]},
+        {"type": "nudge", "kind": "visible_reply", "text": "n"},
+        {"type": "harness_note", "note": "h"},
+        {"type": "summary", "text": "s"},
+        {"type": "turn_context", "text": "c"},
+        {"type": "inbox", "item_id": "11111111-1111-4111-8111-111111111111", "class": "steer",
+         "source": "bridge", "body": "b", "text": "i"},
+        {"type": "scheduled", "schedule_id": "sch", "prompt": "p", "text": "f"},
+        {"type": "background_report", "task_ids": ["t1"], "text": "r"},
+        {"type": "invocation", "kind": "skill", "name": "n", "directive": "d", "text": "x"},
+        {"type": "resource", "uri": "file:///a", "name": "a", "text": "body"},
+        {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "AA=="}},
+        {"type": "image", "source": {"type": "blob", "hash": "h", "media_type": "image/png",
+         "size": 1}},
+        {"type": "thinking", "parts": [{"kind": "reasoning", "text": "r"}],
+         "opaque": {"type": "signed", "signature": "S"}, "provider_fields": {"y": 2}},
+        {"type": "thinking", "parts": [{"kind": "summary", "text": "s"}],
+         "opaque": {"type": "sealed", "encrypted_content": "E", "id": "rs_1",
+                    "origin": "https://chatgpt.com"}},
+        {"type": "thinking", "parts": [], "opaque": {"type": "sealed", "encrypted_content": "E",
+         "origin": null}},
+        {"type": "thinking", "parts": [{"kind": "reasoning", "text": "v"}],
+         "opaque": {"type": "verbatim"}},
+        {"type": "redacted_thinking", "data": "D", "provider_fields": {"z": 3}},
+        {"type": "tool_use", "id": "c1", "name": "file_read", "input": {"path": "a"},
+         "unparsed": {"text": "{", "error": "eof"}, "provider_fields": {"w": 4}},
+        {"type": "tool_result", "tool_use_id": "c1", "is_error": false,
+         "content": [
+            {"type": "text", "text": "ok"},
+            {"type": "image", "source": {"type": "base64", "media_type": "image/png",
+             "data": "AA=="}},
+            {"type": "tool_reference", "tool_name": "file_read"},
+            {"type": "harness_note", "note": "n"},
+            {"type": "image_caption", "caption": "c"},
+            {"type": "large_output", "scratchpad_entry": "e", "size_bytes": 9, "preview": "p"},
+         ],
+         "display": {
+            "exit_code": 0,
+            "change": {"added": 1, "removed": 0,
+                       "hunks": [[{"kind": "added", "number": 1, "text": "x"}]]},
+            "checklist": [{"id": 1, "text": "a", "status": "deferred", "reason": "r",
+                           "task": "t"}],
+            "background": {"task": "t", "subagent": "11111111-1111-4111-8111-111111111111"},
+         }},
+    ]))
+    .expect("every block, in the shape this build writes")
+}
+
+/// A message row's blocks are read only in the shape this build writes them: every key the
+/// writer always writes is required, so no reader carries a block another Meka wrote.
+#[test]
+fn every_key_a_message_row_writes_is_required() {
+    assert_eq!(
+        crate::conversation::testing::keys_a_decode_fills_in(&every_block()),
+        Vec::<String>::new()
+    );
+    let message = Message {
+        role: Role::Assistant,
+        content: every_block(),
+        provider_fields: serde_json::from_value(serde_json::json!({"phase": "final"}))
+            .expect("fields"),
+    };
+    assert_eq!(
+        crate::conversation::testing::keys_a_decode_fills_in(&message),
+        Vec::<String>::new()
+    );
+}
+
+/// An event row is read only in the shape this build writes it, every kind of event included.
+#[test]
+fn every_key_an_event_row_writes_is_required() {
+    let reply = serde_json::json!({
+        "stop": {"reason": "end_turn", "word": "end_turn", "details": {"a": 1}},
+        "cut": "stopped",
+        "model": "m",
+        "profile": "p",
+        "usage": {"input_tokens": 1, "output_tokens": 2, "cache_creation_input_tokens": 3,
+                  "cache_read_input_tokens": 4},
+        "provider_fields": {"x": 1},
+    });
+    let recorded = serde_json::json!({
+        "role": "assistant",
+        "content": [{"type": "text", "text": "kept"}],
+        "reply": reply,
+    });
+    let events: Vec<Event> = serde_json::from_value(serde_json::json!([
+        {"Append": {"role": "user", "content": every_block()}},
+        {"CompactBoundary": {
+            "summary": {"role": "user", "content": [{"type": "summary", "text": "s"}]},
+            "replaced_count": 3,
+            "loaded_tools_snapshot": ["web_fetch"],
+            "checklist_snapshot": {"next_id": 2, "items": [
+                {"id": 1, "text": "a", "status": "in_progress"},
+            ]},
+            "trigger": "manual",
+            "source": "checkpoint",
+            "memories_written": ["m"],
+            "kept_recent": true,
+            "person_keeps_recent": false,
+            "checkpoint": [recorded.clone()],
+            "summarizer": [recorded.clone()],
+            "written_summary": "w",
+        }},
+        {"Repair": {"replaced_count": 1, "messages": [
+            {"role": "user", "content": [{"type": "text", "text": "again"}]},
+        ]}},
+        {"Redact": {"images": [
+            {"from_end": 0, "block": 1, "item": null},
+            {"from_end": 1, "block": 0, "item": 2},
+        ]}},
+        {"CompactionFailed": {
+            "trigger": "reactive",
+            "memories_written": [],
+            "checkpoint": [recorded.clone()],
+            "summarizer": [recorded],
+            "error": {"refusal": "account_login_spent", "account": "a"},
+        }},
+        {"CompactionFailed": {"trigger": "manual", "memories_written": [], "error": "broke"}},
+        "Unsign",
+    ]))
+    .expect("every event, in the shape this build writes");
+    assert_eq!(
+        crate::conversation::testing::keys_a_decode_fills_in(&events),
+        Vec::<String>::new()
+    );
+    let reply: ReplyRecord = serde_json::from_value(reply).expect("a reply record");
+    assert_eq!(
+        crate::conversation::testing::keys_a_decode_fills_in(&reply),
+        Vec::<String>::new()
+    );
+}

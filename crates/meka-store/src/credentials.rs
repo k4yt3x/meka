@@ -763,22 +763,28 @@ impl std::fmt::Debug for McpCredential {
     }
 }
 
-/// What an account authenticates with, as the `account_credentials` row serializes it.
+/// What an account authenticates with, as the `account_credentials` row serializes it. Each of a
+/// token's optional fields is left out of the row when it has nothing, so a row without one is a
+/// shape this build writes.
 #[derive(Clone, Serialize, Deserialize)]
 pub enum AuthCredential {
     ApiKey(String),
     OAuthToken {
         access_token: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         refresh_token: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         expires_at: Option<i64>,
         /// The account the bearer token belongs to, as each subscription names it:
         /// `chatgpt-subscription` reads `chatgpt_account_id` out of the id_token JWT and sends it
         /// as `ChatGPT-Account-ID`; `claude-subscription` takes the token response's account UUID
         /// and sends it in `metadata.user_id`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         account_id: Option<String>,
         /// The scopes the issuer last said the token carries, in its order, and `None` when it
         /// named none. `claude-subscription` records them, since its refresh names the scopes it
         /// asks for; `chatgpt-subscription`, whose refresh names none, records none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         scopes: Option<Vec<String>>,
     },
 }

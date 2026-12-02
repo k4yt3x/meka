@@ -283,7 +283,10 @@ fn record(parent: Option<Uuid>) -> SessionRecord {
             approvals: false,
             profile: "mock".to_string(),
             project: String::new(),
-            capabilities_json: Some(r#"{"supports_reasoning_stream":true}"#.to_string()),
+            capabilities_json: Some(
+                r#"{"supports_reasoning_stream":true,"supports_permission_prompts":true,"answers_prompts_on_return":false,"supports_elicitation":false}"#
+                    .to_string(),
+            ),
             additional_roots: Vec::new(),
             parent_id: parent,
             pinned_at: None,

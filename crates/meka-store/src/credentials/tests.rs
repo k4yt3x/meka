@@ -965,3 +965,31 @@ async fn credential_listings_name_every_stored_row() {
         vec!["linear".to_string()]
     );
 }
+
+/// An account's credential is read only in the shape this build writes it: a token's optional
+/// field is left out when it has nothing, and every key it writes is required.
+#[test]
+fn every_key_a_credential_writes_is_required() {
+    for credential in [
+        AuthCredential::ApiKey("key".to_string()),
+        AuthCredential::OAuthToken {
+            access_token: "a".to_string(),
+            refresh_token: Some("r".to_string()),
+            expires_at: Some(1),
+            account_id: Some("acct".to_string()),
+            scopes: Some(vec!["user:inference".to_string()]),
+        },
+        AuthCredential::OAuthToken {
+            access_token: "a".to_string(),
+            refresh_token: None,
+            expires_at: None,
+            account_id: None,
+            scopes: None,
+        },
+    ] {
+        assert_eq!(
+            meka_base::conversation::testing::keys_a_decode_fills_in(&credential),
+            Vec::<String>::new()
+        );
+    }
+}

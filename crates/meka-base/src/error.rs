@@ -516,10 +516,10 @@ pub enum MekaError {
     )]
     ImportNamesUnknownProfile { name: String, known: Vec<String> },
 
-    /// An archive's session names no profile and none is the default. The display is the shell's
-    /// sentence; a surface without `--profile` words it otherwise.
+    /// An archive's session names no profile. The display is the shell's sentence; a surface that
+    /// cannot pick a profile for the import words it otherwise.
     #[error(
-        "this archive names no profile and no default profile is set; import it with `meka --profile <name> session import`"
+        "a session in this archive names no profile; import it with `meka --profile <name> session import`"
     )]
     ImportNamesNoProfile,
 

@@ -337,3 +337,41 @@ fn truncate_gate_output_cuts_on_a_character_boundary() {
     let truncated = truncate_gate_output(&multibyte);
     assert!(truncated.ends_with("[gate output truncated]"));
 }
+
+/// A gate's `gate_spec_json` is read only in the shape this build writes it, for every probe and
+/// every predicate.
+#[test]
+fn every_key_a_gate_spec_writes_is_required() {
+    let probes = [
+        GateProbe::Shell {
+            command: "true".to_string(),
+        },
+        GateProbe::Tool {
+            name: "web_fetch".to_string(),
+            arguments: serde_json::json!({"url": "https://example.com"}),
+        },
+    ];
+    let predicates = [
+        GatePredicate::Changed,
+        GatePredicate::Succeeded,
+        GatePredicate::Matches {
+            pattern: "x".to_string(),
+        },
+        GatePredicate::At {
+            pointer: "/a".to_string(),
+            is: PointerTest::NotEmpty,
+        },
+    ];
+    for probe in &probes {
+        for when in &predicates {
+            let spec = GateSpec {
+                probe: probe.clone(),
+                when: when.clone(),
+            };
+            assert_eq!(
+                crate::conversation::testing::keys_a_decode_fills_in(&spec),
+                Vec::<String>::new()
+            );
+        }
+    }
+}

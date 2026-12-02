@@ -4,8 +4,7 @@ use super::*;
 
 /// Resolving `[serve]` says nothing, since serving the file asks it again on every write; what
 /// it finds worth saying comes back as the advisories `meka serve` logs once at startup: a
-/// token file others can read, a scope that grants nothing, a webhook unsigned and in
-/// plaintext, named by its host alone.
+/// token file others can read, a webhook unsigned and in plaintext, named by its host alone.
 #[test]
 fn resolving_serve_says_nothing_and_answers_its_advisories() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -18,7 +17,7 @@ fn resolving_serve_says_nothing_and_answers_its_advisories() {
             .expect("chmod");
     }
     let raw: ServeConfig = toml::from_str(&format!(
-        "[[tokens]]\ntoken_file = {path:?}\nscopes = [\"sessions:write\"]\n\n[[webhooks]]\nurl \
+        "[[tokens]]\ntoken_file = {path:?}\nscopes = [\"sessions:w\"]\n\n[[webhooks]]\nurl \
              = \"http://hooks.example/services/SECRET\"\nevents = [\"turn.finished\"]\n",
         path = token_file.to_string_lossy()
     ))
@@ -35,12 +34,6 @@ fn resolving_serve_says_nothing_and_answers_its_advisories() {
         "{advisories:?}"
     );
     assert!(
-        advisories
-            .iter()
-            .any(|line| line.contains("'sessions:write'")),
-        "{advisories:?}"
-    );
-    assert!(
         advisories.iter().any(|line| line.contains("unsigned"))
             && advisories
                 .iter()
@@ -54,6 +47,24 @@ fn resolving_serve_says_nothing_and_answers_its_advisories() {
     assert!(
         advisories.iter().all(|line| !line.contains("SECRET")),
         "a webhook is named by its host alone: {advisories:?}"
+    );
+}
+
+/// A token naming a scope Meka does not have is refused where `[serve]` is resolved, with the
+/// scopes there are, as a webhook's unknown event is: granted nothing instead, a typo would
+/// start the server with a token that holds less than its file says.
+#[test]
+fn a_token_naming_a_scope_meka_does_not_have_is_refused() {
+    let raw: ServeConfig = toml::from_str(
+        "[[tokens]]\ntoken = \"tok-not-real\"\nscopes = [\"sessions:r\", \"sessions:write\"]\n",
+    )
+    .expect("a [serve] table");
+    let Err(refusal) = ResolvedServeConfig::resolve(Some(raw)) else {
+        panic!("a scope Meka does not have must refuse the table");
+    };
+    assert!(
+        refusal.contains("'sessions:write'") && refusal.contains("sessions:w"),
+        "names the scope and the scopes there are: {refusal}"
     );
 }
 

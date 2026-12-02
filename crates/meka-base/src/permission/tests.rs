@@ -127,10 +127,13 @@ fn an_unreadable_recorded_permission_warns_where_an_absent_one_is_silent() {
         "neither a good value nor an absent one is worth a warning"
     );
 
-    assert_eq!(parse_recorded_permission(Some("ask"), &"session x"), None);
+    assert_eq!(
+        parse_recorded_permission(Some("elevated"), &"session x"),
+        None
+    );
     let logged = captured.logged();
     assert!(
-        logged.contains("session x") && logged.contains("'ask'"),
+        logged.contains("session x") && logged.contains("'elevated'"),
         "an unreadable value is named, with its subject: {logged}"
     );
 }
@@ -218,10 +221,6 @@ fn every_level_parses_from_its_name_and_nothing_else_does() {
         Ok(Permission::Unrestricted)
     );
     assert!(Permission::from_str("invalid").is_err());
-    assert!(
-        Permission::from_str("ask").is_err(),
-        "the retired level resolves to nothing; approvals are a switch, not a rung"
-    );
 }
 
 /// One spelling per level on every surface: `name()` round-trips through `FromStr`, `Display`
@@ -266,10 +265,6 @@ fn an_unknown_level_is_refused_and_the_refusal_names_the_four() {
             "the refusal must list {level}: {error}"
         );
     }
-    assert!(
-        !error.contains("ask"),
-        "the retired level is not offered: {error}"
-    );
 }
 
 #[test]

@@ -459,33 +459,44 @@ fn an_mcp_permission_level_meka_does_not_have_is_refused_at_parse() {
     }
 }
 
-/// None of these keys is one the file models, so a file naming one fails at the line, with the
-/// key's name, rather than being read with the setting silently dropped.
+/// Every table of `config.toml` refuses a key it does not model, naming the key and a line,
+/// rather than reading the file with the setting silently dropped.
 #[test]
-fn a_renamed_config_key_is_refused_by_its_old_name() {
-    for (old_key, body) in [
-        (
-            "request_timeout_seconds",
-            "[web]\nrequest_timeout_seconds = 30\n",
-        ),
-        (
-            "connect_timeout_seconds",
-            "[web]\nconnect_timeout_seconds = 5\n",
-        ),
-        ("read_timeout_seconds", "[web]\nread_timeout_seconds = 5\n"),
-        ("grace_seconds", "[mcp]\ngrace_seconds = 3\n"),
-        (
-            "connect_timeout_seconds",
-            "[mcp]\nconnect_timeout_seconds = 30\n",
-        ),
-        ("strict", "[mcp]\nstrict = true\n"),
-        ("retention_days", "[session]\nretention_days = 30\n"),
-        ("budget_tokens", "[thinking]\nbudget_tokens = 1000\n"),
+fn every_table_refuses_a_key_it_does_not_model_by_name_and_line() {
+    let auth = "[[mcp.servers]]\nname = \"s\"\ntransport = \"http\"\nurl = \"http://x\"\n\
+                [mcp.servers.auth]\ntype = \"client_credentials\"\nclient_id = \"c\"\n";
+    for table in [
+        "",
+        "[accounts.a]\n",
+        "[profiles.p]\n",
+        "[mcp]\n",
+        "[[mcp.servers]]\nname = \"s\"\n",
+        auth,
+        "[permissions]\n",
+        "[shell]\n",
+        "[tools]\n",
+        "[subagents]\n",
+        "[instructions]\n",
+        "[skills]\n",
+        "[memory]\n",
+        "[schedule]\n",
+        "[background]\n",
+        "[session]\n",
+        "[thinking]\n",
+        "[web]\n",
+        "[display]\n",
+        "[acp]\n",
+        "[serve]\n",
+        "[[serve.tokens]]\n",
+        "[[serve.webhooks]]\n",
     ] {
-        let error = toml::from_str::<ConfigFile>(body)
-            .expect_err("the old key must not parse")
+        let error = toml::from_str::<ConfigFile>(&format!("{table}not_a_key = 1\n"))
+            .expect_err("a key no table models must not parse")
             .to_string();
-        assert!(error.contains(old_key), "{old_key}: {error}");
+        assert!(
+            error.contains("not_a_key") && error.contains("line "),
+            "{table:?}: {error}"
+        );
     }
 }
 
@@ -924,29 +935,6 @@ on_exit = \"make build\"
     );
 }
 
-/// `[schedule]` refuses `max_jobs` by name rather than reading it as the limit, which is
-/// `max_schedules`.
-#[test]
-fn the_retired_max_jobs_key_is_refused() {
-    let error = toml::from_str::<ConfigFile>("[schedule]\nmax_jobs = 10\n")
-        .expect_err("the retired key must not parse");
-    assert!(error.to_string().contains("max_jobs"), "{error}");
-}
-
-/// A sweep queues fires and runs no turn, so there is no budget of turns per sweep: the key is
-/// refused by name and line rather than read and ignored.
-#[test]
-fn the_retired_max_consecutive_fires_key_is_refused() {
-    let error =
-        toml::from_str::<ConfigFile>("[schedule]\nenabled = true\nmax_consecutive_fires = 3\n")
-            .expect_err("the retired key must not parse");
-    let said = error.to_string();
-    assert!(
-        said.contains("max_consecutive_fires") && said.contains("line 3"),
-        "{said}"
-    );
-}
-
 /// Absent tables must stay absent rather than deserializing to something opinionated; the
 /// default-on decision lives in `ResolvedConfig::resolve`'s `unwrap_or(true)`, not in the
 /// parsed shape.
@@ -1068,17 +1056,6 @@ fn the_status_row_is_a_list_of_facts_in_order() {
             .contains("'badge' is not a status row fact"),
         "{unknown}"
     );
-    for retired in [
-        "show_path_in_prompt",
-        "show_context_in_prompt",
-        "tool_params",
-        "max_width",
-        "show_token_usage",
-    ] {
-        let error = toml::from_str::<ConfigFile>(&format!("[display]\n{retired} = true\n"))
-            .expect_err("the retired key must not parse");
-        assert!(error.to_string().contains(retired), "{error}");
-    }
     assert_eq!(
         StatusFact::DEFAULT_ROW,
         [
@@ -1098,25 +1075,10 @@ fn the_status_row_is_a_list_of_facts_in_order() {
     );
 }
 
-/// A config carrying `context_messages` is refused by name rather than parsed and ignored: a user
-/// who set it would otherwise believe requests are being cut.
+/// The depth cap is read beside the other sub-agent floors and the send class beside the other
+/// screen settings.
 #[test]
-fn the_retired_context_messages_key_is_refused() {
-    let error = toml::from_str::<ConfigFile>("[session]\ncontext_messages = 200\n")
-        .expect_err("the retired key must not parse");
-    assert!(error.to_string().contains("context_messages"), "{error}");
-}
-
-/// `subagent_max_depth` and `send_class` are refused in `[session]` by name, with no alias, and
-/// read in the section that governs each: the depth cap beside the other sub-agent floors, the
-/// send class beside the other screen settings.
-#[test]
-fn the_keys_that_left_session_are_refused_there_and_read_in_their_sections() {
-    for (key, value) in [("subagent_max_depth", "2"), ("send_class", "\"followup\"")] {
-        let error = toml::from_str::<ConfigFile>(&format!("[session]\n{key} = {value}\n"))
-            .expect_err("a moved key must not parse where it was");
-        assert!(error.to_string().contains(key), "{error}");
-    }
+fn the_depth_cap_and_the_send_class_are_read_in_their_sections() {
     let config: ConfigFile =
         toml::from_str("[subagents]\nmax_depth = 2\n\n[display]\nsend_class = \"followup\"\n")
             .expect("the keys parse in their sections");
@@ -1181,16 +1143,6 @@ fn unparseable_config_is_reported_not_ignored() {
     );
     let error = error.expect("the parse failure must be reported");
     assert!(error.contains("not_a_key"), "{error}");
-}
-
-/// Session cleanup is driven by age alone, so `max_storage_bytes` is not a knob. It must be
-/// rejected outright rather than parsed and ignored, which would leave a config that asks for
-/// a size cap looking like it got one.
-#[test]
-fn size_based_cleanup_is_not_configurable() {
-    let error = toml::from_str::<ConfigFile>("[session]\nmax_storage_bytes = 52428800\n")
-        .expect_err("the key must not parse");
-    assert!(error.to_string().contains("max_storage_bytes"), "{error}");
 }
 
 #[test]
@@ -1308,38 +1260,6 @@ scopes = ["read", "write"]
     }
 }
 
-/// The resource a token is asked for is the server's own URL, which the MCP authorization
-/// spec fixes, so no key states it: one written is refused by name, as every key the file does
-/// not model is.
-#[test]
-fn a_resource_key_on_an_auth_block_is_refused_by_name() {
-    for kind in ["client_credentials", "client_credentials_jwt"] {
-        let toml_str = format!(
-            r#"
-[[mcp.servers]]
-name = "api"
-transport = "http"
-url = "https://api.example.com/mcp"
-
-[mcp.servers.auth]
-type = "{kind}"
-client_id = "my-client"
-signing_key_path = "/path/to/key.pem"
-resource = "https://api.example.com"
-"#
-        );
-        let toml_str = if kind == "client_credentials" {
-            toml_str.replace("signing_key_path = \"/path/to/key.pem\"\n", "")
-        } else {
-            toml_str
-        };
-        let error = toml::from_str::<ConfigFile>(&toml_str)
-            .expect_err("a resource key is refused")
-            .to_string();
-        assert!(error.contains("resource"), "{kind}: {error}");
-    }
-}
-
 #[test]
 fn mcp_auth_client_credentials_jwt() {
     let toml_str = r#"
@@ -1447,48 +1367,6 @@ url = "https://api.example.com/mcp"
     let config: ConfigFile = toml::from_str(toml_str).expect("failed to parse toml");
     let servers = config.mcp.unwrap().servers.unwrap();
     assert!(servers[0].auth.is_none());
-}
-
-/// A secret in `config.toml` is refused, not ignored.
-///
-/// `auth_token` and `client_secret` live in `mcp_credentials`, and the only thing standing
-/// between a config that names one and a silently unauthenticated server is
-/// `deny_unknown_fields`. Dropped instead of refused, the key would parse away and the connect
-/// would fail later with a 401 that names nothing.
-///
-/// The message is deliberately serde's own. Naming the key specially would be code that
-/// remembers a previous version, which only the migration ledger may do.
-#[test]
-fn a_secret_left_in_config_is_refused_rather_than_ignored() {
-    let bearer = r#"
-[[mcp.servers]]
-name = "simple"
-transport = "http"
-url = "https://api.example.com/mcp"
-auth_token = "bearer-token"
-"#;
-    let error = toml::from_str::<ConfigFile>(bearer).expect_err("a retired key must not parse");
-    assert!(
-        error.to_string().contains("auth_token"),
-        "the refusal must name the offending key: {error}"
-    );
-
-    let secret = r#"
-[[mcp.servers]]
-name = "simple"
-transport = "http"
-url = "https://api.example.com/mcp"
-
-[mcp.servers.auth]
-type = "client_credentials"
-client_id = "my-client"
-client_secret = "my-secret"
-"#;
-    let error = toml::from_str::<ConfigFile>(secret).expect_err("a retired key must not parse");
-    assert!(
-        error.to_string().contains("client_secret"),
-        "the refusal must name the offending key: {error}"
-    );
 }
 
 #[test]

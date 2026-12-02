@@ -1235,7 +1235,7 @@ Discovery endpoints (`/v1/info`, `/v1/skills`, `/v1/mcp`, `/v1/profiles`, `/v1/p
 
 Scopes are flat: `memory:r` does not imply `memory:w`, and neither implies the other. Operations *on a conversation* stay under `sessions:*`, because the thing being read or changed is one session. The process-wide stores carry their own scopes so a bridge token that runs turns cannot reach them through the API; what its turns' tools reach is bounded by the level and `[permissions]`, not by the token's scopes.
 
-An unrecognized scope logs a warning at startup and grants nothing, so a typo like `sessions:write` is visible rather than silently inert.
+A scope Meka does not have, a typo like `sessions:write` among them, is refused: `meka serve` does not start, and the refusal names the scopes there are.
 
 > **Note:** `[skills] enabled`, `[skills] agent_managed` and `[memory] enabled` govern what the *model* is offered and may do on its own initiative. They do not gate these endpoints, or a turn's `options.skill`. A token is the operator acting remotely, equivalent to running `meka skill add` in a shell, so a `skills:w` token writes skills even when `agent_managed = false`, and with `[skills] enabled = false` the skills are listed, read, written and invoked as ever.
 

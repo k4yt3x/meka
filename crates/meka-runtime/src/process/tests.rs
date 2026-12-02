@@ -983,26 +983,24 @@ async fn a_session_s_answers_are_stored_as_the_http_api_stores_its_capabilities(
     assert_eq!(row.capabilities_json.as_deref(), Some(STORED));
 }
 
-/// `meka session import` stores `capabilities_json` verbatim from a user-supplied archive, so a
-/// hand-written or third-party one can be missing a flag. An absent flag has to mean parking:
-/// silently refusing every gated call in an imported session is a worse failure than a stall the
-/// operator can see.
-#[tokio::test(start_paused = true)]
-async fn capabilities_json_missing_a_flag_defaults_to_supporting_prompts() {
-    let install = Install::new();
-    let scripts = Scripts::new();
-    let runtime = install.runtime(&scripts).await;
-    let store = runtime.store_for_test();
-    let id = stored(&install, &runtime).await;
-    store
-        .run_sql_for_test(&format!(
-            "UPDATE sessions SET capabilities_json = '{{\"supports_reasoning_stream\":true}}' \
-             WHERE id = '{id}'"
-        ))
-        .await;
-    let partial = recorded_answers(Some(&row(&store, id).await));
-    assert!(partial.shows_reasoning);
-    assert!(partial.approvals);
+/// A row's answers that lack a flag this build writes are no record it wrote, and are read as a
+/// record that cannot be read is, a client's that declared nothing, never in part: the flags the
+/// row does name would otherwise run the session beside defaults nobody chose. The migration
+/// module gives a row an older build wrote every flag before any reader sees it.
+#[test]
+fn answers_lacking_a_flag_are_not_read_in_part() {
+    let partial = r#"{"supports_reasoning_stream":true,"supports_permission_prompts":false}"#;
+    assert!(read_answers(Some(partial)).is_err());
+    assert_eq!(
+        stored_answers(Some(partial), Uuid::new_v4()),
+        declared_nothing()
+    );
+    assert_eq!(declared_nothing(), ClientAnswers {
+        approvals: true,
+        elicitations: false,
+        on_return: false,
+        shows_reasoning: false,
+    });
 }
 
 /// A row whose answers cannot be read is read as a client's that declared nothing, and warned of
@@ -2032,8 +2030,9 @@ async fn a_stored_session_opens_with_what_its_rows_hold_and_holds_its_lock() {
         .expect("recorded");
     store
         .run_sql_for_test(&format!(
-            "UPDATE sessions SET capabilities_json = '{{\"answers_prompts_on_return\":true}}' \
-             WHERE id = '{id}'"
+            "UPDATE sessions SET capabilities_json = '{{\"supports_reasoning_stream\":false,\
+             \"supports_permission_prompts\":true,\"answers_prompts_on_return\":true,\
+             \"supports_elicitation\":false}}' WHERE id = '{id}'"
         ))
         .await;
     let parts = within(opened(&runtime, id, OpenOptions::default()))

@@ -30,6 +30,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking:** Compacting at `max_concurrent_turns` is refused with 429.
 - **Breaking:** `POST …/inbox` accepts an item for a session that cannot be opened; it was a 422.
 - **Breaking:** A `PATCH` of a session that cannot be opened is made and answers 200; it was a 422.
+- **Breaking:** `meka serve` refuses a `[serve.tokens]` scope it does not have; it was a warning.
+- **Breaking:** Import refuses a session that names no profile unless `--profile` is given.
+- **Breaking:** Import refuses an archive that lacks a field this version writes.
 - **Breaking:** `[skills] enabled = false` hides skills from the model only, not the API or editors.
 - **Breaking:** An approval an editor answers `cancelled` stops the turn, as ACP defines it.
 - **Breaking:** Over ACP, a skill named after one of Meka's own commands is no longer offered.

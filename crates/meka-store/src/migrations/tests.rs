@@ -609,6 +609,10 @@ fn the_ledger_is_append_only() {
             "oauth_credentials_record_their_scopes",
             11228774300694529381_u64,
         ),
+        ("session_answers_name_every_flag", 16146881677781871717_u64),
+        ("subagent_specs_name_every_term", 13751603330655265190_u64),
+        ("redacted_images_name_their_item", 14672477052295132740_u64),
+        ("tool_gates_name_their_arguments", 16095113386428739851_u64),
     ];
     /// Every column-zero item of `production` that a step can name, by a call, as a value or
     /// as a constant it reads, whatever its visibility, with its text: an item the digest
@@ -1248,7 +1252,7 @@ async fn stored_calls_take_their_class_first_names() {
         .expect("the spec");
     assert_eq!(
         spec_after,
-        r#"{"permission":"read","denied_tools":["file_write","checklist_edit","checklist_read","checklist_add","memory_read"],"network":"host","allowed_servers":null,"allowed_tools":null}"#
+        r#"{"permission":"read","denied_tools":["file_write","checklist_edit","checklist_read","checklist_add","memory_read"],"network":"host","allowed_servers":null,"allowed_tools":null,"enabled_permissions":[],"denied_servers":[],"memory":"none","instructions":"none","inherited_scratchpad":[],"remaining_depth":0,"absolute_depth":0}"#
     );
     let task_tool: String = connection
         .query_row(
@@ -1392,7 +1396,7 @@ fn a_previous_archive_is_brought_forward_at_the_door() {
     assert_eq!(
         export.sessions[0].subagent_spec_json.as_deref(),
         Some(
-            r#"{"permission":"read","denied_tools":["file_write","checklist_edit","checklist_read","checklist_add"],"network":"host","allowed_servers":null,"allowed_tools":null}"#
+            r#"{"permission":"read","denied_tools":["file_write","checklist_edit","checklist_read","checklist_add"],"network":"host","allowed_servers":null,"allowed_tools":null,"enabled_permissions":[],"denied_servers":[],"memory":"none","instructions":"none","inherited_scratchpad":[],"remaining_depth":0,"absolute_depth":0}"#
         )
     );
     // And the fields 0.59 never wrote arrive with what their absence meant.
@@ -1953,7 +1957,7 @@ fn a_format_7_archive_takes_the_checklist_names_and_the_snapshot_it_never_wrote(
     );
     assert_eq!(
         session["subagent_spec_json"],
-        "{\"permission\":\"read\",\"denied_tools\":[\"checklist_read\",\"mcp__x__todo_read\"],\"network\":\"host\",\"allowed_servers\":null,\"allowed_tools\":null}",
+        "{\"permission\":\"read\",\"denied_tools\":[\"checklist_read\",\"mcp__x__todo_read\"],\"network\":\"host\",\"allowed_servers\":null,\"allowed_tools\":null,\"enabled_permissions\":[],\"denied_servers\":[],\"memory\":\"none\",\"instructions\":\"none\",\"inherited_scratchpad\":[],\"remaining_depth\":0,\"absolute_depth\":0}",
         "a name is matched whole"
     );
     let once = document.clone();
@@ -5031,9 +5035,16 @@ async fn sessions_name_their_working_directory_renames_the_columns_and_restates_
         let (directory, roots, spec) = stored(&connection, id);
         assert_eq!(directory, "/w", "the data moves with the column");
         assert_eq!(roots, "[\"/w/x\"]");
+        // The whole ledger has run, so each spec also names every term a later step gives it.
+        let mut whole = expected.clone();
+        if let Some(fields) = whole.as_object_mut() {
+            for (term, absent) in every_term_absent() {
+                fields.entry(term).or_insert(absent);
+            }
+        }
         assert_eq!(
             serde_json::from_str::<serde_json::Value>(&spec).expect("json"),
-            *expected,
+            whole,
             "spec {id}"
         );
     }
@@ -5115,6 +5126,14 @@ fn a_format_9_archive_takes_the_working_directory_names() {
             "network": "host",
             "allowed_servers": null,
             "allowed_tools": null,
+            "enabled_permissions": [],
+            "denied_servers": [],
+            "denied_tools": [],
+            "memory": "none",
+            "instructions": "none",
+            "inherited_scratchpad": [],
+            "remaining_depth": 0,
+            "absolute_depth": 0,
         })
     );
     let once = document.clone();
@@ -5680,11 +5699,11 @@ fn a_format_11_archive_takes_only_its_stamp_and_its_links() {
     ));
 }
 
-/// A 0.77 archive's turns carry every column but the cancel reason, which is optional on the
-/// row too, and the level, which a turn no opening names one for takes from its session: a
-/// canceled turn comes back canceled by nobody in particular.
+/// A 0.77 archive's turns carry every column but the cancel reason, the serving profile and the
+/// refusal, which each take `null`, and the level, which a turn no opening names one for takes
+/// from its session: a canceled turn comes back canceled by nobody in particular.
 #[test]
-fn a_format_12_archive_s_turns_take_only_a_level() {
+fn a_format_12_archive_s_turns_take_a_level_and_name_every_key() {
     let mut document = serde_json::json!({
         "format_version": 12,
         "meka_version": "0.77.0",
@@ -5741,23 +5760,30 @@ fn a_format_12_archive_s_turns_take_only_a_level() {
     // session names no tool it called.
     before["sessions"][0]["turns"][0]["permission"] = "read".into();
     before["sessions"][0]["stats"]["tools_used"] = serde_json::json!([]);
+    for key in ["refusal", "cancel_reason", "profile"] {
+        before["sessions"][0]["turns"][0][key] = serde_json::Value::Null;
+    }
     assert!(bring_archive_forward(&mut document, current));
     assert_eq!(
         document, before,
-        "nothing to convert but the version stamp, the turn's level and the tools"
+        "nothing to convert but the version stamp, the turn's level, its keys and the tools"
     );
-    let export = crate::export::parse_session_export(document.to_string().as_bytes())
+    let once = document.clone();
+    document["format_version"] = 12.into();
+    assert!(bring_archive_forward(&mut document, current));
+    assert_eq!(document, once, "a replay is a no-op");
+    let export = crate::export::parse_session_export(once.to_string().as_bytes())
         .expect("a 0.77 archive reads");
     let turn = &export.sessions[0].turns[0];
     assert_eq!(turn.status.as_deref(), Some("canceled"));
     assert_eq!(turn.cancel_reason, None);
 }
 
-/// A format 13 archive's turns carry every column but the serving profile, which is optional
-/// on the row too, and the level, which a turn no opening names one for takes from its
+/// A format 13 archive's turns carry every column but the serving profile and the refusal,
+/// which each take `null`, and the level, which a turn no opening names one for takes from its
 /// session: every turn reads as the session's own profile's.
 #[test]
-fn a_format_13_archive_s_turns_take_only_a_level() {
+fn a_format_13_archive_s_turns_take_a_level_and_name_every_key() {
     let mut document = serde_json::json!({
         "format_version": 13,
         "meka_version": "0.78.0-dev",
@@ -5815,12 +5841,19 @@ fn a_format_13_archive_s_turns_take_only_a_level() {
     // session names no tool it called.
     before["sessions"][0]["turns"][0]["permission"] = "read".into();
     before["sessions"][0]["stats"]["tools_used"] = serde_json::json!([]);
+    for key in ["refusal", "profile"] {
+        before["sessions"][0]["turns"][0][key] = serde_json::Value::Null;
+    }
     assert!(bring_archive_forward(&mut document, current));
     assert_eq!(
         document, before,
-        "nothing to convert but the version stamp, the turn's level and the tools"
+        "nothing to convert but the version stamp, the turn's level, its keys and the tools"
     );
-    let export = crate::export::parse_session_export(document.to_string().as_bytes())
+    let once = document.clone();
+    document["format_version"] = 13.into();
+    assert!(bring_archive_forward(&mut document, current));
+    assert_eq!(document, once, "a replay is a no-op");
+    let export = crate::export::parse_session_export(once.to_string().as_bytes())
         .expect("a format 13 archive reads");
     let turn = &export.sessions[0].turns[0];
     assert_eq!(turn.status.as_deref(), Some("succeeded"));
@@ -8064,5 +8097,538 @@ fn a_link_spelled_with_a_trailing_separator_or_a_dot_is_left_as_recorded() {
             (spelling.clone(), serde_json::json!([spelling]).to_string()),
             "the link spelled '{spelling}' was followed"
         );
+    }
+}
+
+/// Each term `subagent_specs_name_every_term` gives a spec that lacks it, with the value it
+/// writes, stated apart from the step so a test of its outcome checks the step.
+fn every_term_absent() -> Vec<(&'static str, serde_json::Value)> {
+    vec![
+        ("enabled_permissions", serde_json::json!([])),
+        ("denied_servers", serde_json::json!([])),
+        ("denied_tools", serde_json::json!([])),
+        ("memory", serde_json::json!("none")),
+        ("instructions", serde_json::json!("none")),
+        ("inherited_scratchpad", serde_json::json!([])),
+        ("remaining_depth", serde_json::json!(0)),
+        ("absolute_depth", serde_json::json!(0)),
+    ]
+}
+
+/// Each session's recorded answers, as `capabilities_json`, by id.
+fn answers_by_id(connection: &rusqlite::Connection) -> Vec<(String, Option<String>)> {
+    connection
+        .prepare("SELECT id, capabilities_json FROM sessions ORDER BY id")
+        .expect("prepare")
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .expect("query")
+        .collect::<rusqlite::Result<_>>()
+        .expect("rows")
+}
+
+/// A session's recorded answers take each flag they lack, with the value the reader before
+/// 0.97 read its absence as: a row 0.77 wrote takes `answers_prompts_on_return` and
+/// `supports_elicitation` off, and a row that names nothing takes approvals on and the rest off.
+/// A whole row is left byte for byte, as are a row with none and one that is no JSON object,
+/// which the reader refuses as it is; a second run writes nothing.
+#[test]
+fn session_answers_name_every_flag_a_row_lacks() {
+    let mut connection = store_as_0_42_left_it();
+    stopped_before(&mut connection, "session_answers_name_every_flag");
+    let whole = r#"{"supports_reasoning_stream":false,"supports_permission_prompts":true,"answers_prompts_on_return":true,"supports_elicitation":true}"#;
+    for (id, answers) in [
+        (
+            "a-older",
+            Some(r#"{"supports_reasoning_stream":true,"supports_permission_prompts":false}"#),
+        ),
+        ("b-bare", Some("{}")),
+        ("c-whole", Some(whole)),
+        ("d-none", None),
+        ("e-damaged", Some("not json")),
+    ] {
+        plant_session(&connection, id);
+        connection
+            .execute(
+                "UPDATE sessions SET capabilities_json = ?1 WHERE id = ?2",
+                rusqlite::params![answers, id],
+            )
+            .expect("the answers as recorded");
+    }
+    let transaction = connection.transaction().expect("transaction");
+    session_answers_name_every_flag(&transaction).expect("the step");
+    transaction.commit().expect("commit");
+    let once = answers_by_id(&connection);
+    let read = |answers: &Option<String>| {
+        serde_json::from_str::<serde_json::Value>(answers.as_deref().expect("answers"))
+            .expect("json")
+    };
+    assert_eq!(
+        read(&once[0].1),
+        serde_json::json!({
+            "supports_reasoning_stream": true,
+            "supports_permission_prompts": false,
+            "answers_prompts_on_return": false,
+            "supports_elicitation": false,
+        })
+    );
+    assert_eq!(
+        read(&once[1].1),
+        serde_json::json!({
+            "supports_reasoning_stream": false,
+            "supports_permission_prompts": true,
+            "answers_prompts_on_return": false,
+            "supports_elicitation": false,
+        })
+    );
+    assert_eq!(
+        once[2].1.as_deref(),
+        Some(whole),
+        "a whole row is left as it is"
+    );
+    assert_eq!(once[3].1, None);
+    assert_eq!(once[4].1.as_deref(), Some("not json"));
+
+    let transaction = connection.transaction().expect("transaction");
+    session_answers_name_every_flag(&transaction).expect("a replay");
+    transaction.commit().expect("commit");
+    assert_eq!(answers_by_id(&connection), once, "a replay is a no-op");
+}
+
+/// Each sub-agent's spec, by id.
+fn specs_by_id(connection: &rusqlite::Connection) -> Vec<(String, Option<String>)> {
+    connection
+        .prepare("SELECT id, subagent_spec_json FROM sessions ORDER BY id")
+        .expect("prepare")
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .expect("query")
+        .collect::<rusqlite::Result<_>>()
+        .expect("rows")
+}
+
+/// A sub-agent's spec takes each term it lacks with the value the reader before 0.97 read its
+/// absence as, and keeps every term it names, whatever its value. A whole spec is left byte for
+/// byte, as is one that is no JSON object, which the reader refuses as it is; a second run
+/// writes nothing.
+#[test]
+fn subagent_specs_name_every_term_a_spec_lacks() {
+    let mut connection = store_as_0_42_left_it();
+    stopped_before(&mut connection, "subagent_specs_name_every_term");
+    let whole = r#"{"permission":"read","enabled_permissions":["none","read"],"denied_servers":["s"],"denied_tools":["t"],"allowed_servers":null,"allowed_tools":["file_read"],"memory":"read","instructions":"inherit","inherited_scratchpad":["log"],"remaining_depth":2,"absolute_depth":1,"network":"none"}"#;
+    for (id, spec) in [
+        (
+            "a-older",
+            Some(
+                r#"{"permission":"read","denied_tools":["t"],"network":"host","allowed_servers":null,"allowed_tools":null}"#,
+            ),
+        ),
+        (
+            "b-partial",
+            Some(
+                r#"{"permission":"workspace","memory":"read","remaining_depth":2,"network":"none","allowed_servers":null,"allowed_tools":null}"#,
+            ),
+        ),
+        ("c-whole", Some(whole)),
+        ("d-root", None),
+        ("e-damaged", Some("[1]")),
+    ] {
+        plant_session(&connection, id);
+        connection
+            .execute(
+                "UPDATE sessions SET subagent_spec_json = ?1 WHERE id = ?2",
+                rusqlite::params![spec, id],
+            )
+            .expect("the spec as recorded");
+    }
+    let transaction = connection.transaction().expect("transaction");
+    subagent_specs_name_every_term(&transaction).expect("the step");
+    transaction.commit().expect("commit");
+    let once = specs_by_id(&connection);
+    let read = |spec: &Option<String>| {
+        serde_json::from_str::<serde_json::Value>(spec.as_deref().expect("a spec")).expect("json")
+    };
+    let with_terms = |named: serde_json::Value| {
+        let mut whole = named;
+        if let Some(fields) = whole.as_object_mut() {
+            for (term, absent) in every_term_absent() {
+                fields.entry(term).or_insert(absent);
+            }
+        }
+        whole
+    };
+    assert_eq!(
+        read(&once[0].1),
+        with_terms(serde_json::json!({
+            "permission": "read", "denied_tools": ["t"], "network": "host",
+            "allowed_servers": null, "allowed_tools": null,
+        }))
+    );
+    assert_eq!(
+        read(&once[1].1),
+        with_terms(serde_json::json!({
+            "permission": "workspace", "memory": "read", "remaining_depth": 2,
+            "network": "none", "allowed_servers": null, "allowed_tools": null,
+        })),
+        "a term a spec names keeps its value"
+    );
+    assert_eq!(
+        once[2].1.as_deref(),
+        Some(whole),
+        "a whole spec is left as it is"
+    );
+    assert_eq!(once[3].1, None);
+    assert_eq!(once[4].1.as_deref(), Some("[1]"));
+
+    let transaction = connection.transaction().expect("transaction");
+    subagent_specs_name_every_term(&transaction).expect("a replay");
+    transaction.commit().expect("commit");
+    assert_eq!(specs_by_id(&connection), once, "a replay is a no-op");
+}
+
+/// An image a redaction names without its `item` takes `null`, an input image block, as the
+/// reader before 0.97 read the absence; an `item` it names is kept, a row of any other kind is
+/// left alone, and a second run writes nothing.
+#[test]
+fn redacted_images_name_their_item_where_a_redaction_names_none() {
+    let mut connection = store_as_0_42_left_it();
+    stopped_before(&mut connection, "redacted_images_name_their_item");
+    plant_session(&connection, "s");
+    let redaction =
+        r#"{"Redact":{"images":[{"from_end":1,"block":0},{"from_end":2,"block":1,"item":3}]}}"#;
+    let whole = r#"{"Redact":{"images":[{"from_end":1,"block":0,"item":null}]}}"#;
+    let elsewhere = r#"[{"type":"text","text":"{\"Redact\":{\"images\":[{}]}}"}]"#;
+    plant_message_of_kind(&connection, "s", "redact", redaction);
+    plant_message_of_kind(&connection, "s", "redact", whole);
+    plant_message_of_kind(&connection, "s", "user_blocks", elsewhere);
+    let rows = |connection: &rusqlite::Connection| -> Vec<String> {
+        connection
+            .prepare("SELECT content FROM messages ORDER BY id")
+            .expect("prepare")
+            .query_map([], |row| row.get(0))
+            .expect("query")
+            .collect::<rusqlite::Result<_>>()
+            .expect("rows")
+    };
+    let transaction = connection.transaction().expect("transaction");
+    redacted_images_name_their_item(&transaction).expect("the step");
+    transaction.commit().expect("commit");
+    let once = rows(&connection);
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&once[0]).expect("json"),
+        serde_json::json!({"Redact": {"images": [
+            {"from_end": 1, "block": 0, "item": null},
+            {"from_end": 2, "block": 1, "item": 3},
+        ]}})
+    );
+    assert_eq!(once[1], whole, "a whole redaction is left as it is");
+    assert_eq!(once[2], elsewhere, "a row of another kind is left alone");
+
+    let transaction = connection.transaction().expect("transaction");
+    redacted_images_name_their_item(&transaction).expect("a replay");
+    transaction.commit().expect("commit");
+    assert_eq!(rows(&connection), once, "a replay is a no-op");
+}
+
+/// A tool gate that names no arguments takes `null`, as the reader before 0.97 read the
+/// absence; one that names its arguments is kept, a shell gate and a schedule with no gate are
+/// left alone, and a second run writes nothing.
+#[test]
+fn tool_gates_name_their_arguments_where_a_gate_names_none() {
+    let mut connection = store_as_0_42_left_it();
+    stopped_before(&mut connection, "tool_gates_name_their_arguments");
+    plant_session(&connection, "s");
+    let bare = r#"{"tool":{"name":"web_fetch"},"when":"changed"}"#;
+    let whole = r#"{"tool":{"name":"web_fetch","arguments":{"url":"u"}},"when":"changed"}"#;
+    let shell = r#"{"shell":{"command":"true"},"when":"succeeded"}"#;
+    for (id, kind, spec) in [
+        ("a", Some("tool"), Some(bare)),
+        ("b", Some("tool"), Some(whole)),
+        ("c", Some("shell"), Some(shell)),
+        ("d", None, None),
+    ] {
+        connection
+            .execute(
+                "INSERT INTO schedules (id, session_id, kind, spec, prompt, gate_kind, \
+                 gate_spec_json, created_at, next_fire_at) \
+                 VALUES (?1, 's', 'every', '1h', 'p', ?2, ?3, 'now', 'later')",
+                rusqlite::params![id, kind, spec],
+            )
+            .expect("a schedule");
+    }
+    let specs = |connection: &rusqlite::Connection| -> Vec<Option<String>> {
+        connection
+            .prepare("SELECT gate_spec_json FROM schedules ORDER BY id")
+            .expect("prepare")
+            .query_map([], |row| row.get(0))
+            .expect("query")
+            .collect::<rusqlite::Result<_>>()
+            .expect("rows")
+    };
+    let transaction = connection.transaction().expect("transaction");
+    tool_gates_name_their_arguments(&transaction).expect("the step");
+    transaction.commit().expect("commit");
+    let once = specs(&connection);
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(once[0].as_deref().expect("a spec"))
+            .expect("json"),
+        serde_json::json!({"tool": {"name": "web_fetch", "arguments": null}, "when": "changed"})
+    );
+    assert_eq!(
+        once[1].as_deref(),
+        Some(whole),
+        "a whole gate is left as it is"
+    );
+    assert_eq!(once[2].as_deref(), Some(shell));
+    assert_eq!(once[3], None);
+
+    let transaction = connection.transaction().expect("transaction");
+    tool_gates_name_their_arguments(&transaction).expect("a replay");
+    transaction.commit().expect("commit");
+    assert_eq!(specs(&connection), once, "a replay is a no-op");
+}
+
+/// An archive's session, turn and event that lack a key 0.97 reads them with take `null`, the
+/// value the reader before 0.97 read the absence as; a key one names keeps its value, and a
+/// second pass changes nothing.
+#[test]
+fn an_archive_names_every_key_the_reader_requires() {
+    let mut document = serde_json::json!({"sessions": [{
+        "id": "s",
+        "permission": "read",
+        "turns": [
+            {"id": "t1", "status": "canceled"},
+            {"id": "t2", "ended_at": "e", "status": "succeeded", "stop_reason": "end_turn",
+             "error_type": null, "detail": null, "refusal": null, "cancel_reason": null,
+             "profile": "fallback"},
+        ],
+        "events": [{"at": "a", "event": "Unsign"}, {"at": "b", "event": "Unsign",
+                    "turn_id": "t1", "copy_of": 0}],
+    }]});
+    name_every_key_in_archive_0_97(&mut document);
+    let session = &document["sessions"][0];
+    for key in [
+        "parent_id",
+        "working_directory",
+        "capabilities_json",
+        "subagent_spec_json",
+    ] {
+        assert_eq!(session[key], serde_json::Value::Null, "{key}");
+    }
+    assert_eq!(session["permission"], "read", "a key named keeps its value");
+    let first = &session["turns"][0];
+    for key in [
+        "ended_at",
+        "stop_reason",
+        "error_type",
+        "detail",
+        "refusal",
+        "cancel_reason",
+        "profile",
+    ] {
+        assert!(
+            first.get(key).is_some_and(serde_json::Value::is_null),
+            "{key}"
+        );
+    }
+    assert_eq!(first["status"], "canceled");
+    assert_eq!(session["turns"][1]["profile"], "fallback");
+    let event = &session["events"][0];
+    assert!(event.get("turn_id").is_some_and(serde_json::Value::is_null));
+    assert!(event.get("copy_of").is_some_and(serde_json::Value::is_null));
+    assert_eq!(session["events"][1]["copy_of"], 0);
+    let once = document.clone();
+    name_every_key_in_archive_0_97(&mut document);
+    assert_eq!(document, once, "a replay is a no-op");
+}
+
+/// An archive's session whose answers lack a flag takes it as the ledger gives a store's, a
+/// whole one is left byte for byte, and a second pass changes nothing.
+#[test]
+fn an_archive_s_answers_name_every_flag() {
+    let whole = r#"{"supports_reasoning_stream":false,"supports_permission_prompts":true,"answers_prompts_on_return":true,"supports_elicitation":true}"#;
+    let mut document = serde_json::json!({"sessions": [
+        {"capabilities_json": r#"{"supports_reasoning_stream":true}"#},
+        {"capabilities_json": whole},
+        {"capabilities_json": null},
+    ]});
+    name_every_flag_in_archive_0_97(&mut document);
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(
+            document["sessions"][0]["capabilities_json"]
+                .as_str()
+                .expect("answers")
+        )
+        .expect("json"),
+        serde_json::json!({
+            "supports_reasoning_stream": true,
+            "supports_permission_prompts": true,
+            "answers_prompts_on_return": false,
+            "supports_elicitation": false,
+        })
+    );
+    assert_eq!(document["sessions"][1]["capabilities_json"], whole);
+    assert_eq!(
+        document["sessions"][2]["capabilities_json"],
+        serde_json::Value::Null
+    );
+    let once = document.clone();
+    name_every_flag_in_archive_0_97(&mut document);
+    assert_eq!(document, once, "a replay is a no-op");
+}
+
+/// An archive's sub-agent whose spec lacks a term takes it as the ledger gives a store's, a
+/// term it names keeps its value, and a second pass changes nothing.
+#[test]
+fn an_archive_s_specs_name_every_term() {
+    let mut document = serde_json::json!({"sessions": [
+        {"subagent_spec_json": r#"{"permission":"read","memory":"read","network":"host"}"#},
+        {"subagent_spec_json": null},
+    ]});
+    name_every_term_in_archive_0_97(&mut document);
+    let mut expected =
+        serde_json::json!({"permission": "read", "memory": "read", "network": "host"});
+    if let Some(fields) = expected.as_object_mut() {
+        for (term, absent) in every_term_absent() {
+            fields.entry(term).or_insert(absent);
+        }
+    }
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(
+            document["sessions"][0]["subagent_spec_json"]
+                .as_str()
+                .expect("spec")
+        )
+        .expect("json"),
+        expected
+    );
+    assert_eq!(
+        document["sessions"][1]["subagent_spec_json"],
+        serde_json::Value::Null
+    );
+    let once = document.clone();
+    name_every_term_in_archive_0_97(&mut document);
+    assert_eq!(document, once, "a replay is a no-op");
+}
+
+/// An archive's redaction names each image's `item` as the ledger gives a store's, an `item` it
+/// names is kept, and a second pass changes nothing.
+#[test]
+fn an_archive_s_redactions_name_every_item() {
+    let mut document = serde_json::json!({"sessions": [{"events": [
+        {"at": "a", "event": {"Redact": {"images": [
+            {"from_end": 1, "block": 0},
+            {"from_end": 2, "block": 1, "item": 3},
+        ]}}},
+        {"at": "b", "event": "Unsign"},
+    ]}]});
+    name_redacted_items_in_archive_0_97(&mut document);
+    assert_eq!(
+        document["sessions"][0]["events"][0]["event"],
+        serde_json::json!({"Redact": {"images": [
+            {"from_end": 1, "block": 0, "item": null},
+            {"from_end": 2, "block": 1, "item": 3},
+        ]}})
+    );
+    assert_eq!(document["sessions"][0]["events"][1]["event"], "Unsign");
+    let once = document.clone();
+    name_redacted_items_in_archive_0_97(&mut document);
+    assert_eq!(document, once, "a replay is a no-op");
+}
+
+/// A session of an archive 0.59 through 0.64 wrote that names no profile adopts the importing
+/// installation's default, and keeps the empty name where there is none; a profile one names
+/// is kept, and a session of a later archive, or one at this build's version, keeps what it
+/// recorded, the empty name included. Settling a settled name again changes nothing.
+#[test]
+fn an_archive_from_before_profiles_were_recorded_takes_the_default() {
+    for (from, recorded, default, settled) in [
+        (Some(ARCHIVE_FORMAT_0_59), "", Some("d"), "d"),
+        (Some(ARCHIVE_FORMAT_0_64), "", Some("d"), "d"),
+        (Some(ARCHIVE_FORMAT_0_64), "", None, ""),
+        (Some(ARCHIVE_FORMAT_0_64), "work", Some("d"), "work"),
+        (Some(ARCHIVE_FORMAT_0_66), "", Some("d"), ""),
+        (None, "", Some("d"), ""),
+    ] {
+        let once = archive_profile_0_65(from, recorded, default);
+        assert_eq!(once, settled, "{from:?} {recorded:?} {default:?}");
+        assert_eq!(
+            archive_profile_0_65(from, &once, default),
+            once,
+            "a replay is a no-op"
+        );
+    }
+}
+
+/// An archive 0.97's development builds wrote is brought forward as any older one is: a session
+/// whose recorded answers lack a flag and a sub-agent whose spec lacks a term come out whole,
+/// where an archive at this build's version holding either is no archive this build wrote.
+#[test]
+fn a_0_97_development_archive_takes_every_flag_and_term() {
+    let session = |id: &str, parent: Option<&str>, answers: Option<&str>, spec: Option<&str>| {
+        serde_json::json!({
+            "id": id,
+            "parent_id": parent,
+            "created_at": "2020-01-01T00:00:00Z",
+            "updated_at": "2020-01-01T00:00:00Z",
+            "working_directory": "/w",
+            "permission": "read",
+            "approvals": false,
+            "capabilities_json": answers,
+            "additional_workspace_directories": [],
+            "subagent_spec_json": spec,
+            "profile": "work",
+            "stats": {
+                "turns": 0,
+                "turn_position": null,
+                "input_tokens": 0,
+                "output_tokens": 0,
+                "cache_creation_input_tokens": 0,
+                "cache_read_input_tokens": 0,
+                "redactions": 0,
+                "redacted_images": 0,
+                "redacted_bytes": 0,
+                "tools_used": [],
+            },
+            "turns": [],
+            "events": [],
+            "scratchpad_entries": {},
+        })
+    };
+    let root = "11111111-1111-4111-8111-111111111111";
+    let child = "22222222-2222-4222-8222-222222222222";
+    let short =
+        r#"{"permission":"read","network":"host","allowed_servers":null,"allowed_tools":null}"#;
+    let document = serde_json::json!({
+        "format_version": ARCHIVE_FORMAT_0_97_DEVELOPMENT,
+        "meka_version": "0.97.0-dev",
+        "exported_at": "2020-01-01T00:00:00Z",
+        "root_session_id": root,
+        "blobs": [],
+        "sessions": [
+            session(root, None, Some(r#"{"supports_reasoning_stream":true}"#), None),
+            session(child, Some(root), None, Some(short)),
+        ],
+    });
+    let export = crate::export::parse_session_export(document.to_string().as_bytes())
+        .expect("a 0.97 development archive reads");
+    let answers = export.sessions[0]
+        .capabilities_json
+        .as_deref()
+        .expect("answers");
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(answers).expect("json"),
+        serde_json::json!({
+            "supports_reasoning_stream": true,
+            "supports_permission_prompts": true,
+            "answers_prompts_on_return": false,
+            "supports_elicitation": false,
+        })
+    );
+    let spec = export.sessions[1]
+        .subagent_spec_json
+        .as_deref()
+        .expect("a spec");
+    let spec: serde_json::Value = serde_json::from_str(spec).expect("json");
+    for (term, absent) in every_term_absent() {
+        assert_eq!(spec[term], absent, "{term}");
     }
 }

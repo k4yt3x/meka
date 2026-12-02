@@ -694,7 +694,234 @@ const MIGRATIONS: &[Migration] = &[
         name: "oauth_credentials_record_their_scopes",
         step: Step::Sql(""),
     },
+    // 0.97 reads a session's recorded answers only whole, every flag its client was given, as a
+    // row it writes holds them. A row written before 0.78 has no `answers_prompts_on_return` and
+    // one before 0.85 no `supports_elicitation`; each flag a row lacks takes the value the 0.96
+    // reader gave it.
+    Migration {
+        name: "session_answers_name_every_flag",
+        step: Step::Rust(session_answers_name_every_flag),
+    },
+    // 0.97 reads a sub-agent's spec only whole, every term its spawn set, as a spec it writes
+    // holds them. Each term a spec lacks takes the value the 0.96 reader gave it. `network` and
+    // the two allow-lists are not among them: their own steps gave every spec those.
+    Migration {
+        name: "subagent_specs_name_every_term",
+        step: Step::Rust(subagent_specs_name_every_term),
+    },
+    // 0.97 reads an image a request budget redacted only with its `item`, `null` for an input
+    // image block. A redaction that names none takes `null`, as the 0.96 reader gave it.
+    Migration {
+        name: "redacted_images_name_their_item",
+        step: Step::Rust(redacted_images_name_their_item),
+    },
+    // 0.97 reads a tool gate only with its `arguments`. A gate that names none takes `null`, as
+    // the 0.96 reader gave it, which is what its tool was called with.
+    Migration {
+        name: "tool_gates_name_their_arguments",
+        step: Step::Rust(tool_gates_name_their_arguments),
+    },
 ];
+
+/// What a session's recorded answers say of a flag they lack: the value the 0.96 reader gave it,
+/// a `#[serde(default)]` on the whole record, under which a client that declared nothing could
+/// answer approvals and nothing else.
+fn answers_absent_0_97() -> [(&'static str, bool); 4] {
+    [
+        ("supports_reasoning_stream", false),
+        ("supports_permission_prompts", true),
+        ("answers_prompts_on_return", false),
+        ("supports_elicitation", false),
+    ]
+}
+
+/// A session's answers, held as a JSON string, with every flag of [`answers_absent_0_97`] they
+/// lack. `None` when nothing changed, or when the string is no JSON object, which the reader
+/// refuses as it is.
+fn answers_0_97_in_json(answers: &str) -> Option<String> {
+    let mut value: serde_json::Value = serde_json::from_str(answers).ok()?;
+    let object = value.as_object_mut()?;
+    let mut changed = false;
+    for (flag, absent) in answers_absent_0_97() {
+        if !object.contains_key(flag) {
+            object.insert(flag.to_string(), serde_json::Value::Bool(absent));
+            changed = true;
+        }
+    }
+    if !changed {
+        return None;
+    }
+    serde_json::to_string(&value).ok()
+}
+
+/// See the ledger entry. Only a row lacking a flag is written, so a replay writes nothing.
+fn session_answers_name_every_flag(
+    transaction: &rusqlite::Transaction<'_>,
+) -> rusqlite::Result<()> {
+    let rows: Vec<(String, String)> = {
+        let mut statement = transaction.prepare(
+            "SELECT id, capabilities_json FROM sessions WHERE capabilities_json IS NOT NULL",
+        )?;
+        let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        rows.collect::<rusqlite::Result<_>>()?
+    };
+    for (id, answers) in rows {
+        if let Some(whole) = answers_0_97_in_json(&answers) {
+            transaction.execute(
+                "UPDATE sessions SET capabilities_json = ?1 WHERE id = ?2",
+                rusqlite::params![whole, id],
+            )?;
+        }
+    }
+    Ok(())
+}
+
+/// What a sub-agent's spec says of a term it lacks: the value the 0.96 reader gave it, a
+/// `#[serde(default)]` on each. `permission` has none and is no term to fill, and `network` and
+/// the allow-lists are named by the steps that gave every spec them.
+fn spec_terms_absent_0_97() -> [(&'static str, serde_json::Value); 8] {
+    [
+        ("enabled_permissions", serde_json::json!([])),
+        ("denied_servers", serde_json::json!([])),
+        ("denied_tools", serde_json::json!([])),
+        ("memory", serde_json::json!("none")),
+        ("instructions", serde_json::json!("none")),
+        ("inherited_scratchpad", serde_json::json!([])),
+        ("remaining_depth", serde_json::json!(0)),
+        ("absolute_depth", serde_json::json!(0)),
+    ]
+}
+
+/// A sub-agent's spec, held as a JSON string, with every term of [`spec_terms_absent_0_97`] it
+/// lacks. `None` when nothing changed, or when the string is no JSON object, which the reader
+/// refuses as it is.
+fn spec_terms_0_97_in_spec(spec: &str) -> Option<String> {
+    let mut value: serde_json::Value = serde_json::from_str(spec).ok()?;
+    let object = value.as_object_mut()?;
+    let mut changed = false;
+    for (term, absent) in spec_terms_absent_0_97() {
+        if !object.contains_key(term) {
+            object.insert(term.to_string(), absent);
+            changed = true;
+        }
+    }
+    if !changed {
+        return None;
+    }
+    serde_json::to_string(&value).ok()
+}
+
+/// See the ledger entry. Only a spec lacking a term is written, so a replay writes nothing.
+fn subagent_specs_name_every_term(transaction: &rusqlite::Transaction<'_>) -> rusqlite::Result<()> {
+    let specs: Vec<(String, String)> = {
+        let mut statement = transaction.prepare(
+            "SELECT id, subagent_spec_json FROM sessions WHERE subagent_spec_json IS NOT NULL",
+        )?;
+        let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        rows.collect::<rusqlite::Result<_>>()?
+    };
+    for (id, spec) in specs {
+        if let Some(whole) = spec_terms_0_97_in_spec(&spec) {
+            transaction.execute(
+                "UPDATE sessions SET subagent_spec_json = ?1 WHERE id = ?2",
+                rusqlite::params![whole, id],
+            )?;
+        }
+    }
+    Ok(())
+}
+
+/// Give every image a `Redact` event names an `item`, `null` where it names none, reporting
+/// whether anything changed. Any other event is left alone.
+fn redacted_items_0_97(event: &mut serde_json::Value) -> bool {
+    let Some(images) = event
+        .get_mut("Redact")
+        .and_then(|redact| redact.get_mut("images"))
+        .and_then(serde_json::Value::as_array_mut)
+    else {
+        return false;
+    };
+    let mut changed = false;
+    for image in images
+        .iter_mut()
+        .filter_map(serde_json::Value::as_object_mut)
+    {
+        if !image.contains_key("item") {
+            image.insert("item".to_string(), serde_json::Value::Null);
+            changed = true;
+        }
+    }
+    changed
+}
+
+/// See the ledger entry. Only a row whose redaction lacks an `item` is written, so a replay writes
+/// nothing.
+fn redacted_images_name_their_item(
+    transaction: &rusqlite::Transaction<'_>,
+) -> rusqlite::Result<()> {
+    let rows: Vec<(i64, String)> = {
+        let mut statement =
+            transaction.prepare("SELECT id, content FROM messages WHERE kind = 'redact'")?;
+        let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        rows.collect::<rusqlite::Result<_>>()?
+    };
+    for (id, content) in rows {
+        let Ok(mut event) = serde_json::from_str::<serde_json::Value>(&content) else {
+            continue;
+        };
+        if !redacted_items_0_97(&mut event) {
+            continue;
+        }
+        let encoded = serde_json::to_string(&event)
+            .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
+        transaction.execute(
+            "UPDATE messages SET content = ?1 WHERE id = ?2",
+            rusqlite::params![encoded, id],
+        )?;
+    }
+    Ok(())
+}
+
+/// A tool gate's spec, held as a JSON string, with `arguments` where its tool names none. `None`
+/// when nothing changed, or when the string is no tool gate's.
+fn gate_arguments_0_97_in_spec(spec: &str) -> Option<String> {
+    let mut value: serde_json::Value = serde_json::from_str(spec).ok()?;
+    let tool = value.get_mut("tool")?.as_object_mut()?;
+    if tool.contains_key("arguments") {
+        return None;
+    }
+    tool.insert("arguments".to_string(), serde_json::Value::Null);
+    serde_json::to_string(&value).ok()
+}
+
+/// See the ledger entry. Only a gate lacking its arguments is written, so a replay writes nothing.
+fn tool_gates_name_their_arguments(
+    transaction: &rusqlite::Transaction<'_>,
+) -> rusqlite::Result<()> {
+    // A store an earlier build left without the gate columns has no gates to name.
+    if !table_has_column(transaction, "schedules", "gate_kind")?
+        || !table_has_column(transaction, "schedules", "gate_spec_json")?
+    {
+        return Ok(());
+    }
+    let rows: Vec<(String, String)> = {
+        let mut statement = transaction.prepare(
+            "SELECT id, gate_spec_json FROM schedules \
+             WHERE gate_kind = 'tool' AND gate_spec_json IS NOT NULL",
+        )?;
+        let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        rows.collect::<rusqlite::Result<_>>()?
+    };
+    for (id, spec) in rows {
+        if let Some(whole) = gate_arguments_0_97_in_spec(&spec) {
+            transaction.execute(
+                "UPDATE schedules SET gate_spec_json = ?1 WHERE id = ?2",
+                rusqlite::params![whole, id],
+            )?;
+        }
+    }
+    Ok(())
+}
 
 /// See the ledger entry. A sub-agent's spec is left as it is: the scope it records is judged again
 /// by every follow-up that hands it back, which holds each directory to the spelling recorded and
@@ -5621,6 +5848,10 @@ const ARCHIVE_FORMAT_0_95_DEVELOPMENT: u64 = 29;
 /// The archive `format_version` 0.95 and 0.96 wrote, whose failures record no account renamed or
 /// removed while in use; nothing converts.
 const ARCHIVE_FORMAT_0_96: u64 = 30;
+/// The archive `format_version` 0.97's development builds wrote, whose sessions carry their
+/// recorded answers and their sub-agent specs as the store held them then, a flag or a term
+/// short where an older build wrote the row.
+const ARCHIVE_FORMAT_0_97_DEVELOPMENT: u64 = 31;
 
 /// How the text Meka wrote into a user message on another's behalf began before 0.76 typed it,
 /// as 0.76's own renderers wrote it: the header above an inbox item with a named source and
@@ -6165,7 +6396,11 @@ pub fn bring_memory_file_forward(
 /// [`link_kept_copies_0_87`]; and the level 0.88 records on each turn, by
 /// [`record_turn_levels_0_88`], which reads those links. The three that recognize an old shape by
 /// a text block's opening words are gated on the format, since in a later archive those words
-/// can only be a person's.
+/// can only be a person's. Every version last names each key 0.97 reads it with, by
+/// [`name_every_key_in_archive_0_97`], each flag of its sessions' answers and each term of their
+/// specs, by [`name_every_flag_in_archive_0_97`] and [`name_every_term_in_archive_0_97`], and
+/// each redacted image's `item`, by [`name_redacted_items_in_archive_0_97`]. The profile of a
+/// session that names none is the importing installation's to give, by [`archive_profile_0_65`].
 pub(crate) fn bring_archive_forward(document: &mut serde_json::Value, current: u64) -> bool {
     let from = document
         .get("format_version")
@@ -6214,7 +6449,8 @@ pub(crate) fn bring_archive_forward(document: &mut serde_json::Value, current: u
         | Some(ARCHIVE_FORMAT_0_93)
         | Some(ARCHIVE_FORMAT_0_94)
         | Some(ARCHIVE_FORMAT_0_95_DEVELOPMENT)
-        | Some(ARCHIVE_FORMAT_0_96) => {}
+        | Some(ARCHIVE_FORMAT_0_96)
+        | Some(ARCHIVE_FORMAT_0_97_DEVELOPMENT) => {}
         _ => return false,
     }
     require_fields_0_65(document);
@@ -6278,8 +6514,155 @@ pub(crate) fn bring_archive_forward(document: &mut serde_json::Value, current: u
     if from <= ARCHIVE_FORMAT_0_95_DEVELOPMENT {
         name_schedule_ids_in_archive_0_95(document);
     }
+    name_every_key_in_archive_0_97(document);
+    name_every_flag_in_archive_0_97(document);
+    name_every_term_in_archive_0_97(document);
+    name_redacted_items_in_archive_0_97(document);
     document["format_version"] = current.into();
     true
+}
+
+/// The keys 0.97 reads an archive's session with, which the exporter writes `null` when there is
+/// nothing to say: an archive written before one of them existed names it nowhere, and the 0.96
+/// reader read the absence as `null`.
+const SESSION_KEYS_0_97: [&str; 5] = [
+    "parent_id",
+    "working_directory",
+    "permission",
+    "capabilities_json",
+    "subagent_spec_json",
+];
+
+/// The keys 0.97 reads an archive's turn with, as [`SESSION_KEYS_0_97`] are a session's. A turn
+/// 0.77 wrote names no `cancel_reason`, one 0.78's development builds wrote no `profile` and one
+/// before 0.95 no `refusal`.
+const TURN_KEYS_0_97: [&str; 8] = [
+    "ended_at",
+    "status",
+    "stop_reason",
+    "error_type",
+    "detail",
+    "refusal",
+    "cancel_reason",
+    "profile",
+];
+
+/// The keys 0.97 reads an archive's event with, as [`SESSION_KEYS_0_97`] are a session's.
+const EVENT_KEYS_0_97: [&str; 2] = ["turn_id", "copy_of"];
+
+/// Every session, turn and event of an archive names each key 0.97 reads it with, `null` where it
+/// names none, the value the 0.96 reader gave the absence. A key it names is left as it is, so a
+/// second pass changes nothing.
+fn name_every_key_in_archive_0_97(document: &mut serde_json::Value) {
+    fn name_each(object: &mut serde_json::Value, keys: &[&str]) {
+        if let Some(fields) = object.as_object_mut() {
+            for key in keys {
+                fields.entry(*key).or_insert(serde_json::Value::Null);
+            }
+        }
+    }
+    let Some(sessions) = document
+        .get_mut("sessions")
+        .and_then(|sessions| sessions.as_array_mut())
+    else {
+        return;
+    };
+    for session in sessions {
+        name_each(session, &SESSION_KEYS_0_97);
+        for (list, keys) in [
+            ("turns", &TURN_KEYS_0_97[..]),
+            ("events", &EVENT_KEYS_0_97[..]),
+        ] {
+            if let Some(items) = session.get_mut(list).and_then(|items| items.as_array_mut()) {
+                for item in items {
+                    name_each(item, keys);
+                }
+            }
+        }
+    }
+}
+
+/// Every session of an archive whose recorded answers lack a flag takes it, by
+/// [`answers_0_97_in_json`], as the ledger gives a store's.
+fn name_every_flag_in_archive_0_97(document: &mut serde_json::Value) {
+    let Some(sessions) = document
+        .get_mut("sessions")
+        .and_then(|sessions| sessions.as_array_mut())
+    else {
+        return;
+    };
+    for session in sessions {
+        let whole = session
+            .get("capabilities_json")
+            .and_then(|answers| answers.as_str())
+            .and_then(answers_0_97_in_json);
+        if let Some(whole) = whole {
+            session["capabilities_json"] = whole.into();
+        }
+    }
+}
+
+/// Every sub-agent's spec in an archive takes the terms it lacks, by [`spec_terms_0_97_in_spec`],
+/// as the ledger gives a store's.
+fn name_every_term_in_archive_0_97(document: &mut serde_json::Value) {
+    let Some(sessions) = document
+        .get_mut("sessions")
+        .and_then(|sessions| sessions.as_array_mut())
+    else {
+        return;
+    };
+    for session in sessions {
+        let whole = session
+            .get("subagent_spec_json")
+            .and_then(|spec| spec.as_str())
+            .and_then(spec_terms_0_97_in_spec);
+        if let Some(whole) = whole {
+            session["subagent_spec_json"] = whole.into();
+        }
+    }
+}
+
+/// Every redaction among an archive's events names each image's `item`, by
+/// [`redacted_items_0_97`], as the ledger gives a store's.
+fn name_redacted_items_in_archive_0_97(document: &mut serde_json::Value) {
+    let Some(sessions) = document
+        .get_mut("sessions")
+        .and_then(|sessions| sessions.as_array_mut())
+    else {
+        return;
+    };
+    for session in sessions {
+        let Some(events) = session
+            .get_mut("events")
+            .and_then(|events| events.as_array_mut())
+        else {
+            continue;
+        };
+        for event in events {
+            if let Some(inner) = event.get_mut("event") {
+                redacted_items_0_97(inner);
+            }
+        }
+    }
+}
+
+/// The profile an imported session runs on when `--profile` chose none, for an archive brought
+/// forward from format `from`, `None` for one at this build's version. An archive of 0.59 through
+/// 0.64, whose releases added the profile without a bump, that names none adopts `default`, the
+/// importing installation's, which is all that can be known about it; [`require_fields_0_65`] gave
+/// it the empty name. Any other names what it recorded, the empty name included, which no
+/// installation configures.
+pub(crate) fn archive_profile_0_65(
+    from: Option<u64>,
+    recorded: &str,
+    default: Option<&str>,
+) -> String {
+    match (from, default) {
+        (Some(from), Some(default)) if from < ARCHIVE_FORMAT_0_66 && recorded.is_empty() => {
+            default.to_string()
+        }
+        _ => recorded.to_string(),
+    }
 }
 
 /// Each turn and failed compaction in an archive from before 0.95 that holds
