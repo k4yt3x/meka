@@ -2370,6 +2370,28 @@ fn a_workers_directory_is_admitted_within_the_parents_readable_reach() {
     );
 }
 
+/// A session's root under `/dev` stays in the readable roots, behind the `/dev` that covers it:
+/// a sandbox that mounts a `/dev` of its own reaches the root only by the root's own name. A
+/// root under any other base path folds into it, and `/dev` as a root is named once.
+#[test]
+fn a_session_s_root_under_dev_stays_beside_dev() {
+    let (usr, dev) = (PathBuf::from("/usr"), PathBuf::from("/dev"));
+    let base = [usr.clone(), dev.clone()];
+    let session = [
+        PathBuf::from("/dev/shm/work"),
+        PathBuf::from("/dev/shm/work/nested"),
+        PathBuf::from("/usr/share/doc"),
+    ];
+    assert_eq!(readable_roots(&session, &base), vec![
+        usr.clone(),
+        dev.clone(),
+        PathBuf::from("/dev/shm/work")
+    ]);
+    assert_eq!(readable_roots(std::slice::from_ref(&dev), &base), vec![
+        dev, usr
+    ]);
+}
+
 /// The readable roots fold in the writable roots, the read-only roots and the base set, each
 /// canonical, with a root already covered by another dropped.
 #[test]

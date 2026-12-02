@@ -215,8 +215,7 @@ struct ResolvesElsewhere {
 /// Whether a directory held as `held`, the canonical spelling it was accepted in, still resolves
 /// to itself: its spelling when it does, where it leads when it does not, and `None` when it does
 /// not resolve at all. The one definition of the comparison, which [`pinned_root`] asks of a
-/// root, [`accept_recorded_worker_scope`] of a directory a sub-agent's spawn recorded and
-/// [`still_resolves_to_itself`] of a working directory a sandbox would bind.
+/// root and [`accept_recorded_worker_scope`] of a directory a sub-agent's spawn recorded.
 fn resolves_to_itself(held: &Path) -> Option<Result<PathBuf, ResolvesElsewhere>> {
     let resolved = std::fs::canonicalize(held).ok().map(strip_verbatim)?;
     let held = strip_verbatim(held.to_path_buf());
@@ -225,13 +224,6 @@ fn resolves_to_itself(held: &Path) -> Option<Result<PathBuf, ResolvesElsewhere>>
     } else {
         Err(ResolvesElsewhere { held, resolved })
     })
-}
-
-/// Whether a directory held as `held` is there and still resolves to itself
-/// ([`resolves_to_itself`]): the comparison a root is pinned by, for a caller that holds one
-/// directory and no list of roots.
-pub fn still_resolves_to_itself(held: &Path) -> bool {
-    matches!(resolves_to_itself(held), Some(Ok(_)))
 }
 
 /// A directory named before it is accepted anywhere else (an `--additional-workspace-directory`
@@ -1222,8 +1214,19 @@ impl ReadBoundary {
 /// with anything already covered by another dropped. Writable roots are readable by definition,
 /// so the one list [`writable_roots`] computes is the first part of this one, and the two cannot
 /// disagree about a root.
+///
+/// A session's root under `/dev` stays, behind the `/dev` that covers it. Bubblewrap mounts a
+/// `/dev` of its own and binds every other path of this list, so a root folded into `/dev` would
+/// be one the file tools read and no command sees.
 pub(crate) fn readable_roots(session: &[PathBuf], base: &[PathBuf]) -> Vec<PathBuf> {
-    retain_broadest(session.iter().chain(base).cloned())
+    let mut roots = retain_broadest(session.iter().chain(base).cloned());
+    let devices = Path::new("/dev");
+    for root in retain_broadest(session.iter().cloned()) {
+        if root != devices && root.starts_with(devices) && !roots.contains(&root) {
+            roots.push(root);
+        }
+    }
+    roots
 }
 
 /// The usable directories of a workspace beyond its working directory: what the scope lines name
@@ -2184,7 +2187,7 @@ fn reached_by_both(own: &[PathBuf], bound: &[PathBuf]) -> Vec<PathBuf> {
 /// from two directions, `canonicalize` (verbatim on Windows) and lexical normalization of a path
 /// that does not exist yet (never verbatim), and a comparison that assumed either one would be
 /// wrong half the time.
-pub fn is_within_roots(path: &std::path::Path, roots: &[PathBuf]) -> bool {
+pub(crate) fn is_within_roots(path: &std::path::Path, roots: &[PathBuf]) -> bool {
     let path = strip_verbatim(path.to_path_buf());
     roots
         .iter()

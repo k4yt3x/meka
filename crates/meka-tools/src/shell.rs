@@ -119,24 +119,19 @@ fn bwrap_args(
     }
 
     // The working directory, read-only, after the masks and before the writable binds, and only
-    // where reads reach it.
+    // where reads reach everywhere.
     //
     // Without it a session whose cwd is under a masked directory loses the directory entirely, and
     // bwrap's fallback is silent: `Command::current_dir` chdirs before `execve`, bwrap cannot
     // re-enter that path inside the new root, and it lands the child in `$HOME` instead, while
     // `file_read` and `file_search` run in-process and see the real files.
     //
-    // Where reads are confined, only a working directory that lies within the readable paths and
-    // still resolves to itself, as a root does. The loop above binds most such directories itself.
-    // One under `/dev` it does not, since `/dev` is left to the sandbox's own mount, and without
-    // this bind a command there cannot start while the file tools read the directory.
-    //
-    // One the boundary does not reach (a sub-agent's parent has moved away from it) gets no bind,
-    // which would be a second reading of the boundary: the read fence refuses a file there, so a
-    // command reads none either. Nor does one a link stands at: the bind follows its source, so
-    // where nothing else is mounted at the path, as under `/dev`, the link's target would stand
-    // at the working directory whatever the boundary says of it, and where the link itself is
-    // mounted bwrap refuses to mount on it and no command starts.
+    // Never where reads are confined. The readable paths are then all a command reads, and the
+    // loop above binds a working directory that is among them, after the masks, one under `/dev`
+    // included, which the list names beside `/dev`. One that is not among them (a link stands
+    // where it was accepted, or a sub-agent's parent has moved away from it) gets no bind of its
+    // own, which would be a second reading of the boundary: the read fence refuses a file there,
+    // so a command reads none either.
     //
     // `--chdir` below refuses to start a command in a directory the sandbox does not hold. One
     // that a readable path lies beneath it does hold: bwrap makes the directories on the way to a
@@ -155,11 +150,7 @@ fn bwrap_args(
     // still exists inside the sandbox as the empty tmpfs, so the child lands there and sees what
     // the mask intends rather than being relocated to `$HOME`. A path merely under a mask
     // (`/tmp/work`) is not a masked root, so it still gets its bind and still works.
-    let reads_reach_cwd = readable.is_none_or(|readable| {
-        meka_base::workspace::is_within_roots(cwd, readable)
-            && meka_base::workspace::still_resolves_to_itself(cwd)
-    });
-    if reads_reach_cwd && !meka_base::workspace::is_masked_root(cwd, private) {
+    if readable.is_none() && !meka_base::workspace::is_masked_root(cwd, private) {
         args.push("--ro-bind-try".into());
         args.push(cwd.into());
         args.push(cwd.into());
