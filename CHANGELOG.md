@@ -37,6 +37,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking:** An approval an editor answers `cancelled` stops the turn, as ACP defines it.
 - **Breaking:** Over ACP, a skill named after one of Meka's own commands is no longer offered.
 - Log targets name their crate (`meka_base::sandbox`, `meka_runtime::session`), not `meka::…`.
+- Responses compressed with `zstd` are decoded; a Claude subscription's requests offer it.
 - A one-shot's log lines are all under `meka::oneshot`.
 - A turn whose inbox items are all withdrawn while it starts is recorded as a canceled turn.
 - `inbox.delivered` can be followed by `inbox.withdrawn`, `inbox.deferred` or `inbox.failed`.

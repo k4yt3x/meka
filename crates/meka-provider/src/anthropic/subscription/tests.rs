@@ -3274,6 +3274,92 @@ async fn a_refused_refresh_scope_falls_back_to_the_tokens_own() {
     }
 }
 
+/// Every encoding a request of this backend offers is one its client decodes: an answer in an
+/// encoding the request named and the client cannot read is a reply lost, a granted token among
+/// them. Each name the completion's header and the HTTP library's carry is answered in, with
+/// `{"ok":true}` as that encoding's own tool writes it, and read back as those words.
+#[tokio::test]
+async fn every_encoding_a_request_offers_is_decoded() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    const WORDS: &str = r#"{"ok":true}"#;
+    let written_as = |encoding: &str| -> &'static [u8] {
+        match encoding {
+            "gzip" => &[
+                0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0xff, 0xab, 0x56, 0xca, 0xcf,
+                0x56, 0xb2, 0x2a, 0x29, 0x2a, 0x4d, 0xad, 0x05, 0x00, 0x90, 0x5f, 0xd4, 0xa7, 0x0b,
+                0x00, 0x00, 0x00,
+            ],
+            "deflate" => &[
+                0x78, 0xda, 0xab, 0x56, 0xca, 0xcf, 0x56, 0xb2, 0x2a, 0x29, 0x2a, 0x4d, 0xad, 0x05,
+                0x00, 0x16, 0xe3, 0x04, 0x11,
+            ],
+            "br" => &[
+                0x0f, 0x05, 0x80, 0x7b, 0x22, 0x6f, 0x6b, 0x22, 0x3a, 0x74, 0x72, 0x75, 0x65, 0x7d,
+                0x03,
+            ],
+            "zstd" => &[
+                0x28, 0xb5, 0x2f, 0xfd, 0x04, 0x58, 0x59, 0x00, 0x00, 0x7b, 0x22, 0x6f, 0x6b, 0x22,
+                0x3a, 0x74, 0x72, 0x75, 0x65, 0x7d, 0x6a, 0xbe, 0x13, 0xc7,
+            ],
+            other => panic!("the requests offer `{other}`, which this test has no answer in"),
+        }
+    };
+    let client =
+        crate::build_http_client("claude-subscription", |builder| builder).expect("client");
+    for offered in [
+        attestation::SDK_ACCEPT_ENCODING,
+        attestation::HTTP_LIBRARY_ACCEPT_ENCODING,
+    ] {
+        for encoding in offered.split(", ") {
+            let body = written_as(encoding);
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+                .await
+                .expect("bind");
+            let address = listener.local_addr().expect("address");
+            let peer = tokio::spawn({
+                let encoding = encoding.to_string();
+                async move {
+                    let (mut socket, _) = listener.accept().await.expect("accept");
+                    let mut head = Vec::new();
+                    let mut chunk = [0u8; 1024];
+                    while !head.ends_with(b"\r\n\r\n") {
+                        let read = socket.read(&mut chunk).await.expect("the request arrives");
+                        assert!(read > 0, "the client closed the connection");
+                        head.extend_from_slice(&chunk[..read]);
+                    }
+                    let answer = format!(
+                        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-encoding: \
+                         {encoding}\r\ncontent-length: {}\r\n\r\n",
+                        body.len()
+                    );
+                    socket.write_all(answer.as_bytes()).await.expect("the head");
+                    socket.write_all(body).await.expect("the body");
+                    String::from_utf8_lossy(&head).to_ascii_lowercase()
+                }
+            });
+            let read = client
+                .get(format!("http://{address}/"))
+                .header("Accept-Encoding", offered)
+                .send()
+                .await
+                .expect("answered")
+                .text()
+                .await
+                .expect("the body reads");
+            assert_eq!(
+                read, WORDS,
+                "an answer in `{encoding}`, which `{offered}` offers"
+            );
+            let head = peer.await.expect("the peer");
+            assert!(
+                head.contains(&format!("accept-encoding: {offered}")),
+                "{head}"
+            );
+        }
+    }
+}
+
 /// Each account read goes out as Claude Code 2.1.334 words that read, which is none of the ways
 /// it words a completion: to its own path, under the user agent the client gives it, with the
 /// OAuth beta only where the client sends it.

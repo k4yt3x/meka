@@ -43,7 +43,7 @@ pulldown-cmark = { version = "0.13.6", default-features = false }
 ratatui = "0.30"
 ratatui-textarea = "0.9"
 regex = "1"
-reqwest = { version = "0.13", features = ["json", "query", "stream", "gzip", "deflate", "brotli", "cookies"] }
+reqwest = { version = "0.13", features = ["json", "query", "stream", "gzip", "deflate", "brotli", "zstd", "cookies"] }
 rmcp = { version = "3.9", features = ["client", "transport-child-process", "transport-streamable-http-client-reqwest", "auth", "auth-client-credentials-jwt"] }
 rusqlite = { version = "0.41", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }

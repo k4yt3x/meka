@@ -704,8 +704,13 @@ pub(super) fn apply_headers(
     apply_request_hints(request, attribution)
         // Per-request, not from an SDK helper.
         .header("x-client-request-id", Uuid::new_v4().to_string())
-        .header("Accept-Encoding", "gzip, deflate, br, zstd")
+        .header("Accept-Encoding", SDK_ACCEPT_ENCODING)
 }
+
+/// The encodings Claude Code 2.1.334's API client offers on a completion, each one the client
+/// Meka builds decodes: an answer in an encoding a request offered and its client cannot read is
+/// a reply lost.
+pub(super) const SDK_ACCEPT_ENCODING: &str = "gzip, deflate, br, zstd";
 
 /// What Claude Code 2.1.334's HTTP library puts on every request made through it, the token
 /// endpoint's and the account reads': the library's own `Accept` and the encodings it decodes.
@@ -714,7 +719,7 @@ pub(super) fn apply_headers(
 const HTTP_LIBRARY_ACCEPT: &str = "application/json, text/plain, */*";
 /// The library's `gzip, compress, deflate, br` less `compress`, which Meka does not decode: an
 /// answer in an encoding the request offered and the client cannot read is a granted token lost.
-const HTTP_LIBRARY_ACCEPT_ENCODING: &str = "gzip, deflate, br";
+pub(super) const HTTP_LIBRARY_ACCEPT_ENCODING: &str = "gzip, deflate, br";
 /// The user agent of that library, which Claude Code 2.1.334 leaves on the requests to its token
 /// endpoint and replaces on every other. Moves with the client, like the Stainless versions.
 const HTTP_LIBRARY_USER_AGENT: &str = "axios/1.15.2";
