@@ -30458,10 +30458,7 @@ fn each_field_changed_on_a_session_that_cannot_be_opened_is_answered_as_made_and
     };
     let approvals = !before["approvals"].as_bool().unwrap_or(false);
     let directory = tempfile::tempdir().expect("a directory");
-    let directory_shown = std::fs::canonicalize(directory.path())
-        .expect("canonical")
-        .display()
-        .to_string();
+    let directory_shown = canonical_spelling(directory.path());
     let patches = [
         serde_json::json!({"permission": level}),
         serde_json::json!({"approvals": approvals}),

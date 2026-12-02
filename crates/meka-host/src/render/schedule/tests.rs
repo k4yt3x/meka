@@ -384,7 +384,10 @@ fn an_overdue_occurrence_reads_as_due() {
     schedule.next_fire_at = chrono::Utc::now() - chrono::Duration::hours(3);
     assert_eq!(rows_for(&[&schedule], &Resolvable::of(&[]))[0][3], "due");
 
+    // Half a minute into its minute, so the cell does not turn on whether the clock has moved
+    // between this read of it and the listing's own.
     let mut soon = schedule_with(None);
-    soon.next_fire_at = chrono::Utc::now() + chrono::Duration::minutes(90);
-    assert_eq!(rows_for(&[&soon], &Resolvable::of(&[]))[0][3], "1h 29m");
+    soon.next_fire_at =
+        chrono::Utc::now() + chrono::Duration::minutes(90) + chrono::Duration::seconds(30);
+    assert_eq!(rows_for(&[&soon], &Resolvable::of(&[]))[0][3], "1h 30m");
 }
