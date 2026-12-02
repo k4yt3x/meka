@@ -2000,3 +2000,14 @@ The script finds Meka's own directories by default, honoring `MEKA_CONFIG_DIR` a
 A and B announce themselves: a memory you saved is missing from the index, or a thinking block is not replayed. Both are recoverable by running the script later.
 
 **D and E are the ones that damage silently.** D changes which skills the `[Skills]` index shows first and which its cap drops, with nothing on screen to say the rank it used was not the one in your file. **E can leave a session unusable**: it loads cleanly, and then the next turn is rejected by the provider because a `tool_use` in the history has no matching result. See [Sessions](../usage/sessions.md#rewinding-a-session) if you have already met that error.
+
+### The `write` permission level
+
+0.42 splits the `write` level in two and retires the name, which is refused as any level Meka does not have:
+
+- **`workspace`** for writes confined to the working directory. This is what most `write` users actually wanted.
+- **`unrestricted`** for the old behavior exactly: no boundary, no sandbox on the shell.
+
+`write` is refused rather than reassigned on purpose. The same words are also *requirements* in `[tools.tool_permissions]`, `[mcp.servers.*].tool_permissions` and `[mcp].default_permission`, where silently re-pointing the name at the narrower level would have admitted tools a rung earlier than their author intended. A hard failure at every door is the safe direction.
+
+Anything Meka persisted for itself (a session's level, a sub-agent's saved spec, a schedule's gate) is rewritten by the script; those values were never typed by you and cannot be fixed by hand.

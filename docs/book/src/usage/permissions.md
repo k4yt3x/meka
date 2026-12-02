@@ -338,23 +338,6 @@ line. An `enabled` list that names nothing is different: Meka warns and falls ba
 alone**, not to the default set. An empty list asks for nothing, and answering it with four levels
 including `unrestricted` would resolve to more authority than you wrote.
 
-## Upgrading from `write`
-
-The `write` level was split in 0.42 and the name is retired. It resolves to nothing, and every
-surface says which of the two replaced it:
-
-- **`workspace`** for writes confined to the working directory. This is what most `write` users
-  actually wanted.
-- **`unrestricted`** for the old behavior exactly: no boundary, no sandbox on the shell.
-
-`write` is refused rather than reassigned on purpose. The same words are also *requirements* in
-`[tools.tool_permissions]`, `[mcp.servers.*].tool_permissions` and `[mcp].default_permission`, where
-silently re-pointing the name at the narrower level would have admitted tools a rung earlier than
-their author intended. A hard failure at every door is the safe direction.
-
-Anything Meka persisted for itself (a sub-agent's saved spec, a schedule's gate) needs the
-one-shot migration script; those values were never typed by you and cannot be fixed by hand.
-
 ## Changing permissions at runtime
 
 Press **Shift+Tab** to cycle through permission levels:

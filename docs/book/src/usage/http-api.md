@@ -680,15 +680,14 @@ the provider's own stop value, and `details`, what it said beside the word), `cu
 stopped, interrupted or failed before it ended, `model`, `profile`, `usage` as Meka counts it, and
 `provider_fields`, the rest of the response as returned: its id, the raw usage, and whatever else it
 said about the completion, without what restates the request. A reply with nothing in it is recorded
-as the provider returned it, and a client says so as it chooses; a reply written before 0.92 has a
-`reply` only where the upgrade recovered its stop: from the sentence Meka wrote in place of a reply
-of no words, or, on a turn's last reply, from the turn's `max_tokens` or `refusal`. A `tool_use`
-whose arguments the model sent as something other than a JSON object has `input` `{}` and an
-`unparsed` object beside it: `text`, what the model sent, absent when it sent nothing or the call
-was recorded before 0.92, and `error`, why the call was refused. Meka's own items in a result keep
-their kind too: a `harness_note` (`note` and `text`, as on a user message), an `image_caption`
-naming where the image after it came from, and a `large_output` for an output saved to the
-scratchpad, with its `scratchpad_entry`, `size_bytes` and `preview`, its opening.
+as the provider returned it, and a client says so as it chooses; a reply whose row records nothing
+of its response has no `reply`. A `tool_use` whose arguments the model sent as something other than
+a JSON object has `input` `{}` and an `unparsed` object beside it: `text`, what the model sent,
+absent when it sent nothing or the call's record holds none, and `error`, why the call was refused.
+Meka's own items in a result keep their kind too: a `harness_note` (`note` and `text`, as on a user
+message), an `image_caption` naming where the image after it came from, and a `large_output` for an
+output saved to the scratchpad, with its `scratchpad_entry`, `size_bytes` and `preview`, its
+opening.
 
 An image block, whether an attachment on a user message or a tool result, carries its `media_type`
 and the `hash` of its bytes rather than the bytes. `GET /v1/sessions/{id}/blobs/{hash}` returns them

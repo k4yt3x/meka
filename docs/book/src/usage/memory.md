@@ -145,7 +145,7 @@ age are repeated on each page.
 | Unsegmented text | `深圳` inside `办公室在深圳南山区` | Matched as a literal substring, beside the word matches |
 | Different wording | `verbosity` for `terse` | Pass several phrasings in `queries` |
 
-The second and third rows are the two the stemmer alone does not cover. SQLite's Porter strips inflections (`deploys`, `shipping`, `running`) but not every derivation: `deployment` does not stem to `deploy`, so a search for it used to miss a memory whose body says `Deploys`. The prefix retry therefore runs in both directions, shortening the *query* as well as matching the start of the stored word, and says it was a prefix match either way.
+The second and third rows are the two the stemmer alone does not cover. SQLite's Porter strips inflections (`deploys`, `shipping`, `running`) but not every derivation: `deployment` does not stem to `deploy`, so on the stemmer alone a search for it misses a memory whose body says `Deploys`. The prefix retry therefore runs in both directions, shortening the *query* as well as matching the start of the stored word, and says it was a prefix match either way.
 
 The fourth row is why word-splitting is not the whole story. The tokenizer divides on non-alphanumerics, so Chinese, Japanese and Thai prose, and a long identifier, path or URL, arrive as a single token that only matches in full. A query term in a script written without spaces is therefore matched as plain text every time, beside the word matches for the rest of the query, and a memory holding both ranks first; the result names the terms the scan answered. When nothing else answers at all, the whole query is scanned as plain text, and the result says that is what it did.
 
@@ -306,10 +306,6 @@ Descriptions are the one field normalized rather than preserved: every write doo
 An export reads back with any tool that understands YAML frontmatter, and `meka memory import <dir>` reads it back into a store: every file of the snapshot in one transaction, so nothing lands unless everything does. The project of each memory is read from its frontmatter and must exist, so `meka project add <name>` comes first on the other installation; `created`, `verified` and `read_count` are restored as written, which is what makes the import a restore rather than a copy. A memory the store already holds in the same tier is refused by name until `--force`, which overwrites it with the file; a name a global memory and a project memory would then share is refused outright, since no tier may hold the other's name; and the inline budget holds over the whole import as it holds over a write. The manifest is read first: a snapshot an older Meka wrote at another `format_version` is brought forward in one place, the migration module, or refused by version.
 
 The store stays the one source of truth. An export is a snapshot nothing reads until you import it, and an import is a one-time act, the way a session archive's is; Meka never watches the directory.
-
-## Coming from a file-backed store
-
-Memories used to be Markdown files in `<config>/memory/`. If you are upgrading from 0.41, the one-shot migration script attached to the 0.42 release imports them into the store; run it once, check `meka memory list`, then remove the directory yourself. Meka never reads those files again. What it brings forward on its own is the store; a directory of files you still have is yours to import when you get to it, and importing it twice is not something a startup pass could ask you about.
 
 ## Configuration
 

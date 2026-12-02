@@ -199,7 +199,7 @@ Spawns a sub-agent to perform research, analysis, or any other delegated task. T
 
 Multiple `agent_spawn` calls in one assistant turn run in parallel; useful when independent investigations can proceed concurrently.
 
-**Recursion.** Sub-agents may themselves spawn further sub-agents, so an agent can orchestrate a team. Nesting is bounded by [`[subagents].max_depth`](../configuration/config-file.md#subagents) (default 3; `1` reproduces the old "sub-agents can't spawn" behavior, `0` disables `agent_spawn` entirely). Pass the optional `max_depth` parameter to tune how deep a given subtree may recurse; a built-in absolute cap always bounds real nesting so recursion can't run away.
+**Recursion.** Sub-agents may themselves spawn further sub-agents, so an agent can orchestrate a team. Nesting is bounded by [`[subagents].max_depth`](../configuration/config-file.md#subagents) (default 3; at `1` a sub-agent cannot spawn, `0` disables `agent_spawn` entirely). Pass the optional `max_depth` parameter to tune how deep a given subtree may recurse; a built-in absolute cap always bounds real nesting so recursion can't run away.
 
 **Permission.** By default a sub-agent inherits the parent's permission level. Pass the optional `permission` parameter (`none` / `read` / `workspace` / `unrestricted`) to run it at a *more restricted* level; a level above your own is refused by name, so a sub-agent can never be escalated above its parent. This lets an orchestrator hand untrusted or risky work to a read-only sub-agent while keeping its own level for the rest of the turn.
 

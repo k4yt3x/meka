@@ -434,7 +434,7 @@ thinking = "budgeted"
 
 Tokens the model may spend thinking. Read only under [`thinking = "budgeted"`](#thinking); the other two settings send no budget at all. A profile that states none falls back to [`[thinking].budget`](#thinkingbudget), and then to **16000**.
 
-Per profile because it is a parameter of `thinking`, and `thinking` is per profile. It was one installation-wide value until 0.44, which meant a profile could be refused over a number stated nowhere in it, and told to fix it by lowering a global every other profile was also budgeting against. Under `thinking = "budgeted"` this profile's [`max_output_tokens`](#max_output_tokens) must exceed the resolved budget, and the remedy now names this profile's own keys.
+Per profile because it is a parameter of `thinking`, and `thinking` is per profile: under one installation-wide value a profile is refused over a number stated nowhere in it, and fixed only by lowering a global every other profile budgets against. Under `thinking = "budgeted"` this profile's [`max_output_tokens`](#max_output_tokens) must exceed the resolved budget, and the remedy names this profile's own keys.
 
 ```toml
 [profiles.work]
@@ -1058,7 +1058,7 @@ Two things a sub-agent might inherit are deliberately absent: the memory store a
 
 The distinction is what config can actually enforce. A *capability* can be withheld: a tool the registry never registered cannot be reached, however the parent phrases the task. *Context* cannot. An agent holding the instructions has them verbatim in its own system prompt, and one with `memory_read` can read any memory, so either can be copied into a sub-agent's prompt whatever config says. A `[subagents].memory = "none"` key would look like a boundary while stopping only the sub-agent's own browsing, not the content reaching it, and a control that reads as a guarantee but isn't one is worse than none.
 
-The other half of the argument is that the config guardrail existed for a failure mode that no longer applies. It was there because the parent might *forget*, which only matters for things that are on by default. Both of these now default to off, so forgetting produces a clean sub-agent.
+The other half of the argument is that a config guardrail answers a parent that might *forget*, which only matters for things that are on by default. Both of these default to off, so forgetting produces a clean sub-agent.
 
 ## `[instructions]`
 
