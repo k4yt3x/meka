@@ -373,6 +373,23 @@ impl Attribution {
         }
     }
 
+    /// The `x-claude-1p-request-class` a request reports, Claude Code's second name for the same
+    /// request: every compaction is `main`, a worker's too, since Claude Code files its `compact`
+    /// query among the main thread's; a worker's turn is `blocking-subagent`, and a turn of the
+    /// conversation `main`. `None` where [`Self::request_class`] is. Claude Code's
+    /// `background-task` goes with a workload or a workflow run, neither of which Meka has.
+    pub(crate) fn first_party_request_class(&self) -> Option<&'static str> {
+        if self.compaction.is_some() {
+            Some("main")
+        } else if self.worker.is_some() {
+            Some("blocking-subagent")
+        } else if self.is_conversation_turn() {
+            Some("main")
+        } else {
+            None
+        }
+    }
+
     /// This attribution for one request: carrying what the previous round ran, the tools called
     /// so far and, on the first request after a compaction, what set that compaction going.
     pub fn for_request(

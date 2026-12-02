@@ -204,7 +204,7 @@ impl ClaudeSubscriptionProvider {
         self.resolved_effort.is_some()
     }
 
-    /// Mirrors Claude Code 2.1.322's beta assembly for a first-party OAuth turn, validated against
+    /// Mirrors Claude Code 2.1.334's beta assembly for a first-party OAuth turn, validated against
     /// captures of its interactive CLI on Opus 5.5 with tools and thinking on: fourteen betas in
     /// this order on a turn, the same less one and plus one on a compaction, a worker's request
     /// without the hour-long cache's.
@@ -280,7 +280,7 @@ impl ClaudeSubscriptionProvider {
         parts.push("prompt-caching-scope-2026-01-05");
 
         // No `mid-conversation-system-2026-04-07`: the feature is generally available, and Claude
-        // Code 2.1.322 refuses to send that header even when `ANTHROPIC_BETAS` names it.
+        // Code 2.1.334 refuses to send that header even when `ANTHROPIC_BETAS` names it.
         if model_supports_per_turn_effort(model) {
             parts.push("per-turn-control-2026-07-01");
         }

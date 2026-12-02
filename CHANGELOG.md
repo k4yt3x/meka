@@ -114,6 +114,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking:** On Windows a session on a mapped drive is held at its share's path; see the guide.
 - The screen's row for a failed turn says what its record keeps, the error's own text under it.
 - A failure that is Meka's own reads `internal error; the reason is in the Meka log` everywhere.
+- `claude-subscription` matches Claude Code 2.1.334, its new header and login scopes included.
+- `chatgpt-subscription` sends Codex 0.173.0's user agent.
 
 ### Removed
 

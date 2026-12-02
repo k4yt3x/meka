@@ -598,12 +598,11 @@ fn token_response_without_account_is_none() {
 fn build_authorize_url_contains_params() {
     let url = build_authorize_url("cid", "challenge", "state").unwrap();
     assert!(url.starts_with(AUTHORIZE_URL));
-    // The scope set as Claude Code 2.1.284 sends it, read off its own authorization constants:
-    // the same names in the same order, so a login is indistinguishable from the first-party
-    // client's.
+    // The scope set as Claude Code 2.1.334 sends it, read off its own sign-in link: the same
+    // names in the same order, so a login is indistinguishable from the first-party client's.
     assert!(
         url.contains(
-            "scope=org%3Acreate_api_key+user%3Aprofile+user%3Ainference+user%3Asessions%3Aclaude_code+user%3Amcp_servers+user%3Afile_upload+user%3Aplugins&"
+            "scope=org%3Acreate_api_key+user%3Aprofile+user%3Ainference+user%3Asessions%3Aclaude_code+user%3Amcp_servers+user%3Afile_upload+user%3Aplugins+user%3Aprivacy_consents%3Awrite+org%3Adesktop_config&"
         ),
         "{url}"
     );

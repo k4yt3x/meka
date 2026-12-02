@@ -289,7 +289,7 @@ fn xxh64_with_nonzero_seed() {
     assert_ne!(h1, h_claude);
 }
 
-/// The 2.1.322 capture's first request after `/compact`: the response before it follows the
+/// The 2.1.334 capture's first request after `/compact`: the response before it follows the
 /// turn's own position, and a message id outside Claude Code's pattern leaves its segment out
 /// while the position still goes.
 #[test]
@@ -511,6 +511,7 @@ fn request_hints_sit_between_x_app_and_the_client_request_id() {
     };
     assert_eq!(names_after_x_app(turn), vec![
         "x-cc-context-compacted",
+        "x-claude-1p-request-class",
         "x-claude-code-context-compacted",
         "x-claude-code-prev-tool-durations",
         "x-claude-code-prompt-id",
@@ -525,6 +526,7 @@ fn request_hints_sit_between_x_app_and_the_client_request_id() {
     };
     assert_eq!(names_after_x_app(compaction), vec![
         "x-cc-compaction-request",
+        "x-claude-1p-request-class",
         "x-claude-code-agent-id",
         "x-claude-code-compaction",
         "x-claude-code-request-class",
@@ -538,6 +540,7 @@ fn request_hints_sit_between_x_app_and_the_client_request_id() {
         ..Default::default()
     };
     assert_eq!(names_after_x_app(worker.clone()), vec![
+        "x-claude-1p-request-class",
         "x-claude-code-agent-id",
         "x-claude-code-agent-type",
         "x-claude-code-prompt-id",
@@ -559,6 +562,7 @@ fn request_hints_sit_between_x_app_and_the_client_request_id() {
         ..worker
     };
     assert_eq!(names_after_x_app(nested), vec![
+        "x-claude-1p-request-class",
         "x-claude-code-agent-id",
         "x-claude-code-agent-type",
         "x-claude-code-parent-agent-id",
@@ -574,6 +578,63 @@ fn request_hints_sit_between_x_app_and_the_client_request_id() {
         "x-claude-code-sandy-plover",
         "x-client-request-id"
     ]);
+}
+
+/// The 2.1.334 captures: a turn and a compaction are `main` under the first-party name, where the
+/// other name tells them apart, and a sub-agent's turn is `blocking-subagent`. A worker's
+/// compaction is `main` too, as Claude Code's classifier answers for its `compact` query whoever
+/// asks.
+#[test]
+fn the_first_party_class_is_main_but_for_a_workers_turn() {
+    let classes = |attribution: crate::Attribution| -> (Option<String>, Option<String>) {
+        let request = apply_headers(
+            reqwest::Client::new().post("http://127.0.0.1:9/v1/messages"),
+            "Authorization",
+            "Bearer x",
+            "session",
+            Some("oauth-2025-04-20"),
+            Some(&attribution),
+        )
+        .build()
+        .unwrap();
+        let value = |name: &str| {
+            request
+                .headers()
+                .get(name)
+                .map(|value| value.to_str().unwrap().to_string())
+        };
+        (
+            value("x-claude-1p-request-class"),
+            value("x-claude-code-request-class"),
+        )
+    };
+    let named =
+        |first_party: &str, other: &str| (Some(first_party.to_string()), Some(other.to_string()));
+    let turn = crate::Attribution {
+        prompt_id: Some(Uuid::new_v4()),
+        previous_message: Some(crate::PreviousMessageSlot::default()),
+        ..Default::default()
+    };
+    assert_eq!(classes(turn.clone()), named("main", "main"));
+    let compaction = crate::Attribution {
+        compaction: Some(crate::CompactionKind::Manual),
+        ..Default::default()
+    };
+    assert_eq!(classes(compaction.clone()), named("main", "compaction"));
+    let worker = crate::Attribution {
+        worker: Some(crate::WorkerIdentity::for_test()),
+        ..turn
+    };
+    assert_eq!(
+        classes(worker.clone()),
+        named("blocking-subagent", "subagent")
+    );
+    let workers_compaction = crate::Attribution {
+        worker: worker.worker,
+        ..compaction
+    };
+    assert_eq!(classes(workers_compaction), named("main", "compaction"));
+    assert_eq!(classes(crate::Attribution::default()), (None, None));
 }
 
 /// The 2.1.322 captures: nothing called is `[]`; a built-in and an MCP tool, first call first,

@@ -881,7 +881,7 @@ fn betas_no_adaptive_thinking_beta() {
 
 #[test]
 fn betas_modern_thinking_model_full_set() {
-    // Tools + thinking + display updates. The Claude Code 2.1.322 interactive CLI capture on
+    // Tools + thinking + display updates. The Claude Code 2.1.334 interactive CLI capture on
     // Opus 5.5, taken with summaries on, is this list without the display beta, which the
     // 2.1.301 capture with updates on showed in this position; both minus
     // `context-1m-2025-08-07`, which this profile's window does not ask for. Display updates
@@ -914,7 +914,7 @@ fn betas_modern_thinking_model_full_set() {
             "extended-cache-ttl-2025-04-11",
             "cache-diagnosis-2026-04-07",
         ],
-        "Claude Code 2.1.322 CLI beta set"
+        "Claude Code 2.1.334 CLI beta set"
     );
 }
 
@@ -1276,7 +1276,7 @@ fn betas_advanced_tool_use_gated_on_tools() {
 
 #[test]
 fn mid_conversation_tool_changes_follow_the_catalog_s_denylist() {
-    // The gate is a denylist over Claude Code 2.1.322's catalog: every entry with the
+    // The gate is a denylist over Claude Code 2.1.334's catalog: every entry with the
     // capability gets it, the named older ones and Sonnet 5 do not.
     for model in [
         "claude-opus-4-8",
@@ -1692,10 +1692,10 @@ fn the_endpoint_s_name_reservation_is_mirrored_by_prefix() {
     }
 }
 
-/// Claude Code 2.1.322 with `showThinkingSummaries` on, captured on Opus 5.5: the same set
+/// Claude Code 2.1.334 with `showThinkingSummaries` on, captured on Opus 5.5: the same set
 /// as the default display minus the display-updates beta, and `display: "summarized"`.
 #[test]
-fn betas_under_summaries_match_the_2_1_322_capture() {
+fn betas_under_summaries_match_the_2_1_334_capture() {
     let provider = provider_full(
         "claude-opus-5-5",
         true,

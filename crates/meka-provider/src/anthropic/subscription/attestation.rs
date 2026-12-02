@@ -20,7 +20,7 @@ use uuid::Uuid;
 
 /// Claude Code version whose wire this module mirrors. A bump is verified against a capture of
 /// the real client first, because the server rejects a version too old for a new model.
-pub(super) const CC_VERSION: &str = "2.1.322";
+pub(super) const CC_VERSION: &str = "2.1.334";
 
 /// Fingerprint salt. `MHE` in the shipped 2.1.241 binary, present unchanged in 2.1.263.
 const FINGERPRINT_SALT: &str = "59cf53e54c78";
@@ -83,7 +83,7 @@ fn compute_fingerprint_from_messages(messages: &[Message]) -> String {
 /// real attestation by [`patch_request_body`] after serialization.
 ///
 /// The optional segments follow in the order Claude Code's builder emits them (2.1.241 through
-/// 2.1.322, verified against wire captures): `cch`, then `cc_workload`, `cc_is_subagent`,
+/// 2.1.334, verified against wire captures): `cch`, then `cc_workload`, `cc_is_subagent`,
 /// `cc_prev_req`, `cc_prompt_id`, `cc_turn_origin`, since 2.1.284 the pair `cc_prompt_index`
 /// and `cc_turn_index`, which go together or not at all, and since 2.1.322 `cc_prev_msg` and the
 /// pair `cc_prev_prompt_index` and `cc_prev_turn_index`, which name the response before a
@@ -224,7 +224,7 @@ const TOOLS_USED_MAX_BYTES: usize = 7168;
 /// leads the list when a cap cuts it.
 const UNREADABLE_TOOL_NAME: &str = "unreadable-tools-used-before-summary";
 
-/// `x-claude-code-sandy-plover`: the tools the session has called as Claude Code 2.1.322 lists
+/// `x-claude-code-sandy-plover`: the tools the session has called as Claude Code 2.1.334 lists
 /// them, a JSON array of `{"name":…}`, an MCP tool's with `"mcp":true`. Every name outside
 /// `^[A-Za-z0-9_.:-]{1,256}$` is listed as one entry of [`UNREADABLE_TOOL_NAME`]. When the whole
 /// list passes either cap, that name leads it, whether or not it is among them already, and as
@@ -645,7 +645,7 @@ fn stainless_os() -> &'static str {
 /// Applies all HTTP headers Claude Code sends, in the order it sends them.
 ///
 /// The order is not cosmetic: HTTP/2 preserves it, so it is as much a client signature as the
-/// values are. What the 2.1.241 through 2.1.322 wire captures show is the Stainless SDK's
+/// values are. What the 2.1.241 through 2.1.334 wire captures show is the Stainless SDK's
 /// `Headers` object serialized in a case-sensitive sort (uppercase before lowercase), then the
 /// transport's own `Connection` / `Host` / `Accept-Encoding` / `Content-Length` after it.
 /// `reqwest`'s `HeaderMap` iterates in insertion order, so inserting in that order reproduces it.
@@ -709,10 +709,10 @@ pub(super) fn apply_headers(
         .header("Accept-Encoding", "gzip, deflate, br, zstd")
 }
 
-/// The headers Claude Code 2.1.322 adds about the request itself, in the sorted position the
-/// captures show them: `x-cc-*` ahead of `x-claude-code-*`, each group alphabetical. Two facts
-/// go out twice because Claude Code keeps a first-party name and a gateway-hint name for each
-/// and sends both to Anthropic.
+/// The headers Claude Code 2.1.334 adds about the request itself, in the sorted position the
+/// captures show them: `x-cc-*`, then `x-claude-1p-request-class`, then `x-claude-code-*`, each
+/// group alphabetical. Two facts go out twice because Claude Code keeps a first-party name and a
+/// gateway-hint name for each and sends both to Anthropic.
 ///
 /// A worker's requests name the worker by id, and a nested worker's name its spawner too, the way
 /// Claude Code's sub-agent context does on every request the sub-agent makes. A worker's turn
@@ -727,6 +727,9 @@ pub(super) fn apply_headers(
 ///
 /// Since 2.1.322 every request names the tools its session has called; see
 /// [`render_tools_used`].
+///
+/// Since 2.1.334 every classified request carries its class under a first-party name too; see
+/// [`crate::Attribution::first_party_request_class`].
 fn apply_request_hints(
     mut request: reqwest::RequestBuilder,
     attribution: &crate::Attribution,
@@ -736,6 +739,9 @@ fn apply_request_hints(
     }
     if let Some(kind) = attribution.context_compacted {
         request = request.header("x-cc-context-compacted", kind.name());
+    }
+    if let Some(class) = attribution.first_party_request_class() {
+        request = request.header("x-claude-1p-request-class", class);
     }
     if let Some(worker) = &attribution.worker {
         request = request.header("x-claude-code-agent-id", worker.agent_id.as_str());

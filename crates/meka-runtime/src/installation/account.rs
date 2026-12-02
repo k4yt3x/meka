@@ -20,15 +20,18 @@ use meka_provider::{
 pub use meka_store::AuthCredential;
 use meka_store::TokenStore;
 
-/// Claude Code 2.1.284's `MANUAL_REDIRECT_URL`: the hosted page that shows the code the user
+/// Claude Code 2.1.334's `MANUAL_REDIRECT_URL`: the hosted page that shows the code the user
 /// pastes back.
 const REDIRECT_URI: &str = "https://platform.claude.com/oauth/code/callback";
-/// Claude Code 2.1.284's `CLAUDE_AI_AUTHORIZE_URL`: the consumer login for a claude.ai account, as
+/// Claude Code 2.1.334's `CLAUDE_AI_AUTHORIZE_URL`: the consumer login for a claude.ai account, as
 /// opposed to its console login at `platform.claude.com/oauth/authorize`.
 const AUTHORIZE_URL: &str = "https://claude.com/cai/oauth/authorize";
-/// The scope set Claude Code 2.1.284 requests for a claude.ai login, in its order.
+/// The scope set Claude Code 2.1.334 requests for a claude.ai login, in its order, as its own
+/// sign-in link carries it. The last, `org:desktop_config`, is what lets an organization answer
+/// with a grant of its settings alone, `user:profile` and that scope and no inference.
 const SCOPES: &str = "org:create_api_key user:profile user:inference user:sessions:claude_code \
-                      user:mcp_servers user:file_upload user:plugins";
+                      user:mcp_servers user:file_upload user:plugins user:privacy_consents:write \
+                      org:desktop_config";
 
 /// `chatgpt-subscription` OAuth flow constants. Mirror Codex's first-party CLI: the authorization
 /// server lives at `auth.openai.com`, and the redirect names the listener on `127.0.0.1:1455` by

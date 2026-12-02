@@ -42,7 +42,7 @@ pub const ORIGINATOR: &str = "codex_cli_rs";
 
 /// The Codex CLI release whose user agent Meka's requests carry, moved to the current release at
 /// each parity check against the reference client.
-const CODEX_VERSION: &str = "0.167.0";
+const CODEX_VERSION: &str = "0.173.0";
 
 /// Codex CLI's user agent for this machine, worked out once as Codex works it out, since reading
 /// the operating system can start a process.
