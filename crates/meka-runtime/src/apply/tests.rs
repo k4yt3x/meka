@@ -163,6 +163,7 @@ fn a_grant() -> AuthCredential {
         refresh_token: Some("rt".to_string()),
         expires_at: None,
         account_id: None,
+        scopes: None,
     }
 }
 

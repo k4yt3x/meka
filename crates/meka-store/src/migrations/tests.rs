@@ -605,6 +605,10 @@ fn the_ledger_is_append_only() {
             "recorded_directories_take_their_canonical_spelling",
             9278625792665302940_u64,
         ),
+        (
+            "oauth_credentials_record_their_scopes",
+            11228774300694529381_u64,
+        ),
     ];
     /// Every column-zero item of `production` that a step can name, by a call, as a value or
     /// as a constant it reads, whatever its visibility, with its text: an item the digest

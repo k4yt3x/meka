@@ -1134,6 +1134,8 @@ struct TokenResponse {
     /// Anthropic's OAuth token response carries the subscriber's account here; its `uuid` is what
     /// Claude Code sends as `metadata.user_id.account_uuid` on every request.
     account: Option<OAuthAccount>,
+    /// The scopes granted, which a refresh of the token builds its own `scope` from.
+    scope: Option<String>,
 }
 
 #[derive(serde::Deserialize)]
@@ -1201,6 +1203,7 @@ async fn exchange_claude_code(
         refresh_token: token.refresh_token,
         expires_at,
         account_id: token.account.map(|account| account.uuid),
+        scopes: meka_base::oauth::stated_scopes(token.scope.as_deref()),
     })
 }
 
@@ -1481,6 +1484,7 @@ async fn exchange_codex_code(
         refresh_token: token.refresh_token,
         expires_at,
         account_id,
+        scopes: None,
     })
 }
 

@@ -20,6 +20,7 @@ fn credential_for_test() -> AuthCredential {
         // 1 day in the future to avoid the refresh path during construction.
         expires_at: Some(crate::credential::now_epoch_millis() + 86_400_000),
         account_id: Some("workspace-test".to_string()),
+        scopes: None,
     }
 }
 
@@ -774,6 +775,7 @@ async fn ensure_valid_credential_no_refresh_token_when_expired() {
                 refresh_token: None,
                 expires_at: Some(crate::credential::now_epoch_millis() - 1_000),
                 account_id: None,
+                scopes: None,
             },
             "gpt-5".to_string(),
         )
@@ -846,6 +848,7 @@ async fn what_the_codex_token_endpoint_answered_decides_whether_a_refresh_is_ret
             refresh_token: Some("rt".to_string()),
             expires_at: Some(crate::credential::now_epoch_millis()),
             account_id: None,
+            scopes: None,
         };
         let provider = ChatGptSubscriptionProvider::from_settings(
             crate::ProviderBuilder::new(
@@ -989,6 +992,7 @@ async fn a_rejection_forces_one_refresh_despite_a_valid_expiry() {
                 refresh_token: Some("rt".to_string()),
                 expires_at: Some(crate::credential::now_epoch_millis() + 3_600_000),
                 account_id: Some("workspace".to_string()),
+                scopes: None,
             },
             "gpt-5".to_string(),
         )
@@ -1055,6 +1059,7 @@ async fn two_rejections_of_one_token_cost_one_refresh_and_both_get_the_new_one()
                 refresh_token: Some("rt".to_string()),
                 expires_at: Some(crate::credential::now_epoch_millis() + 3_600_000),
                 account_id: None,
+                scopes: None,
             },
             "gpt-5".to_string(),
         )
@@ -1106,6 +1111,7 @@ async fn a_late_rejection_of_a_replaced_token_does_not_refresh_the_replacement()
                 refresh_token: Some("rt".to_string()),
                 expires_at: Some(crate::credential::now_epoch_millis() + 3_600_000),
                 account_id: None,
+                scopes: None,
             },
             "gpt-5".to_string(),
         )
@@ -1168,6 +1174,7 @@ async fn a_late_rejection_of_an_old_token_keeps_a_live_rejection_of_the_current_
                 refresh_token: Some("rt".to_string()),
                 expires_at: Some(crate::credential::now_epoch_millis() + 3_600_000),
                 account_id: None,
+                scopes: None,
             },
             "gpt-5".to_string(),
         )
@@ -1223,6 +1230,7 @@ async fn a_rejected_refresh_adopts_the_credential_a_sibling_stored() {
         refresh_token: Some("rt".to_string()),
         expires_at: Some(crate::credential::now_epoch_millis() - 1_000),
         account_id: None,
+        scopes: None,
     };
     token_store
         .save_account_credential("work", &stale)
@@ -1250,6 +1258,7 @@ async fn a_rejected_refresh_adopts_the_credential_a_sibling_stored() {
                     refresh_token: Some("rt-2".to_string()),
                     expires_at: Some(crate::credential::now_epoch_millis() + 3_600_000),
                     account_id: None,
+                    scopes: None,
                 })
                 .await
                 .expect("the sibling's write");
@@ -1365,6 +1374,7 @@ async fn a_stale_row_is_not_installed_over_a_newer_credential_in_memory() {
             refresh_token: Some("rt-spent".to_string()),
             expires_at: Some(now - 7_200_000),
             account_id: None,
+            scopes: None,
         })
         .await
         .expect("the row the failed persist left behind");
@@ -1377,6 +1387,7 @@ async fn a_stale_row_is_not_installed_over_a_newer_credential_in_memory() {
                 refresh_token: Some("rt-live".to_string()),
                 expires_at: Some(now - 60_000),
                 account_id: None,
+                scopes: None,
             },
             "gpt-5".to_string(),
         )
@@ -1415,6 +1426,7 @@ async fn a_token_with_no_refresh_token_names_the_login_remedy() {
                 refresh_token: None,
                 expires_at: Some(crate::credential::now_epoch_millis() - 60_000),
                 account_id: None,
+                scopes: None,
             },
             "gpt-5".to_string(),
         )

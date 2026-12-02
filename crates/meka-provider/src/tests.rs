@@ -714,6 +714,7 @@ fn a_credential_never_reaches_a_debug_rendering() {
         refresh_token: Some("REFRESHSECRET".to_string()),
         expires_at: Some(42),
         account_id: Some("acct-visible".to_string()),
+        scopes: None,
     });
     assert!(!rendered.contains("ACCESSSECRET"), "{rendered}");
     assert!(!rendered.contains("REFRESHSECRET"), "{rendered}");
@@ -1014,6 +1015,7 @@ fn auth_credential_json_round_trip() {
         refresh_token: Some("refresh".to_string()),
         expires_at: Some(1_700_000_000_000),
         account_id: Some("acct".to_string()),
+        scopes: None,
     };
     let json = serde_json::to_string(&oauth).expect("serialize OAuthToken");
     match serde_json::from_str::<AuthCredential>(&json).expect("deserialize OAuthToken") {
@@ -1022,6 +1024,7 @@ fn auth_credential_json_round_trip() {
             refresh_token,
             expires_at,
             account_id,
+            ..
         } => {
             assert_eq!(access_token, "access");
             assert_eq!(refresh_token.as_deref(), Some("refresh"));
@@ -1225,6 +1228,7 @@ fn every_supported_backend_builds() {
                 refresh_token: None,
                 expires_at: None,
                 account_id: None,
+                scopes: None,
             }
         } else {
             AuthCredential::ApiKey("key".to_string())
@@ -1266,6 +1270,7 @@ fn every_supported_backend_refuses_the_credential_kind_it_does_not_take() {
                 refresh_token: Some("refresh".to_string()),
                 expires_at: None,
                 account_id: None,
+                scopes: None,
             }
         };
         let Err(error) = ProviderBuilder::new(backend, mismatched, "some-model")
@@ -1323,6 +1328,7 @@ fn a_claude_subscription_profile_builds_from_an_oauth_token() {
             refresh_token: None,
             expires_at: None,
             account_id: None,
+            scopes: None,
         },
         "claude-sonnet-4-20250514",
     )
@@ -1341,6 +1347,7 @@ fn anthropic_messages_refuses_an_oauth_token() {
             refresh_token: None,
             expires_at: None,
             account_id: None,
+            scopes: None,
         },
         "claude-sonnet-4-20250514",
     )
@@ -1368,6 +1375,7 @@ fn a_chatgpt_subscription_profile_builds_from_an_oauth_token() {
             refresh_token: Some("codex-refresh".to_string()),
             expires_at: Some(now_ms_in_far_future()),
             account_id: Some("workspace-1".to_string()),
+            scopes: None,
         },
         "gpt-5",
     )
@@ -1394,6 +1402,7 @@ fn a_subscription_provider_is_not_built_without_the_account_its_credential_lives
                     refresh_token: None,
                     expires_at: None,
                     account_id: None,
+                    scopes: None,
                 },
                 "some-model",
             )

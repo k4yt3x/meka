@@ -307,6 +307,7 @@ fn commit_of(subject: LoginSubject, token: String) -> LoginCommit {
                 refresh_token: Some("SECRET-REFRESH".to_string()),
                 expires_at: None,
                 account_id: None,
+                scopes: None,
             },
         },
         LoginSubject::Server(name) => {
@@ -955,6 +956,7 @@ async fn an_edit_that_drops_a_login_s_subject_ends_it_and_others_leave_it() {
             refresh_token: Some("rt".to_string()),
             expires_at: None,
             account_id: None,
+            scopes: None,
         },
     }))
     .await

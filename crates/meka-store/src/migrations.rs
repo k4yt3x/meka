@@ -686,6 +686,14 @@ const MIGRATIONS: &[Migration] = &[
         name: "recorded_directories_take_their_canonical_spelling",
         step: Step::Rust(recorded_directories_take_their_canonical_spelling),
     },
+    // 0.97 records with an OAuth credential the scopes its issuer says the token carries, which a
+    // Claude subscription's refresh builds its `scope` from and a build before it would drop on a
+    // rewrite. Nothing to convert: a credential stored before records none, as one whose issuer
+    // states none does.
+    Migration {
+        name: "oauth_credentials_record_their_scopes",
+        step: Step::Sql(""),
+    },
 ];
 
 /// See the ledger entry. A sub-agent's spec is left as it is: the scope it records is judged again

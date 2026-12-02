@@ -206,6 +206,7 @@ fn provider_with_a_live_token(base_url: String) -> ClaudeSubscriptionProvider {
                 refresh_token: Some("refresh-test".to_string()),
                 expires_at: Some(crate::credential::now_epoch_millis() + 86_400_000),
                 account_id: Some("workspace-test".to_string()),
+                scopes: None,
             },
             "claude-sonnet-4-20250514".to_string(),
         )
@@ -695,6 +696,7 @@ fn a_claude_subscription_base_url_keeps_the_root_the_oauth_endpoints_hang_off() 
                 refresh_token: None,
                 expires_at: None,
                 account_id: None,
+                scopes: None,
             },
             "claude-opus-4-8".to_string(),
         )
@@ -728,6 +730,7 @@ fn account_uuid_sourced_from_oauth_credential() {
                 refresh_token: None,
                 expires_at: None,
                 account_id: Some("0f0e7b2c-1d3a-4b5c-8e9f-a1b2c3d4e5f6".to_string()),
+                scopes: None,
             },
             "claude-opus-4-8".to_string(),
         )
@@ -1621,6 +1624,7 @@ async fn a_request_that_only_declares_deferred_tools_still_sends_the_beta() {
                 refresh_token: Some("refresh-test".to_string()),
                 expires_at: Some(crate::credential::now_epoch_millis() + 86_400_000),
                 account_id: Some("workspace-test".to_string()),
+                scopes: None,
             },
             "claude-opus-5-5".to_string(),
         )
@@ -2746,6 +2750,7 @@ async fn what_the_token_endpoint_answered_decides_whether_a_refresh_is_retried()
             refresh_token: Some("rt".to_string()),
             expires_at: Some(crate::credential::now_epoch_millis()),
             account_id: None,
+            scopes: None,
         };
         let provider = ClaudeSubscriptionProvider::from_settings(
             crate::ProviderBuilder::new(
@@ -2833,6 +2838,7 @@ async fn oauth_refresh_fires_once_under_concurrent_demand() {
         refresh_token: Some("rt".to_string()),
         expires_at: Some(crate::credential::now_epoch_millis()),
         account_id: None,
+        scopes: None,
     };
 
     let provider = Arc::new(
@@ -2914,6 +2920,7 @@ async fn a_refresh_without_an_expiry_does_not_refresh_again_on_the_next_request(
         refresh_token: Some("rt".to_string()),
         expires_at: Some(crate::credential::now_epoch_millis()),
         account_id: None,
+        scopes: None,
     };
     let provider = ClaudeSubscriptionProvider::from_settings(
         crate::ProviderBuilder::new(
@@ -2968,6 +2975,7 @@ async fn a_due_token_whose_row_is_gone_is_refused_without_spending_its_refresh_t
         refresh_token: Some("rt".to_string()),
         expires_at: Some(crate::credential::now_epoch_millis()),
         account_id: None,
+        scopes: None,
     };
     let store = meka_store::Store::for_test().await;
     let token_store = Arc::new(store.token_store());
@@ -3010,6 +3018,221 @@ async fn a_due_token_whose_row_is_gone_is_refused_without_spending_its_refresh_t
         0,
         "the refresh token is not presented to the issuer"
     );
+}
+
+/// The scopes a login as Meka asks for it is granted, in the issuer's order.
+const LOGIN_SCOPES: &str = "org:create_api_key user:profile user:inference \
+                            user:sessions:claude_code user:mcp_servers user:file_upload \
+                            user:plugins user:privacy_consents:write org:desktop_config";
+
+/// The client's six scopes, as its refresh names them.
+const CLIENT_SCOPES: &str = "user:profile user:inference user:sessions:claude_code \
+                             user:mcp_servers user:file_upload user:plugins";
+
+/// The scope Claude Code 2.1.334 names on a refresh, read from the client. A token that can run a
+/// turn, under the client's own id, names the client's six and then the project and consent
+/// scopes it already carries, in its order, and has its own scopes to ask for when that is
+/// refused, unless they are the same scopes in any order. A token that cannot run a turn, or one
+/// issued to another client, names its own and has nothing else to ask for.
+#[test]
+fn a_refresh_names_the_scope_claude_code_names_for_the_token() {
+    let named = |scopes: &str, issued_to_claude_code: bool| {
+        let held = meka_base::oauth::stated_scopes(Some(scopes)).expect("scopes");
+        let (requested, after_invalid_scope) = refresh_scope(&held, issued_to_claude_code);
+        if let Some(other) = &after_invalid_scope {
+            assert_eq!(other, scopes, "the other scope is the token's own");
+        }
+        (requested, after_invalid_scope.is_some())
+    };
+
+    assert_eq!(
+        named(LOGIN_SCOPES, true),
+        (format!("{CLIENT_SCOPES} user:privacy_consents:write"), true)
+    );
+    assert_eq!(
+        named("user:inference", true),
+        (CLIENT_SCOPES.to_string(), true)
+    );
+    assert_eq!(
+        named(
+            "user:projects:write user:inference user:projects:read user:projects:write",
+            true
+        ),
+        (
+            format!("{CLIENT_SCOPES} user:projects:write user:projects:read"),
+            true
+        )
+    );
+    assert_eq!(
+        named(CLIENT_SCOPES, true),
+        (CLIENT_SCOPES.to_string(), false)
+    );
+    assert_eq!(
+        named(
+            "user:file_upload user:inference user:mcp_servers user:plugins user:profile \
+             user:sessions:claude_code",
+            true
+        ),
+        (CLIENT_SCOPES.to_string(), false)
+    );
+    assert_eq!(
+        named("user:inference user:inference user:profile", true),
+        (CLIENT_SCOPES.to_string(), true)
+    );
+    assert_eq!(
+        named("user:profile org:desktop_config", true),
+        ("user:profile org:desktop_config".to_string(), false)
+    );
+    assert_eq!(
+        named(LOGIN_SCOPES, false),
+        (LOGIN_SCOPES.to_string(), false)
+    );
+}
+
+/// A Claude provider whose token is due, built from `scopes` as its row records them and issued
+/// to `client_id`, the client's own when `None`, with the row and the token endpoint that
+/// answers `answers`.
+async fn provider_due_a_refresh(
+    scopes: Option<&str>,
+    client_id: Option<&str>,
+    answers: &[(&str, &str)],
+) -> (
+    ClaudeSubscriptionProvider,
+    Arc<meka_store::TokenStore>,
+    crate::credential::testing::ScriptedTokenEndpoint,
+) {
+    let endpoint = crate::credential::testing::ScriptedTokenEndpoint::answering(answers).await;
+    let credential = AuthCredential::OAuthToken {
+        access_token: "stale".to_string(),
+        refresh_token: Some("rt".to_string()),
+        expires_at: Some(crate::credential::now_epoch_millis()),
+        account_id: None,
+        scopes: meka_base::oauth::stated_scopes(scopes),
+    };
+    let token_store = Arc::new(meka_store::Store::for_test().await.token_store());
+    token_store
+        .save_account_credential("work", &credential)
+        .await
+        .expect("the row the provider is built from");
+    let provider = ClaudeSubscriptionProvider::from_settings(
+        crate::ProviderBuilder::new(
+            meka_base::config::Backend::ClaudeSubscription,
+            credential,
+            "claude-sonnet-4-20250514".to_string(),
+        )
+        .base_url(None)
+        .client_id(client_id.map(str::to_string))
+        .oauth_token_url(Some(endpoint.url.clone()))
+        .token_store(Some(Arc::clone(&token_store)))
+        .credential_key(Some("work".to_string()))
+        .thinking(ThinkingMode::Off, 10000)
+        .device_id("a".repeat(64))
+        .effort(None)
+        .thinking_display(meka_base::config::ThinkingDisplay::Summarized)
+        .max_output_tokens(None)
+        .max_request_bytes(None),
+    )
+    .expect("build test provider");
+    (provider, token_store, endpoint)
+}
+
+/// The scopes the row of `work` records.
+async fn recorded_scopes(token_store: &meka_store::TokenStore) -> Option<Vec<String>> {
+    match token_store
+        .load_account_credential("work")
+        .await
+        .expect("read the row")
+        .expect("the row")
+    {
+        AuthCredential::OAuthToken { scopes, .. } => scopes,
+        AuthCredential::ApiKey(_) => panic!("an OAuth row"),
+    }
+}
+
+/// A refresh names the scope the official client names for the token it holds, and the row
+/// records the scopes the answer states, which the next refresh is built from. A token whose
+/// scopes no answer has stated is refreshed without naming any, and stays that way while the
+/// issuer states none; one issued to an account's own client names the scopes it carries.
+#[tokio::test]
+async fn a_refresh_names_its_scopes_once_the_issuer_has_stated_them() {
+    const NARROWED: &str = "user:profile user:inference user:sessions:claude_code \
+                            user:mcp_servers user:file_upload user:plugins \
+                            user:privacy_consents:write";
+    const OWN_CLIENT: Option<&str> = Some("an-own-client");
+    let stating = format!(
+        r#"{{"access_token":"fresh","refresh_token":"rt-2","expires_in":3600,"scope":"{NARROWED}"}}"#
+    );
+    let stating = stating.as_str();
+    let silent = r#"{"access_token":"fresh","refresh_token":"rt-2","expires_in":3600}"#;
+    let login = Some(LOGIN_SCOPES);
+    let narrowed = Some(NARROWED);
+    for (recorded, client_id, answer, named, then_recorded) in [
+        (login, None, stating, narrowed, narrowed),
+        (None, None, stating, None, narrowed),
+        (None, None, silent, None, None),
+        (login, None, silent, narrowed, None),
+        (login, OWN_CLIENT, silent, login, None),
+    ] {
+        let (provider, token_store, endpoint) =
+            provider_due_a_refresh(recorded, client_id, &[("200 OK", answer)]).await;
+
+        provider
+            .ensure_valid_credential()
+            .await
+            .expect("the refresh is granted");
+
+        assert_eq!(
+            endpoint.scopes(),
+            [named.map(str::to_string)],
+            "a row recording {recorded:?} under {client_id:?}"
+        );
+        assert_eq!(
+            recorded_scopes(&token_store).await,
+            meka_base::oauth::stated_scopes(then_recorded),
+            "a row recording {recorded:?}, answered {answer}"
+        );
+    }
+}
+
+/// An issuer that refuses the client's scopes is asked for the token's own, as the official
+/// client asks; a token that named its own scopes to begin with has nothing else to ask for, and
+/// the refusal is the login to redo.
+#[tokio::test]
+async fn a_refused_refresh_scope_falls_back_to_the_tokens_own() {
+    let refused = ("400 Bad Request", r#"{"error":"invalid_scope"}"#);
+    let granted = (
+        "200 OK",
+        r#"{"access_token":"fresh","refresh_token":"rt-2","expires_in":3600}"#,
+    );
+
+    let (provider, _token_store, endpoint) =
+        provider_due_a_refresh(Some("user:inference user:profile"), None, &[
+            refused, granted,
+        ])
+        .await;
+    let (_, header) = provider
+        .ensure_valid_credential()
+        .await
+        .expect("the token's own scopes are granted");
+    assert_eq!(header, "Bearer fresh");
+    assert_eq!(endpoint.scopes(), [
+        Some(CLIENT_SCOPES.to_string()),
+        Some("user:inference user:profile".to_string())
+    ]);
+
+    for own in ["user:profile user:mcp_servers", CLIENT_SCOPES] {
+        let (provider, _token_store, endpoint) =
+            provider_due_a_refresh(Some(own), None, &[refused, granted]).await;
+        let error = provider
+            .ensure_valid_credential()
+            .await
+            .expect_err("nothing else to ask for");
+        assert!(
+            matches!(&error, MekaError::AccountLoginSpent { account, .. } if account == "work"),
+            "{own}: {error}"
+        );
+        assert_eq!(endpoint.scopes(), [Some(own.to_string())], "{own}");
+    }
 }
 
 /// One listener standing in for both the API and the token endpoint, so a request that is
@@ -3123,6 +3346,7 @@ fn provider_against(local: std::net::SocketAddr) -> ClaudeSubscriptionProvider {
                 refresh_token: Some("rt".to_string()),
                 expires_at: Some(crate::credential::now_epoch_millis() + 3_600_000),
                 account_id: None,
+                scopes: None,
             },
             "claude-sonnet-4-20250514".to_string(),
         )

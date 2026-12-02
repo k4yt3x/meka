@@ -107,6 +107,8 @@ The OAuth client id defaults to Claude Code's client id but can be overridden pe
 
 **Token refresh URL:** defaults to `https://platform.claude.com/v1/oauth/token`. Configurable via `oauth_token_url` on the account.
 
+**Refresh scope:** a refresh names its scope as Claude Code's does. A token that carries `user:inference`, on an account that keeps Claude Code's client id, asks for `user:profile`, `user:inference`, `user:sessions:claude_code`, `user:mcp_servers`, `user:file_upload` and `user:plugins`, then those of `user:projects:read`, `user:projects:write` and `user:privacy_consents:write` it already carries; when the authorization server answers `invalid_scope`, Meka asks once more, for the scopes the token carries. Any other token asks for the scopes it carries. Those are what the server stated when it issued the token, at the login or the last refresh, and are kept with it in the store; a token whose scopes the server has not stated is refreshed without naming any, which asks for the grant as it stands.
+
 ## Supported models
 
 Any model your Claude Code subscription exposes. For the current line-up and their retirement dates, see [Anthropic's models overview](https://docs.claude.com/en/docs/about-claude/models/overview); `meka profile add` suggests `claude-opus-5-5` for a profile on a Claude account.

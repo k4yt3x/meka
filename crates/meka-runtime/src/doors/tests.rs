@@ -1535,6 +1535,7 @@ fn auth_status_from_credential() {
         // 1 hour out, in epoch millis.
         expires_at: Some((now.timestamp() + 3600) * 1000),
         account_id: None,
+        scopes: None,
     };
     let status = super::AuthStatus::from_credential(&future, now);
     assert!(status.valid);
@@ -1545,6 +1546,7 @@ fn auth_status_from_credential() {
         refresh_token: None,
         expires_at: Some((now.timestamp() - 60) * 1000),
         account_id: None,
+        scopes: None,
     };
     assert!(!super::AuthStatus::from_credential(&expired, now).valid);
 
@@ -2109,6 +2111,7 @@ async fn an_account_s_credential_is_judged_by_the_store_s_clock() {
             refresh_token: None,
             expires_at: Some(expiry.timestamp_millis()),
             account_id: None,
+            scopes: None,
         })
         .await
         .expect("a credential");
@@ -2569,6 +2572,7 @@ fn token(expiry: &str) -> meka_store::AuthCredential {
                 .timestamp_millis(),
         ),
         account_id: None,
+        scopes: None,
     }
 }
 

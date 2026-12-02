@@ -49,6 +49,54 @@ const CC_IDENTITY_NOTE: &str = "The identity line above is what this API require
 /// The window at which a profile asks for the 1M-context beta.
 const CONTEXT_1M_TOKENS: u64 = 1_000_000;
 
+/// The scopes Claude Code 2.1.334 names on the refresh of a token that can run a turn, in its
+/// order.
+const REFRESH_SCOPES: [&str; 6] = [
+    "user:profile",
+    INFERENCE_SCOPE,
+    "user:sessions:claude_code",
+    "user:mcp_servers",
+    "user:file_upload",
+    "user:plugins",
+];
+/// The scopes Claude Code 2.1.334 names on such a refresh only when the token already carries
+/// them.
+const REFRESH_SCOPES_WHEN_HELD: [&str; 3] = [
+    "user:projects:read",
+    "user:projects:write",
+    "user:privacy_consents:write",
+];
+/// The scope a token runs a turn under.
+const INFERENCE_SCOPE: &str = "user:inference";
+
+/// The `scope` a refresh of a token carrying `held` names, and the one it names instead when the
+/// issuer refuses that, as Claude Code 2.1.334 chooses them.
+///
+/// A token that can run a turn, issued to the client's own id, asks for the client's set:
+/// [`REFRESH_SCOPES`], then those of [`REFRESH_SCOPES_WHEN_HELD`] it carries, in its order. An
+/// issuer may refuse a scope of that set the token was never granted, and the token's own scopes
+/// are asked for then. Any other token asks for its own alone. The client asks for its set on the
+/// strength of a subscription type as well, which Meka does not keep.
+fn refresh_scope(held: &[String], issued_to_claude_code: bool) -> (String, Option<String>) {
+    let own = held.join(" ");
+    if !issued_to_claude_code || !held.iter().any(|scope| scope == INFERENCE_SCOPE) {
+        return (own, None);
+    }
+    let mut scopes: Vec<&str> = REFRESH_SCOPES.to_vec();
+    for scope in held {
+        if REFRESH_SCOPES_WHEN_HELD.contains(&scope.as_str()) && !scopes.contains(&scope.as_str()) {
+            scopes.push(scope);
+        }
+    }
+    // The same scopes again, in whatever order the issuer states them, would be the same refusal.
+    let is_what_the_token_carries = held.iter().all(|scope| scopes.contains(&scope.as_str()))
+        && scopes
+            .iter()
+            .all(|scope| held.iter().any(|held| held == scope));
+    let requested = scopes.join(" ");
+    (requested, (!is_what_the_token_carries).then_some(own))
+}
+
 /// The two values `thinking.display` can carry on the wire; the `redacted` mode sends none.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum WireThinkingDisplay {
@@ -356,10 +404,7 @@ impl ClaudeSubscriptionProvider {
     async fn ensure_valid_credential(&self) -> Result<(&'static str, String)> {
         let access = self
             .credential
-            .ensure_valid(|refresh_token, prior_account_id| async move {
-                self.refresh_oauth_token(&refresh_token, prior_account_id)
-                    .await
-            })
+            .ensure_valid(|grant| async move { self.refresh_oauth_token(grant).await })
             .await?;
         Ok((
             "Authorization",
@@ -426,8 +471,7 @@ impl ClaudeSubscriptionProvider {
 
     async fn refresh_oauth_token(
         &self,
-        refresh_token: &str,
-        prior_account_id: Option<String>,
+        grant: crate::credential::RefreshGrant,
     ) -> Result<AuthCredential> {
         tracing::info!("refreshing Claude OAuth token");
 
@@ -437,6 +481,7 @@ impl ClaudeSubscriptionProvider {
             refresh_token: Option<String>,
             expires_in: Option<u64>,
             account: Option<RefreshAccount>,
+            scope: Option<String>,
         }
 
         #[derive(Deserialize)]
@@ -448,14 +493,36 @@ impl ClaudeSubscriptionProvider {
         // came back is the same act for every issuer, and lives in one place so it cannot drift
         // between the two subscription backends (see
         // `crate::credential::exchange_refresh_token`).
+        //
+        // The scope is the client's too, and is built from the scopes the token carries, which a
+        // credential records once an answer of the issuer's has stated them. Until then no scope
+        // is named: the client's set, asked for a token that may not carry all of it, is a
+        // refusal with no scope of the token's own to ask for instead.
+        let crate::credential::RefreshGrant {
+            refresh_token,
+            account_id: prior_account_id,
+            scopes: held,
+        } = grant;
+        let scope = held.as_deref().map(|held| {
+            refresh_scope(
+                held,
+                self.client_id == DEFAULT_CLAUDE_SUBSCRIPTION_CLIENT_ID,
+            )
+        });
         let data: RefreshResponse =
             crate::credential::exchange_refresh_token(crate::credential::RefreshExchange {
                 client: &self.client,
                 token_url: &self.oauth_token_url,
                 client_id: &self.client_id,
-                refresh_token,
+                refresh_token: &refresh_token,
                 account: self.credential.account(),
                 context: "OAuth token refresh",
+                scope: scope.as_ref().map(|(requested, after_invalid_scope)| {
+                    crate::credential::RefreshScope {
+                        requested,
+                        after_invalid_scope: after_invalid_scope.as_deref(),
+                    }
+                }),
             })
             .await?;
 
@@ -485,15 +552,16 @@ impl ClaudeSubscriptionProvider {
 
         Ok(AuthCredential::OAuthToken {
             access_token: data.access_token,
-            refresh_token: data
-                .refresh_token
-                .or_else(|| Some(refresh_token.to_string())),
+            refresh_token: data.refresh_token.or(Some(refresh_token)),
             expires_at,
             // The freshly returned account wins, but an account already known is never blanked.
             account_id: data
                 .account
                 .map(|account| account.uuid)
                 .or(prior_account_id),
+            // What this answer states and nothing carried over: the token it describes is a new
+            // one, and one whose scopes nobody stated is refreshed without naming any.
+            scopes: meka_base::oauth::stated_scopes(data.scope.as_deref()),
         })
     }
 

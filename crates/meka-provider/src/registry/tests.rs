@@ -347,6 +347,7 @@ async fn a_profile_s_cyber_access_program_reaches_the_wire() {
             // A day ahead, so nothing is refreshed.
             expires_at: Some(crate::credential::now_epoch_millis() + 86_400_000),
             account_id: Some("workspace-test".to_string()),
+            scopes: None,
         },
         body_seen,
     )

@@ -1,7 +1,7 @@
 //! What a browser login shares, an account's and an MCP server's alike: the PKCE material and state
 //! it mints, the request its loopback listener reads, and how it reaches the person who completes
 //! it. Also the bound on a token refresh, which the wait for another process's refresh is measured
-//! from.
+//! from, and the reading of the scopes a token response states.
 
 use std::time::Duration;
 
@@ -24,6 +24,16 @@ use crate::error::Result;
 /// seconds establishing. The two numbers being equal means a slow connect can consume the whole
 /// refresh budget, which is the correct precedence: the total is what bounds the user's wait.
 pub const REFRESH_TIMEOUT: Duration = Duration::from_secs(30);
+/// The scopes a token response states: its `scope`, a space-delimited list (RFC 6749 §3.3), in
+/// the issuer's order. `None` when the response names none, which a blank `scope` does too.
+pub fn stated_scopes(scope: Option<&str>) -> Option<Vec<String>> {
+    let scopes: Vec<String> = scope?
+        .split(' ')
+        .filter(|scope| !scope.is_empty())
+        .map(str::to_string)
+        .collect();
+    (!scopes.is_empty()).then_some(scopes)
+}
 /// A PKCE verifier and its S256 challenge, for a login's authorization request.
 pub fn generate_pkce_pair() -> Result<(String, String)> {
     let mut bytes = [0u8; 32];

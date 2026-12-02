@@ -882,6 +882,74 @@ async fn the_codex_exchange_posts_to_the_profiles_token_endpoint() {
     );
 }
 
+/// A Claude login records the scopes the issuer says it granted, which a refresh of the token
+/// builds its own `scope` from, and one whose answer states none records none.
+#[tokio::test]
+async fn a_claude_login_records_the_scopes_it_was_granted() {
+    for (scope_member, recorded) in [
+        (
+            r#","scope":"user:profile user:inference""#,
+            Some(vec![
+                "user:profile".to_string(),
+                "user:inference".to_string(),
+            ]),
+        ),
+        ("", None),
+    ] {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let answered = std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            let (mut stream, _) = listener.accept().expect("accept");
+            let mut request = Vec::new();
+            let mut chunk = [0_u8; 1024];
+            // The whole request, so the answer is not written over a body still arriving.
+            loop {
+                let read = stream.read(&mut chunk).expect("the request");
+                request.extend_from_slice(&chunk[..read]);
+                let text = String::from_utf8_lossy(&request).to_ascii_lowercase();
+                let Some((head, body)) = text.split_once("\r\n\r\n") else {
+                    continue;
+                };
+                let length = head
+                    .lines()
+                    .find_map(|line| line.strip_prefix("content-length:"))
+                    .and_then(|length| length.trim().parse::<usize>().ok())
+                    .unwrap_or(0);
+                if body.len() >= length {
+                    break;
+                }
+            }
+            let body = format!(
+                r#"{{"access_token":"at","refresh_token":"rt","expires_in":3600{scope_member}}}"#
+            );
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: \
+                 {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .expect("answer the exchange");
+        });
+
+        let credential = exchange_claude_code(
+            "code",
+            "verifier",
+            "a-client",
+            "state",
+            &format!("http://127.0.0.1:{port}/token"),
+        )
+        .await
+        .expect("the exchange is granted");
+        answered.join().expect("the stub thread");
+
+        let AuthCredential::OAuthToken { scopes, .. } = credential else {
+            panic!("a login mints an OAuth credential");
+        };
+        assert_eq!(scopes, recorded, "answered with `{scope_member}`");
+    }
+}
+
 /// The code exchange goes to the account's endpoint, not the built-in one.
 ///
 /// The account's `client_id` reaches the mint because a grant issued to the default client and

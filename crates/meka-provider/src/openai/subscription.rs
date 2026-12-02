@@ -326,8 +326,8 @@ impl ChatGptSubscriptionProvider {
     async fn ensure_valid_credential(&self) -> Result<(String, Option<String>)> {
         let access = self
             .credential
-            .ensure_valid(|refresh_token, prior_account_id| async move {
-                self.refresh_oauth_token(&refresh_token, prior_account_id)
+            .ensure_valid(|grant| async move {
+                self.refresh_oauth_token(&grant.refresh_token, grant.account_id)
                     .await
             })
             .await?;
@@ -359,6 +359,7 @@ impl ChatGptSubscriptionProvider {
                 refresh_token,
                 account: self.credential.account(),
                 context: "Codex OAuth token refresh",
+                scope: None,
             })
             .await?;
 
@@ -396,6 +397,7 @@ impl ChatGptSubscriptionProvider {
                 .or_else(|| Some(refresh_token.to_string())),
             expires_at,
             account_id,
+            scopes: None,
         })
     }
 

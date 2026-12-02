@@ -399,6 +399,10 @@ async fn oauth_token_round_trip_preserves_all_fields() {
         refresh_token: Some("refresh-1".to_string()),
         expires_at: Some(1_700_000_000_000),
         account_id: Some("account-abc".to_string()),
+        scopes: Some(vec![
+            "user:profile".to_string(),
+            "user:inference".to_string(),
+        ]),
     };
 
     token_store
@@ -418,11 +422,19 @@ async fn oauth_token_round_trip_preserves_all_fields() {
             refresh_token,
             expires_at,
             account_id,
+            scopes,
         } => {
             assert_eq!(access_token, "access-1");
             assert_eq!(refresh_token.as_deref(), Some("refresh-1"));
             assert_eq!(expires_at, Some(1_700_000_000_000));
             assert_eq!(account_id.as_deref(), Some("account-abc"));
+            assert_eq!(
+                scopes,
+                Some(vec![
+                    "user:profile".to_string(),
+                    "user:inference".to_string()
+                ])
+            );
         }
         _ => panic!("expected OAuthToken"),
     }
@@ -440,6 +452,7 @@ async fn oauth_token_round_trip_account_id_optional() {
         refresh_token: None,
         expires_at: None,
         account_id: None,
+        scopes: None,
     };
 
     token_store
@@ -478,12 +491,14 @@ async fn oauth_token_two_providers_independent() {
         refresh_token: Some("codex-refresh".to_string()),
         expires_at: Some(2_000_000_000_000),
         account_id: Some("workspace-1".to_string()),
+        scopes: None,
     };
     let claude_credential = AuthCredential::OAuthToken {
         access_token: "claude-access".to_string(),
         refresh_token: Some("claude-refresh".to_string()),
         expires_at: Some(3_000_000_000_000),
         account_id: None,
+        scopes: None,
     };
 
     token_store

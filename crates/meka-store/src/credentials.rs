@@ -776,6 +776,10 @@ pub enum AuthCredential {
         /// as `ChatGPT-Account-ID`; `claude-subscription` takes the token response's account UUID
         /// and sends it in `metadata.user_id`.
         account_id: Option<String>,
+        /// The scopes the issuer last said the token carries, in its order, and `None` when it
+        /// named none. `claude-subscription` records them, since its refresh names the scopes it
+        /// asks for; `chatgpt-subscription`, whose refresh names none, records none.
+        scopes: Option<Vec<String>>,
     },
 }
 /// Hand-written so a credential cannot reach a log through a `{:?}` on any struct that holds one.
@@ -795,6 +799,7 @@ impl std::fmt::Debug for AuthCredential {
                 refresh_token,
                 expires_at,
                 account_id,
+                scopes,
             } => f
                 .debug_struct("OAuthToken")
                 .field(
@@ -809,6 +814,7 @@ impl std::fmt::Debug for AuthCredential {
                 )
                 .field("expires_at", expires_at)
                 .field("account_id", account_id)
+                .field("scopes", scopes)
                 .finish(),
         }
     }

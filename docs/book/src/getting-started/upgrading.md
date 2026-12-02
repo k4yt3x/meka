@@ -13,10 +13,11 @@ and `-shm` companions with the file.
 ## 0.96 to 0.97
 
 The store moves forward on its first open, behind the automatic backup: a turn or a compaction can
-now fail because its account was renamed or removed while in use, and records that refusal, and
-each session's working directory and workspace directories take their canonical spelling. 0.96
-refuses a store 0.97 has opened; downgrading means restoring the backup the upgrade took. Session
-archives are `format_version` 31; a 0.96 archive (30) is read as it is, and 0.96 refuses a 31.
+now fail because its account was renamed or removed while in use, and records that refusal, each
+session's working directory and workspace directories take their canonical spelling, and a Claude
+subscription's credential records the scopes its token carries. 0.96 refuses a store 0.97 has
+opened; downgrading means restoring the backup the upgrade took. Session archives are
+`format_version` 31; a 0.96 archive (30) is read as it is, and 0.96 refuses a 31.
 
 **A session's directories are recorded in the spelling the filesystem gives them.** 0.97 holds a
 session's working directory and workspace directories in their canonical spelling, and leaves one
