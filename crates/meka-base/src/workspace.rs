@@ -1215,14 +1215,18 @@ impl ReadBoundary {
 /// so the one list [`writable_roots`] computes is the first part of this one, and the two cannot
 /// disagree about a root.
 ///
-/// A session's root under `/dev` stays, behind the `/dev` that covers it. Bubblewrap mounts a
-/// `/dev` of its own and binds every other path of this list, so a root folded into `/dev` would
-/// be one the file tools read and no command sees.
+/// A directory under `/dev`, a session's root or one the base set names, stays, behind the `/dev`
+/// that covers it. Bubblewrap mounts a `/dev` of its own and binds every other path of this list,
+/// so a directory folded into `/dev` would be one the file tools read and no command sees.
 pub(crate) fn readable_roots(session: &[PathBuf], base: &[PathBuf]) -> Vec<PathBuf> {
     let mut roots = retain_broadest(session.iter().chain(base).cloned());
     let devices = Path::new("/dev");
-    for root in retain_broadest(session.iter().cloned()) {
-        if root != devices && root.starts_with(devices) && !roots.contains(&root) {
+    let beneath_devices = session
+        .iter()
+        .chain(base)
+        .filter(|root| root.as_path() != devices && root.starts_with(devices));
+    for root in retain_broadest(beneath_devices.cloned()) {
+        if !roots.contains(&root) {
             roots.push(root);
         }
     }

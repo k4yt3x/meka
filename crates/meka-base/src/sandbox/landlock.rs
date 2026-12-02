@@ -155,11 +155,13 @@ pub(super) const ACCESS_FILE: u64 = LANDLOCK_ACCESS_FS_EXECUTE
 /// workspace root above a private directory is split the same way, or the root's own rule would
 /// hand the store back; the cost is that a file can then be created directly in such a root only by
 /// a rule on the root itself, which is the rule being withheld, so new files land in its
-/// subdirectories while its existing files stay writable. Listing stays whole on the path because
-/// `READ_DIR` on a directory covers everything beneath it, so granting it per sibling would refuse
-/// `ls ~` at `read`; the store's file names and sizes are visible either way, since `stat(2)` is
-/// unmediated, and its bytes are what the walk protects. With reads confined, nothing outside the
-/// readable paths is covered at all, so a listing there is refused with its contents.
+/// subdirectories while its existing files stay writable. The host's input ([`host_input`]) is
+/// hidden with the private directories, from the read grants and from a root's rule alike, so a
+/// workspace root at one of its directories gets no rule at all. Listing stays whole on the path
+/// because `READ_DIR` on a directory covers everything beneath it, so granting it per sibling would
+/// refuse `ls ~` at `read`; the store's file names and sizes are visible either way, since
+/// `stat(2)` is unmediated, and its bytes are what the walk protects. With reads confined, nothing
+/// outside the readable paths is covered at all, so a listing there is refused with its contents.
 ///
 /// Each grant is a path rather than a descriptor because the roots can go away: a concurrent
 /// `rm -rf` on one between planning and the spawn makes [`apply_landlock`] skip it, which is the
@@ -191,26 +193,30 @@ pub fn landlock_grants(
         &std::fs::canonicalize(dev_null).unwrap_or_else(|_| dev_null.to_path_buf()),
         LANDLOCK_ACCESS_FS_WRITE_FILE | LANDLOCK_ACCESS_FS_READ_FILE,
     );
-    // The host's input is hidden from reads as Meka's own directories are: opening another
-    // terminal's pty, or the keyboard's device, takes what is typed there, a password at a prompt
-    // included, from the program it was typed to. A command Meka runs has no terminal of its own
-    // (it is started in a session of its own with stdin closed), so nothing it needs is there.
-    let mut hidden_from_reads = private.to_vec();
-    hidden_from_reads.extend(host_input());
+    // The host's input is hidden as Meka's own directories are: opening another terminal's pty, or
+    // the keyboard's device, takes what is typed there, a password at a prompt included, from the
+    // program it was typed to. A command Meka runs has no terminal of its own (it is started in a
+    // session of its own with stdin closed), so nothing it needs is there.
+    let mut hidden = private.to_vec();
+    hidden.extend(host_input());
     match readable {
-        None => read_grants(&mut grants, Path::new("/"), &hidden_from_reads),
+        None => read_grants(&mut grants, Path::new("/"), &hidden),
         Some(paths) => {
             for path in paths {
-                read_grants(&mut grants, path, &hidden_from_reads);
+                read_grants(&mut grants, path, &hidden);
             }
         }
     }
     // Every right the ruleset handles beneath each root. "Writable" means the full set rather than
     // just `WRITE_FILE`: creating, removing, renaming and truncating are all separate rights, and
     // a shell that can write bytes but not create a file would fail on the first `>` redirect.
+    //
+    // A root's rule carries the read right with the rest, so what is hidden from the read grants
+    // is hidden from it: a root above a hidden path is split around it, which leaves a root that
+    // is one, a workspace at `/dev/pts`, with no rule.
     for root in writable {
-        if private.iter().any(|directory| directory.starts_with(root)) {
-            sibling_grants(&mut grants, root, private, handled);
+        if hidden.iter().any(|path| path.starts_with(root)) {
+            sibling_grants(&mut grants, root, &hidden, handled);
         } else {
             push_grant(&mut grants, root, handled);
         }

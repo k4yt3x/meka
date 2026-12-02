@@ -219,6 +219,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A sub-agent spawn cut off by its turn's end no longer leaves an empty sub-agent behind.
 - A stop ends `file_edit`, `file_write` and `scratchpad_load_file` waiting on a named pipe.
 - With reads confined, a command under Bubblewrap sees a readable directory under `/dev/shm`.
+- Under Landlock alone, a workspace directory at `/dev/pts` no longer opens other terminals.
 - Opening or editing a stored session no longer fails as locked when a server checks its lock.
 - A session whose profile a shell renamed is refused its next turn, naming the reload or restart.
 

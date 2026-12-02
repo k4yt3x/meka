@@ -419,6 +419,30 @@ fn grants_step_around_a_private_directory_and_its_ancestors() {
     );
 }
 
+/// A writable root at a directory of the host's input gets no rule: a root's rule carries the
+/// read right, which the read grants withhold there. Asked of the directories that exist.
+#[test]
+fn a_writable_root_at_the_host_s_input_gets_no_rule() {
+    for root in ["/dev/pts", "/dev/input"].map(PathBuf::from) {
+        if !root.is_dir() {
+            continue;
+        }
+        let grants = by_path(&super::landlock_grants(
+            9,
+            std::slice::from_ref(&root),
+            None,
+            &[],
+            &[],
+        ));
+        assert!(
+            !grants.contains_key(&root),
+            "'{}' carries a rule: {:?}",
+            root.display(),
+            grants.get(&root)
+        );
+    }
+}
+
 /// A confined shell cannot read a file inside a private directory, can read its sibling, and
 /// can still list the private directory: the bytes are the secret, the names are not.
 #[test]

@@ -2570,6 +2570,71 @@ mod workspace_shell_boundary {
         super::text_of(&result)
     }
 
+    /// Under Landlock alone a confined command takes nothing typed at another terminal: the ptys
+    /// are left out of what the rules grant, and a workspace root at `/dev/pts` does not hand
+    /// them back. The pty is the test's own.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn under_landlock_alone_a_workspace_root_at_dev_pts_hands_a_command_no_terminal() {
+        use std::os::fd::{AsRawFd, FromRawFd};
+
+        let landlock = meka_base::sandbox::detect();
+        if !matches!(
+            landlock,
+            meka_base::sandbox::SandboxCapability::Landlock { .. }
+        ) {
+            eprintln!("skipping: Landlock is needed");
+            return;
+        }
+        // SAFETY: plain libc calls on a descriptor this test opens and owns.
+        let (master, terminal) = unsafe {
+            let master = libc::posix_openpt(libc::O_RDWR | libc::O_NOCTTY);
+            assert!(master >= 0, "a pty");
+            assert_eq!(libc::grantpt(master), 0);
+            assert_eq!(libc::unlockpt(master), 0);
+            let mut name = [0 as libc::c_char; 128];
+            assert_eq!(libc::ptsname_r(master, name.as_mut_ptr(), name.len()), 0);
+            let terminal = std::ffi::CStr::from_ptr(name.as_ptr())
+                .to_string_lossy()
+                .into_owned();
+            (std::fs::File::from_raw_fd(master), terminal)
+        };
+        // What a person types at that terminal, then end of input.
+        let typed = b"typed-at-a-prompt\n\x04";
+        // SAFETY: the descriptor is open and the buffer is `typed`'s own.
+        let wrote = unsafe { libc::write(master.as_raw_fd(), typed.as_ptr().cast(), typed.len()) };
+        assert_eq!(wrote, typed.len() as isize);
+
+        let temp = tempfile::tempdir().expect("tempdir");
+        let work = meka_base::workspace::canonical_for_test(temp.path());
+        let command = format!("head -n 1 < {terminal} || echo REFUSED");
+        let site = |roots: Vec<std::path::PathBuf>| {
+            crate::session::ToolSite::for_test()
+                .with_permission(meka_base::permission::SharedPermission::new(
+                    Permission::Workspace,
+                    meka_base::permission::EnabledPermissions::ALL,
+                ))
+                .with_cwd(meka_base::workspace::SharedCwd::new(work.clone()))
+                .with_roots(meka_base::workspace::SharedRoots::new(roots))
+        };
+        // The control: with no root there, the terminal is refused.
+        let control = said_under(&landlock, &site(Vec::new()), &command).await;
+        assert!(
+            control.contains("REFUSED") && !control.contains("typed-at-a-prompt"),
+            "the control: a command at `workspace` reads no terminal: {control}"
+        );
+        let said = said_under(
+            &landlock,
+            &site(vec![std::path::PathBuf::from("/dev/pts")]),
+            &command,
+        )
+        .await;
+        assert!(
+            !said.contains("typed-at-a-prompt"),
+            "a command took what was typed at another terminal: {said}"
+        );
+    }
+
     /// With reads confined, a working directory a link has replaced since it was accepted is
     /// outside the read boundary: the read fence refuses a file under it, and under
     /// Bubblewrap's mounts alone nothing is read through the link. No readable path lies
@@ -2691,6 +2756,47 @@ mod workspace_shell_boundary {
         assert!(
             said.contains("kept in memory"),
             "a command does not read the root the file tools read: {said}"
+        );
+    }
+
+    /// With reads confined, a directory `[shell].additional_readable_directories` names under
+    /// `/dev/shm` is one the file tools read, since the boundary holds it, and a command reads it
+    /// too, as it reads a read-only root there. The directory is the test's.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn with_reads_confined_a_command_reads_a_configured_directory_under_dev_shm() {
+        let Some(capability) = bubblewrap_without_the_layer() else {
+            eprintln!("skipping: bwrap is needed");
+            return;
+        };
+        let Ok(shared) = tempfile::Builder::new()
+            .prefix("meka-test-")
+            .tempdir_in("/dev/shm")
+        else {
+            eprintln!("skipping: /dev/shm takes no directory");
+            return;
+        };
+        let configured = meka_base::workspace::canonical_for_test(shared.path());
+        let note = configured.join("note.txt");
+        std::fs::write(&note, "kept in memory").expect("a file");
+        let temp = tempfile::tempdir().expect("tempdir");
+        let work = meka_base::workspace::canonical_for_test(temp.path());
+        let boundary = meka_base::workspace::ReadBoundary::new(
+            true,
+            std::slice::from_ref(&configured),
+            &[],
+            &meka_base::paths::Directories::new(None, None),
+        );
+        let site = a_site_with_confined_reads(&work).with_read_boundary(boundary);
+        let fence = site.read_scope().fence(&site.cwd);
+        assert!(
+            fence.refusal(&note).is_none(),
+            "the premise: the read fence admits a file in the configured directory"
+        );
+        let said = said_under(&capability, &site, &format!("cat {}", note.display())).await;
+        assert!(
+            said.contains("kept in memory"),
+            "a command does not read the configured directory the file tools read: {said}"
         );
     }
 

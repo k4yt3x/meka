@@ -2392,6 +2392,23 @@ fn a_session_s_root_under_dev_stays_beside_dev() {
     ]);
 }
 
+/// A directory the base set names under `/dev` stays as a session's root there does, since the
+/// configuration's directory reaches a command the same way; of two nested directories under
+/// `/dev`, whichever list names them, the broader one stays.
+#[test]
+fn a_base_directory_under_dev_stays_beside_dev() {
+    let (usr, dev) = (PathBuf::from("/usr"), PathBuf::from("/dev"));
+    let shared = PathBuf::from("/dev/shm/shared");
+    let base = [usr.clone(), dev.clone(), shared.clone()];
+    let session = [PathBuf::from("/home/work"), shared.join("work")];
+    assert_eq!(readable_roots(&session, &base), vec![
+        PathBuf::from("/home/work"),
+        usr,
+        dev,
+        shared
+    ]);
+}
+
 /// The readable roots fold in the writable roots, the read-only roots and the base set, each
 /// canonical, with a root already covered by another dropped.
 #[test]
