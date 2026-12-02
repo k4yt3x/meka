@@ -78,6 +78,11 @@ as a `422`. The item is put off five minutes at a time with the reason in its `l
 given up with `inbox.failed` once `inbox_retry_ceiling` passes. A client that took the `422` as
 its sign reads `GET /v1/sessions/{id}/inbox`, or the `inbox.deferred` and `inbox.failed` events.
 
+**A change to a session that cannot be opened is made.** `PATCH /v1/sessions/{id}` of a session
+that is not loaded writes the change and answers `200` even when the session cannot be brought
+up, where it answered that refusal as a `422` and wrote nothing. A client that took the `422` as
+its sign learns it from the session's next turn, which is refused with the reason.
+
 **A sub-agent at work answers `turn-in-flight`, not `session-locked`.** A `DELETE`, fork, rewind
 or export of a sub-agent its parent is running on this server is refused with `409`
 `turn-in-flight`, whose `detail` says the sub-agent is still running, where it was `session-locked`,
