@@ -2702,7 +2702,6 @@ dependencies = [
  "meka-provider",
  "meka-store",
  "meka-tools",
- "percent-encoding",
  "regex",
  "reqwest",
  "rmcp",

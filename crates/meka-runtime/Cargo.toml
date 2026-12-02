@@ -29,7 +29,6 @@ meka-mcp = { path = "../meka-mcp" }
 meka-provider = { path = "../meka-provider" }
 meka-store = { path = "../meka-store" }
 meka-tools = { path = "../meka-tools" }
-percent-encoding = { workspace = true }
 regex = { workspace = true }
 reqwest = { workspace = true }
 rmcp = { workspace = true }

@@ -455,6 +455,9 @@ pub(crate) async fn store_refreshed_credential(
 pub(crate) struct RefreshGrant {
     /// The refresh token to spend.
     pub(crate) refresh_token: String,
+    /// Whether the refresh answers the backend's rejection of the token, where otherwise its
+    /// expiry has come due.
+    pub(crate) after_rejection: bool,
     /// The account the credential names, which a refresh whose answer names none keeps.
     pub(crate) account_id: Option<String>,
     /// The scopes the credential records.
@@ -747,6 +750,7 @@ impl SubscriptionCredential {
         };
         let grant = RefreshGrant {
             refresh_token,
+            after_rejection: rejected,
             account_id,
             scopes,
         };

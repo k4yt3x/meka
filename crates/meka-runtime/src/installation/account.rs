@@ -1223,16 +1223,17 @@ fn build_codex_authorize_url(
     redirect_uri: &str,
 ) -> anyhow::Result<String> {
     let mut url = reqwest::Url::parse(CODEX_AUTHORIZE_URL)?;
+    // Codex 0.173.0's parameters, in the order its own sign-in link lists them.
     url.query_pairs_mut()
         .append_pair("response_type", "code")
         .append_pair("client_id", client_id)
         .append_pair("redirect_uri", redirect_uri)
-        .append_pair("scope", CODEX_SCOPES)
         .append_pair("code_challenge", code_challenge)
         .append_pair("code_challenge_method", "S256")
+        .append_pair("state", state)
+        .append_pair("scope", CODEX_SCOPES)
         .append_pair("id_token_add_organizations", "true")
         .append_pair("codex_cli_simplified_flow", "true")
-        .append_pair("state", state)
         .append_pair(
             "originator",
             meka_provider::openai::subscription::ORIGINATOR,
@@ -1439,15 +1440,14 @@ async fn exchange_codex_code(
     redirect_uri: &str,
     token_url: &str,
 ) -> anyhow::Result<AuthCredential> {
-    use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
-    let encode = |value: &str| utf8_percent_encode(value, NON_ALPHANUMERIC).to_string();
-    let body = format!(
-        "grant_type=authorization_code&code={}&redirect_uri={}&client_id={}&code_verifier={}",
-        encode(code),
-        encode(redirect_uri),
-        encode(client_id),
-        encode(code_verifier),
-    );
+    // The form Codex 0.173.0 posts: its members in its order, encoded as a form encodes them.
+    let body = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("grant_type", "authorization_code")
+        .append_pair("client_id", client_id)
+        .append_pair("code", code)
+        .append_pair("redirect_uri", redirect_uri)
+        .append_pair("code_verifier", code_verifier)
+        .finish();
 
     // The provider client, for the reason `exchange_claude_code` gives.
     let client = meka_provider::build_http_client("chatgpt-subscription", |builder| builder)?;

@@ -26256,7 +26256,7 @@ fn a_codex_login_completes_from_the_loopback_listener_or_a_posted_callback() {
     for expected in [
         "code=cbcode",
         "client_id=cidcodex",
-        "redirect_uri=http%3A%2F%2F127%2E0%2E0%2E1%3A1455%2Fauth%2Fcallback",
+        "redirect_uri=http%3A%2F%2F127.0.0.1%3A1455%2Fauth%2Fcallback",
     ] {
         assert!(exchange.contains(expected), "{expected} not in {exchange}");
     }

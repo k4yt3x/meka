@@ -894,46 +894,133 @@ async fn what_the_codex_token_endpoint_answered_decides_whether_a_refresh_is_ret
     }
 }
 
-/// A refresh names no scope, as Codex names none. The whole body is pinned, since nothing else
-/// reads it.
+/// A refresh is the request Codex 0.173.0 sends its token endpoint, as its capture shows it: under
+/// the client's originator and user agent, the body's members in name order with why the client
+/// refreshes, which is an expiry coming due or, after a 401, the recovery from it. It names no
+/// scope, as Codex names none.
 #[tokio::test]
-async fn a_refresh_names_no_scope() {
-    let endpoint = crate::credential::testing::ScriptedEndpoint::answering(&[(
-        "200 OK",
-        r#"{"access_token":"fresh"}"#,
-    )])
+async fn a_refresh_is_worded_as_codex_words_it() {
+    let granted = ("200 OK", r#"{"access_token":"fresh"}"#);
+    for (after_rejection, reason) in [(false, "proactive_expiry"), (true, "unauthorized_recovery")]
+    {
+        let endpoint = crate::credential::testing::ScriptedEndpoint::answering(&[granted]).await;
+        let lifetime = if after_rejection { 86_400_000 } else { 0 };
+        let provider = ChatGptSubscriptionProvider::from_settings(
+            crate::ProviderBuilder::new(
+                meka_base::config::Backend::ChatGptSubscription,
+                AuthCredential::OAuthToken {
+                    access_token: "stale".to_string(),
+                    refresh_token: Some("rt".to_string()),
+                    expires_at: Some(crate::credential::now_epoch_millis() + lifetime),
+                    account_id: None,
+                    scopes: None,
+                },
+                "gpt-5".to_string(),
+            )
+            .base_url(None)
+            .client_id(None)
+            .oauth_token_url(Some(endpoint.token_url()))
+            .token_store(None)
+            .credential_key(Some("work".to_string()))
+            .effort(None)
+            .max_output_tokens(None),
+        )
+        .expect("build test provider");
+        if after_rejection {
+            provider.credential.note_rejected(None).await;
+        }
+
+        provider
+            .ensure_valid_credential()
+            .await
+            .expect("the refresh is granted");
+
+        let header = |name: &str, value: &str| (name.to_string(), value.to_string());
+        let sent = endpoint.requests();
+        let [request] = sent.as_slice() else {
+            panic!("one request: {sent:?}");
+        };
+        assert_eq!(request.line, "POST /token");
+        assert_eq!(
+            request.headers.get(..3),
+            Some(
+                [
+                    header("content-type", "application/json"),
+                    header("originator", "codex_cli_rs"),
+                    header("user-agent", CODEX_USER_AGENT.as_str()),
+                ]
+                .as_slice()
+            )
+        );
+        assert_eq!(
+            request.body,
+            format!(
+                r#"{{"client_id":"{}","grant_type":"refresh_token","refresh_reason":"{reason}","refresh_token":"rt"}}"#,
+                crate::DEFAULT_CHATGPT_SUBSCRIPTION_CLIENT_ID
+            )
+        );
+    }
+}
+
+/// An account read is the request Codex 0.173.0's backend client makes: the user agent, the
+/// token and the account, in the client's order, and nothing a completion adds.
+#[tokio::test]
+async fn an_account_read_is_worded_as_codex_words_it() {
+    let endpoint = crate::credential::testing::ScriptedEndpoint::answering(&[
+        ("200 OK", "{}"),
+        ("200 OK", "{}"),
+    ])
     .await;
     let provider = ChatGptSubscriptionProvider::from_settings(
         crate::ProviderBuilder::new(
             meka_base::config::Backend::ChatGptSubscription,
-            AuthCredential::OAuthToken {
-                access_token: "stale".to_string(),
-                refresh_token: Some("rt".to_string()),
-                expires_at: Some(crate::credential::now_epoch_millis()),
-                account_id: None,
-                scopes: None,
-            },
+            credential_for_test(),
             "gpt-5".to_string(),
         )
-        .base_url(None)
+        .base_url(Some(format!("{}/backend-api/codex", endpoint.base_url)))
         .client_id(None)
-        .oauth_token_url(Some(endpoint.token_url()))
+        .oauth_token_url(None)
         .token_store(None)
-        .credential_key(Some("work".to_string()))
+        .credential_key(Some("test".to_string()))
         .effort(None)
         .max_output_tokens(None),
     )
     .expect("build test provider");
 
-    provider
-        .ensure_valid_credential()
-        .await
-        .expect("the refresh is granted");
+    provider.fetch_usage().await.expect("usage");
+    provider.fetch_usage_stats().await.expect("stats");
 
-    assert_eq!(endpoint.bodies(), [format!(
-        r#"{{"client_id":"{}","grant_type":"refresh_token","refresh_token":"rt"}}"#,
-        crate::DEFAULT_CHATGPT_SUBSCRIPTION_CLIENT_ID
-    )]);
+    let lines: Vec<String> = endpoint
+        .requests()
+        .into_iter()
+        .map(|request| request.line)
+        .collect();
+    assert_eq!(lines, [
+        "GET /backend-api/wham/usage",
+        "GET /backend-api/wham/profiles/me"
+    ]);
+    let header = |name: &str, value: &str| (name.to_string(), value.to_string());
+    for request in endpoint.requests() {
+        assert_eq!(
+            request.headers.get(..4),
+            Some(
+                [
+                    header("user-agent", CODEX_USER_AGENT.as_str()),
+                    header("authorization", "Bearer access-test"),
+                    header("chatgpt-account-id", "workspace-test"),
+                    header("accept", "*/*"),
+                ]
+                .as_slice()
+            ),
+            "{}",
+            request.line
+        );
+        assert!(
+            request.headers.iter().all(|(name, _)| name != "originator"),
+            "{:?}",
+            request.headers
+        );
+    }
 }
 
 #[tokio::test]

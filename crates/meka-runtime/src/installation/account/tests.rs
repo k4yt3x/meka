@@ -715,20 +715,55 @@ async fn the_loopback_listener_waits_past_an_idle_connection_and_a_stateless_err
     assert_eq!(code, "c2");
 }
 
+/// The sign-in link is Codex 0.173.0's own, its parameters in the order the client lists them.
 #[test]
-fn build_codex_authorize_url_contains_required_params() {
+fn the_codex_authorize_url_is_the_clients_own() {
     let url = build_codex_authorize_url(
         "app_test",
         "ch",
         "st",
-        "http://localhost:1455/auth/callback",
+        "http://127.0.0.1:1455/auth/callback",
     )
     .unwrap();
-    assert!(url.starts_with(CODEX_AUTHORIZE_URL));
-    assert!(url.contains("client_id=app_test"));
-    assert!(url.contains("code_challenge_method=S256"));
-    assert!(url.contains("id_token_add_organizations=true"));
-    assert!(url.contains("originator=codex_cli_rs"));
+    assert_eq!(
+        url,
+        "https://auth.openai.com/oauth/authorize?response_type=code&client_id=app_test&\
+         redirect_uri=http%3A%2F%2F127.0.0.1%3A1455%2Fauth%2Fcallback&code_challenge=ch&\
+         code_challenge_method=S256&state=st&\
+         scope=openid+profile+email+offline_access+api.connectors.read+api.connectors.invoke&\
+         id_token_add_organizations=true&codex_cli_simplified_flow=true&originator=codex_cli_rs"
+    );
+}
+
+/// A Codex login's code exchange is the form Codex 0.173.0 posts, as its capture shows it: the
+/// members in the client's order, encoded as a form encodes them.
+#[tokio::test]
+async fn a_codex_code_exchange_is_worded_as_codex_words_it() {
+    let (endpoint, received) = answering_token_endpoint(
+        r#"{"id_token":null,"access_token":"at","refresh_token":"rt"}"#.to_string(),
+    );
+
+    exchange_codex_code(
+        "the-code_1.x",
+        "the_verifier-1.x",
+        "app_test",
+        "http://127.0.0.1:1455/auth/callback",
+        &endpoint,
+    )
+    .await
+    .expect("the exchange is granted");
+
+    let (headers, body) = received.join().expect("the stub thread");
+    assert_eq!(
+        headers.first().map(String::as_str),
+        Some("content-type: application/x-www-form-urlencoded")
+    );
+    assert_eq!(
+        body,
+        "grant_type=authorization_code&client_id=app_test&code=the-code_1.x&\
+         redirect_uri=http%3A%2F%2F127.0.0.1%3A1455%2Fauth%2Fcallback&\
+         code_verifier=the_verifier-1.x"
+    );
 }
 
 #[test]

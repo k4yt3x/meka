@@ -273,8 +273,9 @@ impl ChatGptSubscriptionProvider {
     /// GET one of the account endpoints (usage, profile) as text, with the one retry after a 401
     /// that a completion gets. `what` names the call in a transport error and in a refused status.
     ///
-    /// Not `apply_headers`: that sets `Accept: text/event-stream` for the SSE responses call, and
-    /// these endpoints return plain JSON.
+    /// Not `apply_headers`: Codex 0.173.0 makes these reads through its backend client, which
+    /// names the user agent, the token and the account, in that order, and nothing else, the
+    /// originator a completion carries included.
     async fn fetch_json_endpoint(&self, url: String, what: &str) -> Result<String> {
         // A token nothing fires: these calls answer a command, not a turn, so no stop reaches
         // them and the request's own timeout is their bound. Held for the whole reply so the body
@@ -296,10 +297,8 @@ impl ChatGptSubscriptionProvider {
                     .client
                     .get(&url)
                     .timeout(crate::credential::ACCOUNT_READ_TIMEOUT)
-                    .header("Authorization", meka_base::text::bearer(&access_token))
-                    .header("originator", ORIGINATOR)
                     .header("User-Agent", CODEX_USER_AGENT.as_str())
-                    .header("Accept", "application/json");
+                    .header("Authorization", meka_base::text::bearer(&access_token));
                 if let Some(account_id) = account_id.as_deref() {
                     request = request.header("ChatGPT-Account-ID", account_id);
                 }
@@ -326,27 +325,39 @@ impl ChatGptSubscriptionProvider {
     async fn ensure_valid_credential(&self) -> Result<(String, Option<String>)> {
         let access = self
             .credential
-            .ensure_valid(|grant| async move {
-                self.refresh_oauth_token(&grant.refresh_token, grant.account_id)
-                    .await
-            })
+            .ensure_valid(|grant| async move { self.refresh_oauth_token(grant).await })
             .await?;
         Ok((access.access_token, access.account_id))
     }
 
     async fn refresh_oauth_token(
         &self,
-        refresh_token: &str,
-        prior_account_id: Option<String>,
+        grant: crate::credential::RefreshGrant,
     ) -> Result<AuthCredential> {
         tracing::info!("refreshing Codex OAuth token");
 
+        /// The refresh's body as Codex 0.173.0 sends it: its members in name order, with why the
+        /// client refreshes.
         #[derive(serde::Serialize)]
         struct RefreshRequest<'a> {
             client_id: &'a str,
             grant_type: &'static str,
+            refresh_reason: &'static str,
             refresh_token: &'a str,
         }
+        let crate::credential::RefreshGrant {
+            refresh_token,
+            after_rejection,
+            account_id: prior_account_id,
+            ..
+        } = grant;
+        let refresh_token = refresh_token.as_str();
+        // Codex's words for the two refreshes Meka makes: one ahead of an expiry, one after a 401.
+        let refresh_reason = if after_rejection {
+            "unauthorized_recovery"
+        } else {
+            "proactive_expiry"
+        };
 
         #[derive(Deserialize)]
         struct RefreshResponse {
@@ -360,13 +371,18 @@ impl ChatGptSubscriptionProvider {
         // an account and both have to be read out of the JWTs it returns.
         let data: RefreshResponse =
             crate::credential::exchange_refresh_token(crate::credential::RefreshExchange {
-                // No scope: Codex names none.
+                // Under the identity every request of Codex's client carries, in its order, and no
+                // scope: Codex names none.
                 request: |_scope: Option<&str>| {
                     self.client
                         .post(&self.oauth_token_url)
+                        .header("Content-Type", "application/json")
+                        .header("originator", ORIGINATOR)
+                        .header("User-Agent", CODEX_USER_AGENT.as_str())
                         .json(&RefreshRequest {
                             client_id: &self.client_id,
                             grant_type: "refresh_token",
+                            refresh_reason,
                             refresh_token,
                         })
                 },

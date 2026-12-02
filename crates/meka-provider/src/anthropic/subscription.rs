@@ -506,6 +506,7 @@ impl ClaudeSubscriptionProvider {
             refresh_token,
             account_id: prior_account_id,
             scopes: held,
+            ..
         } = grant;
         let scopes = refresh_scopes(
             held.as_deref(),
