@@ -30,10 +30,16 @@ A sub-agent's are what its spawn call stated, or its parent's when it stated not
 [`agent_spawn`](../tools/overview.md#agent_spawn).
 
 Directories are resolved to their canonical form, so a symlink inside the workspace that points out
-of it resolves to where it actually lands and is refused. A directory that does not exist is
-dropped rather than trusted; if none resolve, nothing is writable. An
-`--additional-workspace-directory` that does not resolve at startup is reported as a warning, and
-kept: a build directory that does not exist yet joins the workspace the moment it does.
+of it resolves to where it actually lands and is refused. Each is pinned to that form when it is
+named: a symlink made later at a workspace directory's own path, or at a directory above it, does
+not move it there. One that no longer resolves to the place it was named at is left out with a
+warning until it is named again (`/cd` names the working directory again), so a command in one
+workspace directory cannot widen the workspace by replacing another directory inside it with a
+link. A directory that does not exist is dropped rather than trusted; if none resolve, nothing is
+writable. An `--additional-workspace-directory` that does not resolve at startup is reported as a
+warning, and kept, pinned to the path it names with every directory on the way that exists
+resolved: a build directory that does not exist yet joins the workspace the moment a directory is
+made there, and never through a link made there.
 
 **The boundary follows the working directory.** It is recomputed on every write rather than fixed
 when the session starts, so `/cd /etc` at `workspace` makes `/etc` writable from that point on. This
@@ -116,6 +122,12 @@ parent's here either: every directory
 it is handed is admitted against what the parent can read, the working directory and the
 workspace list against what it can write when the sub-agent writes, and a follow-up re-admits the
 whole scope against the parent's reach at that moment, at the level the sub-agent runs at then.
+A follow-up also holds each of those directories to the one the spawn named: where a link has
+since replaced one, the follow-up is refused rather than resumed where the link leads.
+While it runs, its writes and its reads, through the file tools and its shell's confinement
+alike, land only where the parent's can as the parent stands: a parent lowered to `workspace`, or
+one that changes its working directory there, narrows the sub-agents it spawned at once, their
+reads as far as the parent's reads are confined.
 
 The file tools refuse a path outside the boundary in the same words whether or not it exists, and
 name it as it was given rather than where a symlink leads, so a confined session learns neither
@@ -167,7 +179,7 @@ Four limits, stated plainly because none of them is visible from the inside:
 | Linux | Landlock (fallback) | Yes: one path-beneath rule per workspace directory, or one per sibling where it contains Meka's directories | Yes: read and execute rules on the readable paths instead of on `/`; names and sizes outside stay visible to `stat` |
 | macOS | `sandbox-exec` | Yes: writable subpath per workspace directory | Yes: data reads and executable mappings per readable path instead of everywhere; existence and metadata stay global so paths resolve |
 | Windows | AppContainer (preferred) | Yes: a read-write grant per workspace directory in the environment, Meka's directories denied | Yes: read-only grants on the readable paths instead of on every drive; a path outside is neither readable nor listable |
-| Windows | restricted token (fallback) | Yes: writes are permitted only where a workspace capability has an ACE | No: the file tools hold the boundary, a command reads anywhere, and the fallback warning says so |
+| Windows | restricted token (fallback) | In part: a file is created or changed only where a workspace capability has an ACE, but a command can delete what you can delete, anywhere | No: the file tools hold the boundary, a command reads anywhere, and the fallback warning says so |
 
 Under Bubblewrap, `/tmp`, `/run` and `/var/tmp` are masked with a tmpfs, so paths there are not
 merely unwritable but invisible. A workspace directory under `/tmp` is bound after the mask and stays
@@ -176,18 +188,32 @@ reachable.
 Meka's own directories are hidden too: the config directory and the data directory holding
 `meka.db` and every account credential. Bubblewrap masks them
 after every workspace bind and `sandbox-exec` denies them last, so a confined command cannot read
-the credential store even from a workspace directory at `$HOME` that contains it, and the in-process
+the credential store even from a workspace directory at `$HOME` that contains it. A mask hides a
+path, so each directory is hidden at every path the system gives it: on Linux every other mount
+of it in the mount table (a bind mount, a filesystem mounted twice, a Btrfs top level mounted
+beside the subvolume that holds it), on macOS its path on the data volume. The in-process
 `file_write` and `file_edit` refuse a target under them whatever directories the session holds. The
 in-process read tools (`file_read`, `file_search`, `file_find`, `scratchpad_load_file`) refuse
-them below `unrestricted` too, and a search from a directory above them steps around them. The one exception is Meka's own skills store, `skills/` under the config directory, which those readers reach at every level: a skill's bundled files are what its body tells the agent to read, and nothing secret lives there; a dot-entry at the store's top level (`.git` and the like, which discovery skips too) stays hidden with the rest. The same
+them below `unrestricted` too, under the runtime directory as anywhere else, and a search from a
+directory above them steps around them. The
+in-process tools know these directories by what the filesystem says they are, not by how a path
+to them is spelled, so another path to the same directory (a second mount of it, or
+`/System/Volumes/Data/...` on macOS) is refused the same way. The one exception is Meka's own skills store, `skills/` under the config directory, which those readers reach at every level: a skill's bundled files are what its body tells the agent to read, and nothing secret lives there; a dot-entry at the store's top level (`.git` and the like, which discovery skips too) stays hidden with the rest. The same
 readers refuse a process's own `/proc` directory (`/proc/<pid>`, `/proc/self`,
 `/proc/thread-self`), whose `environ`, `cmdline`, `fd` and `mem` carry what the process was given,
-Meka's own environment and an MCP server's credential included; the system-wide files beside them
-(`/proc/meminfo`, `/proc/cpuinfo`, `/proc/mounts`) stay readable. Landlock
-rules only add access, so Meka hides them there by never covering them: reading files is granted
-per sibling along the path to each, which keeps their names and sizes visible and their bytes
-not, and a workspace directory above them is split the same way, at the cost that a new file under
-such a directory can land only in one of its subdirectories. The Windows AppContainer denies both
+Meka's own environment and an MCP server's credential included, whether or not any of Meka's
+directories exists, and wherever procfs is mounted: a second mount of it, or a process's
+directory bound elsewhere, is refused the same way. The system-wide files beside them
+(`/proc/meminfo`, `/proc/cpuinfo`, `/proc/mounts`, `/proc/net/*`) stay readable. A confined
+command is held by its sandbox instead: under Bubblewrap it sees no other process through its own
+`/proc`, though a second mount of procfs on the host, where it lies within what the command
+reads, shows it the host's processes, each one's `cmdline` and never its `environ`; and under
+Landlock alone it sees them all, where Landlock keeps a process's `environ`, `mem` and what its
+`fd` entries lead to from the command but not its `cmdline`, `status` or `stat`. Landlock
+rules only add access, so Meka hides its own directories there by never covering them: reading
+files is granted per sibling along the path to each, which keeps their names and sizes visible and
+their bytes not, and a workspace directory above them is split the same way, at the cost that a new
+file under such a directory can land only in one of its subdirectories. The Windows AppContainer denies both
 directories outright, listing included, under a read-only grant above them and inside a workspace
 directory alike. The Windows restricted token cannot express the denial at all: under it a command
 at `read` can still read the config directory and the store, account credentials included, and a
@@ -202,12 +228,17 @@ Landlock leaves `/dev/pts`, `/dev/input`, the raw keyboard devices (`/dev/hidraw
 virtual consoles, their terminals (`/dev/tty0` and on) and screens (`/dev/vcs*`), out of what it
 grants, and `sandbox-exec` refuses `/dev/ttys*` but for a pty the command opened itself.
 A command Meka runs has no terminal to need: it starts in a session of its own with stdin closed.
+The file tools hold the same line: below `unrestricted` a device or a socket is refused before it
+is opened, so they read only a file or a pipe. Nor do they read Meka's own open descriptors by
+name, a pipe to an editor or to an MCP server among them: on macOS `/dev/fd` is refused with
+`/dev/stdin`, `/dev/stdout` and `/dev/stderr`, and on Linux those names lead into Meka's `/proc`
+directory, which is refused already.
 
 The Windows restricted token works differently enough to be worth stating; none of this applies
 under the AppContainer backend, where the environment grants the workspace directories and nothing
 is written to your ACLs. Meka mints a deterministic capability SID per workspace directory, adds an
 inheritable write ACE for it on that directory, and runs the shell under a `WRITE_RESTRICTED` token
-carrying that capability. Three consequences:
+carrying that capability. Its consequences:
 
 - **It writes to your directory's ACL.** The grant is real, standing state, visible in `icacls` as
   an `S-1-4-…` entry. Meka takes it back when the process exits, including on Ctrl+C, and logs how
@@ -224,6 +255,19 @@ carrying that capability. Three consequences:
   Under `meka serve` that means the ACE stands for the lifetime of the server.
 - **It needs you to own the directory.** Ownership supplies `WRITE_DAC` implicitly, which is what lets
   Meka grant without elevation. A network share or another user's folder cannot be a workspace directory.
+- **A command can delete outside the workspace.** A `WRITE_RESTRICTED` token intersects the
+  accesses that write a file, and Windows does not count the right to delete among them. A command
+  at `workspace` can therefore delete any file you can, remove a whole directory tree
+  (`rd /s /q`), and move a file out of its place into the workspace, outside the workspace and in
+  Meka's own config and data directories alike. What it cannot do outside the workspace is create
+  a file, overwrite, append to or truncate one, rename one in place, or change its attributes.
+  Measured on Windows 11 build 26300. The AppContainer backend refuses every one of these, and so
+  does `read` under the restricted token, where Low integrity is what holds, so this is a second
+  respect in which `workspace` confines less than `read` there. To have a command refused rather
+  than run under the fallback, set
+  [`[shell].sandbox_backend`](../configuration/config-file.md#shellsandbox_backend) to
+  `"appcontainer"`: a configured backend is never replaced by another, and where it cannot be
+  used the shell refuses.
 - **Writes are restricted; nothing else is.** A `WRITE_RESTRICTED` token intersects write accesses
   only. Anything carrying an explicit `Everyone: Write` ACE stays writable even outside the
   workspace, which has no Unix analog.
@@ -242,12 +286,12 @@ carrying that capability. Three consequences:
   A `workspace` child gets neither: a restricted token cannot create a console, only inherit one,
   and the integrity label is deliberately left alone so ordinary tooling keeps working. The child
   can therefore write to the terminal outside Meka's own rendering, and window messages between the
-  two are not blocked. It is confined on the filesystem, which is what the level promises, and it is
-  not isolated from the Meka process itself.
+  two are not blocked. It is confined on the filesystem as far as the point on deleting above
+  says, and it is not isolated from the Meka process itself.
 
-- **A `workspace` command can read Meka's process memory, and a `read` command cannot.** This is
-  the one axis on which `workspace` is *weaker* than the level below it, so it is worth stating
-  plainly. `WRITE_RESTRICTED` intersects the restricting SIDs for write access only, and the
+- **A `workspace` command can read Meka's process memory, and a `read` command cannot.** With
+  deleting, this is an axis on which `workspace` is *weaker* than the level below it, so it is
+  worth stating plainly. `WRITE_RESTRICTED` intersects the restricting SIDs for write access only, and the
   integrity label is left alone, so nothing stops a `workspace` child calling `OpenProcess` with
   `PROCESS_VM_READ` against Meka and reading whatever the process is holding, **including your
   account credentials**. Measured on real hardware: a native probe run at `workspace` read a
@@ -256,8 +300,9 @@ carrying that capability. Three consequences:
   clean fix inside the current design. Dropping the `workspace` child to Low integrity would
   confine it to the Low-integrity surface and take the workspace write grant with it, and a deny
   ACE on Meka's own process would have to name a SID the child carries but Meka does not, which
-  the restricted token does not provide. Treat `workspace` on Windows as protecting your files
-  from the agent, not as protecting Meka's secrets from a command the agent runs.
+  the restricted token does not provide. Treat `workspace` under the restricted token as keeping
+  a command from creating and changing files outside the workspace, not as protecting Meka's
+  secrets from a command the agent runs.
 
 - **PowerShell runs in ConstrainedLanguage mode.** The restricted token triggers it, and `read` and
   `unrestricted` are unaffected (both report `FullLanguage`). Scripts that construct .NET types or
@@ -297,23 +342,6 @@ A level Meka does not have in `[permissions].enabled` or `default` is refused at
 line. An `enabled` list that names nothing is different: Meka warns and falls back to **`read`
 alone**, not to the default set. An empty list asks for nothing, and answering it with four levels
 including `unrestricted` would resolve to more authority than you wrote.
-
-## Upgrading from `write`
-
-The `write` level was split in 0.42 and the name is retired. It resolves to nothing, and every
-surface says which of the two replaced it:
-
-- **`workspace`** for writes confined to the working directory. This is what most `write` users
-  actually wanted.
-- **`unrestricted`** for the old behavior exactly: no boundary, no sandbox on the shell.
-
-`write` is refused rather than reassigned on purpose. The same words are also *requirements* in
-`[tools.tool_permissions]`, `[mcp.servers.*].tool_permissions` and `[mcp].default_permission`, where
-silently re-pointing the name at the narrower level would have admitted tools a rung earlier than
-their author intended. A hard failure at every door is the safe direction.
-
-Anything Meka persisted for itself (a sub-agent's saved spec, a schedule's gate) needs the
-one-shot migration script; those values were never typed by you and cannot be fixed by hand.
 
 ## Changing permissions at runtime
 
@@ -368,8 +396,8 @@ A call the level refuses however you answer is refused without a prompt: a write
 workspace, or `shell_execute` below `unrestricted` when nothing can sandbox it.
 
 `none` with approvals on is the most cautious shape: every tool call is put to you, and nothing runs
-unattended. Sub-agents share their parent's switch, and their prompts are forwarded to the parent's
-frontend, headed on the screen and in an ACP client by the sub-agent asking, as
+unattended. Sub-agents share their parent's switch, and their prompts are forwarded to whoever
+attends the parent, headed on the screen and in an ACP client by the sub-agent asking, as
 `Sub-agent 3e9b51d0: file_write`, and carrying its `subagent_id` over HTTP.
 
 On the screen the prompt is a panel in place of the composer: the call as its title, every
@@ -507,7 +535,7 @@ Two things the sandbox deliberately does **not** restrict, on every backend:
 - **Reads**, on a root session unless [`[permissions].confine_reads`](#the-read-boundary) is on. A sandboxed command can otherwise read anything your user can, including `~/.ssh` and `~/.aws/credentials`, and on Windows under the restricted token Meka's own store. `read` protects the machine from being *changed*, not from being *read*. A sub-agent's reads are confined to its scope whatever the switch says.
 - **The network**, unless [`[permissions].network`](../configuration/config-file.md#permissions) narrows it: `none` cuts a command off, which Bubblewrap, Landlock, `sandbox-exec` and the Windows AppContainer hold and the Windows restricted token cannot; `remote` keeps it off this machine alone, which the AppContainer holds and the others hold as `none`, cutting the command off whole. Open, a command at `read` can still send what it read. Provider API keys are scrubbed from the child's environment, but that is one vector, not a boundary.
 
-On Windows under the restricted token, `workspace` extends that first point to Meka's own process. Its `WRITE_RESTRICTED` token restricts writes only, and unlike `read` it deliberately leaves the integrity label at the parent's level, so a confined command can open Meka with `PROCESS_VM_READ` and read its memory. Measured on Windows 11: `OpenProcess` succeeds and `ReadProcessMemory` returns data. This is the one respect in which `workspace` confines less than `read`, whose Low-integrity token Windows blocks from opening a medium-integrity process at all. It grants nothing that reading `meka.db` would not, which a command at either level can already do, but it is worth knowing if you were treating `workspace` as strictly wider than `read` in every direction. They are not ordered that way; see the ladder note above.
+On Windows under the restricted token, `workspace` extends that first point to Meka's own process. Its `WRITE_RESTRICTED` token restricts writes only, and unlike `read` it deliberately leaves the integrity label at the parent's level, so a confined command can open Meka with `PROCESS_VM_READ` and read its memory. Measured on Windows 11: `OpenProcess` succeeds and `ReadProcessMemory` returns data. This is a respect in which `workspace` confines less than `read`, whose Low-integrity token Windows blocks from opening a medium-integrity process at all. It grants nothing that reading `meka.db` would not, which a command at either level can already do, but it is worth knowing if you were treating `workspace` as strictly wider than `read` in every direction. They are not ordered that way; see the ladder note above. Deleting is the other such respect: under the restricted token a `workspace` command can delete files outside the workspace, which a `read` command cannot; see [Per-platform enforcement](#per-platform-enforcement).
 
 If no sandbox backend is usable, shell commands at `read` **fail** rather than running unconfined. On Linux that means Bubblewrap (preferred whenever `bwrap` is installed) or Landlock at ABI v9 or newer. Landlock below v9 cannot refuse a `connect()` to a Unix socket on disk, so a "read-only" command could still reach D-Bus and `systemd-run --user` and have them act on its behalf, and Meka refuses it rather than promise a protection the kernel is not enforcing. Kernels below 7.1 therefore need `bwrap` installed for the shell at `read`; `meka` says so at startup.
 
@@ -531,7 +559,7 @@ The agent will explain that it cannot write files at `read` and suggest switchin
 
 Of those, only the skill tools reach the filesystem at all; memory is a table in the store. Note what that makes `skill_write` at `read`: a persistence primitive. A skill it writes is read back into every later session's prompt, so a prompt-injected instruction can outlive the turn that carried it. That is the reason `[skills] agent_managed` is off by default and the tool is never given to a sub-agent. That boundary is enforced in two places: a skill name must be one path component matching the Agent Skills spec's own rule (lowercase letters, digits and hyphens), so it cannot contain `..` or a path separator, and a symlink sitting at that name is refused rather than followed, so an existing link cannot redirect a write out of the skills directory. Memory names are governed by a different and wider rule (`[A-Za-z0-9_-]`), which is safe for a different reason: a memory name is a primary key in a table, never a path. `file_write`, `file_edit` and `scratchpad_save_file` are the only built-ins that touch your tree, and all three require `workspace` or above, and are fenced to the workspace roots at that level.
 
-A directory you asked for is not always one you get. `--additional-workspace-directory` drops a path three ways, each with a warning: one that is not a directory, one naming a system directory the sandbox masks (`/`, `/proc`, `/dev`, `/sys`, `/run`, `/tmp`, `/var/tmp`, `$XDG_RUNTIME_DIR`), and one that does not resolve at startup; the last is kept rather than refused, so a build directory joins the workspace the moment it exists. See [CLI options](../configuration/cli-options.md#--additional-workspace-directory-dir).
+A directory you asked for is not always one you get. `--additional-workspace-directory` drops a path three ways, each with a warning: one that is not a directory, one naming a system directory the sandbox masks (`/`, `/proc`, `/dev`, `/sys`, `/run`, `/tmp`, `/var/tmp`, `$XDG_RUNTIME_DIR`), and one that does not resolve at startup; the last is kept rather than refused, so a build directory joins the workspace the moment a directory is made there, never through a link. See [CLI options](../configuration/cli-options.md#--additional-workspace-directory-dir).
 
 #### MCP tools are the exception
 

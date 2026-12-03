@@ -320,7 +320,7 @@ Override the per-request output (completion) token cap. When unset, each backend
 | Claude, `off` | 32000 |
 | Every other backend | the endpoint's own |
 
-The Claude figures are Meka's own defaults for the two Anthropic backends. The adaptive one is what Claude Code 2.1.322 sends for Opus 5.5, the model `meka profile add` suggests, and the most any model that takes adaptive thinking accepts; Claude Code's per-model catalog says the same for Sonnet 5.5, Haiku 5.5, Fable 5.2 and Mythos 5.2 and 64000 for the rest of the line-up, and stating a figure here replaces the default. The OpenAI backends send no cap unless the profile states one, because each reaches whatever `base_url` names and the endpoint's default is that endpoint's fact.
+The Claude figures are Meka's own defaults for the two Anthropic backends. The adaptive one is what Claude Code 2.1.334 sends for Opus 5.5, the model `meka profile add` suggests, and the most any model that takes adaptive thinking accepts; Claude Code's per-model catalog says the same for Sonnet 5.5, Haiku 5.5, Fable 5.2 and Mythos 5.2 and 64000 for the rest of the line-up, and stating a figure here replaces the default. The OpenAI backends send no cap unless the profile states one, because each reaches whatever `base_url` names and the endpoint's default is that endpoint's fact.
 
 Some endpoints hold the cap back from the context window on every request and reject one whose input and cap together exceed it: OpenRouter does, and so do Claude models before 4.5. A cap near the window's size leaves the conversation little room there, so a model catalog's maximum output, which is the most such an endpoint accepts beside an empty prompt, does not belong here; leave the key unset unless replies are cut short. When an endpoint rejects a request as too long while the conversation is under [`context_ceiling_percent`](#sessioncontext_ceiling_percent) and the cap is what takes it past `context_window`, the turn fails naming this key instead of compacting.
 
@@ -335,7 +335,10 @@ max_output_tokens = 16000
 ### `max_request_bytes`
 
 Largest request body, in bytes, before the oldest tool-result images are redacted to fit; a body
-that still does not fit is refused, and the turn retries without its newest attachments. Unset, the
+that still does not fit is refused, and the turn retries without its newest attachments, unless it
+is the first request after a switch or a fallback serves it, when the turn fails as it does on a
+provider's rejection (see
+[What a profile switch carries](../usage/sessions.md#what-a-profile-switch-carries)). Unset, the
 Anthropic backends use **31457280** (30 MiB), which is Anthropic's 32 MiB cap less headroom, and the
 OpenAI backends apply no ceiling until one is stated: their endpoints' caps are the endpoints' own
 facts. An account reaches whatever its `base_url` names, so a profile on an endpoint with a smaller
@@ -431,7 +434,7 @@ thinking = "budgeted"
 
 Tokens the model may spend thinking. Read only under [`thinking = "budgeted"`](#thinking); the other two settings send no budget at all. A profile that states none falls back to [`[thinking].budget`](#thinkingbudget), and then to **16000**.
 
-Per profile because it is a parameter of `thinking`, and `thinking` is per profile. It was one installation-wide value until 0.44, which meant a profile could be refused over a number stated nowhere in it, and told to fix it by lowering a global every other profile was also budgeting against. Under `thinking = "budgeted"` this profile's [`max_output_tokens`](#max_output_tokens) must exceed the resolved budget, and the remedy now names this profile's own keys.
+Per profile because it is a parameter of `thinking`, and `thinking` is per profile: under one installation-wide value a profile is refused over a number stated nowhere in it, and fixed only by lowering a global every other profile budgets against. Under `thinking = "budgeted"` this profile's [`max_output_tokens`](#max_output_tokens) must exceed the resolved budget, and the remedy names this profile's own keys.
 
 ```toml
 [profiles.work]
@@ -959,7 +962,7 @@ Linux takes `"bubblewrap"`, `"bubblewrap-landlock"` and `"landlock"`:
 Windows takes `"appcontainer"` and `"restricted-token"`:
 
 - **AppContainer** (`"appcontainer"`) runs the command inside a process security environment the OS enforces, on a Windows 11 build that has the API: 26H2, where Meka measured it, and 24H2 and 25H2 from the August 2026 update, where Microsoft lists it. Meka's config directory and store are denied, the read boundary holds for the shell as it does for the file tools, `network = "none"` cuts a command off, and nothing is written to your directories' ACLs. See [Shell](../tools/shell.md#windows-pick-a-backend) for what it covers and its limits.
-- **Restricted token** (`"restricted-token"`) runs the command under a token derived from Meka's own: Low integrity at `read`, write-restricted to the workspace roots at `workspace`. It confines writes only: a command can read Meka's store, `confine_reads` holds for the file tools alone, and `network = "none"` for `web_fetch` alone. That is what the startup warning names when it is the automatic choice.
+- **Restricted token** (`"restricted-token"`) runs the command under a token derived from Meka's own: Low integrity at `read`, write-restricted to the workspace roots at `workspace`. It confines writes only, and at `workspace` not deletion: a command can read Meka's store and at `workspace` delete files outside the workspace, `confine_reads` holds for the file tools alone, and `network = "none"` for `web_fetch` alone. That is what the startup warning names when it is the automatic choice.
 
 When omitted, Meka probes the platform's stronger backend once at startup, Bubblewrap on Linux and AppContainer on Windows, and auto-picks it when usable; AppContainer counts as usable at schema 1.1, and a build whose API speaks 1.0 is named in the warning, since pinning `"appcontainer"` takes it there with `network = "host"` held as `"remote"`. Otherwise it auto-picks the fallback, Landlock or the restricted token, and emits a one-shot warning naming what the fallback gives up. Set the field explicitly, to the fallback included, to suppress that warning. No command writes this field; leave it unset to keep auto-detection.
 
@@ -1037,7 +1040,7 @@ disabled_servers = ["mekabridge"]
 disabled_tools = ["mcp__notion__create_page"]
 ```
 
-`max_depth` bounds nesting through [`agent_spawn`](../tools/overview.md#agent_spawn). The root agent spawns at depth 1, its sub-agents at depth 2, and so on; each level below the cap is granted its own `agent_spawn`. `1` lets the root spawn and nothing below it; `0` withholds `agent_spawn` from everyone, and the four lifecycle tools with it. An agent can narrow a subtree with the tool's `max_depth` parameter, never widen it, and a built-in absolute cap bounds real nesting whatever either says.
+`max_depth` bounds nesting through [`agent_spawn`](../tools/overview.md#agent_spawn). The root agent spawns at depth 1, its sub-agents at depth 2, and so on; each level below the cap is granted its own `agent_spawn`. `1` lets the root spawn and nothing below it; `0` withholds `agent_spawn` from everyone, and the four lifecycle tools with it. An agent can narrow a subtree with the tool's `max_depth` parameter, never widen it, and a built-in absolute cap bounds real nesting whatever either says. A follow-up holds a sub-agent spawned under a higher cap to the one in force then.
 
 **`disabled_servers` is the one that matters.** Naming a server removes everything it offers from every sub-agent: its tools, its resources, and its prompts. Reach for it when a server exists to talk to *you* or to act on your behalf. The motivating case is a server that can message the user: without this, a sub-agent three levels down can send a message the user has no way to distinguish from the one they are actually talking to.
 
@@ -1055,7 +1058,7 @@ Two things a sub-agent might inherit are deliberately absent: the memory store a
 
 The distinction is what config can actually enforce. A *capability* can be withheld: a tool the registry never registered cannot be reached, however the parent phrases the task. *Context* cannot. An agent holding the instructions has them verbatim in its own system prompt, and one with `memory_read` can read any memory, so either can be copied into a sub-agent's prompt whatever config says. A `[subagents].memory = "none"` key would look like a boundary while stopping only the sub-agent's own browsing, not the content reaching it, and a control that reads as a guarantee but isn't one is worse than none.
 
-The other half of the argument is that the config guardrail existed for a failure mode that no longer applies. It was there because the parent might *forget*, which only matters for things that are on by default. Both of these now default to off, so forgetting produces a clean sub-agent.
+The other half of the argument is that a config guardrail answers a parent that might *forget*, which only matters for things that are on by default. Both of these default to off, so forgetting produces a clean sub-agent.
 
 ## `[instructions]`
 
@@ -1089,7 +1092,7 @@ Controls the skill store. See the [Skills](../usage/skills.md) guide.
 enabled = false
 ```
 
-Setting `enabled = false` keeps every skill tool's schema out of every request and renders no skills section. Files already in `~/.config/meka/skills/` are left untouched.
+Setting `enabled = false` keeps every skill tool's schema out of every request and renders no skills section. Files already in `~/.config/meka/skills/` are left untouched. It hides skills from the model alone: a skill you invoke yourself with `--skill`, `/skill` or a turn's `options.skill` still runs, and `meka skill` and the `/v1/skills` endpoints still manage the store.
 
 `agent_managed = true` lets the agent author its own skills. It is off by default because you normally curate that store yourself; it exists for a long-running agent that dispatches sub-agents, where a skill is the only artifact that both survives the session and can be handed to a sub-agent as its task. Sub-agents never receive the authoring tools whatever this is set to. See [Letting the agent manage skills](../usage/skills.md#letting-the-agent-manage-skills).
 
@@ -1176,7 +1179,7 @@ max_tasks = 10
 
 Setting `enabled = false` keeps the `background` property out of every tool schema and the two `task_*` tools out of every request, rather than advertising a parameter that would only ever be refused.
 
-Outcome delivery shares [`[schedule].poll_interval`](#schedule), so that key sets how long a finished task waits before it is reported, whether or not scheduling itself is enabled.
+An idle session reports a finished task at once.
 
 Config-only, like the blocks above: no environment variable, no CLI flag.
 
@@ -1190,7 +1193,7 @@ Delete sessions not updated for longer than this, at startup and then hourly for
 
 The screen's recall entries, the lines Up and Ctrl+R bring back, are swept with it: an entry older than this window, or than [`turn_retention`](#sessionturn_retention) when that is the shorter, is deleted, since what a person typed must not outlive the conversation it went into.
 
-Three kinds of session are spared whatever their timestamp says. A session another Meka process has open is skipped, and the sweep reports how many: `updated_at` moves when the conversation changes, not when a session is opened, so an interactive session left open past the window looks expired while somebody is in front of it. A [pinned](../usage/sessions.md#pinning-a-session) session is never expired, nor is any parent of one: a pin is you saying keep this. And a session with a schedule still ahead of it is never expired, nor is any parent of one: a gated watcher that evaluates every tick and rarely fires looks untouched for exactly as long as it is working, and deleting it would take the schedule with it.
+Four kinds of session are spared whatever their timestamp says. A session another Meka process has open is skipped, and the sweep reports how many: `updated_at` moves when the conversation changes, not when a session is opened, so an interactive session left open past the window looks expired while somebody is in front of it. A [pinned](../usage/sessions.md#pinning-a-session) session is never expired, nor is any parent of one: a pin is you saying keep this. And a session with a schedule still ahead of it is never expired, nor is any parent of one: a gated watcher that evaluates every tick and rarely fires looks untouched for exactly as long as it is working, and deleting it would take the schedule with it. Nor is a session with an [inbox](../usage/http-api.md#the-inbox) item not yet delivered or withdrawn, nor any parent of one: the item was accepted, and waiting for a turn, for a retry or for a turn slot does not move `updated_at`.
 
 **Default: unset, meaning nothing is deleted.** `"0s"` is refused at startup, since it would delete everything on every launch. Conversation history isn't reproducible, so Meka keeps it until told otherwise. Use `meka session remove --older-than-days <DAYS>` to prune manually instead.
 
@@ -1702,7 +1705,7 @@ docs = true
 
 ### `serve.max_concurrent_turns`
 
-Process-wide cap on in-flight turns across all sessions, counting every turn: one a client submits and one the server starts on its own for an inbox item, a schedule's fire among them, or a finished background task. When the cap is reached, a new turn submission returns `429 Too Many Requests` with a `Retry-After` header, and an autonomous turn waits for a free slot (the next turn's end or the next tick) rather than running past the cap. Leave it **unset** for no limit; `0` is refused at startup, because a cap of zero would 429 every turn rather than mean "unlimited".
+Process-wide cap on in-flight turns across all sessions, counting every turn: one a client submits and one the server starts on its own for an inbox item, a schedule's fire among them, or a finished background task. When the cap is reached, a new turn submission returns `429 Too Many Requests` with a `Retry-After` header, unless its session is busy, which answers `409` first. A compaction is a turn too: it counts against the cap, and `POST /v1/sessions/{id}/compact` past it returns the same `429`. An autonomous turn waits for a free slot (the next turn's end or the next tick) rather than running past the cap. Leave it **unset** for no limit; `0` is refused at startup, because a cap of zero would 429 every turn rather than mean "unlimited".
 
 | Type | Default |
 |------|---------|
@@ -1710,7 +1713,7 @@ Process-wide cap on in-flight turns across all sessions, counting every turn: on
 
 ### `serve.stream_replay_events`
 
-How many of a session feed's latest SSE events to retain, across its turns, so a client reconnecting to `GET /v1/sessions/{id}/feed` with `Last-Event-ID` can replay what it missed. The events retained also stay within 16 MiB of payload, the oldest leaving first, since one file edit's event carries the file before and after.
+How many of a session's latest events to retain, across its turns, so a client reconnecting to `GET /v1/sessions/{id}/feed` with `Last-Event-ID` can replay what it missed. Some of what a session retains is told by no SSE event of its own, so a reconnecting client can be handed fewer events than this number. The events retained also stay within 16 MiB of payload, the oldest leaving first, since one file edit's event carries the file before and after.
 
 | Type | Default |
 |------|---------|
@@ -1740,7 +1743,7 @@ The ceiling bounds the whole wait: a retry never lands past it, whatever the ups
 
 ### `serve.idle_timeout`
 
-How long a session can sit idle (no turns submitted) before the GC evicts it from memory. Accepts duration strings like `"24h"`, `"30m"`, `"7d"`. `"0s"` turns idle GC off: nothing is ever evicted for being idle.
+How long a session can sit idle (no turns submitted) before it is evicted from memory, which happens at that moment. Accepts duration strings like `"24h"`, `"30m"`, `"7d"`. `"0s"` turns idle eviction off: nothing is ever evicted for being idle.
 
 | Type | Default |
 |------|---------|
@@ -1748,17 +1751,9 @@ How long a session can sit idle (no turns submitted) before the GC evicts it fro
 
 Eviction drops the in-memory runtime but **preserves the SQLite row**; a later request transparently re-attaches. See `delete_on_idle` to also remove the row. An open feed keeps its session loaded when its token holds `sessions:w`, the scope that could load it; a `sessions:r` reader keeps nothing loaded.
 
-### `serve.gc_scan_interval`
-
-How often the background GC scanner runs. Accepts duration strings; `"0s"` is refused at startup, since the scanner would then never run.
-
-| Type | Default |
-|------|---------|
-| `string` (duration) | `"5m"` |
-
 ### `serve.delete_on_idle`
 
-When `true`, idle-evicted sessions also have their SQLite row deleted, unless a pin or a schedule anywhere in the session's tree keeps it, as `[session].retention` spares one. When `false` (default), only the in-memory state is dropped and the session can be re-attached later.
+When `true`, idle-evicted sessions also have their SQLite row deleted, unless a pin, a schedule or an inbox item not yet delivered or withdrawn anywhere in the session's tree keeps it, as `[session].retention` spares one. When `false` (default), only the in-memory state is dropped and the session can be re-attached later.
 
 | Type | Default |
 |------|---------|
@@ -1831,7 +1826,7 @@ scopes = [
 ]
 ```
 
-Scopes are flat: `memory:r` does not imply `memory:w`, and neither implies the other. See the [HTTP API scope table](../usage/http-api.md#scopes) for what each permits. An unrecognized scope logs a warning at startup and grants nothing, so a typo like `sessions:write` is visible rather than silently inert.
+Scopes are flat: `memory:r` does not imply `memory:w`, and neither implies the other. See the [HTTP API scope table](../usage/http-api.md#scopes) for what each permits. A scope Meka does not have, a typo like `sessions:write` among them, is a startup **error** that names the scopes there are.
 
 ### `[[serve.webhooks]]`
 
@@ -1855,6 +1850,6 @@ max_retries = 3
 | `timeout` | `duration` | `"10s"` | Per attempt; `"0s"` is refused at startup |
 | `max_retries` | `integer` | `3` | Retries after the first attempt, capped at 10 |
 
-`events` is required and every name must be recognized. An unknown event is a startup **error**, not a warning, unlike an unknown token scope: a scope that grants nothing leaves the token working for whatever else it holds, whereas an endpoint whose only subscription is a typo is silently never called at all.
+`events` is required and every name must be recognized. An unknown event is a startup **error**, as an unknown token scope is: an endpoint whose only subscription is a typo would silently never be called at all.
 
 Payloads carry identifiers and metadata, never message content. Omitting `secret` sends unsigned deliveries and logs a warning. See [Webhooks](../usage/http-api.md#webhooks) for the payload shape and the signature-verification recipe.

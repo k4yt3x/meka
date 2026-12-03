@@ -89,7 +89,7 @@ Whatever your ChatGPT subscription tier exposes. For the current line-up, see [O
 
 Each request:
 
-1. **Auth header set**: `Authorization: Bearer <access_token>`, `ChatGPT-Account-ID: <workspace_id>` (extracted from the JWT id_token at login), `originator: codex_cli_rs`, and Codex CLI's `User-Agent`, `codex_cli_rs/0.167.0 (<OS> <version>; <arch>) unknown`, naming no terminal, as Codex does when it finds none; the login URL names the same originator. A turn also carries `session-id` and `thread-id`, both the session's id; see [Prompt caching](#prompt-caching).
+1. **Auth header set**: `Authorization: Bearer <access_token>`, `ChatGPT-Account-ID: <workspace_id>` (extracted from the JWT id_token at login), `originator: codex_cli_rs`, and Codex CLI's `User-Agent`, `codex_cli_rs/0.173.0 (<OS> <version>; <arch>) unknown`, naming no terminal, as Codex does when it finds none; the login URL names the same originator. A turn also carries `session-id` and `thread-id`, both the session's id; see [Prompt caching](#prompt-caching).
 2. **Cookie jar enabled**: `chatgpt.com` is fronted by Cloudflare; bot-clearance cookies (`__cf_bm` etc.) persist across requests automatically.
 3. **Body**: standard Responses API JSON: `instructions`, `input` (an array of `message` / `reasoning` / `function_call` / `function_call_output` items), `tools`, optional `reasoning.effort`, plus the two reasoning parameters Codex also sends: `reasoning.summary: "auto"` and `include: ["reasoning.encrypted_content"]`. Both are sent on every request, whether or not `effort` is configured. A turn adds `prompt_cache_key`, the session's id, and a profile's [`cyber_access_program`](#daybreak) adds `access_programs`.
 4. **Stream**: SSE events: `response.output_text.delta` for text, `response.output_item.added` / `…done` for tool calls, `response.reasoning_summary_text.delta` (and `response.reasoning_text.delta`) for thinking, `response.reasoning_summary_part.added` for the break between summary sections, `response.completed` for end-of-turn with token usage.
@@ -100,12 +100,12 @@ Requests are stateless (`store: false`), so the reasoning a model produced is on
 
 The encrypted content is opaque: Meka cannot read it, only replay it. It is stored under a shape that records which provider it came from, so a session recorded here and resumed against Claude does not hand Claude an OpenAI blob (nor the reverse); a block another host sealed goes back here as its summary and reasoning text, without the seal. The summary is the readable part, and what the screen shows as a thinking block.
 
-A session recorded by 0.41 holds its thinking blocks under a shape that names no provider, and Meka does not reshape them when it opens a session. The [one-shot upgrade script](../getting-started/upgrading.md) does it, in a pass over the store you can watch finish, because it has to guess which provider each block came from and reports what it read before it writes. Until it runs, such a block keeps its readable summary and loses its encrypted half, so only its summary goes back.
-
 ### Prompt caching
 
 OpenAI's prompt cache is automatic and unbilled, but a hit needs the request to land on the machine that holds the prefix, and the endpoint routes on the session named in `prompt_cache_key` and the `session-id` header. Meka names the session in both, as Codex does. Measured without them, a conversation whose prefix never changed was served from the cache on one request in four; with them, on nearly every request after the first. The endpoint fills its cache asynchronously, so a tool round that returns within a few seconds of the previous response can still miss. The cached share is the `cache hit` figure in `/status` and the per-turn usage line, read from the `cached_tokens` the endpoint reports inside its input count.
 5. **Token refresh**: when the access token is within 5 minutes of expiry, Meka transparently refreshes it against `auth.openai.com/oauth/token` before the next request.
+
+The sign-in link, the code exchange and the refresh are worded as Codex 0.173.0 words them: the link's parameters and the exchange's form members in Codex's order, and the refresh under Codex's `originator` and user agent with the `refresh_reason` Codex gives, `proactive_expiry` for a token about to expire and `unauthorized_recovery` for one the endpoint rejected. The account reads (`meka account usage`, `whoami` and `stats`) are worded as Codex's backend client words them: the user agent, the token and the account, without the `originator` a completion carries. Codex's `Accept-Encoding` is not copied: the transport names its own, every encoding Meka decodes, Codex's `zstd` and `gzip` among them.
 
 ## Limitations
 

@@ -57,7 +57,7 @@ meka project rename webdev web          # moves its sessions and memories with i
 ### `session`
 
 Manage stored sessions: list or search them, show one in full, export one as Markdown or JSON,
-import a JSON export, fork, rewind, title or pin one, or delete them.
+import a JSON export, fork, rewind or compact one, title or pin one, or delete them.
 
 Every `<SESSION_ID>` is a full id or any unique prefix of one, which is what the listings print.
 
@@ -68,6 +68,7 @@ meka session export <SESSION_ID> [-o <OUTPUT>] [--format <FORMAT>]   # markdown 
 meka session import <INPUT>                           # a JSON export; - reads stdin
 meka session fork <SESSION_ID>                        # prints the copy's id
 meka session rewind <SESSION_ID> [-n <TURNS>]         # default 1
+meka session compact <SESSION_ID> [INSTRUCTIONS]      # a request on the session's profile; keeps nothing verbatim
 meka session set <SESSION_ID> title|pinned <VALUE>      # a title, or true/false
 meka session search <QUERY> [-n <LIMIT>] [--include-children] [--format <FORMAT>]
 meka session remove <SESSION_IDS>...
@@ -186,6 +187,41 @@ meka schedule cancel <ID>
 ```
 
 See [Scheduling](../usage/scheduling.md) for details.
+
+### `task`
+
+Read the background tasks of every session. There is no `cancel`: a task runs in the process that
+has its session open, and is stopped there.
+
+Every `<ID>` is a full id or any unique prefix of one, which is what `list` prints.
+
+```bash
+meka task list [--session <SESSION>] [--status <STATUS>] [--format <FORMAT>]   # all tasks, or one session's or status's
+meka task show <ID> [--format <FORMAT>]   # one task in full, its whole result included
+```
+
+See [Background tasks](../usage/background.md#from-the-shell) for details.
+
+### `inbox`
+
+Read and write a session's inbox, a session another Meka process has open included, though `add`
+refuses one. Every `<SESSION>` is a full id or any unique prefix of one; `withdraw` takes an item's
+whole id, which `list` prints.
+
+```bash
+meka inbox list <SESSION> [--format <FORMAT>]           # the items waiting, oldest first
+meka inbox add <SESSION> <MESSAGE> [--source <NAME>]   # prints the item's id
+meka inbox withdraw <SESSION> <ITEM_ID>
+```
+
+`add` leaves the message as a `followup`, from `--source` when given. No turn opens in the shell's
+process: the item waits for the session's next opening, or for a running `meka serve`, which finds
+it within [`[schedule].poll_interval`](./config-file.md#schedule) and opens a turn on it. Under
+`--format json`, `list` prints what `GET /v1/sessions/{id}/inbox` answers, and an item's
+`retry_until` is its enqueue plus [`[serve].inbox_retry_ceiling`](./config-file.md#serveinbox_retry_ceiling)
+of the installation the command reads, the deadline of a `meka serve` running on it; the screen and
+an editor retry by their own hour, the key's default. See [the inbox](../usage/http-api.md#the-inbox)
+for what the classes and states mean.
 
 ### `acp`
 
@@ -351,8 +387,10 @@ meka --permission workspace --additional-workspace-directory ../shared-assets --
 Deliberately a flag rather than a config key: which directories this run works in is a per-run
 scope, like the working directory itself, not a preference to persist.
 
-A path that does not resolve at startup is reported as a warning and kept, so a build directory that
-does not exist yet joins the workspace the moment it does. A path that is not a directory, or a
+The path is pinned at startup, as it resolves then: a symlink made at it later does not move it.
+A path that does not resolve at startup is reported as a warning and kept, pinned with every
+directory on the way that exists resolved, so a build directory that does not exist yet joins the
+workspace the moment a directory is made there. A path that is not a directory, or a
 system directory the sandbox masks, is refused with a warning: neither can be expressed as a boundary
 by every backend.
 
@@ -388,7 +426,8 @@ inherits it and one given a scope of its own does not.
 meka --permission read --additional-readable-directory ~/reference
 ```
 
-A path that does not resolve is reported as a warning and kept, as the workspace flag's is. The
+The path is pinned at startup, and one that does not resolve is reported as a warning and kept,
+as the workspace flag's is. The
 flag reaches the same hosts the workspace flag does, and is likewise never recorded on the session.
 
 ### `--sandbox-backend <BACKEND>`
@@ -424,7 +463,7 @@ meka --no-stream
 
 ### `--format <FORMAT>`
 
-What a `--oneshot` run writes to stdout: `plain` (the default) streams the answer as text; `json` prints nothing during the turn and one object when it ends. See [One-shot mode](../usage/one-shot-mode.md#json-output) for the object's fields. The flag applies to `--oneshot` alone; a run without it is refused. `meka account usage`, `whoami` and `stats` take the same flag and values, and `meka session export --format` takes `markdown` or `json`.
+What a `--oneshot` run writes to stdout: `plain` (the default) prints the answer's last text block as text when the turn ends; `json` prints one object when it ends. Neither writes anything during the turn. See [One-shot mode](../usage/one-shot-mode.md#json-output) for the object's fields. The flag applies to `--oneshot` alone; a run without it is refused. `meka account usage`, `whoami` and `stats` take the same flag and values, and `meka session export --format` takes `markdown` or `json`.
 
 ```bash
 meka --oneshot -p "what changed?" --format json | jq -r .text

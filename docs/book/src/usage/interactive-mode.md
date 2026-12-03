@@ -100,13 +100,17 @@ runs the empty composer names it: `Steer the agent`, `Queue a followup` or `Inte
 | Class | What Enter does |
 |-------|-----------------|
 | `steer` (default) | Posts the message to the session's inbox; the agent reads it at its next round, between two tool calls or after its reply |
-| `followup` | Holds the message and sends it as the next turn once this one ends |
+| `followup` | Posts the message to the session's inbox for the next turn, which opens once this one ends |
 | `interrupt` | Cuts the answer being streamed and hands the agent the message at once |
 
 **Alt+S** cycles the class for this run;
 [`display.send_class`](../configuration/config-file.md#displaysend_class) sets where it starts. The
 prompt appears in the transcript with its class and reads `waiting` until the agent has read it, or
-until it is withdrawn or given up on.
+until it is withdrawn or given up on. Every class is an inbox item, so what waits survives leaving
+Meka: resumed, the session shows it waiting again, and a turn reads it. Several followups typed during
+one turn are read together by the next, and what waits rides on a prompt you type from its opening.
+Words typed at the instant the session opens a turn of its own on what waited become a followup of
+that turn.
 A slash command that would have to wait on the turn is refused while one runs; see
 [Slash commands](#slash-commands).
 
@@ -205,8 +209,11 @@ opening the result keeps.
 
 Everything else on the transcript is what it was when it happened: the prompts, the checklist as
 it stood (the item in progress marked `›`, the rest `□`, a deferred one `»` with its reason),
-the notices, the stage directions, and `! Interrupted` where a turn was stopped. A slash command's
-answer is not on the transcript at all; see [Slash commands](#slash-commands).
+the notices, the stage directions, `! Interrupted` where a turn was stopped, and what a failed turn
+failed on, in the words the turn's record keeps, live and on a resume alike; live, what the error
+itself says beyond them follows under them, the provider's own text first, which the record leaves
+out. A slash command's answer is not on the transcript at all; see
+[Slash commands](#slash-commands).
 
 ## Folded steps
 
@@ -246,10 +253,11 @@ read beside the screen; **Backspace** on an empty composer drops the last one. *
 with the words once every one is read; pressed before then, it sends nothing and the row above the
 composer says an image is still being read. A photo is drawn the way up it was taken, and so is a
 copy Meka makes of it for the model, shrunk or converted; one sent as it is keeps the orientation it
-records, for the provider to read. A skill or an MCP prompt typed with them takes them, and gives
-them back when it cannot run; any other command is refused while they are attached. The profile has
-to accept images (`[profiles.<name>].vision`), the limits are the HTTP API's, and an image waits for
-the turn to end rather than riding on a steer.
+records, for the provider to read. A skill or an MCP prompt typed with them takes them; any other
+command is refused while they are attached. A prompt, a skill or an MCP prompt that cannot run, or
+whose turn cannot start, gives the images back to the composer, and the line with them unless
+something has been typed since. The profile has to accept images (`[profiles.<name>].vision`), the
+limits are the HTTP API's, and an image waits for the turn to end rather than riding on a steer.
 
 The transcript draws each image sent, live and on a resume, in colored half-block characters, two
 pixels to a row: scaled down to the text width and at most 20 rows, its proportions kept, and
@@ -347,11 +355,17 @@ PgDn and the wheel scroll it, its footer says how many rows are above and below,
 **Enter** closes it, and nothing of it stays on the transcript. What the screen holds the answer to
 works at any time, a turn running or not: the
 listings and pickers (`/skill`, `/memory`, `/schedule`, `/task`, `/session`, `/help`, `/log`), the
-settings (`/permission`, `/approvals`, `/cd`), `/task cancel` and `/schedule cancel`, and `/exit`.
-A command that needs the agent's turn to be over (`/compact`, `/rewind`, `/resume <id>`, `/fork`, `/export`,
-`/title`, `/status`, `/usage`, every `/mcp` verb and prompt, `/skill <name>`,
-`/profile <name>`, `/project open <name>` and `/project close`) is refused while a turn runs, in a panel naming it: stop the turn with Esc
-first, or wait for it to end. `/resume` and `/fork` are refused as well while the session
+settings (`/permission`, `/approvals`, `/title`, `/pin`), `/task cancel` and `/schedule cancel`, and `/exit`.
+A change of level, approvals, title or pin takes effect once the session has served it, a moment after the
+key, and is refused when the session's row cannot record it.
+`/status`, `/usage`, `/import`, `/remove`, `/mcp` and its verbs work while a turn runs too, but
+not while the screen still waits on an answer of its own (a slow `/usage`, an `/mcp login` waiting
+on the browser, a switch, a reload): they are refused then, in a panel naming what it waits on. A
+command that needs the agent's turn to be over (`/compact`, `/rewind`, `/export`, `/cd`,
+`/profile <name>`, `/project open <name>` and `/project close`), and one that leaves the session or
+opens a turn of its own (`/resume <id>`, `/fork`, `/skill <name>` and an MCP prompt), is refused
+while a turn runs, in a panel naming it: stop the turn with Esc first, or wait for it to end.
+`/resume` and `/fork` are refused as well while the session
 still runs a background task or a sub-agent, which reports to the session it started in; the panel
 says how to stop them. What a command *does* (set a level, change directory,
 cancel a schedule) is one dimmed `•` row on the transcript. What a command has to *say back* instead, a
@@ -360,7 +374,7 @@ refusal, a failure or an empty list, is a panel as well, closed with Esc, and le
 the transcript: a warning is a row as it happens, and the debug lines around it are there to read
 without restarting.
 
-A bare `/permission`, `/approvals`, `/profile`, `/project` or `/resume` is a **picker**: the choices in a panel with the
+A bare `/permission`, `/approvals`, `/pin`, `/profile`, `/project` or `/resume` is a **picker**: the choices in a panel with the
 cursor on the current one, Up and Down (or **j** and **k**) to move it, PgUp and PgDn to move it by
 a page, Ctrl+Home and Ctrl+End to the ends, **Enter** to apply, **Esc** to leave it as it was. In `/resume`'s list, **/** starts typing a filter that keeps only the rows
 matching the text; **Esc** stops typing and keeps the filter, and a second **Esc** closes the list. With an argument each sets the value directly. A bare `/skill`, `/memory`, `/task` or
@@ -375,14 +389,17 @@ with their state, and **Enter** offers reconnect, login and logout for the picke
 | `/exit` (or `/quit`) | Leave |
 | `/session` | Show the current session id |
 | `/title [text]` | Show this session's title, or set it |
+| `/pin [on\|off]` | Pick or set whether this session is [pinned](./sessions.md#pinning-a-session) |
 | `/permission [level]` | Pick or set the permission level |
 | `/approvals [on\|off]` | Pick or set whether calls above the level are submitted for approval |
 | `/profile [name]` | Pick or set the profile this session runs on |
 | `/project [open <name>\|close]` | Pick, open or close the [project](./projects.md) this session is on |
 | `/resume [session]` | Pick a session to switch to, or switch to one by id or unique prefix |
+| `/remove <session>` | Remove a stored session |
 | `/compact [instructions]` | Summarize and compact the session, optionally saying what to keep |
 | `/rewind [N]` | Drop the last N turns from the conversation (default 1) |
 | `/export` | Export the current session as Markdown |
+| `/import <file>` | Import a session from a JSON export |
 | `/fork` | Fork this session and continue in the copy |
 | `/cd [path]` | Change working directory (bare: back to where Meka started) |
 | `/skill [name] [extra]` | Pick a skill to run, or run one by name with extra context |
@@ -400,10 +417,19 @@ with their state, and **Enter** offers reconnect, login and logout for the picke
 | `/usage` | Show account rate-limit usage (subscription backends) |
 
 Some of the grammar the table compresses: a bare `/mcp` is `/mcp list`, and the picker shows each
-server's live state (`pending` / `connected` / `failed` / `disabled`); `/task cancel all` is
-accepted for `--all`; `/schedule cancel`, `/task cancel` and the two `show`s take an id or any
-unique prefix; `/cd ~` still goes home; `/export` writes `session-<id>.md` in the working directory
-and prints where it landed; `/skill <name>` prepends anything typed after the name to the skill body,
+server the session's MCP client holds with its live state (`pending` / `connected` / `failed` /
+`disabled`), and a reconnect of one still pending says its state; `/task cancel all` is
+accepted for `--all`, and cancelling a task that has already finished says so; a schedule's row in
+the `/schedule` picker says `held` when its gate says it cannot fire; `/schedule cancel`,
+`/task cancel` and the two `show`s take an id or any unique prefix; `/remove <session>` takes a
+session's id or unique prefix as `/resume` does, and refuses the session the screen is on; `/cd ~`
+still goes home; `/export` writes `session-<id>.md` in the directory Meka was started in, not the
+one `/cd` moved to, and prints its full path; `/import <file>` reads a relative path from the
+session's working directory, the one `/cd` moved to, and `~` as
+home, as `/cd` does, imports the [archive](./sessions.md#importing-a-session) as
+`meka session import` does without `--profile`, and names the root it wrote for `/resume`, leaving
+the screen on the session it is on; `/title` and `/pin` before the first turn say there is no
+session yet; `/skill <name>` prepends anything typed after the name to the skill body,
 and the transcript shows `Running skill '<name>'` with those words under it, live and on a resume,
 as it does `Running prompt '<server>:<prompt>'` for an MCP prompt;
 `/memory` lists memories most important first; `/mcp login <server>` puts the authorization URL
@@ -414,7 +440,7 @@ Typing `/` opens the list of commands above the composer, each with its descript
 narrows as you type. **Up** and **Down** move the pick, **Enter** runs the picked command, **Tab**
 fills it in so you can go on to an argument, and **Esc** closes the list until you type again. An
 argument's list opens the same way: permission levels for `/permission`, `on`/`off` for
-`/approvals`, configured profile names for `/profile`, `open` and `close` then the project names
+`/approvals` and `/pin`, configured profile names for `/profile`, `open` and `close` then the project names
 for `/project`, installed skill names for `/skill`, the
 subcommands and configured servers for `/mcp`, and directory paths for `/cd` (Tab after a completed
 directory drills into its subdirectories).
@@ -474,7 +500,7 @@ The `/compact` command asks the LLM to summarize the entire conversation, then r
 
 After compacting, the session continues with the summary as context. The pre-compaction messages are never deleted: they stay in the underlying event log on disk (the model just no longer sees them). `meka session export` walks that full log, so an export always contains the entire conversation including the compacted-away turns, with a marker at each compaction point.
 
-Every compaction, this command's and the automatic ones, leaves a boundary on the transcript: a dim rule across the screen labeled `→← Context compacted`. While one runs, the working row reads `Compacting the conversation`. The rule starts with `▸`: click it, or pick it with **Alt+Up** and press **Enter**, to open what the compaction did on a shade under it. First comes what set it going (`Compacted the conversation on user request`, `Autocompacted the conversation after context usage crossed the ceiling`, `The agent compacted the conversation`), then what departed from the ordinary case, when anything did: that no recent turns were kept after the summary, so the summary is all the agent has of the conversation, or that the standalone summarizer wrote it rather than the agent. Then the checkpoint turn's thinking and calls (the memories it wrote, with their changes), each of which opens on its own as any call does, and last the summary the agent now reads in place of the conversation. A compaction before 0.88 recorded only the names of the memories its checkpoint wrote, so it opens to those and its summary. A resumed session shows the same rows, read back from the log.
+Every compaction, this command's and the automatic ones, leaves a boundary on the transcript: a dim rule across the screen labeled `→← Context compacted`. While one runs, the working row reads `Compacting the conversation`. The rule starts with `▸`: click it, or pick it with **Alt+Up** and press **Enter**, to open what the compaction did on a shade under it. First comes what set it going (`Compacted the conversation on user request`, `Autocompacted the conversation after context usage crossed the ceiling`, `The agent compacted the conversation`), then what departed from the ordinary case, when anything did: that no recent turns were kept after the summary, so the summary is all the agent has of the conversation, or that the standalone summarizer wrote it rather than the agent. Then the checkpoint turn's thinking and calls (the memories it wrote, with their changes), each of which opens on its own as any call does, and last the summary the agent now reads in place of the conversation. A compaction whose record holds no checkpoint turn opens to the names of the memories its checkpoint wrote and its summary. A resumed session shows the same rows, read back from the log.
 
 ### `/rewind`
 
@@ -549,8 +575,10 @@ You can leave Meka in any of these ways:
 
 Leaving while the agent is working stops the turn first, so nothing keeps running once the screen
 is gone; a `!command` still running is killed, and background tasks are stopped on the way out,
-with how many said. A followup still held is not sent, whether Meka is left this way or ended by a
-hangup or SIGTERM. On Windows, Ctrl+Break and closing the console window end Meka as those do.
+with how many said. What waits in the inbox stays there for the session's next turn, whether Meka
+is left this way or ended by a hangup, SIGTERM, or a terminal that goes away, which ends the turn as
+a hangup does. A turn that ignores its stop does not hold the way out: a press or a signal bounds
+it. On Windows, Ctrl+Break and closing the console window end Meka as those do.
 
 The screen hands the terminal back as it found it. The session's id is printed on the way out
 when [`display.show_session_id_on_exit`](../configuration/config-file.md#displayshow_session_id_on_exit)
@@ -564,6 +592,8 @@ ladder, and presses escalate:
 1. The first press cancels the current turn: the request in flight is dropped and any shell command the turn spawned is killed. A compaction the turn was running stops with it, its summary request included; a `/compact` you asked for still gets its summary. Background tasks keep running, because a keystroke aimed at the answer on screen should not lose a twenty-minute build.
 2. A second press during the same turn stops every running background task, records each as canceled, and says how many it stopped.
 3. A third press leaves, the way `/exit` does: what was canceled is given its moment to unwind, the background tasks are stopped, and the exit status is 130.
+
+Each press counts on the turn its stop found. A press made while the session has not answered the one before it, stuck in a call, counts at once, so the second and third presses still stop the background tasks and leave.
 
 The count starts over with each new turn, so the first press of the next turn cancels that turn whatever happened during the last one, and it ends with the turn: a press during a wait that is not a turn (`/usage`, a stuck `/mcp reconnect`) starts a count of its own from the first step. When nothing is running, Esc goes back to the bottom of the transcript, and Ctrl+C clears a composer with text in it; on an empty one it counts on the ladder, so a second press stops the background tasks and a third leaves.
 
@@ -585,5 +615,8 @@ declines. A message longer than either question scrolls with the same keys. Unde
 message fits, those keys scroll the transcript, as they do with no question open.
 
 While any of these is open, Esc answers it rather than stopping the turn; Ctrl+C stops the turn,
-which withdraws the question. Questions are put one at a time: when two tool calls dispatched
-together both ask, the second waits until the first is answered.
+which withdraws the turn's questions and an `/mcp login`'s paste field. A question a background
+task asked is not the turn's: it stays to be answered. Questions are put one at a time: when two
+tool calls dispatched together both ask, the second waits until the first is answered. A command's
+answer that arrives while a question is open, the `/mcp` picker included, never takes the
+question's place: it is said in the hint above the question instead.

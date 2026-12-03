@@ -71,7 +71,7 @@ the text, which the screen draws as `Thinking · 150 tokens`. `redacted` sends t
 and replays them verbatim, so multi-turn reasoning continuity is maintained. With thinking off
 nothing is displayed and the redaction beta is sent, as Claude Code does.
 
-A stored block records that its signature is Claude's, so resuming the session under an OpenAI profile does not replay a Claude signature as encrypted reasoning. The rule runs the other way as well: a thinking block with no signature, sealed by the Responses API or returned unsigned by an Anthropic-compatible endpoint, is left out of a Claude request, because the protocol requires one. A block returned with an empty signature, as OpenRouter returns one for a model that does not sign, goes back with it; an endpoint that cannot verify it is answered as [a rejected signature](../usage/sessions.md#rewinding-a-session) is, and so is a `redacted_thinking` block it cannot verify, such as one OpenRouter returns for Gemini. A session recorded by 0.41 holds its blocks under a shape that names no provider, and Meka does not reshape them when it opens a session; the [one-shot upgrade script](../getting-started/upgrading.md) does. Until it runs, such a block keeps its readable text and loses its signature, so those turns are not replayed as verified reasoning.
+A stored block records that its signature is Claude's, so resuming the session under an OpenAI profile does not replay a Claude signature as encrypted reasoning. The rule runs the other way as well: a thinking block with no signature, sealed by the Responses API or returned unsigned by an Anthropic-compatible endpoint, is left out of a Claude request, because the protocol requires one. A block returned with an empty signature, as OpenRouter returns one for a model that does not sign, goes back with it; an endpoint that cannot verify it is answered as [a rejected signature](../usage/sessions.md#rewinding-a-session) is, and so is a `redacted_thinking` block it cannot verify, such as one OpenRouter returns for Gemini.
 
 ### `device_id`
 
@@ -107,6 +107,8 @@ The OAuth client id defaults to Claude Code's client id but can be overridden pe
 
 **Token refresh URL:** defaults to `https://platform.claude.com/v1/oauth/token`. Configurable via `oauth_token_url` on the account.
 
+**Refresh scope:** a refresh names its scope as Claude Code's does. On an account that keeps Claude Code's client id it asks for `user:profile`, `user:inference`, `user:sessions:claude_code`, `user:mcp_servers`, `user:file_upload` and `user:plugins`, then those of `user:projects:read`, `user:projects:write` and `user:privacy_consents:write` the token already carries. When the authorization server answers `invalid_scope`, Meka asks once more: for the scopes the token carries, or with no scope when none are recorded, which asks for the grant as it stands. On an account with a `client_id` of its own a refresh asks for the scopes the token carries, and names none until they are recorded. The scopes a token carries are what the server stated when it issued the token, at the login or the last refresh, and are kept with it in the store.
+
 ## Supported models
 
 Any model your Claude Code subscription exposes. For the current line-up and their retirement dates, see [Anthropic's models overview](https://docs.claude.com/en/docs/about-claude/models/overview); `meka profile add` suggests `claude-opus-5-5` for a profile on a Claude account.
@@ -124,9 +126,10 @@ Meka forwards the model string verbatim and doesn't gate which strings are valid
 - `anthropic-beta: <comma-separated beta list>` (computed per request, see below)
 - `x-app: cli`
 - `User-Agent: claude-cli/<version> (external, cli)`
-- `X-Claude-Code-Session-Id: <uuid>`: the session's id, and on a sub-agent's request the id of the session at the root of its family, so a conversation and its sub-agents are one session to the endpoint; an account call (usage, profile), which belongs to no session, carries an id minted once per process
+- `X-Claude-Code-Session-Id: <uuid>`: the session's id, and on a sub-agent's request the id of the session at the root of its family, so a conversation and its sub-agents are one session to the endpoint
 - Stainless SDK identification headers (`x-stainless-*`)
 - `x-claude-code-request-class`: `main` for a turn of the conversation, `subagent` for a sub-agent's turn (with `x-claude-code-agent-type: general-purpose`, the built-in agent an `Agent` call without a custom definition runs), `compaction` for a compaction's requests
+- `x-claude-1p-request-class`: the same request under Claude Code's first-party name for its class: `main` for a turn of the conversation and for every compaction's requests, `blocking-subagent` for a sub-agent's turn
 - `x-claude-code-agent-id`: on every request a sub-agent makes, its compaction's included, an id in Claude Code's sub-agent shape (`a` and sixteen hex digits) derived from the sub-agent's session; `x-claude-code-parent-agent-id` on a nested sub-agent's, naming the sub-agent that spawned it
 - `x-claude-code-prompt-id`: the same id the billing header's `cc_prompt_id` carries, on every request that has one, which a compaction's do not
 - `x-claude-code-prev-tool-durations`: on the request after a tool round, `name=milliseconds` per call the round ran, `;`-separated, in dispatch order
@@ -134,11 +137,25 @@ Meka forwards the model string verbatim and doesn't gate which strings are valid
 - `x-cc-context-compacted` and `x-claude-code-context-compacted`: the same word on the conversation's first request after a compaction
 - `x-claude-code-sandy-plover`: on every request, the tools the session and its sub-agents have called, each once and first call first (a call counts once it reaches its tool, refused or not; a name no tool answers to never does, nor a tool this backend does not carry), as a JSON array of `{"name": …}` with `"mcp": true` on an MCP server's tool; `[]` before the first call. The list survives a compaction and a resume. A name outside `A-Z`, `a-z`, `0-9` and `_.:-`, or longer than 256 bytes, is listed as `unreadable-tools-used-before-summary`. Past 64 entries or 7168 bytes the list opens on that name and carries as many of the rest as fit
 
-These are what Claude Code 2.1.322 says about each request; for the two compaction facts it keeps a first-party name and a gateway-hint name and sends both.
+These are what Claude Code 2.1.334 says about each request; for the two compaction facts it keeps a first-party name and a gateway-hint name and sends both.
+
+### Account and token requests
+
+The requests outside a conversation are the ones Claude Code 2.1.334 makes through its HTTP library rather than its API client, and Meka words them the same way. Each carries `Accept: application/json, text/plain, */*` and `Accept-Encoding: gzip, deflate, br`, none of the headers above, and:
+
+| Request | Made by | Also carries |
+|---|---|---|
+| `POST {oauth_token_url}` | a login's code exchange, a refresh | `Content-Type: application/json`, `User-Agent: axios/1.15.2` |
+| `GET /api/oauth/usage` | `meka account usage`, `/usage` | `Content-Type: application/json`, `User-Agent: claude-cli/<version> (external, cli)`, `Authorization`, `anthropic-beta: oauth-2025-04-20` |
+| `GET /api/oauth/profile` | `meka account whoami` | `Content-Type: application/json`, `User-Agent: claude-code/<version>`, `Authorization`, `Cache-Control: no-cache` |
+| `GET /api/oauth/claude_cli/roles` | `meka account whoami` | `User-Agent: claude-code/<version>`, `Authorization` |
+| `GET /api/organization/claude_code_first_token_date` | `meka account stats` | `User-Agent: claude-cli/<version> (external, cli)`, `Authorization`, `anthropic-beta: oauth-2025-04-20` |
+
+The body of a token request lists its members in Claude Code's order: `grant_type`, `code`, `redirect_uri`, `client_id`, `code_verifier`, `state` for a code exchange, and `grant_type`, `refresh_token`, `client_id`, `scope` for a refresh. One header differs from the client's: its `Accept-Encoding` also names `compress`, which Meka does not decode and so does not offer.
 
 ### Beta header
 
-Composed dynamically from the model, window and thinking settings, mirroring Claude Code's own assembly. Order is significant; the list below matches the Claude Code 2.1.322 interactive-CLI wire capture on Opus 5.5 (tools present, thinking on, display summarized) exactly; the `updates` display adds its beta, captured on 2.1.301:
+Composed dynamically from the model, window and thinking settings, mirroring Claude Code's own assembly. Order is significant; the list below matches the Claude Code 2.1.334 interactive-CLI wire capture on Opus 5.5 (tools present, thinking on, display summarized) exactly; the `updates` display adds its beta, captured on 2.1.301:
 
 | Beta | When |
 |------|------|
@@ -155,7 +172,7 @@ Composed dynamically from the model, window and thinking settings, mirroring Cla
 | `thinking-token-count-2026-05-13` | Any modern Claude (4.x+) |
 | `advanced-tool-use-2025-11-20` | When the request carries tools (Meka always does) |
 | `effort-2025-11-24` | Every model that takes an effort at all, whether or not the profile set one |
-| `fallback-credit-2026-06-01` | A compaction's requests only. Claude Code 2.1.322 arms it on a turn only while its UI shows a fallback model, which the capture never did, and on a compaction whenever the model has a refusal fallback in its catalog; it only advertises that the server may answer with a fallback credit, and Meka sends no `fallbacks` of its own |
+| `fallback-credit-2026-06-01` | A compaction's requests only. Claude Code 2.1.334 arms it on a turn only while its UI shows a fallback model, which the capture never did, and on a compaction whenever the model has a refusal fallback in its catalog; it only advertises that the server may answer with a fallback credit, and Meka sends no `fallbacks` of its own |
 | `thinking-binding-controls-2026-08-01` | Any modern Claude with thinking on. Nothing in the body goes with it: Claude Code leaves the binding behavior to the server |
 | `thinking-display-updates-2026-08-18` | Any modern Claude with thinking on under `thinking_display = "updates"`, paired with `thinking.display = "updates"` |
 | `extended-cache-ttl-2025-04-11` | Every request but a compaction's and a sub-agent's, which take the API's own TTL; see [Cache control](#cache-control) |
@@ -206,7 +223,7 @@ Claude Code never leaves `output_config.effort` to the server on a model that ta
 | profile sets nothing | `medium` |
 | model takes no effort | nothing, and no beta; a configured value is dropped with a warning |
 
-One value for every model, not a copy of that table. `medium` is what the 2.1.322 table says for Opus 5.5, the model `meka profile add` suggests, and for Sonnet 5.5, Haiku 5.5, Fable 5.2 and Mythos 5.2; Opus 4.7 says `xhigh`, the other entries say `high`, and `high` is what Claude Code falls back to for any model the table gives none. Carrying the per-model figures instead would add facts about Anthropic's data that go stale on their release schedule and buy nothing, because the server cannot tell a default Meka chose from a value you configured. Models that take no effort at all are the Claude 3.x line, Opus 4.0/4.1, Sonnet 4.0/4.5 and Haiku 4.5.
+One value for every model, not a copy of that table. `medium` is what the 2.1.334 table says for Opus 5.5, the model `meka profile add` suggests, and for Sonnet 5.5, Haiku 5.5, Fable 5.2 and Mythos 5.2; Opus 4.7 says `xhigh`, the other entries say `high`, and `high` is what Claude Code falls back to for any model the table gives none. Carrying the per-model figures instead would add facts about Anthropic's data that go stale on their release schedule and buy nothing, because the server cannot tell a default Meka chose from a value you configured. Models that take no effort at all are the Claude 3.x line, Opus 4.0/4.1, Sonnet 4.0/4.5 and Haiku 4.5.
 
 A value you configure is absolute. Claude Code silently lowers `xhigh` or `max` to `high` on a model whose bundled entry lacks the capability; Meka does not, because that table is a snapshot of someone else's system and quietly overriding what you asked for on the strength of it is worse than letting the API answer.
 

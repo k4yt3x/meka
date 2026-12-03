@@ -1,0 +1,559 @@
+//! `session/prompt`'s content: what the editor sends converted to what the model reads, the slash
+//! commands it may open with, the local commands' text, and what the answer carries.
+
+use std::sync::Arc;
+
+use agent_client_protocol::v1::schema::{
+    AvailableCommand, AvailableCommandInput, AvailableCommandsUpdate, ContentBlock,
+    EmbeddedResource, EmbeddedResourceResource, ImageContent, ResourceLink, SessionUpdate,
+    StopReason, UnstructuredCommandInput, Usage,
+};
+use meka_host::CommandWords;
+
+use super::{
+    errors::{acp_error_text, internal_error, invalid_params_error},
+    options::level_display_name,
+};
+
+/// What an editor's prompt says as one string, its parts' text a newline apart, for the local
+/// commands to recognize: a command with a resource attached is not one.
+pub(super) fn sent_text(parts: &[meka_base::conversation::ContentBlock]) -> String {
+    parts
+        .iter()
+        .filter_map(|part| match part {
+            meka_base::conversation::ContentBlock::Text { text, .. }
+            | meka_base::conversation::ContentBlock::Resource { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+/// The name a resource is shown by when the editor sent its contents without one: the last
+/// segment of its URI, which for a file is its name.
+fn resource_name(uri: &str) -> String {
+    uri.trim_end_matches('/')
+        .rsplit('/')
+        .next()
+        .filter(|segment| !segment.is_empty())
+        .unwrap_or(uri)
+        .to_string()
+}
+/// Append a ` mime="..."` attribute to a resource/resource_link tag when one is present.
+pub(super) fn push_mime_attr(tag: &mut String, mime: &Option<String>) {
+    if let Some(mime) = mime {
+        tag.push_str(&format!(" mime=\"{mime}\""));
+    }
+}
+/// Render an ACP embedded resource (an @-mention's inlined contents) as a `<resource>` tag for the
+/// prompt body. Text resources inline their contents; binary (blob) resources emit a self-closing
+/// marker without the (potentially huge) payload, so the model still learns the reference exists.
+///
+/// A distinct `<resource>` tag (not `<context>`) is deliberate: `<context>` is what the agent's own
+/// per-turn block is called, and a prompt must not read as one. A `<resource>` tag round-trips
+/// through history replay exactly like `<resource_link>` does.
+pub(super) fn format_embedded_resource(embedded: &EmbeddedResource) -> String {
+    match &embedded.resource {
+        EmbeddedResourceResource::TextResourceContents(text) => {
+            let mut tag = format!("<resource uri=\"{}\"", text.uri);
+            push_mime_attr(&mut tag, &text.mime_type);
+            tag.push('>');
+            tag.push_str(&text.text);
+            tag.push_str("</resource>");
+            tag
+        }
+        EmbeddedResourceResource::BlobResourceContents(blob) => {
+            let mut tag = format!("<resource uri=\"{}\"", blob.uri);
+            push_mime_attr(&mut tag, &blob.mime_type);
+            tag.push_str(" encoding=\"base64\"/>");
+            tag
+        }
+        // `EmbeddedResourceResource` is `#[non_exhaustive]`; a future variant we can't introspect
+        // still gets a bare marker so the prompt stays well-formed.
+        _ => "<resource/>".to_string(),
+    }
+}
+/// An ACP embedded resource as the block the turn's message carries: the tag
+/// [`format_embedded_resource`] renders, beside the URI and the name an editor shows it by.
+pub(super) fn embedded_resource_block(
+    embedded: &EmbeddedResource,
+) -> meka_base::conversation::ContentBlock {
+    let uri = match &embedded.resource {
+        EmbeddedResourceResource::TextResourceContents(text) => text.uri.clone(),
+        EmbeddedResourceResource::BlobResourceContents(blob) => blob.uri.clone(),
+        _ => String::new(),
+    };
+    // A kind this build cannot read names nothing, and is shown by what it is.
+    let name = if uri.is_empty() {
+        "resource".to_string()
+    } else {
+        resource_name(&uri)
+    };
+    meka_base::conversation::ContentBlock::Resource {
+        name,
+        uri,
+        text: format_embedded_resource(embedded),
+    }
+}
+/// An ACP resource link as the block the turn's message carries: a `<resource_link>` tag
+/// carrying the link's name, URI and description, since Meka does not fetch it.
+pub(super) fn resource_link_block(link: &ResourceLink) -> meka_base::conversation::ContentBlock {
+    let mut tag = format!("<resource_link name=\"{}\" uri=\"{}\"", link.name, link.uri);
+    push_mime_attr(&mut tag, &link.mime_type);
+    tag.push('>');
+    if let Some(description) = &link.description {
+        tag.push_str(description);
+    }
+    tag.push_str("</resource_link>");
+    meka_base::conversation::ContentBlock::Resource {
+        uri: link.uri.clone(),
+        name: link.name.clone(),
+        text: tag,
+    }
+}
+/// Decode an ACP image content block into Meka's internal [`meka_base::image::ImageSource`] via the
+/// shared client-image pipeline, so ACP and the HTTP API enforce the same limits.
+///
+/// Off the runtime, for the reason `file_read` and `web_fetch` document at their own call sites:
+/// the pipeline base64-decodes and then decodes the image to verify it, which is tens of
+/// milliseconds of pure CPU on a multi-megapixel screenshot, and on the runtime it blocks every
+/// other task on that worker. The editor pasting one attachment must not stall an unrelated
+/// session's stream.
+pub(super) async fn decode_acp_image(
+    image: &ImageContent,
+) -> Result<meka_base::image::ImageSource, String> {
+    let data = image.data.clone();
+    let mime_type = image.mime_type.clone();
+    tokio::task::spawn_blocking(move || meka_base::image::decode_base64_image(&data, &mime_type))
+        .await
+        .map_err(|error| format!("failed to decode the image: {error}"))?
+}
+/// A local command an editor sent: its name, and what its words ask for a command whose words are
+/// read.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct LocalCommand {
+    pub(super) name: &'static str,
+    pub(super) words: Option<CommandWords>,
+}
+
+/// The local command `prompt_text` is, if it is one: a command whose words are read, bare or with
+/// words that are one of its shapes; any other alone on its line. Other words after a command leave
+/// the prompt to the model.
+pub(super) fn local_command(prompt_text: &str) -> Option<LocalCommand> {
+    let (name, extra) = split_acp_slash(prompt_text)?;
+    let command = meka_host::COMMANDS
+        .iter()
+        .find(|command| command.editor_help.is_some() && command.name == name)?;
+    let words = match CommandWords::read(command.name, &extra) {
+        Some(read) => Some(read?),
+        None if meka_base::text::is_blank(&extra) => None,
+        None => return None,
+    };
+    Some(LocalCommand {
+        name: command.name,
+        words,
+    })
+}
+
+/// What a local command answers the editor with.
+pub(super) enum LocalAnswer {
+    /// A listing or a report, set in a fenced block.
+    Fenced(String),
+    /// What an act did, as one plain line.
+    Line(String),
+}
+
+impl LocalAnswer {
+    /// A listing or a report of `text`, whose closing line breaks the fence takes the place of.
+    pub(super) fn fenced(text: &str) -> Self {
+        Self::Fenced(text.trim_end().to_string())
+    }
+
+    /// The update that shows it.
+    pub(super) fn update(&self) -> SessionUpdate {
+        match self {
+            Self::Fenced(output) => local_command_update(output),
+            Self::Line(line) => line_update(line),
+        }
+    }
+}
+
+/// A plain `line` of Meka's as the editor is shown it: what a local command did, live, and the
+/// same line where a replay reaches what it did, a paragraph of its own beside whatever reply it
+/// lands in.
+pub(super) fn line_update(line: &str) -> SessionUpdate {
+    super::messages::own_paragraph(line)
+}
+/// The `/usage` output for an account's usage as it was `fetched`.
+pub(super) fn usage_text(
+    fetched: meka_base::error::Result<Option<meka_runtime::doors::AccountUsage>>,
+    relay_provider_errors: bool,
+) -> String {
+    match fetched {
+        Ok(Some(usage)) => meka_host::render::format_account_usage(&usage),
+        Ok(None) => "Account usage is not available for this backend.".to_string(),
+        Err(error) => format!(
+            "failed to fetch usage: {}",
+            acp_error_text(&error, relay_provider_errors)
+        ),
+    }
+}
+/// The `/status` output of a session at `level` whose status block is `body`.
+pub(super) fn status_text(level: meka_base::permission::Permission, body: &str) -> String {
+    format!(
+        "Session status\n  Permission:      {}\n{body}",
+        level_display_name(level),
+    )
+    .trim_end()
+    .to_string()
+}
+/// The `/mcp` output for `servers`, each by its name and its state, none for one that went.
+pub(super) fn mcp_list_text(
+    servers: Vec<(String, Option<meka_runtime::doors::ServerState>)>,
+) -> String {
+    if servers.is_empty() {
+        return "No MCP servers.".to_string();
+    }
+    let mut out = String::from("MCP servers\n");
+    for (name, state) in servers {
+        let status = match state {
+            // The name travels and the reason does not: a connector's reason can carry a
+            // spawn command line, which is for the terminal `meka acp` runs in.
+            Some(meka_runtime::doors::ServerState::Failed { .. }) => {
+                "failed; the reason is in the Meka log".to_string()
+            }
+            Some(other) => other.label().to_string(),
+            None => "unknown".to_string(),
+        };
+        out.push_str(&format!("  {name}: {status}\n"));
+    }
+    out.truncate(out.trim_end().len());
+    out
+}
+/// The `available_commands_update` of the local commands and the skills `snapshot` holds: a local
+/// command whose words are read carries its words' hint as its input, and any other none.
+pub(super) fn available_commands(snapshot: &meka_base::skills::SkillIndex) -> SessionUpdate {
+    let mut commands: Vec<AvailableCommand> = meka_host::COMMANDS
+        .iter()
+        .filter_map(|command| {
+            let offered = AvailableCommand::new(command.name, command.editor_help?);
+            Some(if CommandWords::is_read_for(command.name) {
+                offered.input(AvailableCommandInput::Unstructured(
+                    UnstructuredCommandInput::new(command.arg_hint),
+                ))
+            } else {
+                offered
+            })
+        })
+        .collect();
+    commands.extend(
+        snapshot
+            .skills
+            .iter()
+            .filter(|skill| {
+                !meka_host::COMMANDS
+                    .iter()
+                    .any(|command| command.editor_help.is_some() && command.name == skill.name)
+            })
+            .map(|skill| {
+                // Sanitized, like every other place a skill description is shown. The store hands
+                // back the file's bytes, so this is a render boundary: a description carrying a
+                // bidi override or a control character would otherwise reach the editor's command
+                // palette over JSON-RPC and be drawn by whatever renders it.
+                AvailableCommand::new(
+                    skill.name.clone(),
+                    meka_base::memory::render_description_for_model(&skill.description),
+                )
+                .input(AvailableCommandInput::Unstructured(
+                    UnstructuredCommandInput::new("additional context (optional)"),
+                ))
+            }),
+    );
+    SessionUpdate::AvailableCommandsUpdate(AvailableCommandsUpdate::new(commands))
+}
+/// Outcome of running a slash-command parse against an ACP `session/prompt`'s text. Carries enough
+/// detail for the prompt handler to either continue with the resolved text or surface a JSON-RPC
+/// error explaining what went wrong.
+#[derive(Debug)]
+pub(super) enum SlashInvocationError {
+    /// The already-composed reason from [`meka_base::skills::SkillIndex::unavailable`], so this
+    /// path distinguishes a name nobody wrote from a `SKILL.md` that will not parse rather than
+    /// calling both "unknown skill".
+    SkillNotFound(String),
+    SkillLoadFailed {
+        name: String,
+        source: String,
+    },
+}
+impl std::fmt::Display for SlashInvocationError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            SlashInvocationError::SkillNotFound(reason) => write!(f, "{reason}"),
+            SlashInvocationError::SkillLoadFailed { name, source } => {
+                write!(f, "failed to load skill '{name}': {source}")
+            }
+        }
+    }
+}
+/// Split an ACP prompt that looks like `/<name> [extra]` into the command name and the remainder.
+/// Returns `None` if the input isn't in that shape, i.e. doesn't start with `/`, has only
+/// whitespace after the slash, or contains a newline before the first whitespace (heuristic: a real
+/// slash command never spans lines, but pasted content might).
+pub(super) fn split_acp_slash(prompt_text: &str) -> Option<(String, String)> {
+    let rest = prompt_text.strip_prefix('/')?;
+    if rest.is_empty() || rest.starts_with(char::is_whitespace) {
+        return None;
+    }
+    Some(match rest.split_once(char::is_whitespace) {
+        Some((name, extra)) => (name.to_string(), extra.trim().to_string()),
+        None => (rest.to_string(), String::new()),
+    })
+}
+/// Intercept a `/<skill-name> [extra]` invocation that opens an ACP prompt, among the skills
+/// `index` answers, each skill's body read by `body`: the index is read only for a prompt that
+/// names a skill. Returns the one block that takes the place of every part, or `None` when they
+/// stay as they are:
+///
+/// - Non-slash input: `None`.
+/// - Slash followed by a name that isn't a syntactically valid skill identifier (e.g. a pasted path
+///   like `/etc/hosts` or a `//` comment): `None`, so the model sees it.
+/// - `/<skill-name>` matching an installed skill: the invocation of all that follows the name, the
+///   words and the resources attached among them, so the model reads the whole request ahead of the
+///   skill's body as [`meka_base::skills::invocation`] composes it, and a history shows the words
+///   with each resource as its mention.
+/// - `/<name>` with a syntactically valid skill name but no installed skill of that name:
+///   `SkillNotFound`. The caller sends the original text to the model rather than failing the
+///   prompt, because `/usr local lib` parses the same way.
+pub(super) async fn invocation_in(
+    parts: &[meka_base::conversation::ContentBlock],
+    index: impl AsyncFnOnce() -> Arc<meka_base::skills::SkillIndex>,
+    body: impl AsyncFnOnce(&meka_base::skills::Skill) -> Result<String, String>,
+) -> Result<Option<meka_base::conversation::ContentBlock>, SlashInvocationError> {
+    let Some((meka_base::conversation::ContentBlock::Text { text: opening, .. }, rest)) =
+        parts.split_first()
+    else {
+        return Ok(None);
+    };
+    let Some((name, extra)) = split_acp_slash(opening) else {
+        return Ok(None);
+    };
+    // Anything that doesn't even look like a skill identifier was never going to match. Pass
+    // through so pasted paths and code comments reach the model unchanged.
+    //
+    // Narrower than the rule the delete doors apply, on purpose: those decide whether a name is
+    // safe to act on, and this decides whether the user meant a skill at all. A skill whose name
+    // predates the spec still resolves (`/My_Skill`), but a line like `/v1.2 of the API` stays
+    // prose rather than becoming "no such skill".
+    if !meka_base::skills::looks_like_skill_invocation(&name) {
+        return Ok(None);
+    }
+    // A local command with words after it, which `local_command` leaves for the model.
+    if meka_host::COMMANDS
+        .iter()
+        .any(|command| command.editor_help.is_some() && command.name == name)
+    {
+        return Ok(None);
+    }
+    let snapshot = index().await;
+    let Some(skill) = snapshot.find(&name) else {
+        return Err(SlashInvocationError::SkillNotFound(
+            snapshot.unavailable(&name),
+        ));
+    };
+    let body = body(skill)
+        .await
+        .map_err(|source| SlashInvocationError::SkillLoadFailed {
+            name: name.clone(),
+            source,
+        })?;
+    // The words after the name as typed, so a mention reads where it was attached among them.
+    let typed = opening
+        .strip_prefix('/')
+        .and_then(|rest| rest.strip_prefix(name.as_str()))
+        .unwrap_or(&extra)
+        .trim_start();
+    let (mut directive, mut words) = (typed.to_string(), typed.to_string());
+    // Two text blocks side by side are two lines, as the prompt's joined words read them; one
+    // beside a mention runs into it, as the editor laid them out.
+    let mut after_text = true;
+    for part in rest {
+        match part {
+            meka_base::conversation::ContentBlock::Text { text, .. } => {
+                if after_text {
+                    directive.push('\n');
+                    words.push('\n');
+                }
+                directive.push_str(text);
+                words.push_str(text);
+                after_text = true;
+            }
+            meka_base::conversation::ContentBlock::Resource { name, text, .. } => {
+                directive.push_str(&format!("@{name}"));
+                words.push_str(&format!("\n{text}\n"));
+                after_text = false;
+            }
+            _ => {}
+        }
+    }
+    // The words are cut at their ends here alone: a file attached first or last leaves the line
+    // breaks that set its contents apart at the edge of the words.
+    Ok(Some(meka_base::skills::invocation_with_words(
+        &name,
+        directive.trim().to_string(),
+        words.trim().to_string(),
+        body,
+    )))
+}
+/// What an editor's `prompt` sends, its blocks in the editor's order with any blank text ahead of
+/// them dropped, and the images among them: refused as invalid params for a block Meka does not
+/// take, an image it cannot decode, and an image beside a local command.
+pub(super) async fn sent_prompt(
+    prompt: &[ContentBlock],
+) -> Result<
+    (
+        Vec<meka_base::conversation::ContentBlock>,
+        Vec<meka_base::image::ImageSource>,
+    ),
+    agent_client_protocol::Error,
+> {
+    // Accept `text` + `resource_link` (the ACP baseline) + embedded `resource` and `image`. Whether
+    // this session may carry an image is asked below, once its profile has been applied; other
+    // content variants are refused here. The words and the resources keep the editor's order,
+    // since words around a mention read by where it is.
+    let mut parts: Vec<meka_base::conversation::ContentBlock> = Vec::new();
+    let mut images: Vec<meka_base::image::ImageSource> = Vec::new();
+    for block in prompt {
+        match block {
+            ContentBlock::Text(text) => parts.push(meka_base::conversation::ContentBlock::Text {
+                text: text.text.clone(),
+                provider_fields: None,
+            }),
+            // `ResourceLink` is part of the ACP baseline that every agent MUST support (alongside
+            // `Text`). Meka doesn't fetch the resource server-side; the model sees the reference as
+            // a structured tag so it can decide what to do with it.
+            ContentBlock::ResourceLink(link) => parts.push(resource_link_block(link)),
+            // `Resource` carries an @-mention's inlined contents (the `embedded_context`
+            // capability). Meka surfaces it to the model as a `<resource>` tag rather than fetching
+            // anything server-side, mirroring `ResourceLink`.
+            ContentBlock::Resource(embedded) => parts.push(embedded_resource_block(embedded)),
+            // Decoded here for its payload alone, through the shared image pipeline so the size
+            // cap and format conversion match tool-result images. Whether this session admits an
+            // image at all is a question for its profile, asked below once that has been applied.
+            ContentBlock::Image(image) => match decode_acp_image(image).await {
+                Ok(source) => images.push(source),
+                Err(message) => {
+                    return Err(invalid_params_error(format!(
+                        "invalid image content block: {message}"
+                    )));
+                }
+            },
+            _ => {
+                return Err(invalid_params_error(
+                    "`meka acp` accepts `text`, `resource_link`, `resource`, and (when the \
+                     profile has vision enabled) `image` content blocks in `prompt`; `audio` is \
+                     not supported",
+                ));
+            }
+        }
+    }
+    let has_images = !images.is_empty();
+    // Blank text ahead of everything else is nothing typed, for every reader below alike: a local
+    // command and a skill are recognized by what the prompt opens with.
+    let typed_from = parts
+        .iter()
+        .position(|part| {
+            !matches!(part, meka_base::conversation::ContentBlock::Text { text, .. } if meka_base::text::is_blank(text))
+        })
+        .unwrap_or(parts.len());
+    parts.drain(..typed_from);
+
+    let prompt_text = sent_text(&parts);
+    // A local command answers with text and sends nothing on, so an image beside it would go
+    // nowhere.
+    if has_images && let Some(command) = local_command(&prompt_text) {
+        return Err(invalid_params_error(format!(
+            "`/{name}` takes no image; send it without one",
+            name = command.name
+        )));
+    }
+    Ok((parts, images))
+}
+/// A local command's `output` as the editor is shown it, a block of its own beside whatever reply
+/// it lands in: a turn may be streaming one as the command is answered.
+pub(super) fn local_command_update(output: &str) -> SessionUpdate {
+    // `agent_message_chunk` is rendered as Markdown, where a bare newline is a soft break (it
+    // collapses to a space) and small indents are stripped. Wrap the preformatted table in a
+    // fenced code block so the column alignment and line breaks survive, matching how
+    // `shell_execute` output is rendered.
+    super::messages::own_paragraph(&format!("```\n{output}\n```"))
+}
+/// The blocks a turn opens on once a slash command was `found` among `parts`: the invocation in
+/// their place, or `parts` as they are when none was meant; refused when a skill's body could not
+/// be read.
+pub(super) fn invoked(
+    found: Result<Option<meka_base::conversation::ContentBlock>, SlashInvocationError>,
+    parts: Vec<meka_base::conversation::ContentBlock>,
+) -> Result<Vec<meka_base::conversation::ContentBlock>, agent_client_protocol::Error> {
+    match found {
+        Ok(Some(invocation)) => Ok(vec![invocation]),
+        Ok(None) => Ok(parts),
+        Err(SlashInvocationError::SkillNotFound(name)) => {
+            // `invocation_in` only returns `SkillNotFound` for strings whose first token is
+            // a syntactically-valid skill name. That's deliberately a narrow filter, but it still
+            // false-positives on pasted text like `/usr local lib` (parses as name=`usr`,
+            // extra=`local lib`). Treat "no such skill" as "this wasn't a skill invocation after
+            // all" and feed the original text to the model. It can respond with "I don't know that
+            // command" if the user really meant `/<name>`. The alternative (hard-error) breaks
+            // paste UX for any string starting with `/word`.
+            tracing::debug!(
+                "session/prompt: '/{name}' didn't match a registered skill; passing through"
+            );
+            Ok(parts)
+        }
+        Err(SlashInvocationError::SkillLoadFailed { name, source }) => {
+            // The skill name was valid and matched an installed skill; the failure is a server-side
+            // problem reading the body (disk I/O, permission, etc.). JSON-RPC `InternalError` is
+            // the correct classification; `InvalidParams` would mislead the client into thinking
+            // the user's request was malformed. The reason names a path, so it stays in the log.
+            tracing::warn!("failed to load skill '{name}': {source}");
+            Err(internal_error(format!("failed to load skill '{name}'")))
+        }
+    }
+}
+
+/// ACP's word for a turn that ended on a reply of class `stop_reason`. The protocol's set is
+/// closed, so a cut is `max_tokens` whatever cut it, a content filter is a refusal, and a stop
+/// Meka has no class for, or a `tool_use` with no call, ends the turn as an answer does.
+pub(super) fn acp_stop_reason(stop_reason: meka_base::conversation::StopReason) -> StopReason {
+    use meka_base::conversation::StopReason as Class;
+    match stop_reason {
+        Class::EndTurn | Class::ToolUse | Class::Unknown => StopReason::EndTurn,
+        Class::MaxTokens | Class::ContextWindow => StopReason::MaxTokens,
+        Class::Refusal | Class::ContentFilter => StopReason::Refusal,
+    }
+}
+
+/// What one turn spent, `spent` as its end carries it, for `session/prompt`'s response, which the
+/// protocol defines as the turn's usage: a sub-agent's spend and a compaction's inside the turn
+/// count toward it. The `usage_update` notification carries the context gauge instead.
+pub(super) fn usage_of(spent: &meka_base::turn::TurnUsage) -> Usage {
+    let input = spent.input_tokens;
+    let output = spent.output_tokens;
+    let cache_read = spent.cache_read_input_tokens;
+    let cache_write = spent.cache_creation_input_tokens;
+    let mut usage = Usage::new(
+        input
+            .saturating_add(cache_read)
+            .saturating_add(cache_write)
+            .saturating_add(output),
+        input,
+        output,
+    );
+    usage.cached_read_tokens = Some(cache_read);
+    usage.cached_write_tokens = Some(cache_write);
+    // `thought_tokens` is left at its `None` default: Meka doesn't meter reasoning separately from
+    // output, and reporting a made-up split would be worse than reporting none.
+    usage
+}
+
+#[cfg(test)]
+mod tests;

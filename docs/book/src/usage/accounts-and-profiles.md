@@ -17,7 +17,7 @@ store, never the config file.
 | `meka account list` | List configured accounts with backend, base URL, and whether each has a stored credential; `--format json` prints the same as one document. Also names any stored credential that no account claims (see [Leftover credentials](#leftover-credentials)). |
 | `meka account login <name> [--api-key-stdin]` | Re-acquire the secret for an existing account (re-authenticate, recover from a dead OAuth refresh token, or rotate an API key). `--api-key-stdin` reads the key from stdin for scripted rotation, and is refused on the subscription backends, which have no key to read. Every setting on the account is kept. |
 | `meka account remove <name>` | Remove the `[accounts.<name>]` entry from the config file, then delete the stored credential from the store. Refused while any profile names the account, naming the profiles: remove or repoint those first. Works on a name with only one of the two halves, so it can clean up after a hand-edit, or after a removal whose credential failed to delete. |
-| `meka account rename <name> <new-name>` | Rename the account in place. The `[accounts.<name>]` table keeps its position and comments, every profile naming it follows, and its stored credential moves with it, so no login is needed. Refused when the new name is taken, a leftover credential is stored under it, or another Meka is refreshing the account's token at that moment. Stop running hosts first: a session a host already runs on the account refreshes its token under the old name, and that token is dropped rather than saved. `meka serve` refuses the rename itself while one may. |
+| `meka account rename <name> <new-name>` | Rename the account in place. The `[accounts.<name>]` table keeps its position and comments, every profile naming it follows, and its stored credential moves with it, so no login is needed. Refused when the new name is taken, a leftover credential is stored under it, or another Meka is refreshing the account's token at that moment. Stop running hosts first: a session a host already runs on the account finds no credential under the old name when its token comes due, and is refused that refresh and every turn after it until the host is started again, or `meka serve` reads the file again with `POST /v1/config/reload`. `meka serve` refuses the rename itself while one may. |
 | `meka account usage` / `whoami` / `stats` | The read-only account views; see [Account info](./account.md). |
 
 `--api-key-stdin` reads the key from standard input instead of prompting, for scripted setup:
@@ -159,6 +159,29 @@ Stored credentials with no account: archive
 
 `meka account remove archive` then deletes it. The same applies to MCP servers, reported by [`meka
 mcp list`](./mcp.md#meka-mcp-cli) and cleaned by `meka mcp remove <name>`.
+
+The one credential to keep is the one [a rename cut short](#a-rename-cut-short) left behind.
+
+### A rename cut short
+
+`meka account rename` and `meka profile rename` write the store first and `config.toml` second, and
+take the first back when the second fails. A Meka that dies between the two, killed or with the
+machine losing power, takes nothing back: the store carries the new name and the file the old one.
+Nothing is lost, and the rename is finished by making the file say what the store does.
+
+- **An account.** `meka account list` shows the old name as not authenticated and the new one
+  under "Stored credentials with no account", a run on the account asks for a login, and the same
+  rename is refused over the leftover credential. Leave that credential where it is: rename
+  `[accounts.<name>]` to `[accounts.<new-name>]` in `config.toml`, and point the `account` of
+  every profile on it at the new name. The account is authenticated again without a login.
+- **A profile.** `meka session list` shows its sessions on the new name, each is refused its next
+  turn as naming no configured profile, and the same rename is refused because sessions already
+  record the new name. Rename `[profiles.<name>]` to `[profiles.<new-name>]`, and write the new
+  name wherever else the file has the old one: `default_profile`, and another profile's
+  `fallbacks`.
+
+A host that was running reads the edit as it reads any other; see
+[When edits take effect](../configuration/overview.md#when-edits-take-effect).
 
 ## Examples
 

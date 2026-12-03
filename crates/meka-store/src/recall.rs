@@ -1,0 +1,205 @@
+//! The screen's recall: the `recall_entries` table, one row per entry, global across sessions and
+//! runs so Up-arrow and Ctrl+R recall what the user typed in *any* previous run.
+//! Multi-line entries round-trip intact because each entry is a single TEXT column, not a line in a
+//! newline-delimited file.
+//!
+//! This is the SQL alone. What the composer needs of it is a walk and a search in
+//! `meka_tui::input`, because the store must not carry an editor. It runs on its own synchronous
+//! connection: a key press walks the entries synchronously, and the store's connection is async.
+//! WAL and `busy_timeout` on both sides keep the two safe together. The table is the ledger's
+//! (`recall_entries_take_their_name`), so the store must have been opened once before this.
+
+use std::path::Path;
+
+use meka_base::error::{MekaError, Result};
+use rusqlite::{Connection, OptionalExtension, ToSql, params};
+
+/// Which rows a search covers: an id window, exclusive at both ends, and a text match. Time, cwd,
+/// hostname and exit filters do not exist here because recall never records them.
+#[derive(Default)]
+pub struct RecallFilter {
+    pub id_below: Option<i64>,
+    pub id_above: Option<i64>,
+    pub command_line: Option<CommandLineMatch>,
+}
+
+/// How a search's text is matched against `command_line`.
+pub enum CommandLineMatch {
+    Substring(String),
+}
+
+/// Which end of the entries a search reads from first.
+#[derive(Clone, Copy)]
+pub enum RecallOrder {
+    NewestFirst,
+}
+
+impl super::Store {
+    /// Delete the screen's recall entries written before `cutoff`, for the retention sweeps:
+    /// nothing a person typed outlives the window the conversation it went into is kept for.
+    /// Answers how many entries went.
+    pub async fn delete_recall_entries_before(
+        &self,
+        cutoff: chrono::DateTime<chrono::Utc>,
+    ) -> Result<usize> {
+        let cutoff = cutoff.to_rfc3339();
+        self.connection
+            .call(move |connection| -> rusqlite::Result<_> {
+                connection.execute(
+                    "DELETE FROM recall_entries WHERE julianday(created_at) < julianday(?1)",
+                    params![cutoff],
+                )
+            })
+            .await
+            .map_err(|error| {
+                MekaError::Database(format!("failed to delete expired recall entries: {error}"))
+            })
+    }
+}
+
+/// The `recall_entries` table, on its own synchronous connection.
+pub struct RecallStore {
+    connection: Connection,
+    /// What an entry's `created_at` reads, the store's own, so the retention sweep compares
+    /// entries on the clock it compares sessions on.
+    clock: meka_base::clock::Clock,
+    /// Maximum number of entries retained; older rows are pruned on append. `0` disables storage.
+    capacity: usize,
+}
+
+impl RecallStore {
+    /// Open a second connection to the store at `db_path`, retaining at most `capacity` entries and
+    /// stamping them by `clock`.
+    pub fn open(db_path: &Path, capacity: usize, clock: meka_base::clock::Clock) -> Result<Self> {
+        let connection = Connection::open(db_path).map_err(database)?;
+        connection
+            .busy_timeout(std::time::Duration::from_millis(5000))
+            .map_err(database)?;
+        Ok(Self {
+            connection,
+            clock,
+            capacity,
+        })
+    }
+
+    /// Most-recent entries, returned oldest-first for display. `limit == 0` returns all of them.
+    pub fn recent(&self, limit: usize) -> Result<Vec<String>> {
+        // SQLite treats a negative LIMIT as unbounded, so `0` maps to `-1` and needs no second
+        // query or string building.
+        let bound: i64 = if limit == 0 { -1 } else { limit as i64 };
+        let mut statement = self
+            .connection
+            .prepare("SELECT command_line FROM recall_entries ORDER BY id DESC LIMIT ?1")
+            .map_err(database)?;
+        let mut rows: Vec<String> = statement
+            .query_map(params![bound], |row| row.get(0))
+            .map_err(database)?
+            .collect::<rusqlite::Result<Vec<String>>>()
+            .map_err(database)?;
+        rows.reverse();
+        Ok(rows)
+    }
+
+    /// Delete every recall entry, returning the number removed.
+    pub fn clear_all(&self) -> Result<usize> {
+        self.connection
+            .execute("DELETE FROM recall_entries", [])
+            .map_err(database)
+    }
+
+    /// The newest entry, which is what a new one is compared against before it is stored.
+    pub fn latest(&self) -> Result<Option<String>> {
+        self.connection
+            .query_row(
+                "SELECT command_line FROM recall_entries ORDER BY id DESC LIMIT 1",
+                [],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(database)
+    }
+
+    /// Store one entry and prune the table back to its capacity. Returns the new row's id.
+    pub fn append(&self, command_line: &str) -> Result<i64> {
+        let created_at = self.clock.now().to_rfc3339();
+        self.connection
+            .execute(
+                "INSERT INTO recall_entries (command_line, created_at) VALUES (?1, ?2)",
+                params![command_line, created_at],
+            )
+            .map_err(database)?;
+        let id = self.connection.last_insert_rowid();
+        self.connection
+            .execute(
+                "DELETE FROM recall_entries WHERE id NOT IN \
+                 (SELECT id FROM recall_entries ORDER BY id DESC LIMIT ?1)",
+                params![self.capacity as i64],
+            )
+            .map_err(database)?;
+        Ok(id)
+    }
+
+    /// Matching rows as `(id, command_line)`, in `order`, at most `limit` of them.
+    pub fn search(
+        &self,
+        filter: &RecallFilter,
+        order: RecallOrder,
+        limit: Option<i64>,
+    ) -> Result<Vec<(i64, String)>> {
+        let (conditions, mut bindings) = where_clause(filter);
+        let mut sql = String::from("SELECT id, command_line FROM recall_entries");
+        if !conditions.is_empty() {
+            sql.push_str(" WHERE ");
+            sql.push_str(&conditions.join(" AND "));
+        }
+        sql.push_str(match order {
+            RecallOrder::NewestFirst => " ORDER BY id DESC",
+        });
+        if let Some(limit) = limit {
+            sql.push_str(" LIMIT ?");
+            bindings.push(Box::new(limit));
+        }
+        let refs: Vec<&dyn ToSql> = bindings.iter().map(|binding| binding.as_ref()).collect();
+        let mut statement = self.connection.prepare(&sql).map_err(database)?;
+        let rows = statement
+            .query_map(refs.as_slice(), |row| Ok((row.get(0)?, row.get(1)?)))
+            .map_err(database)?;
+        rows.collect::<rusqlite::Result<Vec<(i64, String)>>>()
+            .map_err(database)
+    }
+}
+
+/// A filter as a SQL `WHERE` clause and its bound parameters.
+fn where_clause(filter: &RecallFilter) -> (Vec<String>, Vec<Box<dyn ToSql>>) {
+    let mut conditions: Vec<String> = Vec::new();
+    let mut bindings: Vec<Box<dyn ToSql>> = Vec::new();
+    if let Some(below) = filter.id_below {
+        conditions.push("id < ?".to_string());
+        bindings.push(Box::new(below));
+    }
+    if let Some(above) = filter.id_above {
+        conditions.push("id > ?".to_string());
+        bindings.push(Box::new(above));
+    }
+    match &filter.command_line {
+        Some(CommandLineMatch::Substring(text)) => {
+            conditions.push("command_line LIKE ? ESCAPE '\\'".to_string());
+            bindings.push(Box::new(format!("%{}%", like_escape(text))));
+        }
+        None => {}
+    }
+    (conditions, bindings)
+}
+
+fn database(error: rusqlite::Error) -> MekaError {
+    MekaError::Database(format!("recall: {error}"))
+}
+
+/// Escape `LIKE` wildcards so a prompt containing `%` / `_` / `\` is matched literally (paired with
+/// `ESCAPE '\'` in the query).
+fn like_escape(value: &str) -> String {
+    value
+        .replace('\\', "\\\\")
+        .replace('%', "\\%")
+        .replace('_', "\\_")
+}

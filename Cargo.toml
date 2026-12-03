@@ -1,25 +1,22 @@
-[package]
-name = "meka"
-version = "0.96.2"
+[workspace]
+members = ["crates/*"]
+resolver = "3"
+
+[workspace.package]
+version = "0.97.0"
 edition = "2024"
 rust-version = "1.95"
 license = "AGPL-3.0-or-later"
-description = "A general-purpose AI agent harness"
 repository = "https://github.com/k4yt3x/meka"
 
-[features]
-default = ["serve"]
-mock-provider = []
-serve = ["dep:axum", "dep:tower-http", "dep:utoipa"]
-
-[dependencies]
+[workspace.dependencies]
 agent-client-protocol = { version = "5.1", features = ["unstable_end_turn_token_usage", "unstable_session_fork"] }
 ansi-to-tui = "8"
 anyhow = "1"
 arboard = { version = "3.7.0", features = ["wayland-data-control"] }
 async-stream = "0.3"
 async-trait = "0.1"
-axum = { version = "0.8", optional = true }
+axum = "0.8"
 base64 = "0.23"
 chrono = { version = "0.4", features = ["serde"] }
 clap = { version = "4", features = ["derive", "wrap_help"] }
@@ -34,18 +31,19 @@ glob = "0.3"
 grep-regex = "0.1"
 grep-searcher = "0.1"
 hmac = "0.13.0"
+http = "1"
 humantime-serde = "1"
 image = { version = "0.25", default-features = false, features = ["bmp", "dds", "exr", "ff", "gif", "hdr", "ico", "jpeg", "png", "pnm", "qoi", "tga", "tiff", "webp"] }
 infer = { version = "0.22", default-features = false }
 jiff = "0.2"
+libc = "0.2"
 open = "5"
 os_info = { version = "3.15", default-features = false }
-percent-encoding = "2"
 pulldown-cmark = { version = "0.13.6", default-features = false }
 ratatui = "0.30"
 ratatui-textarea = "0.9"
 regex = "1"
-reqwest = { version = "0.13", features = ["json", "query", "stream", "gzip", "deflate", "brotli", "cookies"] }
+reqwest = { version = "0.13", features = ["json", "query", "stream", "gzip", "deflate", "brotli", "zstd", "cookies"] }
 rmcp = { version = "3.9", features = ["client", "transport-child-process", "transport-streamable-http-client-reqwest", "auth", "auth-client-credentials-jwt"] }
 rusqlite = { version = "0.41", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
@@ -55,12 +53,13 @@ similar = "3"
 strsim = "0.11"
 subtle = "2"
 syntect = { version = "5", default-features = false, features = ["default-syntaxes", "parsing", "regex-fancy"] }
+tempfile = "3"
 thiserror = "2"
 tokio = { version = "1", features = ["full"] }
 tokio-util = { version = "0.7", features = ["compat"] }
 toml = { version = "1.2", features = ["preserve_order"] }
 toml_edit = "0.25"
-tower-http = { version = "0.7", features = ["cors", "limit", "trace"], optional = true }
+tower-http = { version = "0.7", features = ["cors", "limit", "trace"] }
 tracing = "0.1"
 tracing-log = "0.2"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
@@ -68,35 +67,16 @@ unicode-linebreak = "0.1"
 unicode-segmentation = "1"
 unicode-width = "0.2"
 url = "2"
-utoipa = { version = "6", features = ["axum_extras", "chrono", "uuid"], optional = true }
+utoipa = { version = "6", features = ["axum_extras", "chrono", "uuid"] }
 uuid = { version = "1", features = ["v4", "serde"] }
+vt100 = "0.18"
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_JobObjects", "Win32_System_LibraryLoader", "Win32_System_Pipes", "Win32_System_StationsAndDesktops", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
+winres = "0.1"
 yaml_serde = "0.10.7"
 zune-core = "0.5"
 zune-jpeg = "0.5"
 
-[target.'cfg(unix)'.dependencies]
-libc = "0.2"
-
-[target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_JobObjects", "Win32_System_LibraryLoader", "Win32_System_Pipes", "Win32_System_StationsAndDesktops", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
-
-[target.'cfg(windows)'.build-dependencies]
-winres = "0.1"
-
-[dev-dependencies]
-http = "1"
-reqwest = { version = "0.13", features = ["blocking", "json"] }
-tempfile = "3"
-tokio = { version = "1", features = ["test-util"] }
-vt100 = "0.18"
-
-[target.'cfg(unix)'.dev-dependencies]
-libc = "0.2"
-
-[target.'cfg(windows)'.dev-dependencies]
-windows-sys = { version = "0.61", features = ["Win32_System_Console", "Win32_System_Diagnostics_Debug", "Win32_System_Threading"] }
-
-[lints.clippy]
+[workspace.lints.clippy]
 await_holding_lock = "deny"
 expect_used = "warn"
 indexing_slicing = "warn"
@@ -109,6 +89,11 @@ uninlined_format_args = "warn"
 unreachable = "warn"
 unused_async = "warn"
 unwrap_used = "warn"
+
+[workspace.lints.rustdoc]
+# The documentation is built with `--document-private-items`, where a public item's link to one
+# its crate keeps to itself resolves; the lint guards documentation published without them.
+private_intra_doc_links = "allow"
 
 [profile.release]
 strip = "symbols"

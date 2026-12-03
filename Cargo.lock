@@ -704,6 +704,8 @@ dependencies = [
  "compression-core",
  "flate2",
  "memchr",
+ "zstd",
+ "zstd-safe",
 ]
 
 [[package]]
@@ -729,9 +731,9 @@ dependencies = [
 
 [[package]]
 name = "cookie"
-version = "0.18.2"
+version = "0.18.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1a373e3602691c3cdea496d2f0ee5935151e6168fe87739483c463db1b2f2f87"
+checksum = "d55f2d6c30eeec7d5c6f98bd4395d4abb1895629eab97ee6522d340623615f8a"
 dependencies = [
  "percent-encoding",
  "time",
@@ -2432,41 +2434,28 @@ checksum = "47e1ffaa40ddd1f3ed91f717a33c8c0ee23fff369e3aa8772b9605cc1d22f4c3"
 
 [[package]]
 name = "meka"
-version = "0.96.2"
+version = "0.97.0"
 dependencies = [
- "agent-client-protocol",
- "ansi-to-tui",
  "anyhow",
- "arboard",
- "async-stream",
  "async-trait",
- "axum",
  "base64 0.23.1",
  "chrono",
  "clap",
- "croner",
- "crossterm",
- "dirs",
- "eventsource-stream",
- "fast_html2md",
- "futures",
- "getrandom 0.4.3",
- "glob",
- "grep-regex",
- "grep-searcher",
  "hmac",
- "http",
- "humantime-serde",
  "image",
- "infer",
- "jiff",
  "libc",
+ "meka-acp",
+ "meka-agent",
+ "meka-base",
+ "meka-host",
+ "meka-http",
+ "meka-mcp",
+ "meka-provider",
+ "meka-runtime",
+ "meka-store",
+ "meka-tools",
+ "meka-tui",
  "open",
- "os_info",
- "percent-encoding",
- "pulldown-cmark",
- "ratatui",
- "ratatui-textarea",
  "regex",
  "reqwest",
  "rmcp",
@@ -2474,32 +2463,352 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.11.1",
+ "tempfile",
+ "tokio",
+ "tokio-util",
+ "toml 1.2.1+spec-1.1.0",
+ "toml_edit",
+ "tracing",
+ "tracing-subscriber",
+ "url",
+ "uuid",
+ "vt100",
+ "windows-sys 0.61.2",
+ "winres",
+ "yaml_serde",
+]
+
+[[package]]
+name = "meka-acp"
+version = "0.97.0"
+dependencies = [
+ "agent-client-protocol",
+ "anyhow",
+ "async-trait",
+ "base64 0.23.1",
+ "chrono",
+ "futures",
+ "image",
+ "meka-agent",
+ "meka-base",
+ "meka-host",
+ "meka-provider",
+ "meka-runtime",
+ "meka-store",
+ "meka-tools",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
+name = "meka-agent"
+version = "0.97.0"
+dependencies = [
+ "async-trait",
+ "chrono",
+ "futures",
+ "meka-base",
+ "meka-mcp",
+ "meka-provider",
+ "meka-store",
+ "meka-tools",
+ "rusqlite",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "uuid",
+ "yaml_serde",
+]
+
+[[package]]
+name = "meka-base"
+version = "0.97.0"
+dependencies = [
+ "async-trait",
+ "base64 0.23.1",
+ "chrono",
+ "croner",
+ "crossterm",
+ "dirs",
+ "futures",
+ "getrandom 0.4.3",
+ "humantime-serde",
+ "image",
+ "jiff",
+ "libc",
+ "regex",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
  "similar",
- "strsim",
- "subtle",
- "syntect",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "tokio-util",
  "toml 1.2.1+spec-1.1.0",
  "toml_edit",
- "tower-http 0.7.1",
+ "tracing",
+ "tracing-subscriber",
+ "unicode-width",
+ "url",
+ "utoipa",
+ "uuid",
+ "windows-sys 0.61.2",
+ "yaml_serde",
+ "zune-core",
+ "zune-jpeg",
+]
+
+[[package]]
+name = "meka-host"
+version = "0.97.0"
+dependencies = [
+ "ansi-to-tui",
+ "anyhow",
+ "base64 0.23.1",
+ "chrono",
+ "crossterm",
+ "image",
+ "meka-base",
+ "meka-provider",
+ "meka-runtime",
+ "pulldown-cmark",
+ "ratatui",
+ "serde_json",
+ "syntect",
+ "tempfile",
+ "tokio",
  "tracing",
  "tracing-log",
  "tracing-subscriber",
  "unicode-linebreak",
  "unicode-segmentation",
- "unicode-width",
+ "uuid",
+]
+
+[[package]]
+name = "meka-http"
+version = "0.97.0"
+dependencies = [
+ "anyhow",
+ "async-stream",
+ "async-trait",
+ "axum",
+ "base64 0.23.1",
+ "chrono",
+ "futures",
+ "hmac",
+ "humantime-serde",
+ "image",
+ "meka-agent",
+ "meka-base",
+ "meka-host",
+ "meka-mcp",
+ "meka-provider",
+ "meka-runtime",
+ "meka-store",
+ "meka-tools",
+ "reqwest",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "subtle",
+ "tempfile",
+ "tokio",
+ "tokio-util",
+ "toml 1.2.1+spec-1.1.0",
+ "tower-http 0.7.1",
+ "tracing",
  "url",
  "utoipa",
  "uuid",
- "vt100",
- "windows-sys 0.61.2",
- "winres",
+]
+
+[[package]]
+name = "meka-mcp"
+version = "0.97.0"
+dependencies = [
+ "async-trait",
+ "axum",
+ "base64 0.23.1",
+ "futures",
+ "http",
+ "image",
+ "libc",
+ "meka-base",
+ "meka-store",
+ "reqwest",
+ "rmcp",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tokio-util",
+ "toml 1.2.1+spec-1.1.0",
+ "tracing",
+ "url",
+ "uuid",
+]
+
+[[package]]
+name = "meka-provider"
+version = "0.97.0"
+dependencies = [
+ "async-stream",
+ "async-trait",
+ "base64 0.23.1",
+ "chrono",
+ "eventsource-stream",
+ "futures",
+ "http",
+ "image",
+ "meka-base",
+ "meka-store",
+ "os_info",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-util",
+ "toml 1.2.1+spec-1.1.0",
+ "tracing",
+ "url",
+ "uuid",
+]
+
+[[package]]
+name = "meka-runtime"
+version = "0.97.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "base64 0.23.1",
+ "chrono",
+ "futures",
+ "humantime-serde",
+ "image",
+ "libc",
+ "meka-agent",
+ "meka-base",
+ "meka-mcp",
+ "meka-provider",
+ "meka-store",
+ "meka-tools",
+ "regex",
+ "reqwest",
+ "rmcp",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tokio-util",
+ "toml 1.2.1+spec-1.1.0",
+ "toml_edit",
+ "tracing",
+ "url",
+ "utoipa",
+ "uuid",
  "yaml_serde",
- "zune-core",
- "zune-jpeg",
+]
+
+[[package]]
+name = "meka-store"
+version = "0.97.0"
+dependencies = [
+ "base64 0.23.1",
+ "chrono",
+ "meka-base",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "uuid",
+ "yaml_serde",
+]
+
+[[package]]
+name = "meka-tools"
+version = "0.97.0"
+dependencies = [
+ "async-trait",
+ "base64 0.23.1",
+ "chrono",
+ "fast_html2md",
+ "futures",
+ "glob",
+ "grep-regex",
+ "grep-searcher",
+ "humantime-serde",
+ "image",
+ "infer",
+ "libc",
+ "meka-base",
+ "meka-mcp",
+ "meka-provider",
+ "meka-store",
+ "regex",
+ "reqwest",
+ "rmcp",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "strsim",
+ "tempfile",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "url",
+ "uuid",
+ "windows-sys 0.61.2",
+ "yaml_serde",
+]
+
+[[package]]
+name = "meka-tui"
+version = "0.97.0"
+dependencies = [
+ "anyhow",
+ "arboard",
+ "async-trait",
+ "base64 0.23.1",
+ "chrono",
+ "crossterm",
+ "dirs",
+ "futures",
+ "image",
+ "libc",
+ "meka-agent",
+ "meka-base",
+ "meka-host",
+ "meka-provider",
+ "meka-runtime",
+ "meka-store",
+ "meka-tools",
+ "open",
+ "ratatui",
+ "ratatui-textarea",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "unicode-segmentation",
+ "unicode-width",
+ "uuid",
 ]
 
 [[package]]
@@ -3269,9 +3578,9 @@ dependencies = [
 
 [[package]]
 name = "pin-project-lite"
-version = "0.2.17"
+version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a89322df9ebe1c1578d689c92318e070967d1042b512afbe49518723f4e6d5cd"
+checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 
 [[package]]
 name = "pkg-config"
@@ -5975,6 +6284,34 @@ name = "zmij"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
+
+[[package]]
+name = "zstd"
+version = "0.14.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "db3ae9bf90af6e40197bef767eeefc46ad6397420fe873830bd85e5fbbfb3c70"
+dependencies = [
+ "zstd-safe",
+]
+
+[[package]]
+name = "zstd-safe"
+version = "8.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ded520f16b29e1a9b771c722221b2b0a0398c2316d9bb3c42b458a5414d7434b"
+dependencies = [
+ "zstd-sys",
+]
+
+[[package]]
+name = "zstd-sys"
+version = "2.1.2+zstd.1.5.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "481ada9c543b2323cbb7bbdbb5249177fbf0188ed959ed2c15e4b22421c84ed3"
+dependencies = [
+ "cc",
+ "pkg-config",
+]
 
 [[package]]
 name = "zune-core"

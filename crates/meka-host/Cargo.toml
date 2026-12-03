@@ -1,0 +1,42 @@
+[package]
+name = "meka-host"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lib]
+path = "src/host.rs"
+
+[features]
+testing = []
+
+[dependencies]
+ansi-to-tui = { workspace = true }
+anyhow = { workspace = true }
+base64 = { workspace = true }
+chrono = { workspace = true }
+crossterm = { workspace = true }
+image = { workspace = true }
+meka-base = { path = "../meka-base" }
+meka-runtime = { path = "../meka-runtime" }
+pulldown-cmark = { workspace = true }
+ratatui = { workspace = true }
+serde_json = { workspace = true }
+syntect = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+tracing-log = { workspace = true }
+tracing-subscriber = { workspace = true }
+unicode-linebreak = { workspace = true }
+unicode-segmentation = { workspace = true }
+uuid = { workspace = true }
+
+[dev-dependencies]
+meka-provider = { path = "../meka-provider" }
+tempfile = { workspace = true }
+
+[lints]
+workspace = true

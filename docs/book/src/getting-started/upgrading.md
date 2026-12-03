@@ -10,6 +10,151 @@ takes `meka.db` alone can therefore carry a schema version its tables have not c
 Meka checks for that on open and refuses the store rather than running against it. Copy the `-wal`
 and `-shm` companions with the file.
 
+## 0.96 to 0.97
+
+The store moves forward on its first open, behind the automatic backup: a turn or a compaction can
+now fail because its account was renamed or removed while in use, and records that refusal, each
+session's working directory and workspace directories take their canonical spelling, a Claude
+subscription's credential records the scopes its token carries, and a record an older version
+wrote without a field 0.97 reads (a session's client capabilities, a sub-agent's terms) is given
+it. 0.96 refuses a store 0.97 has opened; downgrading means restoring the backup the upgrade took.
+Session archives are `format_version` 32; a 0.96 archive (30) is brought forward on import, and
+0.96 refuses a 32.
+
+**A session's directories are recorded in the spelling the filesystem gives them.** 0.97 holds a
+session's working directory and workspace directories in their canonical spelling, and leaves one
+out of the workspace, with a warning, once it no longer resolves to that spelling, so a link made
+later at or above it does not move the workspace. 0.96's screen and one-shot run recorded the
+directory they started in as the shell spelled it, which on Windows can keep a drive letter or a
+name in the case you typed it, an 8.3 short name, or a `subst` or mapped drive, and its ACP server
+recorded an editor's additional directories as the editor sent them. The store's migration
+rewrites each such directory to its canonical spelling, so the session resumes with its workspace
+as before. A directory on a network share is held at the share's own path, `\\server\share\...`,
+whether the session started there or on a drive mapped to it. `cmd.exe` takes no share as its
+current directory and starts in the Windows directory instead, so a command that goes through
+`cmd.exe`, which 0.96 ran on the mapped drive at `unrestricted`, has to name the drive itself
+(`cmd /c "cd /d Z:\proj && ..."`); PowerShell itself runs in the share. Two kinds are left as
+recorded: a directory that does not resolve when the store
+migrates, on a drive that is not connected for one, and a spelling that passes through a symbolic
+link or a junction, since where a link leads now need not be where it led when the session was
+recorded. A session that records one resumes with that directory left out and a warning naming it:
+name the working directory again with `/cd`; an editor names its additional directories again as
+it loads the session, and any other run adds one for itself with
+`--additional-workspace-directory`. A recorded directory on a network path that no longer answers
+can hold that first open for as long as the system waits on it, once.
+
+**`[serve].gc_scan_interval` is gone.** A session `meka serve` holds is let go the moment it has
+been idle for `idle_timeout`, so nothing scans for idle sessions and the key has nothing left to
+set. Meka refuses a `config.toml` that still sets it, naming its line: delete the line.
+
+**Feed event ids rise but are not consecutive.** An id on a session's feed, the server feed or a
+turn's stream is larger than the one before it, but numbers are skipped. A client that found missed
+events by subtracting ids reads `feed.gap` instead, the one sign that events were missed. Its
+`dropped` counts the ids skipped, which can be more than the events lost. Resuming with
+`Last-Event-ID` works as before; on the server feed a replayed `session.created` or
+`session.updated` now carries the record as it is at that moment, and those of a session deleted
+since are left out.
+
+**A `stream: true` turn refused at its start is answered with the refusal.** A
+`POST /v1/sessions/{id}/turns` that cannot start, because a required MCP server is down or the
+profile cannot read its images, is answered with the refusal's status and Problem Detail, not a
+`200` stream of `turn.started` and `turn.failed`. Read the status before reading the body as a
+stream. The feeds and the webhooks hear nothing of such a turn.
+
+**A held turn whose client has left can be stopped by a slow feed.** A reader of the session's
+feed holds a held turn as its request does: after the request goes, the turn runs on for as long as
+that reader reads, with no `stream_reattach_grace` running, since the grace runs only while nobody
+holding the turn is attached. If that reader is then the only one holding the turn and falls
+behind, the turn is stopped at once, as its own stream would stop it, and ends as `turn.canceled`
+with `reason: "sse_lag"`. Read the feed promptly, or send `detach: true` for a turn nobody holds.
+
+**Export is refused while the session is busy.** `GET /v1/sessions/{id}/export` answers `409`
+`turn-in-flight` while a turn or a compaction runs, and `409` `session-locked` while another Meka
+process holds the session. Export it once it is at rest. The export in turn holds the session
+while it reads: a turn, a compaction or an edit posted meanwhile answers `409` `turn-in-flight`.
+
+**An inbox item for a session that cannot be opened is accepted.** `POST /v1/sessions/{id}/inbox`
+no longer loads the session. For one that is not loaded it answers `202` even when the session
+cannot be brought up, its profile gone from `config.toml` for one, where it answered that refusal
+as a `422`. The item is put off five minutes at a time with the reason in its `last_error`, and
+given up with `inbox.failed` once `inbox_retry_ceiling` passes. A client that took the `422` as
+its sign reads `GET /v1/sessions/{id}/inbox`, or the `inbox.deferred` and `inbox.failed` events.
+
+**A change to a session that cannot be opened is made.** `PATCH /v1/sessions/{id}` of a session
+that is not loaded writes the change and answers `200` even when the session cannot be brought
+up, where it answered that refusal as a `422` and wrote nothing. A client that took the `422` as
+its sign learns it from the session's next turn, which is refused with the reason.
+
+**A `[serve.tokens]` scope Meka does not have is refused.** `meka serve` does not start with a
+token whose `scopes` names one it does not have, where it logged a warning and granted nothing
+for it. The refusal names the scope and the scopes there are: correct it or remove it.
+
+**An archive's session that names no profile needs `--profile`.** `meka session import` refuses
+an archive in which a session names no profile, where it gave the session `default_profile`:
+import it with `meka --profile <name> session import`. `POST /v1/sessions/import` refuses it too
+and takes no profile, so such an archive is imported from the shell. An archive written by 0.59
+through 0.64, before sessions recorded their profile, still takes the default.
+
+**An archive carries every field.** An archive at `format_version` 32 that lacks a field 0.97
+writes, one it writes as `null` included, is refused at import, where a missing field was read as
+its default; so is one whose session holds a `capabilities_json` without all four flags, and that
+refusal names the session. A tool that writes archives writes every field. Archives older versions
+wrote are brought forward and need nothing.
+
+**A sub-agent at work answers `turn-in-flight`, not `session-locked`.** A `DELETE`, fork, rewind
+or export of a sub-agent its parent is running on this server is refused with `409`
+`turn-in-flight`, whose `detail` says the sub-agent is still running, where it was `session-locked`,
+which reads as another process holding it. Wait for the sub-agent to finish: nothing outside its
+parent's call stops it, and `POST /cancel` on its id does not either.
+
+**Compacting at `max_concurrent_turns` is refused with `429`.** A compaction is a turn of its own
+and counts against the cap, so with the server at `[serve].max_concurrent_turns`,
+`POST /v1/sessions/{id}/compact` is answered `429` `concurrency-limit` with a `Retry-After`, where
+it used to run. Wait for the `Retry-After` and send it again.
+
+**`[skills] enabled = false` hides skills from the model only.** The switch keeps the skill tools
+and the skills section out of what the model is sent, and no longer closes the HTTP API or an
+editor's palette: with it off, `/v1/skills` lists, reads, writes and deletes skills, a turn's
+`options.skill` runs one, where each was refused with `404` or `422`, and `meka acp` lists every
+skill as a slash command and runs it. A token that must not reach the skill store is given neither
+`skills:r` nor `skills:w`; a skill nobody may invoke is removed from the store.
+
+**An approval an editor answers `cancelled` stops the turn.** ACP defines that answer to
+`session/request_permission` as the prompt turn being canceled, and `meka acp` now treats it so:
+the call does not run and the prompt answers `stopReason: "cancelled"`. An editor that answered
+`cancelled` to refuse one call and let the turn go on answers with the `reject_once` option instead.
+
+**An ACP `session/close` of a session that is not open answers `{}`.** Closing is idempotent in
+the protocol, so a close of a session closed already, never opened or unknown, whatever its id's
+shape, is answered with the empty result where it was refused with `InvalidParams`. A client that
+read that refusal as "not open" reads the empty result the same way.
+
+**An ACP editor's `additionalDirectories` are judged as `cwd` is.** A missing directory, a file,
+and a directory the sandbox masks are refused with `InvalidParams` naming each, where they were
+recorded and granted nothing, and every entry is recorded and listed by `session/list` in its
+canonical spelling. Send only directories that exist, and expect the listing to name each in its
+canonical spelling.
+
+**`/compact`, `/rewind`, `/export`, `/task` and `/schedule` are Meka's commands in an editor.**
+`meka acp` answers all five itself, as the screen does, so a skill of one of those names leaves the
+editor's command palette, and typing its name there no longer runs it. Rename the skill, its
+directory and the `name` its `SKILL.md` declares, to offer it under the new name.
+
+**`mcp_resource_unsubscribe` ends the calling session's own subscription.** One session's
+unsubscribe used to end the subscription of every session subscribed to the same resource. The
+server is now asked to stop only once no session holds one, and a session that holds none is
+refused. A skill or a prompt that had one session unsubscribe for all unsubscribes in each session
+that subscribed.
+
+**A `before` that names no turn is a `404`.** `GET /v1/sessions/{id}/turns` with a `before` that
+names no turn of the session, one the turn sweep deleted between two pages say, is answered `404`
+`/errors/not-found`, where it was an empty page that read as the end of the turns. Page again from
+the newest turn.
+
+**A blank `name` on a profile `PATCH` is refused.** `PATCH /v1/profiles/{name}` with `"name": ""`
+is a `422`, as a blank name is on an account, where it was read as no rename. Leave `name` out to
+change the profile's other settings.
+
 ## 0.95 to 0.96
 
 **A working directory whose path is not valid Unicode is refused.** That is a path holding bytes that are not UTF-8, or on Windows an unpaired surrogate; any other name, in any script, is unaffected. Meka used to run there and record a different directory, with the unreadable part replaced, which it then told the model and every client. Now the screen and a one-shot run do not start in such a directory or beneath one, `/cd`, an editor's `cwd` and the HTTP API's `working_directory` refuse one, and a `meka serve` started there refuses a session that names no directory. Rename the directory, or start Meka from one outside it. A session recorded there earlier names a directory that does not exist, and a resume opens it where Meka is launched, with the warning a removed directory gets.
@@ -1878,3 +2023,14 @@ The script finds Meka's own directories by default, honoring `MEKA_CONFIG_DIR` a
 A and B announce themselves: a memory you saved is missing from the index, or a thinking block is not replayed. Both are recoverable by running the script later.
 
 **D and E are the ones that damage silently.** D changes which skills the `[Skills]` index shows first and which its cap drops, with nothing on screen to say the rank it used was not the one in your file. **E can leave a session unusable**: it loads cleanly, and then the next turn is rejected by the provider because a `tool_use` in the history has no matching result. See [Sessions](../usage/sessions.md#rewinding-a-session) if you have already met that error.
+
+### The `write` permission level
+
+0.42 splits the `write` level in two and retires the name, which is refused as any level Meka does not have:
+
+- **`workspace`** for writes confined to the working directory. This is what most `write` users actually wanted.
+- **`unrestricted`** for the old behavior exactly: no boundary, no sandbox on the shell.
+
+`write` is refused rather than reassigned on purpose. The same words are also *requirements* in `[tools.tool_permissions]`, `[mcp.servers.*].tool_permissions` and `[mcp].default_permission`, where silently re-pointing the name at the narrower level would have admitted tools a rung earlier than their author intended. A hard failure at every door is the safe direction.
+
+Anything Meka persisted for itself (a session's level, a sub-agent's saved spec, a schedule's gate) is rewritten by the script; those values were never typed by you and cannot be fixed by hand.

@@ -16,7 +16,7 @@ Skills are normally authored by you. An agent can also be allowed to write its o
 - The agent invokes a skill by calling the `skill_read` tool with the skill name. The tool returns the full body, which the agent follows.
 - `skill_search` greps the full text of every installed skill, for when the one-line descriptions are not enough to tell which skill covers something.
 - Skills are available at **read**, **workspace** and **unrestricted** (not at **none**).
-- The whole subsystem can be switched off with `[skills] enabled = false`, which keeps the skill tools' schemas out of every request and stops the skills section from rendering.
+- The model's side of skills can be switched off with `[skills] enabled = false`, which keeps the skill tools' schemas out of every request and stops the skills section from rendering. It hides skills from the model alone: a skill you invoke yourself (`--skill`, `/skill`, a turn's `options.skill` over HTTP) still runs, and `meka skill` and the `/v1/skills` endpoints still manage the store.
 
 ## File format
 
@@ -270,7 +270,9 @@ To invoke a skill mid-session inside the screen, use the slash command instead:
 
 ## `meka skill` CLI
 
-`meka skill list`, `get`, `show` and `remove` are described above; `meka skill add` scaffolds a new
+`meka skill list`, `get`, `show` and `remove` are described above. `show` prints the body to a
+terminal with its control characters taken out but for newlines and tabs, so an escape sequence in
+the file is shown rather than run, and to a pipe as written. `meka skill add` scaffolds a new
 skill at `~/.config/meka/skills/<name>/SKILL.md` from a template:
 
 ```bash

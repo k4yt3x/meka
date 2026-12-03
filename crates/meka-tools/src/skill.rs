@@ -1,0 +1,663 @@
+//! The `skill_*` tools: the agent's access to the installed skill store ([`meka_base::skills`]).
+//!
+//! All five gate at [`Permission::Read`], for the reason spelled out on [`crate::memory`]:
+//! `workspace` in Meka means "may modify the user's tree", and these write to a store Meka owns
+//! under its own config directory. `agent_spawn` is a read-tier tool too, so the dispatcher
+//! deployment these exist for runs at read permission permanently; gating them at `workspace` would
+//! withhold them from the only configuration that wants them.
+//!
+//! `skill_write`, `skill_edit` and `skill_delete` are registered only when `[skills] agent_managed`
+//! is on, and never for a sub-agent. The authorization lives in that flag rather than in the
+//! permission tier.
+
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use meka_base::{
+    error::{MekaError, Result},
+    permission::Permission,
+    skills::{self, SkillCache},
+};
+use meka_provider::ToolDefinition;
+
+use super::{
+    Tool, ToolOutput,
+    util::{
+        MAX_SEARCH_MATCHES, compile_user_regex, optional_str, optional_str_allowing_empty,
+        require_str,
+    },
+};
+
+pub(super) struct SkillReadTool {
+    /// Shared skill cache with the agent. Dispatch reads through `current().await` so the tool
+    /// sees any auto-reloads that happened during the turn.
+    pub(crate) skills: Arc<SkillCache>,
+}
+
+#[async_trait]
+impl Tool for SkillReadTool {
+    fn definition(&self) -> ToolDefinition {
+        ToolDefinition {
+            name: "skill_read".to_string(),
+            description: "Load the full content of a named skill. Skills are knowledge \
+                          files that document procedures, tools, and non-standard \
+                          knowledge. Call this tool with the skill name (as listed in \
+                          the conversation context) to get its full instructions."
+                .to_string(),
+            parameters: serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "name": {
+                        "type": "string",
+                        "description": "The name of the skill to load."
+                    }
+                },
+                "required": ["name"]
+            }),
+            ..Default::default()
+        }
+    }
+
+    fn required_permission(&self) -> Permission {
+        Permission::Read
+    }
+
+    async fn execute(
+        &self,
+        input: serde_json::Value,
+        _context: crate::ToolContext,
+    ) -> Result<ToolOutput> {
+        let name = require_str(&input, "name", "skill_read")?;
+        let skills = self.skills.current().await;
+
+        let skill = match skills.find(&name) {
+            Some(skill) => skill,
+            // "No such skill" and "it is right there and Meka cannot read it" call for opposite
+            // responses: collapsed into "not found", a model handed a procedure whose file has a
+            // typo in its frontmatter improvises one.
+            None => {
+                let message = match skills.skip_reason(&name) {
+                    Some(reason) => format!(
+                        "skill '{name}' exists on disk but could not be read: {reason}. Tell the \
+                         user; they need to fix that file. Do not substitute your own version of \
+                         it."
+                    ),
+                    None => {
+                        let available: Vec<&str> =
+                            skills.skills.iter().map(|s| s.name.as_str()).collect();
+                        let hint = if available.is_empty() {
+                            "No skills are installed.".to_string()
+                        } else {
+                            format!("Available skills: {}", available.join(", "))
+                        };
+                        format!("skill '{name}' not found. {hint}")
+                    }
+                };
+                return Ok(ToolOutput::failed(message));
+            }
+        };
+
+        let body = skills::load_skill_body(skill, self.skills.root())
+            .await
+            .map_err(|error| MekaError::ToolExecution {
+                tool_name: "skill_read".to_string(),
+                message: error,
+            })?;
+
+        Ok(ToolOutput::text(body, false))
+    }
+}
+
+/// A refusal of the store's, or of the tool's own, as the failure of `tool_name`.
+fn tool_error(tool_name: &str, error: impl std::fmt::Display) -> MekaError {
+    MekaError::ToolExecution {
+        tool_name: tool_name.to_string(),
+        message: error.to_string(),
+    }
+}
+
+/// Resolve the skills root, or fail naming the cause rather than reporting an empty store. Mirrors
+/// `require_root` in [`crate::memory`].
+fn require_root(cache: &SkillCache, tool_name: &str) -> Result<std::path::PathBuf> {
+    cache
+        .root()
+        .map(|root| root.to_path_buf())
+        .ok_or_else(|| MekaError::ToolExecution {
+            tool_name: tool_name.to_string(),
+            message: "skills are disabled, or no config directory resolved".to_string(),
+        })
+}
+
+/// Refuse to touch a directory that holds a `SKILL.md` discovery could not parse.
+///
+/// Absent from the index is not the same as absent from disk: such a file is skipped, so neither
+/// the model nor this tool can say what is in it, and its only copy is that file.
+///
+/// Answered from the index rather than by probing the filesystem: discovery has already read every
+/// one of these files and recorded why each failed, and an `is_file()` probe could say "not a
+/// valid skill" but never why.
+///
+/// The `meka skill remove` remedy is only offered when the file is one that command can reach; for
+/// a broken skill under a read-only `additional_directories` root it answers "not found", so the
+/// refusal names the path instead.
+///
+/// `SkillCache::write` refuses the same case independently; this exists so the refusal arrives
+/// as a readable tool result rather than a tool error, and so `skill_delete` gets it too.
+fn reject_unreadable(
+    name: &str,
+    installed: &skills::SkillIndex,
+    native_root: &std::path::Path,
+) -> Option<ToolOutput> {
+    // A skill that loaded is not here, and that is [`skills::SkillIndex`]'s disjointness invariant
+    // rather than a check of this function's own: a working `deploy` in Meka's store beside a
+    // broken `deploy/` in a read-only root would otherwise put the name in both halves, and
+    // re-checking `find` here would leave the other readers of `skipped` to each remember it.
+    //
+    // A bare `skills/<name>/` with no `SKILL.md` is not here either, because discovery skips such a
+    // directory silently rather than recording it: it is a half-finished `meka skill add` or the
+    // residue of an interrupted write, and `write_skill` should finish it.
+    let reason = installed.skip_reason(name)?;
+    let remedy = match installed.location(name) {
+        Some((root, source_dir)) if root != native_root => format!(
+            "It lives at {}, which Meka reads but does not write to, so ask the user to fix or \
+             remove it there.",
+            source_dir.display()
+        ),
+        _ => format!(
+            "Use a different name, or ask the user to fix or remove it with \
+             `meka skill remove {name}`."
+        ),
+    };
+    Some(ToolOutput::failed(format!(
+        "'{name}' exists on disk but its SKILL.md is not a valid skill ({reason}), so it is in no \
+         index and its contents cannot be shown. Leaving it untouched rather than overwriting \
+         something neither of us can see. {remedy}"
+    )))
+}
+
+pub(super) struct SkillSearchTool {
+    pub(crate) skills: Arc<SkillCache>,
+}
+
+#[async_trait]
+impl Tool for SkillSearchTool {
+    fn definition(&self) -> ToolDefinition {
+        ToolDefinition {
+            name: "skill_search".to_string(),
+            description: "Search the full text of every installed skill by regex. Searches bodies \
+                as well as frontmatter, so it finds skills whose one-line description does not \
+                mention the term, and skills the index did not list."
+                .to_string(),
+            parameters: serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "pattern": {
+                        "type": "string",
+                        "description": "Rust regex matched against each line of every skill."
+                    }
+                },
+                "required": ["pattern"]
+            }),
+            ..Default::default()
+        }
+    }
+
+    fn required_permission(&self) -> Permission {
+        Permission::Read
+    }
+
+    async fn execute(
+        &self,
+        input: serde_json::Value,
+        _context: crate::ToolContext,
+    ) -> Result<ToolOutput> {
+        let pattern = require_str(&input, "pattern", "skill_search")?;
+        let regex = compile_user_regex(&pattern, "skill_search")?;
+        let skills = self.skills.current().await;
+
+        let mut matches = Vec::new();
+        let mut truncated = false;
+        for skill in skills.skills.iter() {
+            let content = match tokio::fs::read_to_string(&skill.body_path).await {
+                Ok(content) => content,
+                Err(error) => {
+                    let path = skill.body_path.display();
+                    tracing::warn!("skill_search skipping {path}: {error}");
+                    continue;
+                }
+            };
+            for (index, line) in content.lines().enumerate() {
+                if !regex.is_match(line) {
+                    continue;
+                }
+                if matches.len() >= MAX_SEARCH_MATCHES {
+                    truncated = true;
+                    break;
+                }
+                matches.push(format!("{}:{}: {}", skill.name, index + 1, line.trim()));
+            }
+            if truncated {
+                break;
+            }
+        }
+
+        if matches.is_empty() {
+            return Ok(ToolOutput::text(
+                "No skills matched that pattern.".to_string(),
+                false,
+            ));
+        }
+
+        let mut out = matches.join("\n");
+        if truncated {
+            out.push_str(&format!(
+                "\n\n(stopped at {MAX_SEARCH_MATCHES} matches; narrow the pattern to see the rest)"
+            ));
+        }
+        Ok(ToolOutput::text(out, false))
+    }
+}
+
+pub(super) struct SkillWriteTool {
+    pub(crate) skills: Arc<SkillCache>,
+}
+
+#[async_trait]
+impl Tool for SkillWriteTool {
+    fn definition(&self) -> ToolDefinition {
+        ToolDefinition {
+            name: "skill_write".to_string(),
+            description: "Create or update a skill: a reusable procedure a later session or \
+                sub-agent can follow without being told again. Writing to an existing name \
+                updates it: omitted fields keep their values, and a given `body` replaces the \
+                whole body (`skill_edit` changes part of one). Prefer a skill over a memory for a \
+                *method* rather than a fact, \
+                especially one to hand to `agent_spawn`."
+                .to_string(),
+            parameters: serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "name": {
+                        "type": "string",
+                        "description": "Identifier: lowercase letters, digits and hyphens (e.g. 'triage-build-failure')."
+                    },
+                    "description": {
+                        "type": "string",
+                        "description": "One line stating what the skill is for, used in the bounded skill index. Required when creating a \
+                                        skill; omit it to leave an existing skill's description \
+                                        untouched."
+                    },
+                    "priority": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9,
+                        "default": meka_base::entry::DEFAULT_PRIORITY,
+                        "description": "Lower sorts higher in the index and survives truncation. \
+                                        0-2 procedures you reach for constantly, 5 default, 6-9 \
+                                        rarely relevant. Omit it to leave an existing skill's \
+                                        priority untouched."
+                    },
+                    "body": {
+                        "type": "string",
+                        "description": "The procedure itself, loaded only when skill_read is \
+                                        called or the skill is spawned. Replaces the existing \
+                                        body whole; omit it to leave it untouched, or pass an \
+                                        empty string to clear it."
+                    }
+                },
+                "required": ["name"]
+            }),
+            ..Default::default()
+        }
+    }
+
+    fn required_permission(&self) -> Permission {
+        Permission::Read
+    }
+
+    async fn execute(
+        &self,
+        input: serde_json::Value,
+        _context: crate::ToolContext,
+    ) -> Result<ToolOutput> {
+        let root = require_root(&self.skills, "skill_write")?;
+        let name = require_str(&input, "name", "skill_write")?;
+        // Omit-to-keep, like `body` and `priority` below: the only copy of a description the agent
+        // can see is the `[Skills]` index's, elided to 500 characters, so requiring it would make a
+        // body-only refinement rewrite a long description as its elision. What an omitted one
+        // keeps, and every other rule of the write, is `SkillCache::write`'s.
+        let description = optional_str(&input, "description", "skill_write")?.map(str::to_string);
+        // `Some("")` is an explicit request to clear the body, as it is on `memory_write`.
+        let body: Option<String> =
+            optional_str_allowing_empty(&input, "body", "skill_write")?.map(str::to_string);
+        // Clamped rather than refused, as `memory_write` clamps: the caller is a model. Omitted
+        // keeps the stored rank, as `PUT /v1/skills` has it.
+        let priority = super::util::optional_i64(&input, "priority", "skill_write")?
+            .map(|raw| meka_base::entry::parse_priority(Some(raw), "skill", &name));
+
+        // Ahead of the store's own refusal of the same file, which names no remedy: a file that is
+        // both foreign and unparseable needs its parse error named, and the model a way on.
+        let installed = self.skills.current().await;
+        if let Some(refusal) = reject_unreadable(&name, &installed, &root) {
+            return Ok(refusal);
+        }
+        let written = match self
+            .skills
+            .write(skills::SkillWrite::Fields {
+                name: name.clone(),
+                description,
+                priority,
+                body: body.clone(),
+                author: Some(AGENT_AUTHOR.to_string()),
+            })
+            .await
+        {
+            Ok(saved) => saved.written,
+            Err(refusal @ MekaError::SkillInReadOnlyRoot { .. }) => {
+                return Ok(ToolOutput::from_error(&refusal));
+            }
+            Err(error) => return Err(tool_error("skill_write", error)),
+        };
+
+        let skills::WrittenSkill {
+            skill,
+            previous,
+            text,
+        } = written;
+        // From the text the write read under its lock: whether there was a body to keep rather
+        // than merely a file, or the confirmation would claim to have kept the body of a skill
+        // that had none.
+        let kept_existing_body = body.is_none()
+            && previous
+                .as_deref()
+                .and_then(meka_base::entry::split_frontmatter)
+                .is_some_and(|(_, body)| !body.trim().is_empty());
+
+        let path = skill.body_path.display();
+        tracing::info!("saved skill to {path}");
+        Ok(ToolOutput::text(
+            // The rank the *file* now carries, read back from the bytes rather than echoed from
+            // the request. Deliberately promises reachability by name rather than a place in the
+            // index: the index is capped, so a low-priority skill in a large store may not be
+            // listed there, and `skill_read` / `agent_spawn` work either way.
+            format!(
+                "Saved skill '{}' (priority {}){}. From the next turn on you can load it with \
+                 skill_read, or hand it to a worker with agent_spawn(skill: \"{}\").",
+                name,
+                skill.priority,
+                if kept_existing_body {
+                    ", keeping the existing body"
+                } else {
+                    ""
+                },
+                name
+            ),
+            false,
+        )
+        .with_metadata(meka_base::ports::ToolOutputMetadata::Diff {
+            path: Some(skill.body_path),
+            old_text: previous,
+            new_text: Some(text),
+        }))
+    }
+}
+
+/// Stamped into the `author` frontmatter of a skill the agent *creates*.
+///
+/// Only on creation: `SkillCache::write` keeps an existing `author`, so refining a skill you
+/// wrote does not quietly reassign it. Informational only, using a field skills already have. It
+/// exists so `meka skill list` is legible about where an entry came from, not as a guard: nothing
+/// branches on it.
+const AGENT_AUTHOR: &str = "Meka (agent-authored)";
+
+pub(super) struct SkillEditTool {
+    pub(crate) skills: Arc<SkillCache>,
+}
+
+#[async_trait]
+impl Tool for SkillEditTool {
+    fn definition(&self) -> ToolDefinition {
+        ToolDefinition {
+            name: "skill_edit".to_string(),
+            description: "Replace an exact string in a skill's body and leave the rest as it is. \
+                Refused when `old_string` matches more than once unless `replace_all` is true. \
+                For a small change; `skill_write` replaces the whole body."
+                .to_string(),
+            parameters: serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "name": {
+                        "type": "string",
+                        "description": "Name of the skill, as listed in the skills index."
+                    },
+                    "old_string": {
+                        "type": "string",
+                        "description": "The exact text to find in the body as stored; the header skill_read prepends is not part of it."
+                    },
+                    "new_string": {
+                        "type": "string",
+                        "description": "The replacement; an empty string deletes `old_string`."
+                    },
+                    "replace_all": {
+                        "type": "boolean",
+                        "default": false,
+                        "description": "Change every occurrence. When false and `old_string` matches more than once, the edit is refused as ambiguous. Default: false."
+                    }
+                },
+                "required": ["name", "old_string", "new_string"]
+            }),
+            ..Default::default()
+        }
+    }
+
+    fn required_permission(&self) -> Permission {
+        Permission::Read
+    }
+
+    async fn execute(
+        &self,
+        input: serde_json::Value,
+        _context: crate::ToolContext,
+    ) -> Result<ToolOutput> {
+        let root = require_root(&self.skills, "skill_edit")?;
+        let name = require_str(&input, "name", "skill_edit")?;
+        // The write rule, ahead of reading a skill the edit could not write back.
+        skills::validate_skill_name(&name).map_err(|message| tool_error("skill_edit", message))?;
+        let old_string = require_str(&input, "old_string", "skill_edit")?;
+        let new_string =
+            super::util::require_str_allowing_empty(&input, "new_string", "skill_edit")?;
+        let replace_all =
+            super::util::optional_bool(&input, "replace_all", "skill_edit")?.unwrap_or(false);
+
+        let installed = self.skills.current().await;
+        // Unreadable first, for the reason `skill_write` gives; a read-only root ahead of reading
+        // a body the edit could not write back, in the words `SkillCache::write_body` refuses it.
+        if let Some(refusal) = reject_unreadable(&name, &installed, &root) {
+            return Ok(refusal);
+        }
+        if let Some(refusal) = skills::refuse_foreign_write(&installed, &name, &root) {
+            return Ok(ToolOutput::from_error(&MekaError::from(refusal)));
+        }
+        let Some(skill) = installed.find(&name) else {
+            return Err(MekaError::ToolExecution {
+                tool_name: "skill_edit".to_string(),
+                message: format!(
+                    "no skill named '{}'.{}",
+                    name,
+                    crate::did_you_mean_hint(
+                        &name,
+                        installed.skills.iter().map(|skill| skill.name.as_str())
+                    )
+                ),
+            });
+        };
+        // The body as stored rather than as `skill_read` shows it: the base-directory header is
+        // a render-time line, so an anchor matched against it is one the file cannot contain.
+        let body =
+            skills::load_skill_source(skill)
+                .await
+                .map_err(|message| MekaError::ToolExecution {
+                    tool_name: "skill_edit".to_string(),
+                    message,
+                })?;
+        let (edited, count, first_match_byte) =
+            match super::util::replace_anchored(&body, &old_string, &new_string, replace_all) {
+                Ok(applied) => applied,
+                Err(super::util::AnchorMiss::NotFound) => {
+                    // Named when it is the likely cause, as `file_edit` does: a hand-written
+                    // `SKILL.md` can carry CRLF, and nothing in a bare "not found" points at an
+                    // invisible difference.
+                    let crlf_hint = if body.contains("\r\n")
+                        && old_string.contains('\n')
+                        && !old_string.contains("\r\n")
+                    {
+                        " (this skill uses CRLF line endings; old_string uses LF)"
+                    } else {
+                        ""
+                    };
+                    return Ok(ToolOutput::failed(format!(
+                        "'{}' not found in the body of skill '{name}'{crlf_hint}",
+                        super::util::truncate_string(&old_string, 100)
+                    )));
+                }
+                Err(super::util::AnchorMiss::Ambiguous(count)) => {
+                    return Ok(ToolOutput::failed(format!(
+                        "'{}' matches {count} times in skill '{name}'; add surrounding context to \
+                         make old_string unique, or set replace_all=true to change every \
+                         occurrence",
+                        super::util::truncate_string(&old_string, 100)
+                    )));
+                }
+            };
+
+        // Compared against the body read above under the store lock: the read happened outside
+        // it, so a write that landed in between is refused rather than overwritten.
+        let outcome = match self
+            .skills
+            .write_body(&name, body.clone(), edited.clone())
+            .await
+        {
+            Ok(outcome) => outcome,
+            Err(refusal @ MekaError::SkillInReadOnlyRoot { .. }) => {
+                return Ok(ToolOutput::from_error(&refusal));
+            }
+            Err(error) => return Err(tool_error("skill_edit", error)),
+        };
+        let written = match outcome {
+            skills::BodyWrite::Saved(written) => *written,
+            skills::BodyWrite::ChangedUnderneath => {
+                return Ok(ToolOutput::failed(format!(
+                    "skill '{name}' changed while the edit was computed; read it again and retry"
+                )));
+            }
+            skills::BodyWrite::Gone => {
+                return Err(MekaError::ToolExecution {
+                    tool_name: "skill_edit".to_string(),
+                    message: format!("skill '{name}' was deleted while the edit was computed"),
+                });
+            }
+        };
+
+        let path = written.skill.body_path.display();
+        tracing::info!("edited skill at {path}");
+        // The stored body opens with the blank line the renderer leaves after the fence; the
+        // snippet numbers the procedure's own lines from 1.
+        let (shown, shown_match_byte) = match edited.strip_prefix('\n') {
+            Some(rest) if first_match_byte > 0 => (rest, first_match_byte - 1),
+            _ => (edited.as_str(), first_match_byte),
+        };
+        let snippet = super::file::build_context_snippet(shown, shown_match_byte, 3);
+        Ok(ToolOutput::text(
+            format!("Edited skill '{name}': {count} occurrence(s).\n\n{snippet}"),
+            false,
+        )
+        .with_metadata(meka_base::ports::ToolOutputMetadata::Diff {
+            path: Some(written.skill.body_path),
+            old_text: written.previous,
+            new_text: Some(written.text),
+        }))
+    }
+}
+
+pub(super) struct SkillDeleteTool {
+    pub(crate) skills: Arc<SkillCache>,
+}
+
+#[async_trait]
+impl Tool for SkillDeleteTool {
+    fn definition(&self) -> ToolDefinition {
+        ToolDefinition {
+            name: "skill_delete".to_string(),
+            description: "Delete a skill permanently, including any files bundled with it. To \
+                revise one instead, call skill_write or skill_edit with the same name."
+                .to_string(),
+            parameters: serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "name": {
+                        "type": "string",
+                        "description": "Name of the skill to delete."
+                    }
+                },
+                "required": ["name"]
+            }),
+            ..Default::default()
+        }
+    }
+
+    fn required_permission(&self) -> Permission {
+        Permission::Read
+    }
+
+    async fn execute(
+        &self,
+        input: serde_json::Value,
+        _context: crate::ToolContext,
+    ) -> Result<ToolOutput> {
+        let root = require_root(&self.skills, "skill_delete")?;
+        let name = require_str(&input, "name", "skill_delete")?;
+
+        let installed = self.skills.current().await;
+        // Unreadable first, for the reason `skill_write` gives, and refused here, since the store
+        // removes such a skill for a person. A skill the model cannot see is not one it deletes.
+        if let Some(refusal) = reject_unreadable(&name, &installed, &root) {
+            return Ok(refusal);
+        }
+        if installed.find(&name).is_none() {
+            return Ok(ToolOutput::failed(format!("skill '{name}' not found.")));
+        }
+
+        // The name's lookup rule, a read-only root and a skill gone meanwhile are
+        // `SkillCache::delete`'s, which removes on the blocking pool under the store's lock.
+        let removed = match self.skills.delete(&name).await {
+            Ok(removed) => removed,
+            Err(MekaError::SkillNotFound { .. }) => {
+                return Ok(ToolOutput::failed(format!("skill '{name}' not found.")));
+            }
+            Err(refusal @ MekaError::SkillInReadOnlyRoot { .. }) => {
+                return Ok(ToolOutput::from_error(&refusal));
+            }
+            Err(error) => return Err(tool_error("skill_delete", error)),
+        };
+
+        let path = removed.dir.display();
+        tracing::info!("deleted skill {path}");
+        let output = ToolOutput::text(
+            format!("Deleted skill '{name}' and everything in its directory."),
+            false,
+        );
+        // A host's one chance to show what the skill said: the file is gone. A skill whose file
+        // could not be read is reported removed with no change to draw.
+        Ok(match removed.text {
+            Some(text) => output.with_metadata(meka_base::ports::ToolOutputMetadata::Diff {
+                path: Some(removed.file),
+                old_text: Some(text),
+                new_text: None,
+            }),
+            None => output,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests;

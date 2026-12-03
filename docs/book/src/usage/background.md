@@ -140,6 +140,14 @@ A task reports to the session it started in, so the screen's `/resume` and `/for
 while one of the session's tasks still runs: stop them with `/task cancel --all`, or wait for them
 to end.
 
+On the screen, `/task` is a picker of the session's tasks. Words that are none of these shapes
+(`/task cancel` alone, `/task show a b`) list too, since they name no task.
+
+In an editor over [ACP](./acp.md#slash-commands), `/task` takes the same words and answers in the
+conversation, with no model call: the listing as `meka task list` prints it without its `Session`
+column, one task as `meka task show` prints it, and a cancel in a line. Other words after `/task`
+go to the model as typed. `/task` answers while a turn runs too.
+
 Under `meka serve` the turn that delivers an outcome is on the session's
 [event feed](./http-api.md#the-session-feed), opening with a `turn.started` whose `source` is
 `background`, so a client watching the session sees the report arrive and the agent act on it. One
@@ -156,6 +164,25 @@ the report with it. The task row is already stamped as reported and is not hande
 outcome is gone rather than redelivered. `meka session export` still has it: the log is append-only
 (within `[session].turn_retention`, when set), and a rewind changes what the model sees rather than
 what was recorded.
+
+### From the shell
+
+`meka task` reads the tasks of every session from a terminal, a session another Meka process has
+open included:
+
+```bash
+meka task list [--session <SESSION>] [--status <STATUS>] [--format <FORMAT>]
+meka task show <ID> [--format <FORMAT>]
+```
+
+`list` shows each task's id, its session, its status, the tool, how long it ran and what it was
+started on, newest first. `--session` takes a session's id or a unique prefix of one and
+`--status` one of `running`, `completed`, `failed`, `canceled` and `interrupted`; given both, a
+task has to match both. `show` takes a task's id or a unique prefix of one among every session's
+tasks and prints the task as `/task show` does, its whole result included. Under `--format json`
+the listing is what `GET /v1/tasks` answers, and `show` prints one of its objects.
+
+There is no `cancel`: a task runs in the process that has its session open, and is stopped there.
 
 ## Esc and Ctrl+C
 
@@ -192,8 +219,8 @@ Background tasks make it ordinary for two agents to work in one directory at onc
 What it does do is make a lost race **visible**. `file_edit` records what a file looked like when it was read, and refuses an edit against a file that changed since:
 
 ```text
-Error: file 'src/main.rs' changed on disk after you read it. Something else
-wrote to it (a shell command, another agent, or the user). Read it again
+Tool error: file 'src/main.rs' changed on disk after you read it. Something
+else wrote to it (a shell command, another agent, or the user). Read it again
 before editing so you are not overwriting that change, or set force=true to
 edit anyway.
 ```

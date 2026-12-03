@@ -92,7 +92,7 @@ for a turn interrupted before the session existed, which is the one way a run pr
 without one, and a call in `tool_calls` carries `unparsed` only when its arguments did not parse,
 as the HTTP history's `tool_use` does; every other field is always present. `text` is the assistant's text with the rounds joined by a blank line,
 `tool_calls` lists every call in the order it was dispatched, and `usage` sums the rounds and the
-compactions the turn ran. `notices`
+compactions the turn ran, an interrupted turn's up to its stop. `notices`
 is what Meka itself said during the turn (a refused approval, a lost write, a declined MCP
 elicitation), each with
 a `level` of `info` or `warn` and its `text`; it is empty when Meka raised none. `compactions` lists
@@ -114,19 +114,20 @@ meka -c
 
 ## Piping
 
-The answer goes to stdout and everything else to stderr, so `meka -p … 2>/dev/null | next-tool`
-hands the next tool only what you asked for. That holds for every command, not just this one.
+The answer goes to stdout and everything else to stderr, so
+`meka --oneshot -p … 2>/dev/null | next-tool` hands the next tool only what you asked for. That
+holds for every command, not just this one.
 
 A reader that stops reading is its own decision, and Meka exits `0` for it:
 
 ```bash
-meka -p "summarize this log" | head -20     # exits 0; head got its lines
+meka --oneshot -p "summarize this log" | head -20     # exits 0; head got its lines
 ```
 
 A stdout that *cannot* take the answer is a different thing, and fails the run:
 
 ```bash
-meka -p "summarize this log" > /full/disk   # exits non-zero, and says why on stderr
+meka --oneshot -p "summarize this log" > /full/disk   # exits non-zero, and says why on stderr
 ```
 
 The distinction matters in a script: the first is how pipelines end, the second is data you asked

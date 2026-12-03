@@ -271,12 +271,14 @@ naming the schedule that failed; `meka serve` posts `inbox.deferred` and `inbox.
 that got as far as running a tool keeps everything, the fire included, since there is real work
 behind it.
 
-**A stopped turn withdraws what it opened on.** Stopping a turn opened on a fire (Esc or `/exit` on
-the screen, `POST /v1/sessions/{id}/cancel`, `session/cancel`) withdraws the fire, as it withdraws any inbox
-item the turn opened on and the model had not yet read. A turn stopped because its host is leaving
-(`meka serve` or `meka acp` shutting down, a screen sent SIGTERM or SIGHUP or whose terminal goes
-away) before the model answered takes its opening back and leaves the fire waiting in the inbox,
-and the next host to hold the session opens a turn for it.
+**A stopped turn withdraws what it opened on.** Stopping a turn opened on a fire (Esc or Ctrl+C on
+the screen, `POST /v1/sessions/{id}/cancel`, `session/cancel`) withdraws the fire, as it withdraws
+any inbox item the turn opened on and the model had not yet read, and a turn opens at once on what
+else waits. A turn cut short because whoever held the session went away (`meka serve` or `meka acp`
+shutting down, `/exit`, a screen sent SIGTERM or SIGHUP or whose terminal goes away, an editor that
+closes the session with `session/close` or is found gone) before the model answered takes its
+opening back and leaves the fire waiting in the inbox, and the next host to hold the session opens a
+turn for it.
 
 ### Claiming an occurrence
 
@@ -448,13 +450,15 @@ Four surfaces report it, and each says only what it can establish:
 - **`/schedule`** marks a schedule `held` when it cannot fire and `held?` when this process cannot
   establish the answer; no mark means "it will fire", not "I did not check". It shows `held?` for a
   schedule whose session level it could not read, since that is unestablished rather than fine.
+  `/schedule show`, on the screen and in an editor, spells the verdict out on a `withheld:` line,
+  which says `unknown` for a tool gate whose MCP server has not finished connecting.
 - **`meka schedule show`** spells the same verdict out on a `withheld:` line. It is a separate
   process from any host and so cannot resolve a tool gate, reporting that as unknown rather than as
-  fine. `meka schedule list` does not carry it at all: a column that is blank on almost every row is
-  a poor use of a table this wide.
+  fine. `meka schedule list` carries it as the `withheld` field under `--format json`, and not in
+  its table: a column that is blank on almost every row is a poor use of a table this wide.
 
-  Both apply `[permissions].enabled` when reading a session's recorded level, so neither can report
-  a schedule as able to fire that the host refuses.
+  Both judge each schedule at its session's recorded level and apply `[permissions].enabled` when
+  reading it, so neither can report a schedule as able to fire that the host refuses.
 - **`GET /v1/schedules`**, with or without `?session=`, carries a `withheld` field with the same
   sentence, absent when the schedule can fire.
 
@@ -466,8 +470,9 @@ speaks once a week would deliver a fire a minute for as long as the session stay
 At `none` nothing fires at all, gated or not. Every tool is refused at dispatch there, so the turn
 would read nothing, change nothing, and be unable to reach `schedule_cancel` to stop itself being
 woken again: tokens spent to produce an agent that can describe its predicament and do nothing
-about it. `POST /v1/schedules` refuses to create a schedule on such a session for the
-same reason; `schedule_create` needs `read` to dispatch at all, so the agent cannot reach it.
+about it. `POST /v1/schedules` and `schedule_create` both refuse to create a schedule on such a
+session for the same reason, gated or not; with approvals on, `schedule_create` is refused there
+without an approval prompt, since no answer could make the schedule fire.
 
 Both halves are load-bearing. The recorded level rarely refuses on its own, since a creation door
 already demanded it; the live level is what makes a withdrawal real. The recorded level still matters
@@ -519,7 +524,14 @@ A fire that is waiting is not a schedule's: it is an item in its session's inbox
 On the screen, `/schedule` is a picker of the current session's schedules, each with its timing and
 prompt, and Enter (or `/schedule show <id>`) shows one in full; `/schedule cancel <id>` cancels one.
 All three answer inside the conversation you are in: a schedule belonging to another session is not
-found here, which is what makes the ids the picker shows the ids the other two take.
+found here, which is what makes the ids the picker shows the ids the other two take. Words that are
+none of these shapes (`/schedule show` alone, `/schedule show a b`) open the picker too.
+
+In an editor over [ACP](./acp.md#slash-commands), `/schedule`, `/schedule show <id>` and
+`/schedule cancel <id>` answer in the conversation with no model call, inside that session as on
+the screen: the listing as `meka schedule list` prints it without its `Session` column, one schedule
+as `meka schedule show` prints it, and a cancel in a line. Other words after `/schedule` go to the
+model as typed. All three answer while a turn runs too.
 
 ## Configuration
 

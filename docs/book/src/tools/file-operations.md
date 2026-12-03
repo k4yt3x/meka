@@ -95,9 +95,10 @@ Exactly one of `new_string`, `insert_before`, or `insert_after` must be provided
 - The read must still be **valid**. Meka records the file's modification time and size when it is read, and refuses an edit if either has changed since:
 
   ```text
-  Error: file 'src/main.rs' changed on disk after you read it. Something else
-  wrote to it (a shell command, another agent, or the user). Read it again
-  before editing so you are not overwriting that change, or set force=true.
+  Tool error: file 'src/main.rs' changed on disk after you read it. Something
+  else wrote to it (a shell command, another agent, or the user). Read it again
+  before editing so you are not overwriting that change, or set force=true to
+  edit anyway.
   ```
 
   This is a deliberately different message from the never-read case, because the next move differs: re-read to see what changed, then decide whether the edit still applies. Anything can be the other writer, a `shell_execute` running `sed -i`, a [background task](../usage/background.md), or you in another window. `file_write` and a successful `file_edit` both re-record the file, so consecutive edits never trip it.
@@ -105,9 +106,9 @@ Exactly one of `new_string`, `insert_before`, or `insert_after` must be provided
   A read served by the editor under [ACP](../usage/acp.md) is checked against the editor, not the disk. Those are two different documents that share a path: the editor serves its own copy of every file it owns, saved or not, so comparing one to the other would fire every time you save a file nobody edited and stay silent when you rewrite the buffer the agent is about to edit. Meka fingerprints what the editor served and compares it against what the editor serves when the edit arrives, which it fetches anyway. Editing the buffer, or the editor reloading a file something else rewrote, is reported:
 
   ```text
-  Error: file 'src/main.rs' changed in the editor after you read it. Someone edited
-  the buffer, or the editor reloaded the file. Read it again before editing so you
-  are not overwriting that change, or set force=true to edit anyway.
+  Tool error: file 'src/main.rs' changed in the editor after you read it. Someone
+  edited the buffer, or the editor reloaded the file. Read it again before editing
+  so you are not overwriting that change, or set force=true to edit anyway.
   ```
 
   Saving does not trip it: the document is unchanged, only the bytes on disk moved.

@@ -1,0 +1,429 @@
+//! `meka skill`: list, get, show, add, remove, over the runtime's skills door. Parseable data goes
+//! to stdout and lifecycle and diagnostics go through `tracing`, as in [`crate::cli::mcp`].
+
+use std::{borrow::Cow, collections::BTreeMap, path::Path};
+
+use meka_base::{
+    error::{MekaError, Result},
+    skills,
+};
+use meka_runtime::{doors::Skills, process::Runtime};
+
+/// Ceiling on the author column: attribution is free text from a file Meka may not have written,
+/// shown for information.
+const AUTHOR_TRUNCATE: usize = 20;
+
+/// Ceiling on the `--paths` column. The flag answers which root a skill lives in, which the root
+/// and the leaf say between them; `get` has the whole path. Chosen with [`AUTHOR_TRUNCATE`] so a
+/// row with an ordinary name still leaves the description its floor.
+const PATH_TRUNCATE: usize = 32;
+
+/// Argument bag for [`run_add`]. Borrowed so callers don't have to clone every field out of the
+/// clap-derived `cli::SkillAction::Add` variant.
+pub(crate) struct AddArgs<'a> {
+    pub(crate) name: &'a str,
+    pub(crate) description: Option<&'a str>,
+    pub(crate) priority: Option<u8>,
+    /// Raw `key=value` strings from `--metadata`, parsed by [`parse_metadata`].
+    pub(crate) metadata: &'a [String],
+    pub(crate) from_file: Option<&'a Path>,
+    pub(crate) force: bool,
+    pub(crate) edit: bool,
+}
+
+/// `meka skill list`: a column table of every installed skill, or under `--format json` the
+/// palette as `{"skills": [...]}`. The empty table is a status note on stderr, not data, so a
+/// caller piping it gets a clean empty stdout.
+pub(crate) async fn list(
+    skills: &Skills,
+    paths: bool,
+    format: crate::cli::OutputFormat,
+    directories: &meka_base::paths::Directories,
+) -> Result<()> {
+    let skills = skills.list().await;
+    let native_root = directories.skills_dir();
+    if format == crate::cli::OutputFormat::Json {
+        let views: Vec<meka_runtime::view::InstalledSkillView> = skills
+            .skills
+            .iter()
+            .map(|skill| meka_runtime::view::InstalledSkillView::new(skill, native_root.as_deref()))
+            .collect();
+        crate::cli::write_json_listing("skills", &views)?;
+        return Ok(());
+    }
+    print_list(&skills.skills, native_root.as_deref(), paths)?;
+    Ok(())
+}
+
+/// Render the table.
+///
+/// The column set is *fixed*, not adaptive: this goes to stdout so it can be piped, and a column
+/// that appeared only when the store happened to contain a foreign skill would silently change the
+/// field offsets a script reads. `External` is therefore always present and always `yes` or `no`,
+/// even in the common case where every row says `no`.
+///
+/// `native_root` is Meka's own store, the only directory anything writes to. A skill from anywhere
+/// else came from `[skills] additional_directories`, which is what `External` reports; `paths`
+/// answers the question that raises, by naming where each one actually is.
+///
+/// Nothing else about a skill belongs here. `license`, `compatibility`, `allowed-tools`, `version`
+/// and arbitrary `metadata` keys are per-skill detail, which is what `meka skill get` is for; a
+/// column apiece would be mostly empty and would push `Description` off the screen.
+fn print_list(skills: &[skills::Skill], native_root: Option<&Path>, paths: bool) -> Result<()> {
+    if skills.is_empty() {
+        meka_base::streams::write_stderr_line("No skills.");
+        return Ok(());
+    }
+    meka_host::render::write_stdout(render_list(skills, native_root, paths))?;
+    Ok(())
+}
+
+/// The table as text. Split from [`print_list`] only so a test can assert on the bytes a user
+/// sees without capturing stdout; nothing else may call it, or the two would drift and the test
+/// would be checking a copy of the layout rather than the layout.
+fn render_list(skills: &[skills::Skill], native_root: Option<&Path>, paths: bool) -> String {
+    let mut columns = vec![
+        meka_base::text::Column::content("Name"),
+        meka_base::text::Column::capped("Author", AUTHOR_TRUNCATE),
+        meka_base::text::Column::content("Priority"),
+        meka_base::text::Column::content("External"),
+    ];
+    if paths {
+        columns.push(meka_base::text::Column::capped("Path", PATH_TRUNCATE).elided());
+    }
+    columns.push(meka_base::text::Column::remainder("Description"));
+
+    let rows: Vec<Vec<String>> = skills
+        .iter()
+        .map(|skill| {
+            let external = native_root.is_none_or(|native| skill.root != native);
+            let mut row = vec![
+                skill.name.clone(),
+                display_metadata(skill.author().as_deref()),
+                skill.priority.to_string(),
+                if external { "yes" } else { "no" }.to_string(),
+            ];
+            if paths {
+                row.push(display_path(&skill.source_dir));
+            }
+            row.push(meka_base::text::prose_cell(
+                &meka_base::memory::render_description_for_model(&skill.description),
+            ));
+            row
+        })
+        .collect();
+
+    meka_base::text::format_table(&columns, &rows)
+}
+
+/// `meka skill get <name>`: the frontmatter as `key: value` lines.
+///
+/// Every key the file carries, not only the ones Meka models: the unmodeled ones are preserved
+/// across a rewrite, and this is the command that shows they were.
+pub(crate) async fn run_get(
+    skills: &Skills,
+    name: &str,
+    format: crate::cli::OutputFormat,
+) -> Result<()> {
+    let skill = skills.source(name).await?.skill;
+    if format == crate::cli::OutputFormat::Json {
+        crate::cli::write_json(&meka_runtime::view::InstalledSkillDetail::new(&skill, None))?;
+        return Ok(());
+    }
+    let body_bytes = std::fs::metadata(&skill.body_path)
+        .map(|m| m.len())
+        .unwrap_or(0);
+    meka_host::render::write_stdout(meka_base::text::format_fields(&get_fields(
+        &skill, body_bytes,
+    )))?;
+    Ok(())
+}
+
+/// The `label: value` lines of [`run_get`], separated from printing so the namespacing can be
+/// asserted.
+fn get_fields(skill: &skills::Skill, body_bytes: u64) -> Vec<(Cow<'static, str>, String)> {
+    let mut fields: Vec<(Cow<'static, str>, String)> = vec![
+        ("name".into(), skill.name.clone()),
+        // Sanitized like every other cell: a directory name is chosen by whoever put the skill on
+        // disk and can carry a newline or an escape, and this line goes straight to a terminal.
+        ("source_dir".into(), display_path(&skill.source_dir)),
+        ("body_path".into(), display_path(&skill.body_path)),
+        (
+            "description".into(),
+            meka_base::memory::render_description_for_model(&skill.description),
+        ),
+        ("priority".into(), skill.priority.to_string()),
+        ("license".into(), optional(skill.license.as_deref())),
+        (
+            "compatibility".into(),
+            optional(skill.compatibility.as_deref()),
+        ),
+        (
+            "allowed-tools".into(),
+            optional(skill.allowed_tools.as_deref()),
+        ),
+    ];
+    // Both halves sanitized: a key is arbitrary YAML text from a file Meka may not have written,
+    // and an escape or a newline in one reaches the terminal or fakes an extra output line.
+    let sanitized = |value: &yaml_serde::Value| {
+        meka_base::entry::sanitize_stored_description(&skills::yaml_value_to_string(value))
+    };
+    match skill.metadata_map() {
+        Some(map) => {
+            for (key, value) in map {
+                fields.push((
+                    format!("metadata.{}", sanitized(key)).into(),
+                    sanitized(value),
+                ));
+            }
+        }
+        // Whatever the file put there instead. Shown rather than skipped: Meka keeps it verbatim
+        // across a rewrite, so a command that hid it would hide the thing being preserved.
+        None => {
+            if let Some(value) = skill.metadata.as_ref() {
+                fields.push(("metadata".into(), sanitized(value)));
+            }
+        }
+    }
+    // Namespaced, like the `metadata.` lines above, rather than bare `key: value`. A frontmatter
+    // key is chosen by whoever wrote the file, so a bare replay would collide with the modeled
+    // lines: a skill carrying a top-level `priority: 3` would print `priority` twice with two
+    // values, and a hostile one could add a second `source_dir:` or `body:` line contradicting the
+    // real one. This is stdout, which the project treats as parseable data.
+    for (key, value) in &skill.extra {
+        fields.push((format!("extra.{}", sanitized(key)).into(), sanitized(value)));
+    }
+    fields.push((
+        "body".into(),
+        meka_base::text::format_size(usize::try_from(body_bytes).unwrap_or(usize::MAX)),
+    ));
+    fields
+}
+
+/// `meka skill show <name>`: print the body as the agent receives it, i.e. the base-directory
+/// header followed by the body, verbatim to a pipe and without its controls to a terminal.
+pub(crate) async fn run_show(
+    skills: &Skills,
+    name: &str,
+    format: crate::cli::OutputFormat,
+) -> Result<()> {
+    if format == crate::cli::OutputFormat::Json {
+        let skill = skills.source(name).await?.skill;
+        let body = skills.body(name).await?;
+        crate::cli::write_json(&meka_runtime::view::InstalledSkillDetail::new(
+            &skill,
+            Some(body),
+        ))?;
+        return Ok(());
+    }
+    use std::io::IsTerminal as _;
+    let body = skills.body(name).await?;
+    meka_host::render::write_stdout(meka_host::render::text_for_stdout(
+        &body,
+        std::io::stdout().is_terminal(),
+    ))?;
+    Ok(())
+}
+
+/// `meka skill add <name> [flags]`: scaffold a new skill directory, its `SKILL.md` rendered from
+/// the flags or copied from `--from-file`, through the door's one write, which checks the name, a
+/// read-only root, a taken name, a case collision, a link and what the file says before anything
+/// on disk changes, and replaces a skill's bundled files with it under `--force`.
+pub(crate) async fn run_add(skills: &Skills, args: AddArgs<'_>) -> Result<()> {
+    let text = build_skill_body(&args)?;
+    let saved = skills
+        .write(skills::SkillWrite::File {
+            name: args.name.to_string(),
+            text,
+            from: args.from_file.map(Path::to_path_buf),
+            replace: args.force,
+        })
+        .await?;
+    if !saved.kept.is_empty() {
+        // Printed, not logged: the user asked for a replacement and did not entirely get one, and
+        // the exit code says success.
+        meka_host::render::render_hint(&format!(
+            "The skill was written; removing {} from the previous version failed.",
+            saved.kept.join(", ")
+        ));
+    }
+
+    tracing::info!("created skill '{name}'", name = args.name);
+    let skill_md = saved.written.skill.body_path;
+    // Held rather than propagated: the path is the answer, but `--edit` is the rest of the command,
+    // and a stdout that went away must not decide whether the editor opens.
+    let written = meka_host::render::write_stdout_line(skill_md.display());
+
+    if args.edit {
+        // Through the shared builder, which splits `$EDITOR` on whitespace: `code --wait` is an
+        // ordinary setting, and passing the whole string as a program name looks for a binary
+        // literally called that.
+        if let Some(mut command) = meka_base::entry::editor_command(&skill_md) {
+            let status = command
+                .status()
+                .map_err(|error| MekaError::io(format!("failed to launch your editor: {error}")))?;
+            if !status.success() {
+                tracing::warn!("your editor exited with {status}");
+            }
+        } else {
+            tracing::warn!("ignoring `--edit`: neither `$VISUAL` nor `$EDITOR` is set");
+        }
+    }
+
+    written?;
+    Ok(())
+}
+
+fn build_skill_body(args: &AddArgs<'_>) -> Result<String> {
+    if let Some(path) = args.from_file {
+        // `--from-file` copies the file byte for byte, so every field that would go into rendered
+        // frontmatter is refused rather than accepted and dropped. Silently ignoring `--priority`
+        // here would leave the skill at the default with no indication the flag did nothing.
+        if args.description.is_some() {
+            return Err(MekaError::Usage(
+                "`--from-file` cannot be combined with `--description`".to_string(),
+            ));
+        }
+        for (flag, given) in [
+            ("--priority", args.priority.is_some()),
+            ("--metadata", !args.metadata.is_empty()),
+        ] {
+            if given {
+                return Err(MekaError::Usage(format!(
+                    "`--from-file` cannot be combined with `{flag}`; set the key in the file"
+                )));
+            }
+        }
+        let content = std::fs::read_to_string(path).map_err(|error| {
+            MekaError::io(format!("failed to read {}: {}", path.display(), error))
+        })?;
+        Ok(content)
+    } else {
+        let description = args.description.ok_or_else(|| {
+            MekaError::Usage("`--description` is required without `--from-file`".to_string())
+        })?;
+        let priority = args.priority.unwrap_or(meka_base::entry::DEFAULT_PRIORITY);
+        if priority > meka_base::entry::MAX_PRIORITY {
+            return Err(MekaError::Usage(format!(
+                "`--priority` must be between {} and {}",
+                meka_base::entry::MIN_PRIORITY,
+                meka_base::entry::MAX_PRIORITY
+            )));
+        }
+        Ok(skills::render_template(
+            args.name,
+            description,
+            priority,
+            parse_metadata(args.metadata)?,
+        ))
+    }
+}
+
+/// `meka skill remove <name>`: delete the skill directory, bundled files included. No prompt;
+/// matches `meka mcp remove`'s convention.
+pub(crate) async fn run_remove(skills: &Skills, name: &str) -> Result<()> {
+    skills.delete(name).await?;
+    tracing::info!("removed skill '{name}'");
+    Ok(())
+}
+
+/// Parse repeated `--metadata key=value` arguments into the frontmatter's `metadata` map.
+///
+/// One flag rather than one per key, because the spec's `metadata` is an open map: a flag per key
+/// would need a new flag every time the ecosystem settles on another convention, and could never
+/// express the client-specific keys the field exists for.
+///
+/// Splits on the *first* `=`, so a value may contain more of them.
+fn parse_metadata(pairs: &[String]) -> Result<BTreeMap<String, String>> {
+    let mut metadata = BTreeMap::new();
+    for pair in pairs {
+        let Some((key, value)) = pair.split_once('=') else {
+            return Err(MekaError::Usage(format!(
+                "`--metadata` takes KEY=VALUE, got '{pair}'"
+            )));
+        };
+        let key = key.trim();
+        if key.is_empty() {
+            return Err(MekaError::Usage(format!(
+                "`--metadata` entry '{pair}' has an empty key"
+            )));
+        }
+        metadata.insert(key.to_string(), value.to_string());
+    }
+    Ok(metadata)
+}
+
+/// A metadata value for a table cell: sanitized, since these come from a file Meka may not have
+/// written and land straight in a terminal, with `-` for absent so the column stays aligned.
+fn display_metadata(value: Option<&str>) -> String {
+    value.map_or_else(
+        || "-".to_string(),
+        meka_base::entry::sanitize_stored_description,
+    )
+}
+
+/// A filesystem path for display: the same sanitization every other cell gets.
+///
+/// A path is not Meka's own text. Its leaf is a directory name chosen by whoever installed the
+/// skill, so it can carry a newline, a terminal escape or a bidi override, and both callers write
+/// it straight to a terminal, one of them into a column table.
+fn display_path(path: &Path) -> String {
+    meka_base::entry::sanitize_stored_description(&path.display().to_string())
+}
+
+/// A `key: value` line's value, naming the absent case rather than printing an empty string.
+fn optional(value: Option<&str>) -> String {
+    value.map_or_else(
+        || "(unset)".to_string(),
+        meka_base::entry::sanitize_stored_description,
+    )
+}
+
+pub(crate) async fn run_skill_subcommand(
+    action: &crate::cli::SkillAction,
+    runtime: &Runtime,
+    directories: &meka_base::paths::Directories,
+) -> anyhow::Result<()> {
+    // `[skills] additional_directories` decides which roots these read, so settings that did not
+    // load would report a store the running agent does not have.
+    runtime.installation().require_readable_config()?;
+    let skills = runtime.skills();
+    match action {
+        crate::cli::SkillAction::List { paths, format } => {
+            crate::cli::skills::list(&skills, *paths, *format, directories).await?
+        }
+        crate::cli::SkillAction::Get { name, format } => {
+            crate::cli::skills::run_get(&skills, name, *format).await?
+        }
+        crate::cli::SkillAction::Show { name, format } => {
+            crate::cli::skills::run_show(&skills, name, *format).await?
+        }
+        crate::cli::SkillAction::Add {
+            name,
+            description,
+            priority,
+            metadata,
+            from_file,
+            force,
+            edit,
+        } => {
+            crate::cli::skills::run_add(&skills, crate::cli::skills::AddArgs {
+                name,
+                description: description.as_deref(),
+                priority: *priority,
+                metadata,
+                from_file: from_file.as_deref(),
+                force: *force,
+                edit: *edit,
+            })
+            .await?
+        }
+        crate::cli::SkillAction::Remove { name } => {
+            crate::cli::skills::run_remove(&skills, name).await?
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests;
