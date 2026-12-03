@@ -7,122 +7,44 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.97.0] - 2026-12-01
+## [0.97.0] - 2026-12-03
 
 ### Added
 
-- `/pin [on|off]` pins or unpins the session on the screen.
-- `/import <file>` imports a session archive from the screen.
-- `/remove <session>` removes a stored session from the screen.
+- The screen gains `/pin [on|off]`, `/import <file>` and `/remove <session>`.
+- `meka acp` offers `/compact`, `/rewind`, `/export`, `/task` and `/schedule` in an editor.
 - `meka acp` serves `session/delete`, so an editor can delete a session it lists.
-- `meka acp` offers `/task` and `/schedule`, each with `show` and `cancel`.
-- `meka acp` offers `/compact`, `/rewind` and `/export`.
-- `meka task list` and `meka task show` read background tasks from the shell.
-- `meka inbox list`, `add` and `withdraw` read and write a session's inbox from the shell.
-- `meka session compact` compacts a stored session from the shell.
+- The shell gains `meka task list|show`, `meka inbox list|add|withdraw` and `meka session compact`.
 
 ### Changed
 
-- **Breaking:** Feed event ids rise but are not consecutive; `feed.gap` says what was missed.
-- **Breaking:** A `stream: true` turn refused at its start gets the refusal, not a stream.
-- **Breaking:** A held turn whose client has left stops if the feed still reading it falls behind.
-- **Breaking:** Export answers 409 while the session is busy or another process holds it.
-- **Breaking:** Compacting at `max_concurrent_turns` is refused with 429.
-- **Breaking:** `POST …/inbox` accepts an item for a session that cannot be opened; it was a 422.
-- **Breaking:** A `PATCH` of a session that cannot be opened is made and answers 200; it was a 422.
-- **Breaking:** `meka serve` refuses a `[serve.tokens]` scope it does not have; it was a warning.
-- **Breaking:** Import refuses a session that names no profile unless `--profile` is given.
-- **Breaking:** Import refuses an archive that lacks a field this version writes.
 - **Breaking:** `[skills] enabled = false` hides skills from the model only, not the API or editors.
+- **Breaking:** `meka serve` refuses a `[serve.tokens]` scope it does not have; it was a warning.
+- **Breaking:** Import refuses an archive missing a field, or one naming no profile; see the guide.
+- **Breaking:** On Windows a session on a mapped drive is held at its share's path; see the guide.
+- **Breaking:** HTTP feed event ids rise but are not consecutive; `feed.gap` says what was missed.
+- **Breaking:** An HTTP `stream: true` turn refused at its start gets the refusal, not a stream.
+- **Breaking:** Eight more HTTP behaviors changed, export and compaction among them; see the guide.
 - **Breaking:** An approval an editor answers `cancelled` stops the turn, as ACP defines it.
 - **Breaking:** Over ACP, a skill named after one of Meka's own commands is no longer offered.
-- Log targets name their crate (`meka_base::sandbox`, `meka_runtime::session`), not `meka::…`.
-- Responses compressed with `zstd` are decoded; a Claude subscription's requests offer it.
-- A one-shot's log lines are all under `meka::oneshot`.
-- A turn whose inbox items are all withdrawn while it starts is recorded as a canceled turn.
-- `inbox.delivered` can be followed by `inbox.withdrawn`, `inbox.deferred` or `inbox.failed`.
-- A schedule id that matches several schedules is refused naming two of them in full.
-- An interrupted `--oneshot --format json` run reports the usage its turn spent.
-- An idle session reports a finished background task at once, not at the next poll.
-- A profile edited while a session is open applies from that session's next turn.
-- A turn refused before it starts sends nothing to the feeds or the webhooks.
-- A busy session answers 409 even when the server is at `max_concurrent_turns`.
-- A sub-agent's session can be forked; the copy is a sub-agent of the same parent.
-- `PATCH /v1/sessions/{id}` sets a sub-agent's title and pin; its other settings stay refused.
-- Deleting a loaded session answers once its background work and sub-agents have stopped.
-- `inbox.delivered` and `inbox.deferred` name one item each, on the feed and to the webhooks.
-- A turn or `PATCH` sent while a `PATCH` moves the directory, profile or project waits, not 409.
-- A turn, compaction or edit sent while a session is being exported answers 409.
-- A held turn nobody listens to is stopped when the grace ends, not at its next round boundary.
-- On the server feed, a replayed session record is the session as it is at that moment.
-- An interrupt's message is announced before the notice of the answer it cut.
-- After a rewind, `checklist.updated` and `context.measured` follow `conversation.rewound`.
-- A compaction's `context.measured` follows its `context.compacted`, where it came before it.
-- During shutdown, any route that reaches a session or the installation can answer 503.
-- A `stream: true` turn stopped for falling behind sends `turn.failed` once it has stopped.
-- A title set from a session's first prompt is announced with `session.updated`.
-- `inbox.deferred`, `inbox.failed` and `inbox.withdrawn` come before their turn's end and name it.
-- A sub-agent's start is announced by a `session.updated` after its `session.created`.
-- `GET /v1/feed` sends `session.updated` when the server loads a session or lets it go.
-- Inbox items of a session that cannot be opened are given up once `inbox_retry_ceiling` passes.
-- `[serve].stream_replay_events` counts events kept, so a resuming reader can get fewer frames.
+- **Breaking:** ACP `session/close` and `additionalDirectories` answer differently; see the guide.
 - On the screen, what Enter leaves during a turn survives leaving and waits again on resume.
 - Several followups typed during one turn are read by one turn, not a turn each.
-- What waits in the inbox rides on a prompt you type from its opening, not its first pause.
-- The working row's clock starts over with each turn the session opens on what waits.
-- A level, approvals or directory change the session cannot record is refused, not just warned of.
-- A level or approvals change from the screen takes effect once the session serves it.
-- A terminal that goes away ends the turn as a hangup does, leaving what it was opened on waiting.
-- Ctrl+C and signals bound the way out past a turn, login or usage read that ignores its stop.
-- `/mcp <server>:<prompt>` is refused when the server cannot list its prompts.
-- A followup waiting when a stopped turn ends rides in one turn with what else waits.
-- `/exit` during a turn leaves what the turn was opened on waiting, as a signal does.
-- An editor that closes a session or goes away mid-turn leaves what the turn was opened on waiting.
-- On the screen, what still waits after a stopped turn opens at once, not at the next poll.
-- A turn stopped by its holder leaving is recorded `abandoned` or `server_shutdown`, not `client`.
-- Words typed as the session opens a turn on what waited become a followup of that turn.
-- `/cd` is refused while a turn runs.
-- `/title` is no longer refused while a turn runs.
-- Canceling a background task that has already finished says so instead of refusing.
-- The `/mcp` picker lists the servers the MCP client holds.
-- The `/profile` picker lists the profiles served now.
-- A schedule's row in the `/schedule` picker says what its gate answers instead of `held?`.
-- `/schedule show`'s `withheld:` line says what a tool gate answers instead of `unknown`.
-- On resume, the screen's context gauge shows the session's last measurement, not an estimate.
-- A screen login to an MCP server that times out, finds no address or loses its server says so.
-- `session/load` replays the newest 2,000 entries of history; rewound turns no longer count.
-- An editor session idle for 24 hours is let go at that moment, not up to 5 minutes later.
-- A session's first title reaches the editor when the turn that set it ends, inbox or failed.
-- An editor is told when a session's approvals are switched elsewhere, as for a level change.
-- `session/close` waits up to 2 seconds for the background work its session started to stop.
-- `meka skill` and `meka memory` refusals match the hosts': no `invalid request:`, no skill path.
-- `meka schedule list --format json` gives `withheld` at each session's level, as `show` does.
+- Leaving a session mid-turn no longer withdraws the fire or followup that opened the turn.
+- Ctrl+C and signals get the screen out past a turn, login or usage read that ignores its stop.
+- A command a turn does not block is answered while it runs: `/status`, `/usage`, `/mcp` and more.
+- On the screen, `/cd` is refused while a turn runs and `/title` no longer is.
 - On the screen, `/task` and `/schedule` take `show` or `cancel` and one id; other words list.
-- Over ACP, `/status`, `/usage`, `/mcp`, `/task` and `/schedule` are answered while a turn runs.
-- Over ACP, a local command's answer is a paragraph of its own, a blank line on each side.
-- The restricted-token warning says a `workspace` command can delete outside the workspace.
-- Below `unrestricted`, the file tools read no device and no socket; a pipe is still read.
-- Over ACP, `/compact`, `/rewind` and `/export` during a turn are refused naming what they ask.
-- On the screen, `/status`, `/usage`, `/import`, `/remove` and the `/mcp` verbs work during a turn.
-- On the screen, a fork whose copy cannot be opened leaves no copy behind.
+- An idle session reports a finished background task at once, not at the next poll.
+- A profile edited while a session is open applies from its next turn, a `vision` switch included.
+- Sessions record directories in canonical spelling and leave out one a symlink has since replaced.
+- On Windows, the restricted-token warning says a `workspace` command can delete outside it.
+- `claude-subscription` matches Claude Code 2.1.334, and `chatgpt-subscription` Codex 0.173.0.
+- Log targets name their crate (`meka_base::sandbox`, `meka_runtime::session`), not `meka::…`.
 - Session archives are `format_version` 32; older archives are brought forward on import.
-- **Breaking:** Over ACP, closing a session that is not open answers `{}`, not an error.
-- **Breaking:** ACP refuses an `additionalDirectories` entry that is missing, a file or masked.
-- ACP records and lists `additionalDirectories` in their canonical spelling, as it does `cwd`.
-- A memory or skill description cut short in an index ends in `…`, not `...`.
-- Subscribing to a resource another session already holds no longer asks the MCP server again.
-- A failed tool call reads `Tool error: …`, where it read `Error: …`, another label or none.
-- The refusal of an image on a profile without vision names the command or route that turns it on.
-- A workspace directory a symlink has since replaced is left out with a warning until named again.
-- Upgrading rewrites the directories each session records to their canonical spelling.
-- **Breaking:** On Windows a session on a mapped drive is held at its share's path; see the guide.
-- The screen's row for a failed turn says what its record keeps, the error's own text under it.
-- A failure that is Meka's own reads `internal error; the reason is in the Meka log` everywhere.
-- `claude-subscription` matches Claude Code 2.1.334, its new header and login scopes included.
-- A `claude-subscription` token refresh names its scopes, as Claude Code's does.
-- `claude-subscription` logins, refreshes and account reads are worded as Claude Code words them.
-- `chatgpt-subscription` logins, refreshes and account reads are worded as Codex words them.
-- `chatgpt-subscription` sends Codex 0.173.0's user agent.
+- Over HTTP, during shutdown any route that reaches a session or the installation can answer 503.
+- A turn stopped by its holder leaving is recorded `abandoned` or `server_shutdown`, not `client`.
+- Feed and webhook events changed in order and detail; see the HTTP API page.
 
 ### Removed
 
@@ -130,109 +52,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- An inbox item withdrawn as a turn was reading it is no longer carried into the conversation.
-- A background task's result is marked delivered by the save of the message that reports it.
-- A process killed as a turn opened no longer leaves a task's result reported by no message.
+- **Breaking:** `mcp_resource_unsubscribe` ends only the calling session's own subscription.
+- A session takes a new turn as soon as the end of its last one is announced.
+- An inbox item whose turn ends while the model thinks is withdrawn or retried, not lost as read.
+- A screen at rest no longer stays on a full core when its terminal goes away without a signal.
+- A stdio MCP server that ignores a closed stdin or whose reconnect times out is not left running.
+- After an MCP server restarts, sessions keep their resource subscriptions and sub-agents reach it.
 - Renaming an account while another Meka runs on it no longer leaves the account needing a login.
 - A Meka whose account is renamed or removed elsewhere refuses turns until restarted or reloaded.
-- A session is never created, imported or moved onto a project removed at that moment.
-- A screen at rest stayed behind on a full core when its terminal went away without a signal.
-- Over ACP, a prompt canceled as its turn completes answers `cancelled`, as the protocol requires.
-- An inbox item whose turn ends while the model thinks is withdrawn or retried, not lost as read.
-- A session reopened right after its release is not refused as attached by another process.
-- A turn left open by a process that died is recorded as failed when its session is next opened.
-- A request sent while an editor session reopens is served, not refused or dropped.
-- An editor is told why an inbox item's turn was refused before it started.
-- A session takes a new turn as soon as the end of its last one is announced.
-- A `PATCH` whose write to the store fails is refused instead of changing the session.
-- The agent is refused a schedule at a level where none of its fires could run.
-- A stdio MCP server ignoring a closed stdin is terminated when Meka closes it, not left behind.
-- Over ACP, a prompt whose session is closed, or canceled after its turn ends, answers `cancelled`.
-- Retrying a detached turn whose `202` was lost replays that `202` instead of starting another.
-- A failed tool call reads `Tool error: <message>`, without the tool name and the error kind.
-- After a failed memory read, a compacted context lists no memory that has since expired.
-- A sub-agent's `image_render` can show a scratchpad entry its parent lent it.
-- Stopping a call that waits for another call's write to the same file ends it at once.
-- `task_list`, `task_cancel` and the `[Background]` index show a label without control characters.
-- **Breaking:** `mcp_resource_unsubscribe` ends only the calling session's own subscription.
-- Deleting a session ends its MCP resource subscriptions; releasing it keeps them.
-- A call on an MCP server removed, restarted or shutting down says which, not "disabled in config".
-- An MCP server's restart keeps every session's resource subscriptions and the updates recorded.
-- Unsubscribing from a resource on an MCP server that is down ends the subscription, not an error.
-- **Breaking:** HTTP answers a sub-agent at work `409` `turn-in-flight`, not `session-locked`.
-- A delete, fork, rewind or export of a sub-agent at work is refused as still running, not as held.
-- Turning a profile's `vision` on or off reaches the sessions already open on it.
-- Another process cannot take a fork's copy before the fork opens it or takes it back.
-- A client joining a session's feed is handed every prompt still parked, however old.
-- A `turn.failed` for a slow stream carries `position` and `message_withdrawn` like any other.
-- Turn retention deletes an expired turn even when the session is also past the compaction ceiling.
-- A rejected attachment is degraded after the previous turn was stopped and its prompt withdrawn.
-- A message interrupting a session whose compaction kept nothing no longer empties its checklist.
-- A reply cut by an interrupt that joined the prompt is no longer missing from the history.
-- A call a retried reply repeats under the same id is no longer shown dropped and started twice.
-- A tool that panics during a compaction's checkpoint fails its call instead of ending the turn.
-- A compaction summary quotes the request in flight line by line, as it quotes received messages.
-- A request over `max_request_bytes` after a switch or under a fallback fails, not degrades.
-- Meka's own refusal of a request over `max_request_bytes` is no longer worded as the provider's.
-- A stopped background task no longer leaves scratchpad entries its outcome would have written.
-- An image redaction is counted and announced once when the round that reported it is retried.
-- A degrade undone because its retry failed says the content is back in the session.
-- A background call's start notice shows its label sanitized and shortened, as task listings do.
-- `meka mcp add` no longer logs the key an MCP server's `url` takes from the environment.
-- `meka session export -o -` and `meka skill show` print to a terminal without control characters.
-- `meka memory export`'s refusal of a directory that holds files names `--directory`.
-- `meka serve` and `meka acp` no longer drain at startup when a signal cannot be listened for.
-- An editor's error answer to an approval prompt denies that call instead of stopping every turn.
-- An editor's approval prompt shows the call without control characters or bidi overrides.
-- Ctrl+C on the screen no longer denies an approval a background task asked and nobody saw.
-- The `/mcp` server list no longer replaces an open approval on the screen, which hung the turn.
-- A screen prompt, skill or MCP prompt with images that cannot start gives its images back.
-- A resumed or reloaded screen shows a failed turn's error and `! Interrupted`, as live.
-- Screen refusals while it waits on work of its own name that work, not a running turn.
-- An approval answered after its question closed leaves no `Allowed` row on the screen.
-- The screen takes the terminal before it starts `--prompt`'s turn, and fails if it cannot.
-- `[session].retention` and `[serve].delete_on_idle` keep a session with an undelivered inbox item.
-- An import refuses an archive whose event carries inline bytes labeled as a non-image type.
-- A compaction during the turn sweep no longer deletes a turn whose messages still stand.
-- **Breaking:** `GET /v1/sessions/{id}/turns` answers `404` for a `before` that names no turn.
-- A resume refused after reading the session no longer writes to it or moves it ahead for `-c`.
-- One damaged turn record no longer fails every session listing.
-- An MCP server's question during a call no longer reaches another session after a restart.
-- A sub-agent's MCP call after its server restarts reaches the restarted server.
-- A stopped or timed-out MCP reconnect no longer leaves its server process running.
-- A resource URI an MCP server reports reaches the model and the log sanitized and bounded.
-- An MCP tool result's 4 MiB text ceiling counts embedded resources and structured content too.
-- Meka stops reading an MCP server's tool, resource or prompt listing once past its cap.
-- `memory_write` refuses the tier of a project that no longer exists.
-- `agent_list` shows what a sub-agent was asked without control characters.
 - A running sub-agent's writes and reads narrow at once when its parent's level or directory moves.
-- A config write is refused, nothing written, while a file `[serve]` or `[web]` names is gone.
-- A cleared MCP OAuth grant is revoked even when serving or writing `config.toml` then fails.
-- A failed MCP server edit takes back the bearer token or client secret it had already stored.
-- `config_changed` reads true for an outside edit that lands while Meka writes a device id.
-- **Breaking:** `PATCH /v1/profiles/{name}` with a blank `name` is a `422`, as on an account.
 - An export no longer changes the directory it is written into to mode `0700`.
-- At `unrestricted`, `file_read` reads a process's `/proc` entries.
-- `/proc/mounts` and `/proc/net/*` stay readable below `unrestricted`, as documented.
-- A feed client reconnecting after a restart or an eviction is handed the last turn's terminal.
-- A follow-up holds a sub-agent to a `[subagents].max_depth` lowered since its spawn.
-- A sub-agent spawn cut off by its turn's end no longer leaves an empty sub-agent behind.
-- A stop ends `file_edit`, `file_write` and `scratchpad_load_file` waiting on a named pipe.
-- With reads confined, a command under Bubblewrap sees a readable directory under `/dev/shm`.
-- Under Landlock alone, a workspace directory at `/dev/pts` no longer opens other terminals.
-- Opening or editing a stored session no longer fails as locked when a server checks its lock.
-- A session whose profile a shell renamed is refused its next turn, naming the reload or restart.
+- `meka mcp add` no longer logs the key an MCP server's `url` takes from the environment.
+- An editor's approval prompt, task labels and printed exports show no control characters.
+- The `/mcp` server list no longer replaces an open approval on the screen, which hung the turn.
+- Over ACP, a prompt canceled as its turn ends, or whose session is closed, answers `cancelled`.
+- `[session].retention` and `[serve].delete_on_idle` keep a session with an undelivered inbox item.
+- A client joining a session's feed is handed every prompt still parked, however old.
 
 ### Security
 
 - RUSTSEC-2026-0594: nonce reuse in encrypted cookies (`cookie` 0.18.3); Meka uses none.
-- Meka's own directories are refused by any path, macOS's `/System/Volumes/Data/...` included.
-- A confined command could read Meka's own directories through a second mount of them on Linux.
-- A confined command could move the workspace boundary with a symlink at a workspace directory.
-- Below `unrestricted`, `file_read` could read another terminal and take what was typed there.
-- On macOS, below `unrestricted`, `file_read` could read Meka's own descriptors through `/dev/fd`.
-- A follow-up could resume a sub-agent where a symlink at one of its directories led.
+- Below `unrestricted`, a tool or confined command could read Meka's directories by a second path.
 - The read tools could read Meka's own directories under `$XDG_RUNTIME_DIR` below `unrestricted`.
+- On macOS, below `unrestricted`, `file_read` could read Meka's own descriptors through `/dev/fd`.
+- A symlink at a workspace directory could move the workspace boundary, a resumed sub-agent's too.
+- Below `unrestricted`, `file_read` could read another terminal and take what was typed there.
 - A process's `/proc` entries were readable below `unrestricted` with no Meka directory present.
 - Over HTTP, a `config.toml` that fails to parse is named by line and key, never by a value.
 
