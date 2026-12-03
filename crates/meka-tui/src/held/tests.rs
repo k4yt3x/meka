@@ -1368,6 +1368,9 @@ async fn an_answer_s_row_is_posted_once_the_session_has_taken_it() {
     );
     go_on.send(()).expect("the session is stalled");
     screen.saw("notice: Allowed file_write").await;
+    // The write creates its directory, so the turn is read to its end: left under way, it creates
+    // the fixture's directory again behind the fixture that removed it.
+    screen.saw("0: ended Succeeded").await;
 }
 
 // Presses, stops and wakes.
