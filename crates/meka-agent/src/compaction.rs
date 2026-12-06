@@ -1651,12 +1651,15 @@ impl Agent {
                 self.forward_notice(notice).await;
             }
 
-            // The reply's parts a blank line apart, as a reader reads them.
+            // The reply's parts a blank line apart, as a reader reads them. A part of whitespace
+            // alone says nothing, as in a turn's reply, so a reply of nothing else is no summary.
             let summary_text = summary_message
                 .content
                 .iter()
                 .filter_map(|block| match block {
-                    ContentBlock::Text { text, .. } if !text.is_empty() => Some(text.as_str()),
+                    ContentBlock::Text { text, .. } if !meka_base::text::is_blank(text) => {
+                        Some(text.as_str())
+                    }
                     _ => None,
                 })
                 .collect::<Vec<_>>()

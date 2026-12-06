@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- A summary of whitespace alone no longer completes a compaction; it is asked for once more.
+
 ## [0.97.0] - 2026-12-03
 
 ### Added

@@ -2079,6 +2079,77 @@ async fn a_summary_with_no_text_is_asked_for_once_more() {
     );
 }
 
+/// A summary of whitespace alone says as little as one with no text: it is asked for once more,
+/// one that follows with words around its whitespace is taken, and a second blank one fails the
+/// compaction with the window as it was.
+#[tokio::test]
+async fn a_summary_of_whitespace_alone_is_asked_for_once_more() {
+    let reply = |text: &str| {
+        vec![
+            MockEvent::Text {
+                text: text.to_string(),
+            },
+            MockEvent::MessageEnd {
+                stop_reason: MockStopReason::EndTurn,
+            },
+        ]
+    };
+    let provider = Arc::new(MockProvider::from_rounds(vec![
+        reply(" \n\n\t"),
+        reply("\n the summary \n"),
+    ]));
+    let (agent, store) = agent_with_checkpoint(provider.clone(), false).await;
+    let mut messages = conversation();
+    let record = compact(
+        &agent,
+        &store,
+        &mut messages,
+        CompactRequest::new(CompactionTrigger::Manual),
+    )
+    .await;
+    assert!(record.written_summary.contains("the summary"), "{record:?}");
+    let completions = provider.completions();
+    assert_eq!(completions.len(), 2, "asked once more");
+    assert_eq!(
+        completions[1]
+            .last()
+            .and_then(Message::nudge)
+            .map(|(kind, _)| kind),
+        Some(NudgeKind::VisibleReply),
+        "the second request ends on the nudge"
+    );
+
+    let provider = Arc::new(MockProvider::from_rounds(vec![reply("  "), reply("\n")]));
+    let (agent, store) = agent_with_checkpoint(provider.clone(), false).await;
+    agent.cells().session_id.set(
+        store
+            .create_session(None, "test-profile".to_string())
+            .await
+            .expect("create session"),
+    );
+    let mut messages = conversation();
+    let before = messages.as_slice().to_vec();
+    let error = agent
+        .compact_session(
+            &mut messages,
+            CompactRequest::new(CompactionTrigger::Manual),
+            CancellationToken::new(),
+        )
+        .await
+        .expect_err("two blank summaries fail it");
+    assert!(error.to_string().contains("empty summary"), "{error}");
+    assert_eq!(
+        provider.completions().len(),
+        2,
+        "asked no more than once more"
+    );
+    assert_eq!(
+        messages.as_slice(),
+        before.as_slice(),
+        "the window is as it was"
+    );
+}
+
 /// The summary goes out with the conversation's thinking, and only a rejection of a thinking
 /// block's signature, which Claude answers wherever it enforces its check since the summary
 /// has its own system prompt and no tools, sends it again without.

@@ -422,7 +422,7 @@ A standalone summarizer, with no tools and none of the standing instructions, is
 - The checkpoint turn **fails or ends without calling `context_replace`**. `tool_choice` isn't available across Meka's backends, so the call can't be forced, and a turn that ends on prose instead is not trusted to have written a summary: that prose is as often an answer to the conversation, or a sentence cut off at the checkpoint's round limit, as a summary, and nothing can tell which. Memories the checkpoint wrote before it ended are kept either way.
 - `compact_checkpoint` is off.
 
-The summarizer runs under the profile's thinking setting, as every request does. A summary that comes back with no text, its whole reply thinking, is asked for once more with the nudge a turn gets; a second empty one fails the compaction.
+The summarizer runs under the profile's thinking setting, as every request does. A summary that comes back with no text, its whole reply thinking or whitespace, is asked for once more with the nudge a turn gets; a second empty one fails the compaction.
 
 ```toml
 [session]
