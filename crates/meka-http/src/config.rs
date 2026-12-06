@@ -14,15 +14,29 @@ const DEFAULT_MAX_BODY_BYTES: usize = 10 * meka_base::text::MIB;
 /// `[[serve.webhooks]].timeout` when unset.
 const DEFAULT_WEBHOOK_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// `[[serve.tokens]]`, as [`entry_name`] takes it.
+const TOKENS: &str = "tokens";
+/// `[[serve.webhooks]]`, as [`entry_name`] takes it.
+const WEBHOOKS: &str = "webhooks";
+
+/// How an error or a warning names one entry of a `[serve]` list: by its place in the file, counted
+/// from 1.
+///
+/// Never by a value of the entry: a token is a secret, a webhook's URL can carry one, two webhooks
+/// can share a host, and the entry a refusal names may hold nothing that parses.
+fn entry_name(list: &str, position: usize) -> String {
+    format!("`[[serve.{list}]]` entry {position}")
+}
+
 /// Scheme + host of a webhook URL, for log lines that run at the default verbosity.
 ///
 /// The path is dropped because it frequently *is* the secret (Slack, Discord, and every other
-/// "unguessable URL" webhook). Enough to tell two endpoints apart; not enough to call one.
+/// "unguessable URL" webhook). Enough to say where an endpoint is; not enough to call it.
 ///
 /// Parsed rather than split on `"://"` and `'/'`: a URL has three other places to keep a secret (a
 /// query, a fragment, and userinfo), and reconstructing from the parsed components keeps only what
 /// is named here, so a component nobody thought of cannot ride along.
-pub(crate) fn webhook_host(url: &str) -> String {
+fn webhook_host(url: &str) -> String {
     let Ok(parsed) = url::Url::parse(url) else {
         return "<malformed>".to_string();
     };
@@ -39,6 +53,8 @@ const MAX_WEBHOOK_RETRIES: u32 = 10;
 /// Validated webhook endpoint, with `${ENV}` substitution applied and `secret_file` loaded.
 #[derive(Clone)]
 pub(crate) struct ResolvedWebhook {
+    /// The entry's place in `[[serve.webhooks]]`, counted from 1.
+    pub(crate) position: usize,
     pub(crate) url: String,
     pub(crate) secret: Option<String>,
     /// The file `secret` was read from, for the startup advisory about who else can read it.
@@ -51,6 +67,7 @@ pub(crate) struct ResolvedWebhook {
 impl std::fmt::Debug for ResolvedWebhook {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ResolvedWebhook")
+            .field("position", &self.position)
             .field("url", &self.url)
             .field(
                 "secret",
@@ -66,25 +83,39 @@ impl std::fmt::Debug for ResolvedWebhook {
     }
 }
 impl ResolvedWebhook {
-    fn resolve(raw: WebhookConfig) -> Result<Self, String> {
+    /// The entry as a line at the default verbosity names it: its place, then its scheme and host.
+    pub(crate) fn name(&self) -> String {
+        format!(
+            "{} ({})",
+            entry_name(WEBHOOKS, self.position),
+            webhook_host(&self.url)
+        )
+    }
+
+    /// The entry at `position` as `meka serve` runs it, or why it is refused, named by its place.
+    fn resolve(position: usize, raw: WebhookConfig) -> Result<Self, String> {
+        Self::checked(position, raw)
+            .map_err(|reason| format!("{}: {reason}", entry_name(WEBHOOKS, position)))
+    }
+
+    /// [`Self::resolve`] with each refusal a reason that names no entry, and never the URL:
+    /// expanded, it holds what the operator kept out of the file, and the reason reaches the
+    /// server's log.
+    fn checked(position: usize, raw: WebhookConfig) -> Result<Self, String> {
         if raw.url.trim().is_empty() {
-            return Err("[serve.webhooks] entry has an empty `url`".into());
+            return Err("`url` is empty".into());
         }
-        let (url, _) = substitute_env(&raw.url)?;
+        let (url, _) = substitute_env("url", &raw.url)?;
         if !url.starts_with("https://") && !url.starts_with("http://") {
-            return Err(format!(
-                "[serve.webhooks] url '{url}' must start with https:// or http://"
-            ));
+            return Err("`url` must start with https:// or http://".into());
         }
         let secret_file = raw.secret_file.clone();
         let secret = match (raw.secret, raw.secret_file) {
             (Some(_), Some(_)) => {
-                return Err(
-                    "[serve.webhooks] entry has both `secret` and `secret_file`; pick one".into(),
-                );
+                return Err("`secret` and `secret_file` are both set; pick one".into());
             }
             (Some(inline), None) => {
-                let (resolved, _) = substitute_env(&inline)?;
+                let (resolved, _) = substitute_env("secret", &inline)?;
                 Some(resolved)
             }
             (None, Some(path)) => {
@@ -100,8 +131,7 @@ impl ResolvedWebhook {
         if raw.events.is_empty() {
             let known = crate::webhook::WebhookEvent::ALL.join(", ");
             return Err(format!(
-                "[serve.webhooks] entry for '{url}' subscribes to no events; set `events` to one \
-                 or more of: {known}"
+                "`events` is empty; set it to one or more of: {known}"
             ));
         }
         // Checked here rather than where `[serve]` is parsed: the names are the webhook table's,
@@ -110,13 +140,10 @@ impl ResolvedWebhook {
             if !crate::webhook::WebhookEvent::ALL.contains(&event.as_str()) {
                 // Refused rather than warned: an endpoint whose only subscription is a typo is
                 // silently never called at all.
-                return Err(format!(
-                    "[serve.webhooks] {}",
-                    meka_base::text::unknown_name(
-                        "event",
-                        event,
-                        crate::webhook::WebhookEvent::ALL
-                    )
+                return Err(meka_base::text::unknown_name(
+                    "event",
+                    event,
+                    crate::webhook::WebhookEvent::ALL,
                 ));
             }
         }
@@ -125,20 +152,18 @@ impl ResolvedWebhook {
             // `X-Meka-Signature` computed over nothing and the "unsigned deliveries" warning would
             // not fire. Rejected rather than treated as absent: reaching here means the operator
             // meant to sign, and an env var that resolved to empty is the likeliest cause.
-            return Err(format!(
-                "[serve.webhooks] entry for '{url}' has an empty `secret`; set it to a key"
-            ));
+            return Err("the resolved secret is empty".into());
         }
         if raw.timeout == Some(std::time::Duration::ZERO) {
             // reqwest treats a zero timeout as "already elapsed", so every delivery fails its
             // whole retry schedule and the only symptom is a warn per event with no hint why.
             return Err(format!(
-                "[serve.webhooks] entry for '{url}' has `timeout = \"0s\"`, which fails every \
-                 delivery; omit the field for the default ({})",
+                "`timeout = \"0s\"` fails every delivery; omit the field for the default ({})",
                 humantime_serde::re::humantime::format_duration(DEFAULT_WEBHOOK_TIMEOUT)
             ));
         }
         Ok(Self {
+            position,
             url,
             secret,
             secret_file,
@@ -274,6 +299,8 @@ pub(crate) struct ResolvedServeConfig {
 /// directly via constant-time equality.
 #[derive(Clone)]
 pub(crate) struct ResolvedServeToken {
+    /// The entry's place in `[[serve.tokens]]`, counted from 1.
+    pub(crate) position: usize,
     pub(crate) token: String,
     pub(crate) description: Option<String>,
     pub(crate) scopes: Vec<String>,
@@ -284,6 +311,7 @@ pub(crate) struct ResolvedServeToken {
 impl std::fmt::Debug for ResolvedServeToken {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ResolvedServeToken")
+            .field("position", &self.position)
             .field(
                 "token",
                 &format_args!("[REDACTED len={}]", self.token.len()),
@@ -338,13 +366,15 @@ impl ResolvedServeConfig {
             .tokens
             .unwrap_or_default()
             .into_iter()
-            .map(ResolvedServeToken::resolve)
+            .enumerate()
+            .map(|(index, entry)| ResolvedServeToken::resolve(index + 1, entry))
             .collect::<Result<Vec<_>, _>>()?;
         let webhooks = raw
             .webhooks
             .unwrap_or_default()
             .into_iter()
-            .map(ResolvedWebhook::resolve)
+            .enumerate()
+            .map(|(index, entry)| ResolvedWebhook::resolve(index + 1, entry))
             .collect::<Result<Vec<_>, _>>()?;
         let cors_allowed_origins = CorsOrigins::resolve(raw.cors_allowed_origins)?;
         Ok(Self {
@@ -378,8 +408,9 @@ impl ResolvedServeConfig {
     /// [`Self::resolve`], which serving the file asks again on every write, so `meka serve` says
     /// them once, at startup.
     ///
-    /// A webhook is named by its host alone: these lines land in logs an operator may well paste
-    /// elsewhere, and for a Slack- or Discord-style endpoint the URL path *is* the credential.
+    /// A webhook is named by its place and its host, never its URL: these lines land in logs an
+    /// operator may well paste elsewhere, and for a Slack- or Discord-style endpoint the URL path
+    /// *is* the credential.
     pub(crate) fn advisories(&self) -> Vec<String> {
         let mut advisories = Vec::new();
         for token in &self.tokens {
@@ -387,31 +418,31 @@ impl ResolvedServeConfig {
                 && let Some(mode) = readable_by_others(path)
             {
                 advisories.push(format!(
-                    "`[serve.tokens].token_file` '{path}' has mode {mode:04o}; run `chmod 0600` \
-                     on it",
+                    "{entry}: `token_file` '{path}' has mode {mode:04o}; run `chmod 0600` on it",
+                    entry = token.name(),
                     path = path.display()
                 ));
             }
         }
         for webhook in &self.webhooks {
-            let endpoint = webhook_host(&webhook.url);
+            let endpoint = webhook.name();
             if let Some(path) = &webhook.secret_file
                 && let Some(mode) = readable_by_others(path)
             {
                 advisories.push(format!(
-                    "`[serve.webhooks].secret_file` '{path}' has mode {mode:04o}; run `chmod \
-                     0600` on it",
+                    "{endpoint}: `secret_file` '{path}' has mode {mode:04o}; run `chmod 0600` on \
+                     it",
                     path = path.display()
                 ));
             }
             if webhook.secret.is_none() {
                 advisories.push(format!(
-                    "webhook {endpoint} has no `secret`, so its deliveries are unsigned"
+                    "{endpoint} has no `secret`, so its deliveries are unsigned"
                 ));
             }
             if webhook.url.starts_with("http://") {
                 advisories.push(format!(
-                    "webhook {endpoint} uses plaintext http, so its deliveries are not encrypted"
+                    "{endpoint} uses plaintext http, so its deliveries are not encrypted"
                 ));
             }
         }
@@ -419,7 +450,19 @@ impl ResolvedServeConfig {
     }
 }
 impl ResolvedServeToken {
-    fn resolve(raw: ServeTokenConfig) -> Result<Self, String> {
+    /// The entry as an error or a warning names it: its place.
+    pub(crate) fn name(&self) -> String {
+        entry_name(TOKENS, self.position)
+    }
+
+    /// The entry at `position` as `meka serve` checks it, or why it is refused, named by its place.
+    fn resolve(position: usize, raw: ServeTokenConfig) -> Result<Self, String> {
+        Self::checked(position, raw)
+            .map_err(|reason| format!("{}: {reason}", entry_name(TOKENS, position)))
+    }
+
+    /// [`Self::resolve`] with each refusal a reason that names no entry.
+    fn checked(position: usize, raw: ServeTokenConfig) -> Result<Self, String> {
         // Refused rather than granted nothing: a token whose scope is a typo would start the
         // server holding less than its file says, told only in a line of the log.
         if let Some(unknown) = raw
@@ -427,19 +470,18 @@ impl ResolvedServeToken {
             .iter()
             .find(|scope| !crate::scope::KNOWN_SCOPES.contains(&scope.as_str()))
         {
-            return Err(format!(
-                "[serve.tokens] {}",
-                meka_base::text::unknown_name("scope", unknown, crate::scope::KNOWN_SCOPES)
+            return Err(meka_base::text::unknown_name(
+                "scope",
+                unknown,
+                crate::scope::KNOWN_SCOPES,
             ));
         }
         let (token, source) = match (raw.token, raw.token_file) {
             (Some(_), Some(_)) => {
-                return Err(
-                    "[serve.tokens] entry has both `token` and `token_file`; pick one".into(),
-                );
+                return Err("`token` and `token_file` are both set; pick one".into());
             }
             (Some(inline), None) => {
-                let (resolved, substituted) = substitute_env(&inline)?;
+                let (resolved, substituted) = substitute_env("token", &inline)?;
                 let source = if substituted {
                     TokenSource::EnvVar
                 } else {
@@ -456,13 +498,14 @@ impl ResolvedServeToken {
                 (resolved, TokenSource::File(path))
             }
             (None, None) => {
-                return Err("[serve.tokens] entry must set either `token` or `token_file`".into());
+                return Err("neither `token` nor `token_file` is set".into());
             }
         };
         if token.is_empty() {
-            return Err("[serve.tokens] resolved token is empty".into());
+            return Err("the resolved token is empty".into());
         }
         Ok(Self {
+            position,
             token,
             description: raw.description,
             scopes: raw.scopes,

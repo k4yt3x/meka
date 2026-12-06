@@ -54,6 +54,59 @@ fn backoff_doubles_from_one_second_and_caps_at_thirty() {
     assert_eq!(backoff_delay(u32::MAX), Duration::from_secs(30));
 }
 
+/// A delivery an endpoint rejects, and one given up on, are told at the default level by the
+/// entry's place in the file and its host, never its URL: these are the lines a failing endpoint
+/// puts in a log that gets shared, and the URL can be the endpoint's whole credential.
+#[tokio::test]
+async fn a_failed_delivery_names_the_entry_s_place_and_host_and_never_its_url() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let address = listener.local_addr().expect("address");
+    let receiver = tokio::spawn(async move {
+        let router = axum::Router::new()
+            .route(
+                "/gone/SECRET",
+                axum::routing::post(|| async { axum::http::StatusCode::NOT_FOUND }),
+            )
+            .route(
+                "/down/SECRET",
+                axum::routing::post(|| async { axum::http::StatusCode::INTERNAL_SERVER_ERROR }),
+            );
+        axum::serve(listener, router).await
+    });
+    let logs = meka_base::streams::capture::capture_logs(tracing::Level::WARN);
+    for path in ["gone", "down"] {
+        let endpoint = ResolvedWebhook {
+            position: 2,
+            url: format!("http://{address}/{path}/SECRET?token=SECRET"),
+            secret: None,
+            secret_file: None,
+            events: vec!["turn.finished".to_string()],
+            timeout: Duration::from_secs(3600),
+            max_retries: 0,
+        };
+        DeliveryTask {
+            client: reqwest::Client::builder().build().expect("a client"),
+            endpoint,
+            event: "turn.finished",
+            delivery_id: "delivery".to_string(),
+            payload: b"{}".to_vec(),
+        }
+        .run()
+        .await;
+    }
+    receiver.abort();
+    let logged = logs.logged();
+    let entry = format!("`[[serve.webhooks]]` entry 2 (http://{address})");
+    assert!(
+        logged.contains(&format!("rejected by {entry} with 404"))
+            && logged.contains(&format!("to {entry} failed after 1 attempt(s)")),
+        "{logged}"
+    );
+    assert!(!logged.contains("SECRET"), "{logged}");
+}
+
 #[test]
 fn every_event_name_is_in_the_config_allow_list() {
     for event in [

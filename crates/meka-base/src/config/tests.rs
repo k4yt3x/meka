@@ -1570,32 +1570,58 @@ fn the_tool_timeout_variable_takes_a_duration_and_nothing_else() {
 #[test]
 fn a_serve_value_is_env_sourced_only_when_the_environment_supplied_it() {
     let (expanded, from_environment) =
-        substitute_env("${CARGO_MANIFEST_DIR}").expect("cargo sets it for every test");
+        substitute_env("token", "${CARGO_MANIFEST_DIR}").expect("cargo sets it for every test");
     assert!(!expanded.is_empty() && from_environment);
-    let (expanded, from_environment) =
-        substitute_env("${MEKA_TEST_UNSET_SERVE_TOKEN:-written-in-the-file}")
-            .expect("a default covers the miss");
+    let (expanded, from_environment) = substitute_env(
+        "token",
+        "${MEKA_TEST_UNSET_SERVE_TOKEN:-written-in-the-file}",
+    )
+    .expect("a default covers the miss");
     assert_eq!(expanded, "written-in-the-file");
     assert!(
         !from_environment,
         "the default is the file's, not the environment's"
     );
-    assert!(substitute_env("${MEKA_TEST_UNSET_SERVE_TOKEN}").is_err());
+    assert!(substitute_env("token", "${MEKA_TEST_UNSET_SERVE_TOKEN}").is_err());
 }
 
 /// A reference the grammar has no reading of is refused, never written into a token: an
 /// unclosed `${`, an empty name, and a default that opens another reference all read as a
 /// literal to a grammar that stops at the first `}`, and a bearer token that is a literal
-/// placeholder is a guessable credential.
+/// placeholder is a guessable credential. The refusal names the key and none of the value, which
+/// around an unclosed `${` is the rest of the token itself.
 #[test]
 fn a_malformed_reference_in_a_serve_value_is_refused() {
-    for value in ["${MEKA_TOKEN", "${}", "${MEKA_TOKEN:-${MEKA_FALLBACK}}"] {
-        let error = substitute_env(value).expect_err(value);
+    for value in ["tok-${SECRETTAIL", "${}", "${MEKA_TOKEN:-${MEKA_FALLBACK}}"] {
+        let error = substitute_env("token", value).expect_err(value);
         assert!(
-            error.contains("is not a `${VAR}` or `${VAR:-default}` reference"),
+            error.starts_with("`token` holds a reference that is not"),
+            "{value}: {error}"
+        );
+        assert!(
+            !error.contains("SECRETTAIL") && !error.contains("MEKA_"),
             "{value}: {error}"
         );
     }
+}
+
+/// A reference to a variable the environment does not supply is refused by the key that holds it
+/// and the variable's name, with none of the value around the reference.
+#[test]
+fn an_unset_variable_in_a_serve_value_is_refused_by_its_key_and_its_name() {
+    let error = substitute_env(
+        "url",
+        "https://hooks.example/SECRETPART/${MEKA_TEST_UNSET_SERVE_TOKEN}",
+    )
+    .expect_err("the environment does not supply it");
+    assert!(
+        error.contains("`url`") && error.contains("`MEKA_TEST_UNSET_SERVE_TOKEN`"),
+        "{error}"
+    );
+    assert!(
+        !error.contains("SECRETPART") && !error.contains("hooks.example"),
+        "{error}"
+    );
 }
 
 /// No reading of "both set" means both, so resolving one silently would hide the mistake until

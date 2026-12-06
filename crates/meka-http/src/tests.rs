@@ -1633,6 +1633,7 @@ impl Announcing {
         let state = serving(
             &installation.runtime,
             crate::webhook::WebhookDispatcher::new(vec![crate::config::ResolvedWebhook {
+                position: 1,
                 url: format!("http://{address}/"),
                 secret: None,
                 secret_file: None,

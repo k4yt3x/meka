@@ -491,7 +491,9 @@ pub(crate) fn served_section(config: &mut ResolvedConfig) -> anyhow::Result<Reso
         if matches!(token.source, crate::config::TokenSource::Inline) {
             tracing::warn!(
                 description = token.description.as_deref().unwrap_or("(no description)"),
-                "inline plaintext token configured; use `${{ENV_VAR}}` or `token_file` instead",
+                "{entry} holds an inline plaintext token; use `${{ENV_VAR}}` or `token_file` \
+                 instead",
+                entry = token.name(),
             );
         }
     }

@@ -1606,6 +1606,8 @@ Configuration for `meka serve`, the HTTP API server. See the [HTTP API](../usage
 
 A `${VAR}` in a `[serve]` value (a token, a webhook URL) is expanded from the process environment by the grammar the MCP fields use, `${VAR:-default}` included. A name the environment does not supply and no default covers refuses the server at startup, since a token left reading `${VAR}` would be an auth-bypass-shaped configuration; so does a reference the grammar does not accept (an unclosed `${`, an empty name, a default that opens another reference), which would otherwise become the token as written.
 
+Once `config.toml` parses, an error or a warning about a `[[serve.tokens]]` or `[[serve.webhooks]]` entry names it by its place in the file, counted from 1, as in `` `[[serve.webhooks]]` entry 2 ``, and quotes none of its `token`, `secret` or `url`: a `${VAR}` reference that fails is named by the key that holds it and, when the variable is unset, by the variable. A warning about a webhook the server runs adds its scheme and host; the whole URL, which can be the endpoint's only credential, is logged at `-v` and `-vv` alone.
+
 ### `serve.bind`
 
 Address and port the HTTP server listens on.

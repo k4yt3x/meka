@@ -3,6 +3,7 @@ use crate::config::TokenSource;
 
 fn entry(token: &str, scopes: &[&str]) -> ResolvedServeToken {
     ResolvedServeToken {
+        position: 1,
         token: token.to_string(),
         description: None,
         scopes: scopes.iter().map(|s| (*s).to_string()).collect(),

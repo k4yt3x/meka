@@ -4,7 +4,8 @@ use super::*;
 
 /// Resolving `[serve]` says nothing, since serving the file asks it again on every write; what
 /// it finds worth saying comes back as the advisories `meka serve` logs once at startup: a
-/// token file others can read, a webhook unsigned and in plaintext, named by its host alone.
+/// token file or a signing key's file others can read, a webhook unsigned and in plaintext, each
+/// named by its place in the file and a webhook by its host besides, never its URL.
 #[test]
 fn resolving_serve_says_nothing_and_answers_its_advisories() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -18,7 +19,10 @@ fn resolving_serve_says_nothing_and_answers_its_advisories() {
     }
     let raw: ServeConfig = toml::from_str(&format!(
         "[[tokens]]\ntoken_file = {path:?}\nscopes = [\"sessions:w\"]\n\n[[webhooks]]\nurl \
-             = \"http://hooks.example/services/SECRET\"\nevents = [\"turn.finished\"]\n",
+             = \"http://hooks.example/services/SECRET\"\nevents = \
+         [\"turn.finished\"]\n\n[[webhooks]]\nurl = \
+         \"https://keyed.example/services/SECRET\"\nsecret_file = {path:?}\nevents = \
+         [\"turn.finished\"]\n",
         path = token_file.to_string_lossy()
     ))
     .expect("a [serve] table");
@@ -46,7 +50,100 @@ fn resolving_serve_says_nothing_and_answers_its_advisories() {
     );
     assert!(
         advisories.iter().all(|line| !line.contains("SECRET")),
-        "a webhook is named by its host alone: {advisories:?}"
+        "a webhook is never named by its URL: {advisories:?}"
+    );
+    #[cfg(unix)]
+    assert!(
+        advisories
+            .iter()
+            .any(|line| line.starts_with("`[[serve.tokens]]` entry 1: `token_file`"))
+            && advisories.iter().any(|line| line.starts_with(
+                "`[[serve.webhooks]]` entry 2 (https://keyed.example): `secret_file`"
+            )),
+        "{advisories:?}"
+    );
+    assert_eq!(
+        advisories
+            .iter()
+            .filter(|line| line.starts_with("`[[serve.webhooks]]` entry 1 (http://hooks.example) "))
+            .count(),
+        2,
+        "{advisories:?}"
+    );
+}
+
+/// An entry `[serve]` refuses is named by its place in the file, which tells two webhooks on one
+/// host apart and names one whose URL does not parse, and never by its URL: the refusal reaches
+/// the server's log, and the URL can be the endpoint's whole credential.
+#[test]
+fn a_refused_serve_entry_is_named_by_its_place_and_never_by_its_url() {
+    let first = "[[webhooks]]\nurl = \"https://hooks.example/services/FIRST\"\nevents = \
+                 [\"turn.finished\"]\nsecret = \"k\"\n\n";
+    for (second, reason) in [
+        (
+            "url = \"hooks.example/services/SECRET\"\nevents = [\"turn.finished\"]\n",
+            "`url` must start with",
+        ),
+        (
+            "url = \"https://hooks.example/services/SECRET\"\nevents = []\n",
+            "`events` is empty",
+        ),
+        (
+            "url = \"https://hooks.example/services/SECRET\"\nevents = \
+             [\"turn.finished\"]\nsecret = \"\"\n",
+            "the resolved secret is empty",
+        ),
+        (
+            "url = \"https://hooks.example/services/SECRET\"\nevents = \
+             [\"turn.finished\"]\ntimeout = \"0s\"\n",
+            "`timeout = \"0s\"`",
+        ),
+        (
+            "url = \"https://hooks.example/services/SECRET\"\nevents = [\"turn.finishd\"]\n",
+            "'turn.finishd'",
+        ),
+        (
+            "url = \"https://hooks.example/services/SECRET\"\nevents = \
+             [\"turn.finished\"]\nsecret = \"k\"\nsecret_file = \"/nowhere\"\n",
+            "pick one",
+        ),
+        (
+            "url = \"https://hooks.example/services/${UNCLOSED/SECRET\"\nevents = \
+             [\"turn.finished\"]\n",
+            "`url` holds a reference",
+        ),
+        (
+            "url = \"https://hooks.example/services/SECRET\"\nevents = \
+             [\"turn.finished\"]\nsecret = \"key-${SECRET\"\n",
+            "`secret` holds a reference",
+        ),
+    ] {
+        let raw: ServeConfig =
+            toml::from_str(&format!("{first}[[webhooks]]\n{second}")).expect("a [serve] table");
+        let Err(refusal) = ResolvedServeConfig::resolve(Some(raw)) else {
+            panic!("refused: {second}");
+        };
+        assert!(
+            refusal.starts_with("`[[serve.webhooks]]` entry 2: ") && refusal.contains(reason),
+            "{refusal}"
+        );
+        assert!(
+            !refusal.contains("SECRET") && !refusal.contains("hooks.example"),
+            "{refusal}"
+        );
+    }
+
+    let raw: ServeConfig = toml::from_str(
+        "[[tokens]]\ntoken = \"tok-not-real\"\nscopes = [\"sessions:r\"]\n\n[[tokens]]\nscopes = \
+         [\"sessions:r\"]\n",
+    )
+    .expect("a [serve] table");
+    let Err(refusal) = ResolvedServeConfig::resolve(Some(raw)) else {
+        panic!("a token entry holding no token is refused");
+    };
+    assert!(
+        refusal.starts_with("`[[serve.tokens]]` entry 2: "),
+        "{refusal}"
     );
 }
 
@@ -218,6 +315,7 @@ fn a_secret_never_reaches_a_debug_rendering() {
     assert!(rendered.contains("REDACTED"), "{rendered}");
 
     let serve_token = ResolvedServeToken {
+        position: 1,
         token: "SERVETOKEN".to_string(),
         description: None,
         scopes: Default::default(),

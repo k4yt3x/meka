@@ -189,10 +189,7 @@ impl WebhookDispatcher {
             };
             let task = DeliveryTask {
                 client: client.clone(),
-                url: endpoint.url.clone(),
-                secret: endpoint.secret.clone(),
-                timeout: endpoint.timeout,
-                max_retries: endpoint.max_retries,
+                endpoint: endpoint.clone(),
                 event: event.as_str(),
                 delivery_id,
                 payload,
@@ -204,10 +201,9 @@ impl WebhookDispatcher {
 
 struct DeliveryTask {
     client: reqwest::Client,
-    url: String,
-    secret: Option<String>,
-    timeout: Duration,
-    max_retries: u32,
+    /// The entry delivered to, whole: a line at the default verbosity names it through
+    /// [`ResolvedWebhook::name`], which a task holding the URL alone could only do by printing it.
+    endpoint: ResolvedWebhook,
     event: &'static str,
     delivery_id: String,
     payload: Vec<u8>,
@@ -226,7 +222,7 @@ fn backoff_delay(attempt: u32) -> Duration {
 impl DeliveryTask {
     async fn run(self) {
         // Attempt 0 plus `max_retries` retries.
-        for attempt in 0..=self.max_retries {
+        for attempt in 0..=self.endpoint.max_retries {
             if attempt > 0 {
                 tokio::time::sleep(backoff_delay(attempt)).await;
             }
@@ -238,14 +234,15 @@ impl DeliveryTask {
             // The delivery id stays constant, which is what a receiver deduplicates on.
             let timestamp = chrono::Utc::now().to_rfc3339();
             let signature = self
+                .endpoint
                 .secret
                 .as_deref()
                 .map(|secret| sign(secret, &timestamp, &self.payload));
 
             let mut request = self
                 .client
-                .post(&self.url)
-                .timeout(self.timeout)
+                .post(&self.endpoint.url)
+                .timeout(self.endpoint.timeout)
                 .header(reqwest::header::CONTENT_TYPE, "application/json")
                 .header("X-Meka-Event", self.event)
                 .header("X-Meka-Delivery", &self.delivery_id)
@@ -260,7 +257,7 @@ impl DeliveryTask {
                     tracing::debug!(
                         "webhook {event} delivered to {url} (attempt {attempt})",
                         event = self.event,
-                        url = self.url,
+                        url = self.endpoint.url,
                         attempt = attempt + 1
                     );
                     return;
@@ -281,21 +278,22 @@ impl DeliveryTask {
                             | reqwest::StatusCode::REQUEST_TIMEOUT
                     );
                     if status.is_client_error() && !retryable {
-                        // Scheme + host, not the URL. `warn` is the default level, so this is the
-                        // line that ends up pasted into an issue tracker -- and for a Slack- or
-                        // Discord-style endpoint the path *is* the credential. Same rule the
-                        // config-load warning follows; the full URL stays at `info`.
+                        // The entry's place and its scheme + host, not the URL. `warn` is the
+                        // default level, so this is the line that ends up pasted into an issue
+                        // tracker -- and for a Slack- or Discord-style endpoint the path *is* the
+                        // credential. Same rule the config-load warning follows; the full URL stays
+                        // at `info`.
                         tracing::warn!(
-                            "webhook {event} rejected by {host} with {status}; not retrying",
+                            "webhook {event} rejected by {endpoint} with {status}; not retrying",
                             event = self.event,
-                            host = crate::config::webhook_host(&self.url),
+                            endpoint = self.endpoint.name(),
                         );
                         return;
                     }
                     tracing::debug!(
                         "webhook {event} to {url} returned {status} (attempt {attempt})",
                         event = self.event,
-                        url = self.url,
+                        url = self.endpoint.url,
                         attempt = attempt + 1
                     );
                 }
@@ -303,7 +301,7 @@ impl DeliveryTask {
                     tracing::debug!(
                         "webhook {event} to {url} failed (attempt {attempt}): {error}",
                         event = self.event,
-                        url = self.url,
+                        url = self.endpoint.url,
                         attempt = attempt + 1,
                     );
                 }
@@ -312,13 +310,13 @@ impl DeliveryTask {
         // Said once, at `warn`, after everything has been tried: an endpoint that is down is a
         // configuration problem the operator needs to see, and the per-attempt lines above are
         // `debug` precisely so this one is not buried.
-        // Scheme + host for the same reason as the rejection line above: this fires exactly when
+        // Named as the rejection line above names it, for the same reason: this fires exactly when
         // an endpoint is down, which is exactly when the log gets shared.
         tracing::warn!(
-            "webhook {event} to {host} failed after {attempts} attempt(s); giving up",
+            "webhook {event} to {endpoint} failed after {attempts} attempt(s); giving up",
             event = self.event,
-            host = crate::config::webhook_host(&self.url),
-            attempts = self.max_retries + 1
+            endpoint = self.endpoint.name(),
+            attempts = self.endpoint.max_retries + 1
         );
     }
 }

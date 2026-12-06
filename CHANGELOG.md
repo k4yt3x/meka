@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.97.1] - 2026-12-06
+
+### Changed
+
+- `meka serve` errors and warnings name a `[serve]` entry by its place in the file, never its URL.
+
 ### Fixed
 
 - A summary of whitespace alone no longer completes a compaction; it is asked for once more.
@@ -3497,7 +3503,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - GitHub Actions workflows for documentation deployment and release builds.
 - MIT license.
 
-[Unreleased]: https://github.com/k4yt3x/meka/compare/0.97.0...HEAD
+[Unreleased]: https://github.com/k4yt3x/meka/compare/0.97.1...HEAD
+[0.97.1]: https://github.com/k4yt3x/meka/compare/0.97.0...0.97.1
 [0.97.0]: https://github.com/k4yt3x/meka/compare/0.96.2...0.97.0
 [0.96.2]: https://github.com/k4yt3x/meka/compare/0.96.1...0.96.2
 [0.96.1]: https://github.com/k4yt3x/meka/compare/0.96.0...0.96.1

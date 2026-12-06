@@ -2506,7 +2506,11 @@ where
 /// Returns the expanded string plus whether at least one name was expanded; callers classify a
 /// token's provenance by it (`TokenSource::EnvVar` against `TokenSource::Inline`) for the startup
 /// warning.
-pub fn substitute_env(input: &str) -> Result<(String, bool), String> {
+///
+/// A refusal names `key`, the key `input` is the value of, and for a variable that is unset the
+/// name the reference gives it, and quotes nothing else of the value: the value is a token, a
+/// signing key or a URL that can carry one, and a refusal reaches the server's log.
+pub fn substitute_env(key: &str, input: &str) -> Result<(String, bool), String> {
     // Counted by what the environment supplied: a `${VAR:-default}` that fell to its default is
     // a value written in the file, and the warning this feeds exists for exactly that.
     let mut environment_supplied = false;
@@ -2515,13 +2519,15 @@ pub fn substitute_env(input: &str) -> Result<(String, bool), String> {
         environment_supplied |= value.is_some();
         value
     });
-    if let Some(reference) = expansion.malformed.first() {
+    if !expansion.malformed.is_empty() {
         return Err(format!(
-            "`{reference}` in a config value is not a `${{VAR}}` or `${{VAR:-default}}` reference"
+            "`{key}` holds a reference that is not `${{VAR}}` or `${{VAR:-default}}`"
         ));
     }
     if let Some(name) = expansion.missing.first() {
-        return Err(format!("env var `{name}` referenced in config is unset"));
+        return Err(format!(
+            "`{key}` references the env var `{name}`, which is unset"
+        ));
     }
     Ok((expansion.text, environment_supplied))
 }

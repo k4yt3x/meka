@@ -1316,8 +1316,8 @@ impl SharedDeps {
             read,
         );
         resolved.validate().map_err(Unservable::Startup)?;
-        // Each reason names an operator's path or an expanded URL, a webhook's carrying its
-        // secret, so it goes to the log and the refusal names the section.
+        // Each reason names an operator's path or a proxy's URL, so it goes to the log and the
+        // refusal names the section.
         refuse_an_unbuildable_web_client(&resolved).map_err(|error| {
             tracing::warn!("config.toml's `[web]` cannot be started on: {error}");
             Unservable::Startup(meka_base::error::MekaError::Config(
