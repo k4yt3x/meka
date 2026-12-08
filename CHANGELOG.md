@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.97.2] - 2026-12-08
+
+### Security
+
+- RUSTSEC-2026-0649: unvalidated `RawValue` from a map (`serde_json` 1.0.157); Meka reads none.
+- RUSTSEC-2026-0650: stack overflow on crafted nested JSON (`serde_json` 1.0.157).
+
 ## [0.97.1] - 2026-12-06
 
 ### Changed
@@ -3503,7 +3510,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - GitHub Actions workflows for documentation deployment and release builds.
 - MIT license.
 
-[Unreleased]: https://github.com/k4yt3x/meka/compare/0.97.1...HEAD
+[Unreleased]: https://github.com/k4yt3x/meka/compare/0.97.2...HEAD
+[0.97.2]: https://github.com/k4yt3x/meka/compare/0.97.1...0.97.2
 [0.97.1]: https://github.com/k4yt3x/meka/compare/0.97.0...0.97.1
 [0.97.0]: https://github.com/k4yt3x/meka/compare/0.96.2...0.97.0
 [0.96.2]: https://github.com/k4yt3x/meka/compare/0.96.1...0.96.2
