@@ -595,3 +595,53 @@ fn only_an_item_left_waiting_as_it_was_is_put_off() {
     assert!(!InboxChange::withdrawn(withdrawn.clone(), Withdrawal::Asked).is_put_off());
     assert!(!InboxChange::withdrawn(withdrawn, Withdrawal::GivenUp).is_put_off());
 }
+
+/// A fire this process queued is told as arrived by the one caller that takes its note, while it
+/// waits or a turn holds it unread; one taken back or already read is not told as arriving, its
+/// note dropped all the same, and an item with no note is nobody's to tell.
+#[test]
+fn an_untold_fire_is_told_by_whoever_takes_its_note_while_it_is_unread() {
+    let memory = meka_base::schedule::SchedulerMemory::default();
+    let waiting = waiting_item();
+    let replaced = Uuid::from_u128(7);
+    assert!(
+        InboxChange::untold_fire(&memory, &waiting).is_none(),
+        "no note"
+    );
+
+    memory.fire_queued(waiting.id, Some(replaced));
+    let told = InboxChange::untold_fire(&memory, &waiting).expect("the note is taken");
+    assert_eq!((told.was, told.replaces), (None, Some(replaced)));
+    assert!(
+        InboxChange::untold_fire(&memory, &waiting).is_none(),
+        "once"
+    );
+
+    let appended = InboxItem {
+        appended_at: Some(start()),
+        ..waiting_item()
+    };
+    memory.fire_queued(appended.id, None);
+    assert!(InboxChange::untold_fire(&memory, &appended).is_some());
+
+    let delivered = InboxItem {
+        delivered_at: Some(start()),
+        ..appended
+    };
+    let withdrawn = InboxItem {
+        withdrawn_at: Some(start()),
+        ..waiting_item()
+    };
+    for gone in [delivered, withdrawn] {
+        memory.fire_queued(gone.id, None);
+        assert!(
+            InboxChange::untold_fire(&memory, &gone).is_none(),
+            "{gone:?}"
+        );
+        assert_eq!(
+            memory.take_untold_fire(gone.id),
+            None,
+            "its note is dropped"
+        );
+    }
+}

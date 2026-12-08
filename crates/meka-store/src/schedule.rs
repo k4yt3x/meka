@@ -504,6 +504,9 @@ impl ScheduleStore {
     ///
     /// Written once the gate has passed, never before it: until then this host holds a lease and
     /// the row is untouched, so a crash costs a retry rather than the occurrence.
+    ///
+    /// The fire is noted in the scheduler's memory as told to nobody, inside the write: only the
+    /// one that takes the note ([`SchedulerMemory::take_untold_fire`]) may tell it.
     pub async fn queue_fire(
         &self,
         schedule: &Schedule,
@@ -519,6 +522,7 @@ impl ScheduleStore {
         let next_fire_at = next_fire_at.map(|at| at.to_rfc3339());
         let gate_baseline = gate_baseline.map(str::to_string);
         let now = self.clock.now().to_rfc3339();
+        let memory = std::sync::Arc::clone(&self.memory);
         self.connection
             .call(move |connection| -> rusqlite::Result<_> {
                 // Immediate, because the read of a waiting fire decides the write.
@@ -543,7 +547,19 @@ impl ScheduleStore {
                     ClaimClosed::RowGone => ClaimClosed::RowGone,
                     ClaimClosed::LeaseLost => ClaimClosed::LeaseLost,
                 };
-                transaction.commit()?;
+                // Noted as untold inside this call, never once it has answered: the connection
+                // runs one call at a time, so no reader of the row runs before the note is there,
+                // where a note the caller wrote after the write is one a reader of the row can
+                // miss. Ahead of the commit, so that holds for a reader on any connection.
+                if let ClaimClosed::Yes(queued) = &closed {
+                    memory.fire_queued(queued.item_id, queued.replaces);
+                }
+                if let Err(error) = transaction.commit() {
+                    if let ClaimClosed::Yes(queued) = &closed {
+                        memory.forget_untold_fire(queued.item_id);
+                    }
+                    return Err(error);
+                }
                 Ok(closed)
             })
             .await

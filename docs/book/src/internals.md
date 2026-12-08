@@ -425,8 +425,15 @@ hold the words typed meanwhile from the turn.
   as `InboxOrigin::Fire`. An occurrence whose schedule has a fire still pending joins it under a new
   id (`QueuedFire::replaces` is the old one). The sweep runs in the watcher of every process that
   serves and tells it of each fire once the write has committed (`Waiting::Fire`); from there a fire
-  is read as any item is, rendered by `prompt::render_fire` (`inbox_block`). A cancel withdraws
-  every fire no request has delivered in the delete's own transaction
+  is read as any item is, rendered by `prompt::render_fire` (`inbox_block`). A fire is told as
+  arrived at most once, by whoever takes its note: the write notes the fire in the store's
+  `SchedulerMemory` as it queues it, since a session reads its inbox from the store and can take a
+  fire before the watcher's message reaches it, and `InboxChange::untold_fire` takes the note where
+  the session reads what waits to open a turn on it (`Session::wake`, ahead of the turn), where an
+  engine's write that took the fire answers (`Sink::in_order`, ahead of the write's report), where
+  the session is handed the fire (`Session::arrived`) and where the watcher hands it to nobody
+  (`Watching::tell_arrived`). A fire taken back before any of them is told as withdrawn alone. A
+  cancel withdraws every fire no request has delivered in the delete's own transaction
   (`ScheduleStore::delete_schedule`, `withdraw_fires_in`) and tells each as an inbox change, through
   `Schedules::cancel` for a host and `SessionSchedules` for `schedule_cancel`. A process on its way
   out hands back the lease of each gate its stopped sweep was running (`Watcher::give_back_leases`).

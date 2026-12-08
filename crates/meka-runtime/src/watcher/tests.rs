@@ -521,6 +521,48 @@ async fn a_due_schedule_s_fire_is_told_ahead_of_the_turn_it_opens() {
     within(provider.streams_reach(1)).await;
 }
 
+/// A fire the store's poll hands its session ahead of the message that says it was queued is told
+/// all the same, by the session as it takes it, ahead of the turn it opens; the message that
+/// follows tells it no second time.
+#[tokio::test(start_paused = true)]
+async fn a_fire_the_poll_finds_ahead_of_its_message_is_told_once_ahead_of_its_turn() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.open(&scripts, Serves::Held).await;
+    let store = runtime.store_for_test();
+    let id = stored(&install, &runtime).await;
+    let provider = scripts.give(id, vec![text_round("checked")]);
+    let handle = resident(&runtime, id).await;
+    let mut events = within(handle.attach(Observer::default()))
+        .await
+        .expect("attached");
+    let mut process = runtime.subscribe(ReadFrom::Now);
+    let fire = queued_fire(&store, id).await;
+
+    wait(POLL.as_secs() + 1).await;
+    let (ahead, source) = until_a_turn_starts(&mut events).await;
+    assert_eq!(source, TurnSource::Schedule);
+    assert!(
+        ahead.iter().any(|event| matches!(&**event,
+            Event::Inbox(change) if change.was.is_none() && change.item.id == fire.item_id)),
+        "the fire is told ahead of the turn: {ahead:?}"
+    );
+
+    within(handle.arrived(fire.item_id)).await.expect("settled");
+    within(provider.streams_reach(1)).await;
+    assert_eq!(
+        changes_of(&mut process, fire.item_id, |change| {
+            change.item.state() == InboxState::Delivered
+        })
+        .await
+        .iter()
+        .filter(|(was, ..)| was.is_none())
+        .count(),
+        1,
+        "arrived once"
+    );
+}
+
 /// A fire told to a session resident here opens its turn at once, not at the next poll.
 #[tokio::test(start_paused = true)]
 async fn a_fire_told_to_the_watcher_opens_a_turn_before_the_next_poll() {
@@ -984,6 +1026,35 @@ async fn a_fire_that_joins_one_put_off_is_told_arrived_once_and_opens_nothing() 
         Some(first.item_id)
     )]);
     assert!(!runtime.is_registered(id), "opened for a fire not due");
+}
+
+/// A fire handed to no session that is gone under its id by then, an occurrence having joined it
+/// under another, leaves no note of the id that is gone; the fire is told under the id it has.
+#[tokio::test(start_paused = true)]
+async fn a_fire_gone_under_its_id_before_the_watcher_tells_it_leaves_no_note() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.open(&scripts, Serves::Unheld).await;
+    let store = runtime.store_for_test();
+    let id = stored(&install, &runtime).await;
+    let schedule = due_every(&store, id, Duration::from_secs(3600), None).await;
+    let first = fired(&store, &schedule).await;
+    put_off_for_a_minute(&store, first.item_id).await;
+    let second = fired(&store, &schedule_now(&store, id, &schedule.id).await).await;
+    assert_eq!(second.replaces, Some(first.item_id), "it joined the first");
+    let mut process = runtime.subscribe(ReadFrom::Now);
+
+    runtime.tell(id, Waiting::Fire(first));
+    runtime.tell(id, Waiting::Fire(second));
+    assert_eq!(arrivals_of(&mut process, second.item_id).await, [(
+        Sharing::Root,
+        Some(first.item_id)
+    )]);
+    assert_eq!(
+        store.scheduler_memory().take_untold_fire(first.item_id),
+        None,
+        "no note is left of the id that is gone"
+    );
 }
 
 /// A fire for a session another process holds is told as arrived once, and nothing of its items

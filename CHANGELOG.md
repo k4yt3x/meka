@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.97.2] - 2026-12-08
 
+### Fixed
+
+- `schedule.fired` is no longer skipped when a session picks its fire up before it is announced.
+
 ### Security
 
 - RUSTSEC-2026-0649: unvalidated `RawValue` from a map (`serde_json` 1.0.157); Meka reads none.

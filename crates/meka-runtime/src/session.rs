@@ -1115,11 +1115,7 @@ impl Session {
                 }
             }
             Command::Wake => self.wake(WakeOn::ItemsOrOutcomes).await,
-            Command::Arrived {
-                item,
-                replaces,
-                answer,
-            } => self.arrived(item, replaces, answer).await,
+            Command::Arrived { item, answer } => self.arrived(item, answer).await,
             Command::ToolsChanged => self.tools_changed(),
             Command::InterruptsWaiting { items } => self.interrupts_wait(&items),
             Command::Renamed(renaming) => self.renamed(renaming),
@@ -2128,7 +2124,8 @@ impl Session {
     /// the outcomes that are ready. A wake sent to the session, and the one after a turn that ended
     /// well or opened on nothing, allows them; the one after a turn that failed, died or was
     /// stopped does not, and a turn stopped by its holder going sends none. Items queued through
-    /// another door are announced by whoever sends the wake.
+    /// another door are announced by whoever sends the wake, but for a fire this process queued and
+    /// nobody has told, which is told here, ahead of the turn it opens or of being given up on.
     async fn wake(&mut self, on: WakeOn) {
         if !self.opens_turns || !matches!(self.state, State::Idle { .. }) {
             return;
@@ -2149,6 +2146,10 @@ impl Session {
                 return;
             }
         };
+        // Ahead of the turn, and of giving up on any: the store's poll can send this wake before
+        // the message that says a fire was queued arrives, and an occurrence that joins a fire
+        // waiting past the ceiling is given up on as it is read.
+        self.tell_untold_fires(&pending);
         // The ceiling bounds retrying, not queueing: an item never tried is not expired by it.
         let ceiling = self.inbox_retry_ceiling;
         let (expired, pending): (Vec<_>, Vec<_>) = pending
@@ -2225,31 +2226,46 @@ impl Session {
         }
     }
 
-    /// The process queued the fire `item` for the session, in the place of the waiting fire
-    /// `replaces`: told while it still waits, so a reader sees the fire ahead of the turn it opens,
-    /// then the wake, and `answer` says whether it was told. A busy session is only told: its turn
+    /// The process queued the fire `item` for the session: told here unless a take told it first
+    /// ([`Self::tell_untold_fires`]), so a reader sees the fire ahead of the turn it opens, then
+    /// the wake, and `answer` says whether that was settled. A busy session is only told: its turn
     /// takes the fire at its next pause, or the wake at its end opens one on it. A closing session
     /// tells nothing and wakes nothing: whoever sent it tells it, as a fire handed to nobody.
-    async fn arrived(&mut self, item: Uuid, replaces: Option<Uuid>, answer: Answer<()>) {
+    async fn arrived(&mut self, item: Uuid, answer: Answer<()>) {
         if matches!(self.state, State::Closing { .. }) {
             return reply(answer, Err(MekaError::SessionClosed));
         }
         match self.store.inbox_store().get(item).await {
-            Ok(Some(found)) if found.state() == InboxState::Pending => {
-                self.publish(Event::Inbox(InboxChange::arrived(found, replaces)));
+            Ok(Some(found)) => {
+                self.tell_untold_fires(std::slice::from_ref(&found));
                 reply(answer, Ok(()));
             }
-            // A turn took it first, and told it as it did.
-            Ok(_) => {
-                tracing::debug!("inbox item {item} was taken before it was told");
+            // Gone under that id, as when an occurrence that joined the fire gave it another,
+            // which it is told under: nobody is to tell it under this one.
+            Ok(None) => {
+                self.store.scheduler_memory().forget_untold_fire(item);
                 reply(answer, Ok(()));
             }
+            // Its note stays, for whoever takes the fire next: the wake below if it can read it,
+            // or whoever is answered.
             Err(error) => {
                 tracing::warn!("failed to read inbox item {item}: {error}");
                 reply(answer, Err(error));
             }
         }
         self.wake(WakeOn::ItemsOrOutcomes).await;
+    }
+
+    /// Tell each fire among `items` that this process queued and nobody has told, as arrived
+    /// ([`InboxChange::untold_fire`]): where the session reads what waits to open a turn on it,
+    /// and where it is handed a fire. A fire a turn's own write takes first is told by that write,
+    /// ahead of its report ([`super::sink::Sink`]).
+    fn tell_untold_fires(&mut self, items: &[InboxItem]) {
+        for item in items {
+            if let Some(change) = InboxChange::untold_fire(self.store.scheduler_memory(), item) {
+                self.publish(Event::Inbox(change));
+            }
+        }
     }
 
     /// The session's own handle, which whatever wakes it holds while it waits.

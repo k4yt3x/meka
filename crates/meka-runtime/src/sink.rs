@@ -267,6 +267,14 @@ impl Sink {
     /// Make `write`, which the store answers with the inbox items it changed, none or some, under
     /// the write order, and send what `report` makes of what it answered before the order is let
     /// go. A write that fails changed nothing and sends nothing.
+    ///
+    /// A fire among the items that this process queued and nobody has told is told as arrived
+    /// ahead of the report ([`InboxChange::untold_fire`]): the engine reads the inbox from the
+    /// store, where a fire shows before any message about it arrives, so its opening or a round
+    /// can carry one the session has not been told of. Its note is taken here, as the write
+    /// answers and ahead of anything the turn does next, and not where the session reads the
+    /// report: the session reads its messages and its reports in no fixed order, and a message
+    /// read first, the fire delivered by then, would take the note and tell nothing.
     async fn in_order<Written>(
         &self,
         write: impl Future<Output = Result<(Written, Vec<ChangedItem>)>>,
@@ -274,6 +282,12 @@ impl Sink {
     ) -> Result<Written> {
         let _order = self.order.lock().await;
         let (written, items) = write.await?;
+        let memory = self.store.scheduler_memory();
+        let arrived: Vec<Report> = items
+            .iter()
+            .filter_map(|changed| InboxChange::untold_fire(memory, &changed.item))
+            .map(|arrived| Report::Event(Box::new(Event::Inbox(arrived))))
+            .collect();
         #[cfg(any(test, feature = "testing"))]
         {
             let wait = meka_base::sync::lock(&self.wait).take();
@@ -281,8 +295,13 @@ impl Sink {
                 wait.await;
             }
         }
-        self.send(|drafts| report(drafts, &written, items).into_iter().collect())
-            .await;
+        self.send(|drafts| {
+            arrived
+                .into_iter()
+                .chain(report(drafts, &written, items))
+                .collect()
+        })
+        .await;
         Ok(written)
     }
 

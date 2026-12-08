@@ -501,6 +501,20 @@ impl InboxChange {
         }
     }
 
+    /// `item` told as arrived, when it stands for a fire this process queued and nobody has told:
+    /// the caller is the one that tells it, since the call takes the fire's note. None for any
+    /// other item, and for a fire taken back or read by a provider meanwhile, whose note the call
+    /// drops: a fire is told as arriving while it waits or a turn holds it unread, and what became
+    /// of it after that is told of its item.
+    pub(crate) fn untold_fire(
+        memory: &meka_base::schedule::SchedulerMemory,
+        item: &InboxItem,
+    ) -> Option<Self> {
+        let untold = memory.take_untold_fire(item.id)?;
+        matches!(item.state(), InboxState::Pending | InboxState::Appended)
+            .then(|| Self::arrived(item.clone(), untold.replaces))
+    }
+
     /// A waiting item that was withdrawn, as the withdrawal left it, for `withdrawal`.
     pub fn withdrawn(item: InboxItem, withdrawal: Withdrawal) -> Self {
         Self {

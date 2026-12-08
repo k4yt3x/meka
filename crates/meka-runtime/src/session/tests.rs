@@ -4715,7 +4715,7 @@ async fn a_fire_handed_to_a_closing_session_is_answered_closed_and_told_nothing(
     // The stopped turn is held at its end, so the session is closing and still serving.
     within(closing.reached.notified()).await;
     let fire = fire_next(&session.store, row).await;
-    let told = within(session.handle.arrived(fire.item_id, fire.replaces)).await;
+    let told = within(session.handle.arrived(fire.item_id)).await;
     assert!(matches!(told, Err(MekaError::SessionClosed)), "{told:?}");
     closing.open.notify_one();
     within(released).await.expect("released");
@@ -9808,8 +9808,216 @@ pub(crate) async fn fire_next(store: &Store, row: Uuid) -> meka_store::inbox::Qu
     }
 }
 
+/// A fire a turn in flight takes at a round's boundary before the session is told of it is told as
+/// arrived by the round's write, ahead of the change that takes it; the message that follows, the
+/// fire read by then, tells nothing.
+#[tokio::test(start_paused = true)]
+async fn a_fire_a_round_takes_before_it_is_told_is_told_once_ahead_of_its_change() {
+    let (gate, rounds) = gated("noted");
+    let session = Setup::new(rounds)
+        .tools(vec![Arc::clone(&gate) as Arc<dyn meka_tools::Tool>])
+        .open()
+        .await;
+    let row = session.row.expect("the row");
+    let mut events = watch(&session.handle).await;
+    within(session.handle.start(says("pass the gate")))
+        .await
+        .expect("admitted");
+    within(gate.reached.notified()).await;
+    let fire = fire_next(&session.store, row).await;
+    gate.open.notify_one();
+    let (mut seen, ended) = until_ended(&mut events).await;
+    assert_eq!(ended.ending.status, TurnStatus::Succeeded, "{ended:?}");
+    within(session.handle.arrived(fire.item_id))
+        .await
+        .expect("settled");
+    seen.extend(waiting(&mut events));
+    let changes = changes_of(&seen, fire.item_id);
+    assert_eq!(
+        changes.first(),
+        Some(&(None, InboxState::Appended)),
+        "told as arrived first: {changes:?}"
+    );
+    assert_eq!(
+        changes.iter().filter(|(was, _)| was.is_none()).count(),
+        1,
+        "and once: {changes:?}"
+    );
+    assert!(
+        changes.contains(&(Some(InboxState::Appended), InboxState::Delivered)),
+        "the round carried it: {changes:?}"
+    );
+}
+
+/// The write of the round that takes a fire nobody has told takes the fire's note as it answers,
+/// on the turn's side, and tells the fire ahead of its own report: a message that says the fire
+/// was queued, read between the write and the report, finds no note and tells nothing more. Were
+/// the note taken where the session reads the report, a message read first, the fire delivered by
+/// then, would drop it, and nobody would tell the fire.
+#[tokio::test(start_paused = true)]
+async fn a_round_s_write_takes_the_note_of_a_fire_it_took_and_tells_it_once() {
+    let trap = Trap::at(Spot::RoundsSave, Act::HoldBeforeItsReport);
+    let (gate, rounds) = gated("noted");
+    let session = Setup::new(rounds)
+        .tools(vec![Arc::clone(&gate) as Arc<dyn meka_tools::Tool>])
+        .trapped(Arc::clone(&trap))
+        .open()
+        .await;
+    let row = session.row.expect("the row");
+    let mut events = watch(&session.handle).await;
+    within(session.handle.start(says("pass the gate")))
+        .await
+        .expect("admitted");
+    within(gate.reached.notified()).await;
+    let fire = fire_next(&session.store, row).await;
+    gate.open.notify_one();
+    within(trap.reached.notified()).await;
+    assert_eq!(
+        item(&session.store, fire.item_id).await.state(),
+        InboxState::Appended,
+        "the round's write took the fire"
+    );
+    assert_eq!(
+        session
+            .store
+            .scheduler_memory()
+            .take_untold_fire(fire.item_id),
+        None,
+        "and its note, ahead of its report"
+    );
+    within(session.handle.arrived(fire.item_id))
+        .await
+        .expect("settled");
+    trap.open.notify_one();
+    let (seen, ended) = until_ended(&mut events).await;
+    assert_eq!(ended.ending.status, TurnStatus::Succeeded, "{ended:?}");
+    let changes = changes_of(&seen, fire.item_id);
+    assert_eq!(
+        changes.get(..2),
+        Some(
+            &[
+                (None, InboxState::Appended),
+                (Some(InboxState::Pending), InboxState::Appended),
+            ][..]
+        ),
+        "told as arrived, then as the round took it: {changes:?}"
+    );
+    assert_eq!(
+        changes.iter().filter(|(was, _)| was.is_none()).count(),
+        1,
+        "and once: {changes:?}"
+    );
+}
+
+/// A fire that joins one tried before and waiting past the ceiling is given up on as the session
+/// wakes; nobody having told it, the wake tells it as arrived first, with the fire it took the
+/// place of.
+#[tokio::test(start_paused = true)]
+async fn a_fire_given_up_on_as_the_session_wakes_is_told_as_arrived_first() {
+    let session = Setup::new(Vec::new()).gated_by_a_server_down().open().await;
+    let row = session.row.expect("the row");
+    let first = fire_next(&session.store, row).await;
+    session.handle.wake();
+    within(session.handle.status()).await.expect("status");
+    assert_eq!(item(&session.store, first.item_id).await.attempts, 1);
+    tokio::time::advance(CEILING + Duration::from_secs(1)).await;
+    let joined = fire_next(&session.store, row).await;
+    assert_eq!(joined.replaces, Some(first.item_id), "it joined the first");
+    let mut events = watch(&session.handle).await;
+    session.handle.wake();
+    within(session.handle.status()).await.expect("status");
+    let told: Vec<(Option<InboxState>, InboxState, Option<Uuid>)> = waiting(&mut events)
+        .iter()
+        .filter_map(|event| match &**event {
+            Event::Inbox(change) if change.item.id == joined.item_id => {
+                Some((change.was, change.item.state(), change.replaces))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        told,
+        [
+            (None, InboxState::Pending, Some(first.item_id)),
+            (Some(InboxState::Pending), InboxState::Withdrawn, None)
+        ],
+        "arrived, then given up on"
+    );
+}
+
+/// A fire's message that finds the fire gone under its id, an occurrence having joined it under
+/// another, tells nothing and leaves no note of the id that is gone; the fire is told under the
+/// id it has, with the one it took the place of.
+#[tokio::test(start_paused = true)]
+async fn a_message_for_a_fire_an_occurrence_joined_leaves_no_note_of_it() {
+    let session = Setup::new(vec![text_round("checked")]).open().await;
+    let row = session.row.expect("the row");
+    let first = fire_next(&session.store, row).await;
+    let joined = fire_next(&session.store, row).await;
+    assert_eq!(joined.replaces, Some(first.item_id), "it joined the first");
+    let mut events = watch(&session.handle).await;
+    within(session.handle.arrived(first.item_id))
+        .await
+        .expect("settled");
+    let (seen, ended) = until_ended(&mut events).await;
+    assert_eq!(ended.ending.status, TurnStatus::Succeeded, "{ended:?}");
+    let arrived: Vec<(Uuid, Option<Uuid>)> = seen
+        .iter()
+        .filter_map(|event| match &**event {
+            Event::Inbox(change) if change.was.is_none() => Some((change.item.id, change.replaces)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(arrived, [(joined.item_id, Some(first.item_id))]);
+    assert_eq!(
+        session
+            .store
+            .scheduler_memory()
+            .take_untold_fire(first.item_id),
+        None,
+        "no note is left of the id that is gone"
+    );
+}
+
+/// A fire a person's turn carries in its opening before the session is told of it is told as
+/// arrived by the opening's write, ahead of the change that takes it; the message that follows,
+/// the fire read by then, tells nothing.
+#[tokio::test(start_paused = true)]
+async fn a_fire_an_opening_carries_before_it_is_told_is_told_once_ahead_of_its_change() {
+    let session = Setup::new(vec![text_round("read it")]).open().await;
+    let row = session.row.expect("the row");
+    let fire = fire_next(&session.store, row).await;
+    let mut events = watch(&session.handle).await;
+    within(session.handle.start(says("and?")))
+        .await
+        .expect("admitted");
+    let (mut seen, ended) = until_ended(&mut events).await;
+    assert_eq!(ended.ending.status, TurnStatus::Succeeded, "{ended:?}");
+    within(session.handle.arrived(fire.item_id))
+        .await
+        .expect("settled");
+    seen.extend(waiting(&mut events));
+    let changes = changes_of(&seen, fire.item_id);
+    assert_eq!(
+        changes.get(..2),
+        Some(
+            &[
+                (None, InboxState::Appended),
+                (Some(InboxState::Pending), InboxState::Appended),
+            ][..]
+        ),
+        "told as arrived, then as the opening took it: {changes:?}"
+    );
+    assert_eq!(
+        changes.iter().filter(|(was, _)| was.is_none()).count(),
+        1,
+        "and once: {changes:?}"
+    );
+}
+
 /// A fire a failed turn puts off is told put off, as the put-off left it, though an occurrence
-/// joins it under a new id before the session has told it.
+/// joins it under a new id before the put-off is told. The wake that takes the fire tells it as
+/// arrived first, nobody having told it.
 #[tokio::test(start_paused = true)]
 async fn a_put_off_fire_is_told_when_an_occurrence_joins_it() {
     let session = Setup::new(Vec::new()).gated_by_a_server_down().open().await;
@@ -9838,8 +10046,11 @@ async fn a_put_off_fire_is_told_when_an_occurrence_joins_it() {
         .collect();
     assert_eq!(
         told,
-        [(Some(InboxState::Pending), InboxState::Pending, 1)],
-        "put off, its attempt counted"
+        [
+            (None, InboxState::Pending, 0),
+            (Some(InboxState::Pending), InboxState::Pending, 1)
+        ],
+        "arrived, then put off, its attempt counted"
     );
 }
 

@@ -115,13 +115,11 @@ pub(super) enum Command {
     },
     /// Work may wait for the session: open a turn for it if it may.
     Wake,
-    /// The process queued the fire `item` for the session, which took the place of the waiting
-    /// fire `replaces`: tell it, then wake. Answered once it is told, or found taken already; a
-    /// session that closes before it tells it answers why, or drops the answer, and the sender
-    /// tells it then.
+    /// The process queued the fire `item` for the session: tell it unless a take told it first,
+    /// then wake. Answered once that is settled; a session that closes before it answers why, or
+    /// drops the answer, and the sender tells the fire then.
     Arrived {
         item: Uuid,
-        replaces: Option<Uuid>,
         answer: Answer<()>,
     },
     /// The registry's stage holds a server's listing, staged where the client told it: an idle
@@ -536,16 +534,12 @@ impl SessionHandle {
         self.wake();
     }
 
-    /// [`Self::wake`], for a fire the process queued for the session, `item`, which took the place
-    /// of the waiting fire `replaces`: the session tells it while it still waits, ahead of the turn
-    /// it opens. Answered once the session has told it, or found it taken; refused when the
-    /// session closed before it could, which leaves it to the caller to tell.
-    pub(super) fn arrived(&self, item: Uuid, replaces: Option<Uuid>) -> Pending<()> {
-        self.send(|answer| Command::Arrived {
-            item,
-            replaces,
-            answer,
-        })
+    /// [`Self::wake`], for a fire the process queued for the session, `item`: the session tells
+    /// it, unless it told it as it took it, ahead of the turn it opens. Answered once the session
+    /// has settled that; refused when the session closed before it could, which leaves it to the
+    /// caller to tell.
+    pub(super) fn arrived(&self, item: Uuid) -> Pending<()> {
+        self.send(|answer| Command::Arrived { item, answer })
     }
 
     /// Tell the session that `renaming` was made in the installation and on the rows, which it

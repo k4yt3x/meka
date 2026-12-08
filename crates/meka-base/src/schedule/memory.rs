@@ -112,6 +112,14 @@ pub(crate) type ProbeFailures = std::collections::HashMap<String, (u32, String, 
 /// two periods (twelve hours for a `6h` schedule) and this constant says nothing about wall-clock
 /// latency.
 pub const PROBE_FAILURES_BEFORE_REPORTING: u32 = 2;
+/// A fire this process queued and nobody has told, as [`SchedulerMemory::take_untold_fire`] hands
+/// it to the one that tells it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UntoldFire {
+    /// The id the waiting fire it joined had, when it joined one.
+    pub replaces: Option<uuid::Uuid>,
+}
+
 /// What this process has learned about the schedules in one store, and the identity its leases
 /// carry.
 ///
@@ -144,6 +152,14 @@ pub struct SchedulerMemory {
     /// tells the lease the gate held from one the sweep left to run out on purpose: the wait of a
     /// one-shot whose gate could not be evaluated, or of a fire the store refused.
     gates_running: std::sync::Mutex<std::collections::HashSet<String>>,
+    /// The fires this process queued and has told nobody of yet, by the item that stands for each,
+    /// with the id of the waiting fire it took the place of.
+    ///
+    /// Noted inside the write that queues the fire, so whoever can read the row finds the note;
+    /// and only the one that takes the note may tell the fire, so it is told at most once. A
+    /// message that follows the write decides neither: a session reads its inbox from the store,
+    /// and can take a fire before any message about it arrives.
+    fires_untold: std::sync::Mutex<std::collections::HashMap<uuid::Uuid, Option<uuid::Uuid>>>,
     /// A token identifying this process to the claim column, for the life of the process.
     ///
     /// Per store handle rather than per sweep: the point is to tell *my* lease from someone
@@ -159,6 +175,7 @@ impl Default for SchedulerMemory {
             permission_declined: std::sync::Mutex::default(),
             probe_failures: std::sync::Mutex::default(),
             gates_running: std::sync::Mutex::default(),
+            fires_untold: std::sync::Mutex::default(),
             owner: uuid::Uuid::new_v4().to_string(),
         }
     }
@@ -283,6 +300,28 @@ impl SchedulerMemory {
     /// Forget a schedule's held-back state, so the next withdrawal is announced again.
     pub fn clear_permission_decline(&self, schedule_id: &str) {
         crate::sync::lock(&self.permission_declined).remove(schedule_id);
+    }
+
+    /// Note that the fire `item` stands for is queued and told to nobody yet, in the place of the
+    /// waiting fire `replaces` when it joined one. Called inside the write that queues it, ahead of
+    /// its commit.
+    pub fn fire_queued(&self, item: uuid::Uuid, replaces: Option<uuid::Uuid>) {
+        crate::sync::lock(&self.fires_untold).insert(item, replaces);
+    }
+
+    /// Take the note of the fire `item` stands for: some, with the id it took the place of, for the
+    /// one caller that may tell it; none when it was told already, when its note was dropped with
+    /// the fire untold, or when this process did not queue it.
+    pub fn take_untold_fire(&self, item: uuid::Uuid) -> Option<UntoldFire> {
+        crate::sync::lock(&self.fires_untold)
+            .remove(&item)
+            .map(|replaces| UntoldFire { replaces })
+    }
+
+    /// Drop the note of the fire `item` stood for, which nobody is to tell: the write that queued
+    /// it did not commit, or the item is gone under that id.
+    pub fn forget_untold_fire(&self, item: uuid::Uuid) {
+        crate::sync::lock(&self.fires_untold).remove(&item);
     }
 
     /// Note that `schedule_id`'s gate is about to run under this process's lease.

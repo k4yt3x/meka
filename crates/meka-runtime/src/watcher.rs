@@ -23,7 +23,6 @@ use std::{
 use futures::{StreamExt, stream::FuturesUnordered};
 use meka_base::{
     error::{MekaError, Result},
-    inbox::InboxState,
     permission::Permission,
     schedule::Schedule,
 };
@@ -58,7 +57,7 @@ impl Waiting {
     /// Tell the session behind `handle`: for a fire, answered once the session has told it.
     fn tell(self, handle: &SessionHandle) -> Option<Pending<()>> {
         match self {
-            Self::Fire(fire) => Some(handle.arrived(fire.item_id, fire.replaces)),
+            Self::Fire(fire) => Some(handle.arrived(fire.item_id)),
             Self::Item | Self::Outcome => {
                 handle.wake();
                 None
@@ -245,9 +244,10 @@ async fn watch(
                 let reached = watching
                     .reach(&runtime, session, waiting, Due::Unasked, &mut openings)
                     .await;
-                // A fire is told as arrived once: by the session it was handed to, by `opened`
-                // for an opening that ends without one, below for a session that closed before it
-                // told it, and here for every other ending.
+                // A fire is told as arrived at most once, by whoever takes its note: the session
+                // that reads it or is handed it, the write of a turn that takes it, `opened` for an
+                // opening that ends without one, below for a session that closed before it told
+                // it, and here for every other ending.
                 match (waiting, reached) {
                     (Waiting::Fire(fire), Reached::Neither) => {
                         watching.tell_arrived(session, fire).await;
@@ -465,8 +465,9 @@ impl Watching {
         }
     }
 
-    /// Tell `fire` of `session` as arrived, while it still waits, as its session tells it: for a
-    /// fire handed to no session, so it is told once all the same.
+    /// Tell `fire` of `session` as arrived, as its session tells it ([`InboxChange::untold_fire`]):
+    /// for a fire handed to no session, so it is told once all the same. A read that fails leaves
+    /// the fire's note: a session that takes the fire in this process later tells it then.
     async fn tell_arrived(&self, session: Uuid, fire: QueuedFire) {
         let whose = match whose(&self.store, session).await {
             Ok(whose) => whose,
@@ -475,15 +476,20 @@ impl Watching {
                 return;
             }
         };
+        let memory = self.store.scheduler_memory();
         match self.store.inbox_store().get(fire.item_id).await {
-            Ok(Some(item)) if item.state() == InboxState::Pending => {
-                self.stream.publish(ProcessEvent::Inbox {
-                    session,
-                    whose,
-                    change: InboxChange::arrived(item, fire.replaces),
-                });
+            Ok(Some(item)) => {
+                if let Some(change) = InboxChange::untold_fire(memory, &item) {
+                    self.stream.publish(ProcessEvent::Inbox {
+                        session,
+                        whose,
+                        change,
+                    });
+                }
             }
-            Ok(_) => tracing::debug!("inbox item {} was taken before it was told", fire.item_id),
+            // Gone under that id, as when an occurrence that joined the fire gave it another,
+            // which it is told under: nobody is to tell it under this one.
+            Ok(None) => memory.forget_untold_fire(fire.item_id),
             Err(error) => tracing::warn!("failed to read inbox item {}: {error}", fire.item_id),
         }
     }

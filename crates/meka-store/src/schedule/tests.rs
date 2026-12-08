@@ -1123,6 +1123,52 @@ async fn a_rewind_takes_a_withdrawn_fire_out_of_the_conversation_with_its_messag
     );
 }
 
+/// The write that queues a fire notes it as told to nobody, for the one caller that takes the
+/// note, with the id of the waiting fire it took the place of.
+#[tokio::test]
+async fn a_queued_fire_is_noted_untold_for_the_one_that_takes_its_note() {
+    let store = Store::for_test().await;
+    let session_id = store
+        .create_session(None, "test-profile".to_string())
+        .await
+        .expect("create session");
+    let schedule = schedule_fixture(
+        &store,
+        session_id,
+        meka_base::schedule::Timing::parse_every("1h").expect("parses"),
+        None,
+    )
+    .await;
+    let memory = store.scheduler_memory();
+    let fired = fire_of(&schedule, schedule.next_fire_at);
+    let ClaimClosed::Yes(first) = fire(&store, &schedule, "host-a", fired).await else {
+        panic!("the claim closes");
+    };
+    let moved = store
+        .schedule_store()
+        .list_schedules(session_id)
+        .await
+        .expect("list schedules")
+        .remove(0);
+    let fired = fire_of(&moved, moved.next_fire_at);
+    let ClaimClosed::Yes(joined) = fire(&store, &moved, "host-a", fired).await else {
+        panic!("the claim closes");
+    };
+    assert_eq!(joined.replaces, Some(first.item_id), "it joined the first");
+
+    let untold = |replaces| Some(meka_base::schedule::UntoldFire { replaces });
+    assert_eq!(
+        memory.take_untold_fire(joined.item_id),
+        untold(Some(first.item_id))
+    );
+    assert_eq!(memory.take_untold_fire(joined.item_id), None, "taken once");
+    assert_eq!(
+        memory.take_untold_fire(first.item_id),
+        untold(None),
+        "noted by the write that queued it"
+    );
+}
+
 /// A one-shot leaves the list when its fire is queued, and the fire is the delivery it was
 /// spent on: nothing withdraws it.
 #[tokio::test]
