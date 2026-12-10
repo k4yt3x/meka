@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.97.3] - 2026-12-10
+
+### Changed
+
+- Replace the yanked `serde` 1.0.229 with 1.0.230.
+
 ## [0.97.2] - 2026-12-08
 
 ### Fixed
@@ -3514,7 +3520,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - GitHub Actions workflows for documentation deployment and release builds.
 - MIT license.
 
-[Unreleased]: https://github.com/k4yt3x/meka/compare/0.97.2...HEAD
+[Unreleased]: https://github.com/k4yt3x/meka/compare/0.97.3...HEAD
+[0.97.3]: https://github.com/k4yt3x/meka/compare/0.97.2...0.97.3
 [0.97.2]: https://github.com/k4yt3x/meka/compare/0.97.1...0.97.2
 [0.97.1]: https://github.com/k4yt3x/meka/compare/0.97.0...0.97.1
 [0.97.0]: https://github.com/k4yt3x/meka/compare/0.96.2...0.97.0
