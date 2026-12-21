@@ -23,6 +23,10 @@ fn provider(effort: Option<&str>, base_url: Option<&str>) -> GeminiInteractionsP
     .expect("build test provider")
 }
 
+fn tool(name: &str) -> crate::ToolDefinition {
+    crate::ToolDefinition::new(name, "a tool", serde_json::json!({"type": "object"}))
+}
+
 /// A stream that never started is retryable here too.
 ///
 /// The sibling of the one in `openai::responses`, and here for the same reason: this backend has
@@ -53,18 +57,19 @@ async fn a_stream_that_could_not_start_reports_a_retryable_failure() {
     );
 }
 
-/// The endpoint is `{base}/interactions`: Google's stable version by default, its beta or a gateway
-/// through `base_url`, and a trailing slash must not double up.
+/// The endpoint is `{base}/interactions`: Google's beta version by default, the one that serves
+/// tool retrieval, its stable version or a gateway through `base_url`, and a trailing slash must
+/// not double up.
 #[test]
 fn the_url_composes_against_every_version_of_the_api() {
     for (base, expected) in [
         (
             None,
-            "https://generativelanguage.googleapis.com/v1/interactions",
+            "https://generativelanguage.googleapis.com/v1beta/interactions",
         ),
         (
-            Some("https://generativelanguage.googleapis.com/v1beta"),
-            "https://generativelanguage.googleapis.com/v1beta/interactions",
+            Some("https://generativelanguage.googleapis.com/v1"),
+            "https://generativelanguage.googleapis.com/v1/interactions",
         ),
         (
             Some("http://127.0.0.1:8080/v1/"),
@@ -84,7 +89,7 @@ fn the_url_composes_against_every_version_of_the_api() {
 /// at all.
 #[test]
 fn the_settings_go_inside_generation_config_each_only_when_it_has_a_value() {
-    let body = provider(None, None).build_body("s", &[Message::user("hi")], &[]);
+    let body = provider(None, None).build_body("s", &[Message::user("hi")], &[], &[]);
     assert_eq!(
         body["generation_config"],
         serde_json::json!({"thinking_summaries": "auto"}),
@@ -96,7 +101,7 @@ fn the_settings_go_inside_generation_config_each_only_when_it_has_a_value() {
 
     let high = provider(Some(" High "), None);
     assert_eq!(high.resolved_effort().as_deref(), Some("high"));
-    let body = high.build_body("", &[Message::user("hi")], &[]);
+    let body = high.build_body("", &[Message::user("hi")], &[], &[]);
     assert_eq!(
         body["generation_config"]["thinking_level"], "high",
         "{body}"
@@ -104,14 +109,15 @@ fn the_settings_go_inside_generation_config_each_only_when_it_has_a_value() {
 
     let mut bare = provider(None, None);
     bare.reasoning_summary = false;
-    let body = bare.build_body("", &[Message::user("hi")], &[]);
+    let body = bare.build_body("", &[Message::user("hi")], &[], &[]);
     assert!(body.get("generation_config").is_none(), "{body}");
     // An empty system prompt sends no `system_instruction` rather than an empty one.
     assert!(body.get("system_instruction").is_none(), "{body}");
 }
 
 /// Every field this builder writes is one a profile's `parameters` may not name, the three inside
-/// `generation_config` by their keys, and the parameters go out beside them.
+/// `generation_config` by their keys, and the parameters go out beside them. The endpoint's search
+/// item is an entry of `tools`, so loading natively writes no field of its own.
 #[test]
 fn the_reserved_fields_are_what_the_builder_writes() {
     let provider = GeminiInteractionsProvider::from_settings(
@@ -123,16 +129,71 @@ fn the_reserved_fields_are_what_the_builder_writes() {
         )
         .effort(Some("high".to_string()))
         .max_output_tokens(Some(4096))
+        .deferred_tools(meka_base::config::DeferredTools::Native)
         .parameters(crate::parameters_for_test()),
     )
     .expect("build test provider");
-    let tools = [crate::ToolDefinition::new(
-        "read",
-        "reads",
-        serde_json::json!({"type": "object"}),
-    )];
-    let body = provider.build_body("s", &[Message::user("hi")], &tools);
+    let tools = [tool("read")];
+    let deferred = [tool("mcp__kv__probe")];
+    let body = provider.build_body("s", &[Message::user("hi")], &tools, &deferred);
+    assert_eq!(body["tools"][0]["type"], "tool_search", "{body}");
     crate::assert_writes_its_reserved_fields(meka_base::config::Backend::GeminiInteractions, &body);
+}
+
+/// The profile's `deferred_tools` decides how a load is carried: `native` through the endpoint's
+/// own search item, which the request then declares in place of the deferred tools, `append`
+/// through the array, which then holds what it is handed and nothing else.
+#[test]
+fn the_profile_s_deferred_tools_decides_how_a_load_is_carried() {
+    use meka_base::config::DeferredTools;
+    let carrying = |setting: DeferredTools| {
+        GeminiInteractionsProvider::from_settings(
+            "test-key".to_string(),
+            crate::ProviderBuilder::new(
+                meka_base::config::Backend::GeminiInteractions,
+                meka_store::AuthCredential::ApiKey("test-key".to_string()),
+                "gemini-4-neon".to_string(),
+            )
+            .deferred_tools(setting),
+        )
+        .expect("build test provider")
+    };
+    let tools = [tool("read")];
+    let deferred = [tool("mcp__kv__probe")];
+    let declared = |provider: &GeminiInteractionsProvider| -> Vec<String> {
+        let body = provider.build_body("", &[Message::user("hi")], &tools, &deferred);
+        body["tools"]
+            .as_array()
+            .expect("tools")
+            .iter()
+            .map(|tool| format!("{}:{}", tool["type"], tool["name"]))
+            .collect()
+    };
+
+    let native = carrying(DeferredTools::Native);
+    assert_eq!(
+        native.deferred_tool_delivery(),
+        crate::DeferredToolDelivery::Searched
+    );
+    assert_eq!(declared(&native), [
+        r#""tool_search":"tool_search""#,
+        r#""function":"read""#
+    ]);
+
+    let append = carrying(DeferredTools::Append);
+    assert_eq!(
+        append.deferred_tool_delivery(),
+        crate::DeferredToolDelivery::Appended
+    );
+    assert_eq!(declared(&append), [r#""function":"read""#]);
+
+    // A stated ceiling builds the body on its own path, which is handed the deferred tools too.
+    let mut capped = carrying(DeferredTools::Native);
+    capped.max_request_bytes = Some(1_000_000);
+    let (body, _) = capped
+        .body_within_budget("", &[Message::user("hi")], &tools, &deferred)
+        .expect("fits the ceiling");
+    assert!(body.contains(r#""type":"tool_search""#), "{body}");
 }
 
 /// A profile's `generation_config` parameters join the keys Meka writes there, and state the object
@@ -144,7 +205,7 @@ fn generation_config_parameters_join_the_keys_meka_writes() {
     });
     let mut provider = provider(Some("low"), None);
     provider.parameters = sampling.as_object().cloned().expect("an object");
-    let body = provider.build_body("", &[Message::user("hi")], &[]);
+    let body = provider.build_body("", &[Message::user("hi")], &[], &[]);
     assert_eq!(
         body["generation_config"],
         serde_json::json!({
@@ -158,7 +219,7 @@ fn generation_config_parameters_join_the_keys_meka_writes() {
 
     provider.resolved_effort = None;
     provider.reasoning_summary = false;
-    let body = provider.build_body("", &[Message::user("hi")], &[]);
+    let body = provider.build_body("", &[Message::user("hi")], &[], &[]);
     assert_eq!(
         body["generation_config"], sampling["generation_config"],
         "{body}"
@@ -193,15 +254,13 @@ fn a_thought_goes_back_signed_only_to_this_backend_s_endpoint() {
         Message::user("go on"),
     ];
     let signed = |base: Option<&str>| {
-        let body = provider(None, base).build_body("", &history, &[]);
+        let body = provider(None, base).build_body("", &history, &[], &[]);
         assert!(body.to_string().contains("answer"), "{body}");
         body.to_string().contains("SIGNATURE")
     };
     assert!(signed(None));
-    // The beta is the same endpoint under another path.
-    assert!(signed(Some(
-        "https://generativelanguage.googleapis.com/v1beta"
-    )));
+    // The stable version is the same endpoint under another path.
+    assert!(signed(Some("https://generativelanguage.googleapis.com/v1")));
     assert!(!signed(Some("https://gateway.example/v1")));
 }
 
@@ -235,7 +294,7 @@ fn a_stated_ceiling_redacts_old_images() {
     ];
 
     let (body, notice) = with_ceiling(Some(4_000))
-        .body_within_budget("", &messages, &[])
+        .body_within_budget("", &messages, &[], &[])
         .expect("fits after redaction");
     assert!(
         body.contains(meka_base::conversation::BUDGET_REDACTION_NOTE),
@@ -244,7 +303,7 @@ fn a_stated_ceiling_redacts_old_images() {
     assert!(notice.is_some(), "the redaction is announced");
 
     let (body, notice) = with_ceiling(None)
-        .body_within_budget("", &messages, &[])
+        .body_within_budget("", &messages, &[], &[])
         .expect("no ceiling, no refusal");
     assert!(body.contains(&image), "sent as built without a ceiling");
     assert!(notice.is_none());
@@ -377,7 +436,7 @@ async fn a_request_is_posted_with_its_key_and_its_stream_folded() {
     let body: serde_json::Value = serde_json::from_str(body).expect("a JSON body");
     assert_eq!(
         body,
-        provider.build_body("be terse", &[Message::user("Say hello.")], &[])
+        provider.build_body("be terse", &[Message::user("Say hello.")], &[], &[])
     );
 
     assert_eq!(reply.message.text_content(), "Hello to you.");
@@ -402,6 +461,103 @@ async fn a_request_is_posted_with_its_key_and_its_stream_folded() {
             "object": "interaction",
             "created": "2026-12-20T11:11:25Z",
         }))
+    );
+}
+
+/// A tool whose name is past the endpoint's cap is one name on the wire from end to end: the
+/// search that loaded it asks for the cut name, its result declares the tool under that name, and
+/// the call the model then makes under it comes back under the whole one.
+#[tokio::test]
+async fn a_loaded_tool_past_the_name_cap_is_declared_and_called_under_its_cut_name() {
+    let long = format!("mcp__server__{}", "x".repeat(140));
+    let short = crate::wire_names::wire_name(&long, 128).into_owned();
+    let frame = |name: &str, data: serde_json::Value| format!("event: {name}\ndata: {data}\n\n");
+    let stream = [
+        frame(
+            "interaction.created",
+            serde_json::json!({"interaction": {"object": "interaction"}}),
+        ),
+        frame(
+            "step.start",
+            serde_json::json!({
+                "index": 0,
+                "step": {"id": "call_2", "type": "function_call", "name": short, "arguments": {}},
+            }),
+        ),
+        frame(
+            "step.delta",
+            serde_json::json!({
+                "index": 0,
+                "delta": {"arguments": "{}", "type": "arguments_delta"},
+            }),
+        ),
+        frame("step.stop", serde_json::json!({"index": 0})),
+        frame(
+            "interaction.completed",
+            serde_json::json!({"interaction": {"status": "requires_action"}}),
+        ),
+        "event: done\ndata: [DONE]\n\n".to_string(),
+    ]
+    .concat();
+    let (port, request) = answer_once("200 OK", "text/event-stream", stream).await;
+
+    let provider = crate::ProviderBuilder::new(
+        meka_base::config::Backend::GeminiInteractions,
+        meka_store::AuthCredential::ApiKey("test-key".to_string()),
+        "gemini-4-neon".to_string(),
+    )
+    .base_url(Some(format!("http://127.0.0.1:{port}/v1beta")))
+    .deferred_tools(meka_base::config::DeferredTools::Native)
+    .build()
+    .expect("build test provider");
+    let deferred = [tool(&long)];
+    let history = [
+        Message::user("hi"),
+        Message {
+            role: Role::Assistant,
+            content: vec![ContentBlock::ToolUse {
+                id: "call_1".to_string(),
+                name: crate::SEARCH_TOOL_NAME.to_string(),
+                input: serde_json::json!({"names": [long]}),
+                unparsed: None,
+                provider_fields: None,
+            }],
+            provider_fields: None,
+        },
+        Message {
+            role: Role::User,
+            content: vec![ContentBlock::ToolResult {
+                tool_use_id: "call_1".to_string(),
+                content: vec![ToolResultContent::ToolReference {
+                    tool_name: long.clone(),
+                }],
+                is_error: false,
+                display: None,
+            }],
+            provider_fields: None,
+        },
+    ];
+    let reply = provider
+        .complete(
+            CompletionRequest::new("", &history, &[]).declaring(&deferred),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("a whole reply");
+
+    let request = request.await.expect("the request arrived");
+    let (_, body) = request.split_once("\r\n\r\n").expect("a head and a body");
+    let body: serde_json::Value = serde_json::from_str(body).expect("a JSON body");
+    assert_eq!(body["input"][2]["arguments"]["names"][0], short, "{body}");
+    assert_eq!(body["input"][3]["result"][0]["name"], short, "{body}");
+    assert!(!body.to_string().contains(&long), "{body}");
+    assert!(
+        matches!(
+            reply.message.content.as_slice(),
+            [ContentBlock::ToolUse { name, .. }] if *name == long
+        ),
+        "{:?}",
+        reply.message.content
     );
 }
 

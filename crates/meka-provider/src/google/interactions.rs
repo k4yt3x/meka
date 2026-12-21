@@ -2,12 +2,13 @@
 //! API key.
 //!
 //! It posts to `{base_url}/interactions` with the key in `x-goog-api-key`, which reaches Google's
-//! stable version by default and its beta, or a gateway, through `base_url`. The wire format lives
-//! in [`super::interactions_wire`].
+//! beta version by default, the one that serves client-side tool retrieval, and its stable version,
+//! or a gateway, through `base_url`. The wire format lives in [`super::interactions_wire`].
 //!
 //! `generation_config.thinking_summaries` goes out by default behind the profile's
 //! `reasoning_summary`, since a model that does not think may reject the field where one that does
-//! needs it for its thinking to be shown.
+//! needs it for its thinking to be shown. The endpoint's `tool_search` goes out behind the
+//! profile's `deferred_tools`, since the stable version and some models refuse it.
 
 use async_trait::async_trait;
 use meka_base::{conversation::Message, error::Result};
@@ -31,6 +32,9 @@ pub(crate) struct GeminiInteractionsProvider {
     max_output_tokens: Option<u64>,
     /// See [`meka_base::config::ProfileConfig::max_request_bytes`]; unset means no ceiling here.
     max_request_bytes: Option<usize>,
+    /// See `ProfileConfig::deferred_tools`: whether deferred tools are loaded through the
+    /// endpoint's own `tool_search`, which only its beta version serves.
+    deferred_tools: meka_base::config::DeferredTools,
     /// See `ProfileConfig::reasoning_summary`.
     reasoning_summary: bool,
     /// See [`meka_base::config::ProfileConfig::parameters`].
@@ -46,6 +50,7 @@ impl GeminiInteractionsProvider {
             effort,
             max_output_tokens,
             max_request_bytes,
+            deferred_tools,
             reasoning_summary,
             parameters,
             ..
@@ -62,6 +67,7 @@ impl GeminiInteractionsProvider {
             resolved_effort: crate::resolve_effort_level(effort.as_deref()),
             max_output_tokens,
             max_request_bytes,
+            deferred_tools,
             reasoning_summary,
             parameters,
         })
@@ -87,8 +93,11 @@ impl GeminiInteractionsProvider {
         system_prompt: &str,
         messages: &[Message],
         tools: &[ToolDefinition],
+        deferred_tools: &[ToolDefinition],
     ) -> serde_json::Value {
         let mut body = build_request_body(
+            self.deferred_tool_delivery(),
+            deferred_tools,
             &self.model,
             system_prompt,
             messages,
@@ -111,15 +120,26 @@ impl GeminiInteractionsProvider {
         system_prompt: &str,
         messages: &[Message],
         tools: &[ToolDefinition],
+        deferred_tools: &[ToolDefinition],
     ) -> Result<(String, Option<meka_base::ports::Notice>)> {
         match self.max_request_bytes {
             Some(max_request_bytes) => {
                 crate::budget::fit_body_to_budget(messages, max_request_bytes, None, |messages| {
-                    crate::budget::serialize_body(&self.build_body(system_prompt, messages, tools))
+                    crate::budget::serialize_body(&self.build_body(
+                        system_prompt,
+                        messages,
+                        tools,
+                        deferred_tools,
+                    ))
                 })
             }
             None => Ok((
-                crate::budget::serialize_body(&self.build_body(system_prompt, messages, tools))?,
+                crate::budget::serialize_body(&self.build_body(
+                    system_prompt,
+                    messages,
+                    tools,
+                    deferred_tools,
+                ))?,
                 None,
             )),
         }
@@ -134,6 +154,13 @@ impl crate::credential::RefreshesCredential for GeminiInteractionsProvider {}
 impl Provider for GeminiInteractionsProvider {
     fn model(&self) -> Option<&str> {
         Some(&self.model)
+    }
+
+    fn deferred_tool_delivery(&self) -> crate::DeferredToolDelivery {
+        match self.deferred_tools {
+            meka_base::config::DeferredTools::Native => crate::DeferredToolDelivery::Searched,
+            meka_base::config::DeferredTools::Append => crate::DeferredToolDelivery::Appended,
+        }
     }
 
     /// A whole reply is the stream aggregated: the request is always streamed, so this backend
@@ -162,10 +189,11 @@ impl Provider for GeminiInteractionsProvider {
             system_prompt,
             messages,
             tools,
+            deferred_tools,
             ..
         } = request;
         let (body_json, redaction_notice) =
-            self.body_within_budget(system_prompt, messages, tools)?;
+            self.body_within_budget(system_prompt, messages, tools, deferred_tools)?;
         // A send error here means the consumer hung up already, which the SSE driver reports
         // itself.
         if let Some(notice) = redaction_notice

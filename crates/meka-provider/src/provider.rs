@@ -130,9 +130,9 @@ pub(crate) const DEFAULT_ANTHROPIC_BASE_URL: &str = "https://api.anthropic.com";
 pub(crate) const DEFAULT_OPENAI_BASE_URL: &str = "https://api.openai.com/v1";
 /// See [`DEFAULT_ANTHROPIC_BASE_URL`].
 pub(crate) const DEFAULT_CHATGPT_BASE_URL: &str = "https://chatgpt.com";
-/// See [`DEFAULT_ANTHROPIC_BASE_URL`]. The Interactions API's stable version; its beta is a
-/// `base_url`.
-pub(crate) const DEFAULT_GEMINI_BASE_URL: &str = "https://generativelanguage.googleapis.com/v1";
+/// See [`DEFAULT_ANTHROPIC_BASE_URL`]. The Interactions API's beta version, the one that serves
+/// the tool retrieval a profile's `deferred_tools` defaults to; its stable version is a `base_url`.
+pub(crate) const DEFAULT_GEMINI_BASE_URL: &str = "https://generativelanguage.googleapis.com/v1beta";
 /// See [`DEFAULT_ANTHROPIC_BASE_URL`]. The Cloud Code host the Antigravity CLI talks to.
 pub(crate) const DEFAULT_CLOUD_CODE_BASE_URL: &str = "https://daily-cloudcode-pa.googleapis.com";
 

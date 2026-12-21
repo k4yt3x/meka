@@ -28,8 +28,8 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    CompletionRequest, DeferredToolDelivery, LOAD_TOOL_NAME, SEARCH_TOOL_NAME, Stop, StopReason,
-    StreamEvent, ToolDefinition, search_tool_parameters,
+    CompletionRequest, DeferredToolDelivery, LOAD_TOOL_NAME, SEARCH_ITEM_DESCRIPTION,
+    SEARCH_TOOL_NAME, Stop, StopReason, StreamEvent, ToolDefinition, search_tool_parameters,
     sse::{End, Step},
 };
 
@@ -241,8 +241,7 @@ fn tool_search_declaration() -> serde_json::Value {
     serde_json::json!({
         "type": "tool_search",
         "execution": "client",
-        "description": "Find deferred tools by keyword, or load them by exact name from the \
-                        catalog. Every tool returned becomes callable.",
+        "description": SEARCH_ITEM_DESCRIPTION,
         "parameters": search_tool_parameters(DeferredToolDelivery::Searched),
     })
 }

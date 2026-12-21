@@ -1009,7 +1009,7 @@ fn load_warns_about_each_stated_key_the_backend_never_sends() {
 }
 
 /// Unset, the key takes the endpoint's answer: native where the endpoint is fixed or official,
-/// append behind a `base_url`, and Chat Completions and the two Google wires never read it at all.
+/// append behind a `base_url`, and Chat Completions and Cloud Code never read it at all.
 #[test]
 fn deferred_tools_defaults_to_native_on_an_official_endpoint_only() {
     use Backend::*;
@@ -1024,7 +1024,7 @@ fn deferred_tools_defaults_to_native_on_an_official_endpoint_only() {
         (OpenAiResponses, true, DeferredTools::Append),
         (OpenAiChatCompletions, false, DeferredTools::Append),
         (OpenAiChatCompletions, true, DeferredTools::Append),
-        (GeminiInteractions, false, DeferredTools::Append),
+        (GeminiInteractions, false, DeferredTools::Native),
         (GeminiInteractions, true, DeferredTools::Append),
         (GoogleAiSubscription, false, DeferredTools::Append),
         (GoogleAiSubscription, true, DeferredTools::Append),
@@ -1038,10 +1038,7 @@ fn deferred_tools_defaults_to_native_on_an_official_endpoint_only() {
     for backend in Backend::ALL {
         assert_eq!(
             backend.reads_profile_key("deferred_tools"),
-            !matches!(
-                backend,
-                OpenAiChatCompletions | GeminiInteractions | GoogleAiSubscription
-            ),
+            !matches!(backend, OpenAiChatCompletions | GoogleAiSubscription),
             "{backend}"
         );
     }
@@ -1133,8 +1130,9 @@ fn only_the_messages_backend_reads_the_cache_control_key() {
 }
 
 /// `gemini-interactions` reads the keys its wire has a field for and none of another backend's: on
-/// a profile the summary switch and `parameters` beside the keys every backend reads, on an account
-/// the tool-name cap alone. Its name parses, and sorts where the list a user is shown puts it.
+/// a profile the summary switch, how deferred tools load and `parameters` beside the keys every
+/// backend reads, on an account the tool-name cap alone. Its name parses, and sorts where the list
+/// a user is shown puts it.
 #[test]
 fn the_interactions_backend_reads_its_own_keys_alone() {
     let backend = Backend::GeminiInteractions;
@@ -1143,6 +1141,7 @@ fn the_interactions_backend_reads_its_own_keys_alone() {
         "max_output_tokens",
         "max_request_bytes",
         "reasoning_summary",
+        "deferred_tools",
         "parameters",
     ] {
         assert!(backend.reads_profile_key(key), "{key}");
@@ -1153,7 +1152,6 @@ fn the_interactions_backend_reads_its_own_keys_alone() {
         "thinking_display",
         "cache_control",
         "encrypted_reasoning",
-        "deferred_tools",
         "cyber_access_program",
     ] {
         assert!(!backend.reads_profile_key(key), "{key}");

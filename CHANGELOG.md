@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Add the `gemini-interactions` backend: Gemini over Google's Interactions API with an API key.
 - Add the `google-ai-subscription` backend: Gemini billed to a Google AI subscription.
 - Let a `gemini-interactions` profile set `parameters.generation_config` beside Meka's own keys.
+- Load deferred tools on a `gemini-interactions` profile without rewriting the prompt cache.
 
 ### Changed
 

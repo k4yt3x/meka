@@ -29,8 +29,8 @@ pub(crate) struct ProviderBuilder {
     pub(super) account_session: Option<Arc<crate::google::subscription::AccountSession>>,
     pub(super) effort: Option<String>,
     pub(super) thinking_display: meka_base::config::ThinkingDisplay,
-    /// See `ProfileConfig::deferred_tools`; read by every backend but Chat Completions and
-    /// Interactions.
+    /// See `ProfileConfig::deferred_tools`; read by every backend but `openai-chat-completions`
+    /// and `google-ai-subscription`.
     pub(super) deferred_tools: meka_base::config::DeferredTools,
     pub(super) context_window: Option<u64>,
     pub(super) max_output_tokens: Option<u64>,

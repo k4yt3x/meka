@@ -308,8 +308,8 @@ impl Tool for LoadToolTool {
 /// Meta-tool that finds a tool by keyword, and loads by name where the wire's own search item has
 /// one door for both.
 pub(super) struct ToolSearchTool {
-    /// The loader this search answers `names` through, and whose handles it searches with: the
-    /// Responses wire's search item takes `names` where Meka's function tool takes `tool_load`.
+    /// The loader this search answers `names` through, and whose handles it searches with: a
+    /// wire's own search item takes `names` where Meka's function tool takes `tool_load`.
     pub(super) loader: LoadToolTool,
 }
 

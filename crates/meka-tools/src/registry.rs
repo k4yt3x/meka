@@ -741,8 +741,9 @@ impl Registered {
 /// The tools a request carries, and what their schemas cost the window.
 pub struct ActiveTools {
     pub definitions: Vec<ToolDefinition>,
-    /// The deferred tools a declaring wire lists beside `definitions` with `defer_loading`; empty
-    /// on a wire that appends a loaded tool to `definitions` instead.
+    /// The deferred tools a wire that does not append is handed beside `definitions`, to declare
+    /// with `defer_loading` or to answer a load from; empty on a wire that appends a loaded tool
+    /// to `definitions` instead.
     pub deferred_definitions: Vec<ToolDefinition>,
     pub schema_tokens: u64,
 }

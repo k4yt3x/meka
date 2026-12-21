@@ -204,8 +204,8 @@ fn a_cache_control_flag_is_kept_only_where_it_is_read() {
     }
 }
 
-/// Chat Completions and the two Google wires have no declaration to make, so the flag is refused
-/// there and kept on the four wires that have one.
+/// Chat Completions and Cloud Code load a tool through the array alone, so the flag is refused
+/// there and kept on the five backends whose endpoint has a way of its own.
 #[test]
 fn a_deferred_tools_flag_is_refused_only_where_the_wire_declares_none() {
     for backend in config::Backend::ALL {
@@ -223,9 +223,7 @@ fn a_deferred_tools_flag_is_refused_only_where_the_wire_declares_none() {
         let resolved = resolve_tuning(flags, backend, "work", None, None);
         if matches!(
             backend,
-            config::Backend::OpenAiChatCompletions
-                | config::Backend::GeminiInteractions
-                | config::Backend::GoogleAiSubscription
+            config::Backend::OpenAiChatCompletions | config::Backend::GoogleAiSubscription
         ) {
             assert!(resolved.is_err(), "{backend} kept a flag it never sends");
         } else {

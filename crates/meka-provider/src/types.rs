@@ -192,8 +192,8 @@ pub struct DailyUsage {
 /// conversation to compute the per-turn active tool set; see
 /// `meka_tools::load_tool::extract_loaded_tool_names_from_events`.
 pub const LOAD_TOOL_NAME: &str = "tool_load";
-/// Name of the tool that searches the registry by keyword, `tool_load`'s sibling. Also what the
-/// Responses wire's own search item is recorded as, so one dispatch door serves both.
+/// Name of the tool that searches the registry by keyword, `tool_load`'s sibling. Also what a
+/// call of a wire's own search item is recorded as, so one dispatch door serves both.
 pub const SEARCH_TOOL_NAME: &str = "tool_search";
 
 /// How a wire carries the tools a request defers.
@@ -210,15 +210,17 @@ pub enum DeferredToolDelivery {
     /// answers with `tool_reference` blocks the endpoint expands where they sit, so the array
     /// never changes. Anthropic's endpoints.
     Referenced,
-    /// Every deferred tool is declared with `defer_loading`, and the endpoint's own `tool_search`
-    /// with client execution both finds and loads, answered by a `tool_search_output` carrying
-    /// the definitions; Meka's two discovery tools are not declared beside it. OpenAI's
-    /// Responses endpoints.
+    /// The endpoint's own `tool_search` with client execution both finds and loads, answered with
+    /// the definitions of the tools it loads, so the array never changes; Meka's two discovery
+    /// tools are not declared beside it. OpenAI's Responses endpoints, which also take every
+    /// deferred tool declared with `defer_loading`, and Google's Interactions API, which takes
+    /// none declared.
     Searched,
 }
 
 impl DeferredToolDelivery {
-    /// Whether deferred tools are declared on the first request rather than appended on a load.
+    /// Whether the wire is handed every deferred tool from the first request, to declare or to
+    /// answer a load from, rather than a loaded one appended to its tools.
     pub const fn declares(self) -> bool {
         !matches!(self, Self::Appended)
     }
@@ -245,6 +247,12 @@ pub const fn load_door(loads_by_search: bool) -> &'static str {
 pub fn is_discovery_tool(name: &str) -> bool {
     name == LOAD_TOOL_NAME || name == SEARCH_TOOL_NAME
 }
+
+/// What a wire's own search item says of itself under [`DeferredToolDelivery::Searched`]: one
+/// wording on every wire that has the item, beside the parameters they share.
+pub(crate) const SEARCH_ITEM_DESCRIPTION: &str = "Find deferred tools by keyword, or load them by \
+                                                  exact name from the catalog. Every tool \
+                                                  returned becomes callable.";
 
 /// The parameters of the search tool, as the wire declares them. Where Meka declares the function,
 /// `query` alone and required: `tool_load` is what loads. Under
@@ -429,8 +437,9 @@ pub struct CompletionRequest<'a> {
     pub system_prompt: &'a str,
     pub messages: &'a [Message],
     pub tools: &'a [ToolDefinition],
-    /// The deferred tools a declaring wire lists beside `tools` with `defer_loading`; empty on a
-    /// wire that appends, and on every request that carries no deferred tool.
+    /// The deferred tools, for a wire that does not append: what it declares beside `tools` with
+    /// `defer_loading`, or answers a load from. Empty on a wire that appends, and on every request
+    /// that carries no deferred tool.
     pub deferred_tools: &'a [ToolDefinition],
     /// Who the request is for; see [`crate::Attribution`].
     pub attribution: crate::Attribution,
@@ -458,7 +467,7 @@ impl<'a> CompletionRequest<'a> {
         }
     }
 
-    /// Declare `deferred_tools` beside the tools, for a wire that carries them that way.
+    /// Hand over `deferred_tools` beside the tools, for a wire that does not append.
     pub fn declaring(mut self, deferred_tools: &'a [ToolDefinition]) -> Self {
         self.deferred_tools = deferred_tools;
         self

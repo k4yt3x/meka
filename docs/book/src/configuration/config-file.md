@@ -151,7 +151,7 @@ If not set, defaults to:
 - `https://api.openai.com/v1` for the `openai-chat-completions` and `openai-responses` backends
 - `https://chatgpt.com` for the `chatgpt-subscription` backend (request path is `/backend-api/codex/responses`)
 - `https://api.anthropic.com` for the `anthropic-messages` and `claude-subscription` backends
-- `https://generativelanguage.googleapis.com/v1` for the `gemini-interactions` backend (the beta is `.../v1beta`)
+- `https://generativelanguage.googleapis.com/v1beta` for the `gemini-interactions` backend (the stable version is `.../v1`)
 - `https://daily-cloudcode-pa.googleapis.com` for the `google-ai-subscription` backend
 
 Set it with `meka account add <name> --base-url <url>`, or edit the account table by hand.
@@ -394,17 +394,21 @@ vision  = false
 ### `deferred_tools`
 
 How a request carries the tools the agent has not loaded: `native` or `append`. Every backend but
-`openai-chat-completions`, `gemini-interactions` and `google-ai-subscription` reads it; those three always append. Under `append` a deferred tool is absent from the request until
+`openai-chat-completions` and `google-ai-subscription` reads it; those two always append. Under `append` a deferred tool is absent from the request until
 `tool_load` adds its schema to the `tools` array; the array heads the cached prefix, so the request
-after a load rewrites the whole cache once. Under `native` every deferred tool is declared from the
-first request with `defer_loading`, the array never changes, and `tool_load` and `tool_search`
+after a load rewrites the whole cache once. Under `native` the array never changes and a load
+happens in place. On the Anthropic and OpenAI backends every deferred tool is declared from the
+first request with `defer_loading`, and `tool_load` and `tool_search`
 answer with a reference the endpoint expands in place: Anthropic's `tool_reference` block on
 `anthropic-messages` and `claude-subscription`; on `openai-responses` and `chatgpt-subscription`
 the endpoint's own `tool_search` item, which replaces the two discovery tools there and takes a
-`query` to find or a list of `names` to load. Unset is `native` on `claude-subscription` and
-`chatgpt-subscription` and on `anthropic-messages` and `openai-responses` without a `base_url`, and `append` elsewhere: a
+`query` to find or a list of `names` to load. On `gemini-interactions` the endpoint's own
+`tool_search` item, executed by the client, replaces the two discovery tools in the same way, no
+deferred tool is declared, and a load is answered with the tools' declarations. Unset is `native` on `claude-subscription` and
+`chatgpt-subscription` and on `anthropic-messages`, `openai-responses` and `gemini-interactions` without a `base_url`, and `append` elsewhere: a
 gateway that ignores `defer_loading` accepts it silently and shows the model every deferred schema
-from the first request, which costs more than `append` and is invisible. Whether a gateway honors
+from the first request, which costs more than `append` and is invisible, and the Interactions
+API's stable version, which is a `base_url`, refuses the item. Whether a gateway honors
 it varies by model and by the upstream it routes a request to, so check a profile before setting
 `native` on it: a deferred tool called with the right arguments and no load means the schema was
 shown. See

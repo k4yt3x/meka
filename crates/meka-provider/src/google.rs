@@ -5,7 +5,7 @@
 //! back, the placeholder that stands in for one, and the calls a result's function is named from.
 //!
 //! - [`interactions`]: `gemini-interactions`, Google's Interactions API, `POST
-//!   {base}/interactions`, against `generativelanguage.googleapis.com/v1` or whatever endpoint
+//!   {base}/interactions`, against `generativelanguage.googleapis.com/v1beta` or whatever endpoint
 //!   `base_url` names, authenticated by an API key. Its wire format lives in [`interactions_wire`],
 //!   apart from the backend as [`crate::openai::responses_wire`] is from its two, so the encoder
 //!   and the stream decoder stay pure.

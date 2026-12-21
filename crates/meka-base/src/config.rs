@@ -1465,11 +1465,11 @@ impl Backend {
             }
             // Codex's own setting; an API-key profile sends the field among its `parameters`.
             "cyber_access_program" => matches!(self, Self::ChatGptSubscription),
-            // Chat Completions has no declaration to make, and neither has the Interactions API's
-            // stable version nor Cloud Code's `generateContent`.
+            // Neither Chat Completions nor Cloud Code's `generateContent` has a way to load a tool
+            // but the array.
             "deferred_tools" => !matches!(
                 self,
-                Self::OpenAiChatCompletions | Self::GeminiInteractions | Self::GoogleAiSubscription
+                Self::OpenAiChatCompletions | Self::GoogleAiSubscription
             ),
             // A `google-ai-subscription` model id carries its tier (`gemini-4-neon-high`), so that
             // backend has no field for one.
@@ -3920,18 +3920,20 @@ impl From<ThinkingMode> for String {
     }
 }
 
-/// How a profile's wire carries the tools a request defers: the endpoint's own declaration, or
-/// the array growth every endpoint takes.
+/// How a profile's wire carries the tools a request defers: the endpoint's own way of loading
+/// one, or the array growth every endpoint takes.
 ///
 /// Unset, a profile takes `native` where the endpoint is known to honor it, the Claude and ChatGPT
 /// subscriptions and an API-key backend with no `base_url`, and `append` everywhere else. A gateway
 /// that ignores `defer_loading` accepts it silently and then shows every deferred schema from the
-/// first request, so the default errs toward append and the key is the way to say otherwise, per
-/// profile because one gateway answers differently per model behind it.
+/// first request, and the Interactions API's stable version, reached only through a `base_url`,
+/// refuses the search item. So the default errs toward append and the key is the way to say
+/// otherwise, per profile because one gateway answers differently per model behind it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub enum DeferredTools {
-    /// Deferred tools are declared from the first request and loaded in place.
+    /// A deferred tool is loaded where the conversation stands, by the endpoint's own mechanism,
+    /// and the `tools` array never changes.
     Native,
     /// A loaded tool joins the `tools` array on the next request.
     Append,
@@ -3959,7 +3961,11 @@ impl DeferredTools {
     pub(crate) const fn default_for(backend: Backend, has_base_url: bool) -> Self {
         match backend {
             Backend::ClaudeSubscription | Backend::ChatGptSubscription => Self::Native,
-            Backend::AnthropicMessages | Backend::OpenAiResponses if !has_base_url => Self::Native,
+            Backend::AnthropicMessages | Backend::OpenAiResponses | Backend::GeminiInteractions
+                if !has_base_url =>
+            {
+                Self::Native
+            }
             // Cloud Code's `generateContent` has no declaration to make, so this subscription
             // appends where the other two declare.
             Backend::GoogleAiSubscription => Self::Append,

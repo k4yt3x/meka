@@ -1771,9 +1771,9 @@ pub enum ToolResultContent {
         source: ImageSource,
     },
     /// A deferred tool `tool_load` or `tool_search` made callable, by name. Written only when the
-    /// wire declares its deferred tools and loads them in place: Anthropic expands the reference
-    /// where it sits, the Responses wire answers with the tool's definition, and a wire that
-    /// appends never records one. Everywhere a reader wants text, it reads as the name.
+    /// wire loads its deferred tools in place: Anthropic expands the reference where it sits, the
+    /// Responses and Interactions wires answer with the tool's definition, and a wire that appends
+    /// never records one. Everywhere a reader wants text, it reads as the name.
     ToolReference {
         tool_name: String,
     },
