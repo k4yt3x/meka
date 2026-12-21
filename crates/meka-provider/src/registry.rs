@@ -18,22 +18,27 @@ pub(crate) struct ProviderBuilder {
     pub(super) cache_control: bool,
     pub(super) token_store: Option<Arc<TokenStore>>,
     /// Account name the credential is stored under; OAuth providers use it to write refreshed
-    /// tokens back to the right `account_credentials` row. Required by both subscription backends;
+    /// tokens back to the right `account_credentials` row. Required by every subscription backend;
     /// see [`Self::resolve_credential_key`].
     pub(super) credential_key: Option<String>,
     pub(super) thinking: ThinkingMode,
     pub(super) thinking_budget_tokens: u64,
     pub(super) device_id: String,
+    /// What the process keeps of the account across a provider's rebuilds; read by
+    /// `google-ai-subscription` alone, which keeps one of its own when handed none.
+    pub(super) account_session: Option<Arc<crate::google::subscription::AccountSession>>,
     pub(super) effort: Option<String>,
     pub(super) thinking_display: meka_base::config::ThinkingDisplay,
-    /// See `ProfileConfig::deferred_tools`; read by every backend but Chat Completions.
+    /// See `ProfileConfig::deferred_tools`; read by every backend but Chat Completions and
+    /// Interactions.
     pub(super) deferred_tools: meka_base::config::DeferredTools,
     pub(super) context_window: Option<u64>,
     pub(super) max_output_tokens: Option<u64>,
     pub(super) max_request_bytes: Option<usize>,
     /// See `ProfileConfig::encrypted_reasoning`; read by `openai-responses` alone.
     pub(super) encrypted_reasoning: bool,
-    /// See `ProfileConfig::reasoning_summary`; read by `openai-responses` alone.
+    /// See `ProfileConfig::reasoning_summary`; read by `openai-responses` and
+    /// `gemini-interactions`.
     pub(super) reasoning_summary: bool,
     /// See `ProfileConfig::cyber_access_program`; read by `chatgpt-subscription` alone.
     pub(super) cyber_access_program: Option<String>,
@@ -66,6 +71,7 @@ impl ProviderBuilder {
             thinking: ThinkingMode::Off,
             thinking_budget_tokens: 0,
             device_id: String::new(),
+            account_session: None,
             effort: None,
             thinking_display: meka_base::config::ThinkingDisplay::default(),
             deferred_tools: meka_base::config::DeferredTools::Append,
@@ -89,20 +95,20 @@ impl ProviderBuilder {
         Self::new(backend, credential, "")
     }
 
-    /// Override the HTTP endpoint. Applies to every provider variant; defaults to the Claude or
-    /// OpenAI production URL.
+    /// Override the HTTP endpoint. Applies to every provider variant; defaults to the Claude,
+    /// OpenAI or Gemini production URL.
     pub(crate) fn base_url(mut self, value: Option<String>) -> Self {
         self.base_url = value;
         self
     }
 
-    /// OAuth client ID. Consumed by both subscription backends.
+    /// OAuth client ID. Consumed by the subscription backends.
     pub(crate) fn client_id(mut self, value: Option<String>) -> Self {
         self.client_id = value;
         self
     }
 
-    /// OAuth token endpoint. Consumed by both subscription backends.
+    /// OAuth token endpoint. Consumed by the subscription backends.
     pub(crate) fn oauth_token_url(mut self, value: Option<String>) -> Self {
         self.oauth_token_url = value;
         self
@@ -126,7 +132,8 @@ impl ProviderBuilder {
         self
     }
 
-    /// Whether a request asks for a reasoning summary; `openai-responses` alone.
+    /// Whether a request asks for a reasoning summary; `openai-responses` and
+    /// `gemini-interactions`.
     pub(crate) fn reasoning_summary(mut self, value: bool) -> Self {
         self.reasoning_summary = value;
         self
@@ -162,7 +169,7 @@ impl ProviderBuilder {
         self
     }
 
-    /// Sink for refreshed OAuth tokens. Consumed by both subscription backends; when `None`,
+    /// Sink for refreshed OAuth tokens. Consumed by the subscription backends; when `None`,
     /// refreshed tokens are held in memory only.
     pub(crate) fn token_store(mut self, value: Option<Arc<TokenStore>>) -> Self {
         self.token_store = value;
@@ -191,9 +198,19 @@ impl ProviderBuilder {
         self
     }
 
+    /// What the process keeps of the account. Only consumed by `google-ai-subscription`.
+    pub(crate) fn account_session(
+        mut self,
+        value: Option<Arc<crate::google::subscription::AccountSession>>,
+    ) -> Self {
+        self.account_session = value;
+        self
+    }
+
     /// The user's explicit reasoning-effort override (`low` / `medium` / `high` / `xhigh` / `max`),
     /// or `None` to leave the field off, so the provider applies its own. Consumed by every
-    /// backend: Claude maps it to `output_config.effort`, OpenAI to `reasoning.effort`.
+    /// backend: Claude maps it to `output_config.effort`, OpenAI to `reasoning.effort`, Gemini to
+    /// `generation_config.thinking_level`.
     pub(crate) fn effort(mut self, value: Option<String>) -> Self {
         self.effort = value;
         self
@@ -292,6 +309,21 @@ impl ProviderBuilder {
                     api_key, self,
                 )?))
             }
+            Backend::GeminiInteractions => {
+                let api_key = match &self.credential {
+                    AuthCredential::ApiKey(key) => key.clone(),
+                    AuthCredential::OAuthToken { .. } => {
+                        return Err(MekaError::Config(
+                            "backend 'gemini-interactions' takes an API key, not an OAuth token; \
+                             'google-ai-subscription' bills a subscription"
+                                .to_string(),
+                        ));
+                    }
+                };
+                Ok(Arc::new(GeminiInteractionsProvider::from_settings(
+                    api_key, self,
+                )?))
+            }
             Backend::AnthropicMessages => {
                 let api_key = match &self.credential {
                     AuthCredential::ApiKey(key) => key.clone(),
@@ -316,6 +348,16 @@ impl ProviderBuilder {
                     ));
                 }
                 Ok(Arc::new(ClaudeSubscriptionProvider::from_settings(self)?))
+            }
+            Backend::GoogleAiSubscription => {
+                if matches!(self.credential, AuthCredential::ApiKey(_)) {
+                    return Err(MekaError::Config(
+                        "backend 'google-ai-subscription' takes an OAuth token, not an API \
+                         key; use 'gemini-interactions' to bill an API key"
+                            .to_string(),
+                    ));
+                }
+                Ok(Arc::new(GoogleAiSubscriptionProvider::from_settings(self)?))
             }
             Backend::ChatGptSubscription => {
                 if matches!(self.credential, AuthCredential::ApiKey(_)) {
@@ -408,6 +450,12 @@ pub struct ProviderRegistry {
     /// entire purpose is to stay the same. Lazy rather than filled in `new` so an account this
     /// process never uses is never seeded.
     pub(super) device_ids: std::sync::Mutex<std::collections::HashMap<String, String>>,
+    /// What this process keeps of each `google-ai-subscription` account, begun on the account's
+    /// first use: the session id its requests carry and the conversations it has announced. Here
+    /// and not on a provider, which is rebuilt each time its credential is refreshed.
+    pub(super) account_sessions: std::sync::Mutex<
+        std::collections::HashMap<String, Arc<crate::google::subscription::AccountSession>>,
+    >,
     /// The installation whose `config.toml` a seeded device id is written into.
     pub(super) directories: meka_base::paths::Directories,
     pub(super) token_store: Arc<TokenStore>,
@@ -436,6 +484,7 @@ impl ProviderRegistry {
             catalog: std::sync::RwLock::new(Arc::clone(&config.catalog)),
             requested_profile: config.request.requested_profile.clone(),
             device_ids: std::sync::Mutex::new(std::collections::HashMap::new()),
+            account_sessions: std::sync::Mutex::new(std::collections::HashMap::new()),
             directories: config.directories.clone(),
             token_store: Arc::new(token_store),
             built: std::sync::Mutex::new(std::collections::HashMap::new()),
@@ -468,6 +517,10 @@ impl ProviderRegistry {
         // An account the file no longer names takes its device id with it, so one added again
         // under the name is given an id the file records, rather than one only this process holds.
         meka_base::sync::lock(&self.device_ids)
+            .retain(|name, _| catalog.accounts.contains_key(name));
+        // And its session with Cloud Code: an account added again under the name may be another
+        // login, which the first one's session id would tie to it.
+        meka_base::sync::lock(&self.account_sessions)
             .retain(|name, _| catalog.accounts.contains_key(name));
         // Swapped under the cache's lock, which a resolution takes to read or fill the cache, so
         // none finds the new catalog beside a provider built from the old one.
@@ -653,6 +706,24 @@ impl ProviderRegistry {
         Ok(cache.entry(name.to_string()).or_insert(device_id).clone())
     }
 
+    /// What this process keeps of the account `name` on `backend`, begun on the first ask; `None`
+    /// on a backend that keeps nothing of an account.
+    pub(super) fn account_session_for(
+        &self,
+        name: &str,
+        backend: Backend,
+    ) -> Option<Arc<crate::google::subscription::AccountSession>> {
+        (backend == Backend::GoogleAiSubscription).then(|| {
+            Arc::clone(
+                meka_base::sync::lock(&self.account_sessions)
+                    .entry(name.to_string())
+                    .or_insert_with(
+                        || Arc::new(crate::google::subscription::AccountSession::new()),
+                    ),
+            )
+        })
+    }
+
     /// The provider for one profile, built on first ask and reused after, with the settings it was
     /// built from.
     ///
@@ -745,6 +816,7 @@ impl ProviderRegistry {
             .token_store(needs_token_store.then(|| Arc::clone(&self.token_store)))
             .thinking(settings.thinking, settings.thinking_budget)
             .device_id(settings.device_id.clone())
+            .account_session(self.account_session_for(&settings.account, settings.backend))
             .effort(settings.effort.clone())
             .thinking_display(settings.thinking_display)
             .deferred_tools(settings.deferred_tools)
@@ -902,6 +974,7 @@ impl ProviderRegistry {
             })),
             requested_profile: None,
             device_ids: std::sync::Mutex::new(std::collections::HashMap::new()),
+            account_sessions: std::sync::Mutex::new(std::collections::HashMap::new()),
             directories: meka_base::paths::Directories::new(None, None),
             token_store: Arc::new(token_store),
             built: std::sync::Mutex::new(std::collections::HashMap::new()),

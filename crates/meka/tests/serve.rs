@@ -29237,7 +29237,7 @@ fn an_unreachable_token_endpoint_is_a_bad_gateway_not_a_refused_code() {
     assert_eq!(body["type"], "https://meka.bot/errors/provider", "{body}");
 }
 
-/// How a login ended reads in this API's words: an exchange that got no answer says where its
+/// How a login ended reads in this API's words: one whose request got no answer says where its
 /// reason is, and a login whose account a write removed is gone, so its id reads as none. A login
 /// is read by its id as it was handed out, in no other spelling.
 #[test]
@@ -29275,7 +29275,8 @@ fn a_login_s_ending_reads_in_this_api_s_words() {
     );
     assert_eq!(status, 502, "{body}");
     assert_eq!(
-        body["detail"], "the token exchange got no answer; the reason is in the Meka log",
+        body["detail"],
+        "a request of the login got no answer Meka can use; the reason is in the Meka log",
         "{body}"
     );
 

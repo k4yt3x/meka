@@ -334,17 +334,23 @@ handle, and what nobody chose, Meka repairs where the provider sees it and says 
    - Text, tool calls and tool results have a slot on every protocol, and images wherever the
      protocol carries them.
    - Readable reasoning goes into the protocol's slot for reasoning: DeepSeek's
-     `reasoning_content` on Chat Completions, a `reasoning` item on Responses. A part keeps its
+     `reasoning_content` on Chat Completions, a `reasoning` item on Responses, a `thought` step's
+     summary on Interactions, a thought part on Cloud Code's `generateContent`. A part keeps its
      kind: a summary (a Responses summary, Claude's thinking text when the request asked for it
-     summarized) goes as one, and raw reasoning (DeepSeek's, a Responses reasoning text, Claude's
-     otherwise) as raw. Claude's protocol requires a signature on every thinking block, so it has
-     no slot for reasoning that came without one.
+     summarized, a Gemini thought) goes as one, and raw reasoning (DeepSeek's, a Responses
+     reasoning text, Claude's otherwise) as raw. Claude's protocol requires a signature on every
+     thinking block, so it has no slot for reasoning that came without one, and Google's two wires
+     have a slot for a summary and none for raw reasoning.
    - Opaque reasoning goes only into a slot of the protocol that issued it. A Responses blob goes
      in a `reasoning` item's `encrypted_content`, with the id it came with, to the host that
      issued it, under any model there: only its issuer can open it, and as far as Meka can see
      the host is the issuer. A Claude signature goes on its thinking block, and a redacted block
      as itself, to any Claude endpoint; one that cannot verify them rejects them, and rule 4's
-     retry takes them out.
+     retry takes them out. A Gemini thought signature goes on its `thought` step on Interactions
+     and on the part that carried it on `generateContent`, to the host that issued it, under any
+     model there; a function call no signature of that host leads goes behind
+     `skip_thought_signature_validator`, the placeholder Google documents for a call its API did
+     not generate.
 2. **No guessing for the provider.** Beyond rule 1's binding of a blob to its host and rule 4's
    repairs, Meka never drops or alters what the conversation holds because a provider might
    reject it, and binds no part to a model or an account. Whether a provider accepts a part is the
@@ -527,6 +533,9 @@ uses inline captures (`{name}`), and a failure reads "failed to <verb>", never "
   because arguments are visible in `ps` and shell history.
   - A field that may *contain* a secret is not itself one; it stays in `config.toml` with `${VAR}`
     expansion.
+  - The OAuth client secret a subscription's official client ships is not one either: an
+    installed application's secret is not confidential (RFC 8252, section 8.5). It is a source
+    constant beside the client id it belongs to, never a config key or a stored field.
   - Retiring a config key that held a secret gets no compatibility shim. It stops being modeled and
     `deny_unknown_fields` names the key and line; the upgrade guide carries the remedy.
 - **Environment variables are operational only**: `MEKA_CONFIG_DIR`, `MEKA_DATA_DIR`, permission,
@@ -566,7 +575,9 @@ combination nobody configured and no field states the mismatch.
   profile onto another credential; `device_id` is not settable at all, because Meka resolves it.
 - **`backend` names the driver**, not a protocol: API-key backends are named for the protocol
   because `base_url` decides the endpoint, subscription backends for the product because the
-  endpoint is fixed.
+  endpoint is fixed. The product is what a person subscribes to, never the client whose request
+  the backend copies: `chatgpt-subscription` and not Codex, `google-ai-subscription` and not
+  Antigravity.
 
 ## Typed keys and `parameters`
 
@@ -581,7 +592,10 @@ typed key only when it answers yes to one of three questions:
    `max_output_tokens` on a Messages wire, `encrypted_reasoning`, `reasoning_summary` and
    `deferred_tools` are Meka's own. Typed, on the backends where that holds.
 2. **Does every backend have it?** One concept every wire states, under whatever names: `effort`,
-   `max_output_tokens`. Typed, as one name Meka translates.
+   `max_output_tokens`. Typed, as one name Meka translates. Where a wire states the concept
+   through another typed key, that key alone carries it: a `google-ai-subscription` model id
+   names its thinking tier, so that backend does not read `effort`, and nothing rewrites `model`
+   from it.
 3. **Does a subscription's official client offer it?** A subscription's request copies an official
    client's and takes no `parameters`, so a setting that client offers its user is a typed key on
    that backend alone, sent as the client sends it: `thinking_display` is Claude Code's display
@@ -598,10 +612,12 @@ Each top-level field of a request has one owner, so nothing overrides anything. 
 field it writes on a backend, whether or not a given profile makes it write that field, and a
 parameter naming one is refused at load and at every write door through one predicate, with the
 typed key to use when there is one. A server's synonym for a reserved field (`max_tokens` beside
-`max_completion_tokens`) is the server's fact and stays free. The reserved fields are listed per
-backend beside `reads_profile_key`, and a test holds the list equal to what each backend's largest
-request writes: a builder that starts writing a new field makes a config that sets it refuse to
-load, which is a `**Breaking:**` change.
+`max_completion_tokens`) is the server's fact and stays free. Where a wire keeps the provider's
+fields beside Meka's inside one object (`generation_config` on `gemini-interactions`), ownership
+there is by key: Meka reserves the keys it writes in it, and a parameter states the object with
+any other. The reserved fields are listed per backend beside `reads_profile_key`, and a test holds
+the list equal to what each backend's largest request writes: a builder that starts writing a new
+field makes a config that sets it refuse to load, which is a `**Breaking:**` change.
 
 ## Schema and migrations
 

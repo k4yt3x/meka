@@ -4,10 +4,10 @@
 //! `max_request_bytes`, and a body that still does not fit is refused as
 //! [`MekaError::RequestTooLarge`], which the turn answers by degrading its own attachments. The
 //! Anthropic backends run this against a default ceiling, Anthropic's cap less headroom; the OpenAI
-//! backends run it only when the profile states one, because their endpoints' caps are the
-//! endpoints' own facts and Meka will not guess at a number it would then send against. Without
-//! this on those backends, a window that has accumulated a few image reads ships a body of tens
-//! of megabytes on every turn with nothing to say so.
+//! and Google backends run it only when the profile states one, because their endpoints' caps are
+//! the endpoints' own facts and Meka will not guess at a number it would then send against. Without
+//! this on those backends, a window that has accumulated a few image reads ships a body of tens of
+//! megabytes on every turn with nothing to say so.
 
 use std::borrow::Cow;
 

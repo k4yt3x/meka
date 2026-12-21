@@ -721,6 +721,13 @@ const MIGRATIONS: &[Migration] = &[
         name: "tool_gates_name_their_arguments",
         step: Step::Rust(tool_gates_name_their_arguments),
     },
+    // 0.98 records the signature Gemini returns for a thought as a kind of opaque reasoning of its
+    // own, which a build before it cannot read. Nothing to convert: no build before it held a
+    // thought signature.
+    Migration {
+        name: "thinking_blocks_record_a_thought_signature",
+        step: Step::Sql(""),
+    },
 ];
 
 /// What a session's recorded answers say of a flag they lack: the value the 0.96 reader gave it,
@@ -5852,6 +5859,9 @@ const ARCHIVE_FORMAT_0_96: u64 = 30;
 /// recorded answers and their sub-agent specs as the store held them then, a flag or a term
 /// short where an older build wrote the row.
 const ARCHIVE_FORMAT_0_97_DEVELOPMENT: u64 = 31;
+/// The archive `format_version` 0.97 wrote, whose thinking blocks record no thought signature;
+/// nothing converts.
+const ARCHIVE_FORMAT_0_97: u64 = 32;
 
 /// How the text Meka wrote into a user message on another's behalf began before 0.76 typed it,
 /// as 0.76's own renderers wrote it: the header above an inbox item with a named source and
@@ -6450,7 +6460,8 @@ pub(crate) fn bring_archive_forward(document: &mut serde_json::Value, current: u
         | Some(ARCHIVE_FORMAT_0_94)
         | Some(ARCHIVE_FORMAT_0_95_DEVELOPMENT)
         | Some(ARCHIVE_FORMAT_0_96)
-        | Some(ARCHIVE_FORMAT_0_97_DEVELOPMENT) => {}
+        | Some(ARCHIVE_FORMAT_0_97_DEVELOPMENT)
+        | Some(ARCHIVE_FORMAT_0_97) => {}
         _ => return false,
     }
     require_fields_0_65(document);

@@ -9,7 +9,8 @@ account, never a model. The requested data goes to **stdout**; notes and errors 
 **stderr**, so `meka account … 2>/dev/null | jq` stays clean. The rest of the `meka account` suite
 (`add`, `login`, `list`, `remove`) is documented under [Accounts and profiles](./accounts-and-profiles.md#meka-account-cli).
 
-Availability is per backend: `claude-subscription` and `chatgpt-subscription` (subscription OAuth) support these;
+Availability is per backend: `claude-subscription` and `chatgpt-subscription` (subscription OAuth) support these,
+and `google-ai-subscription` supports `usage` and `whoami`;
 for `usage` and `stats`, API-key backends, OpenAI-compatible endpoints and Ollama print a short
 "not available" note and exit non-zero. `whoami` works on any account: it fills the fields it can
 and fails only when the credential itself is invalid.
@@ -75,7 +76,7 @@ $ meka account whoami --format json
 ## `meka account stats`
 
 Historical usage. `chatgpt-subscription` is rich (lifetime tokens, peak day, streaks, and per-day token
-counts); `claude-subscription` reports only a first-used date:
+counts); `claude-subscription` reports only a first-used date, and `google-ai-subscription` has none:
 
 ```console
 $ meka account stats

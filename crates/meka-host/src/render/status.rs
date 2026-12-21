@@ -130,6 +130,8 @@ pub fn format_session_status(
         .map(|line| format!("  {line}\n"))
         .collect()
 }
+/// The columns a usage window's label takes at least, in [`format_account_usage`].
+const USAGE_LABEL_WIDTH: usize = 18;
 /// Plain-text (no ANSI) rendering of account rate-limit usage, shared by the screen/ACP `/usage`
 /// command and the `meka account usage` CLI. Kept ANSI-free so the CLI can pipe it into scripts
 /// unchanged; the trailing newline lets callers `print!`/`eprint!` it directly.
@@ -138,6 +140,13 @@ pub fn format_account_usage(usage: &meka_runtime::doors::AccountUsage) -> String
     if usage.windows.is_empty() {
         out.push_str("  (no usage windows reported)\n");
     }
+    // Every label is padded to the widest of the listing, so a backend whose labels run long still
+    // has its bars in one column.
+    let label_width = usage
+        .windows
+        .iter()
+        .map(|window| meka_base::text::display_width(&window.label))
+        .fold(USAGE_LABEL_WIDTH, usize::max);
     for window in &usage.windows {
         let percent = window.used_percent.clamp(0.0, 100.0);
         let reset = window
@@ -149,7 +158,7 @@ pub fn format_account_usage(usage: &meka_runtime::doors::AccountUsage) -> String
         let label = format!(
             "{}{}",
             window.label,
-            " ".repeat(18usize.saturating_sub(meka_base::text::display_width(&window.label)))
+            " ".repeat(label_width.saturating_sub(meka_base::text::display_width(&window.label)))
         );
         out.push_str(&format!(
             "  {} {} {:>3}% used{}\n",

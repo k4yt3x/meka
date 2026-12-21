@@ -1,6 +1,6 @@
 # Providers overview
 
-A backend is how Meka reaches an LLM inference service. Meka ships with five, each selectable as an account's `backend`:
+A backend is how Meka reaches an LLM inference service. Meka ships with seven, each selectable as an account's `backend`:
 
 | Backend | Protocol | Endpoint | Auth |
 |---------|----------|----------|------|
@@ -9,10 +9,12 @@ A backend is how Meka reaches an LLM inference service. Meka ships with five, ea
 | [`openai-chat-completions`](./openai-chat-completions.md) | OpenAI Chat Completions | `{base}/chat/completions` | API key |
 | [`openai-responses`](./openai-responses.md) | OpenAI Responses | `{base}/responses` | API key |
 | [`chatgpt-subscription`](./chatgpt-subscription.md) | OpenAI Responses | `chatgpt.com/backend-api/codex/responses` | ChatGPT subscription |
+| [`gemini-interactions`](./gemini-interactions.md) | Google Interactions | `{base}/interactions` | API key |
+| [`google-ai-subscription`](./google-ai-subscription.md) | Google `generateContent` in Cloud Code's envelope | `daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent` | Google AI subscription |
 
 **A backend names the wire protocol, not a vendor.** That is deliberate, and it cuts both ways. One vendor can serve several protocols: OpenAI publishes Chat Completions *and* Responses, and they are different request shapes, not options on one. One protocol is served by many vendors: `/v1/messages` is implemented by Anthropic, Amazon Bedrock, Databricks, LiteLLM and Ollama, so calling it "the Claude API" would misname it the moment you point it elsewhere.
 
-The two subscription backends are the exception, and carry a vendor name instead. What you pick there is a billing relationship; the endpoint and the client shape come with it and are not yours to choose.
+The three subscription backends are the exception, and carry a product's name instead. What you pick there is a billing relationship; the endpoint and the client shape come with it and are not yours to choose.
 
 Synthetic is the clearest case for why this matters. One vendor, two protocols, two base URLs:
 
@@ -89,6 +91,8 @@ Every API-key account takes a `base_url`, so the protocol you pick is independen
 
 Where a server offers both OpenAI protocols, prefer [`openai-responses`](./openai-responses.md): it is what OpenAI recommends for new work and what the agent tooling ecosystem has moved to. Use `openai-chat-completions` for a server that does not serve Responses.
 
+Google's Interactions API is served by Google alone, on a stable and a beta version; [`gemini-interactions`](./gemini-interactions.md) reaches the stable one by default and the beta through `base_url`. [`google-ai-subscription`](./google-ai-subscription.md) reaches Gemini over another wire, the one Google's Antigravity CLI speaks, to bill a Google AI subscription; read the warning that page opens with before choosing it.
+
 Note that several of these also expose a **legacy `/v1/completions`** endpoint. That is a third, different protocol: a bare `prompt` string in, `choices[].text` out, no tool calling. Meka does not speak it. It cannot: the agent loop needs tool calls, which that protocol has no representation for.
 
 ## anthropic-messages vs claude-subscription
@@ -112,6 +116,6 @@ The first two differ by protocol; the last two differ only by auth and endpoint.
 
 By default, Meka uses streaming mode: tokens appear in the terminal as they are generated. Use `--no-stream` to wait for the complete response before displaying it.
 
-Streaming is recommended for interactive use. Non-streaming may be useful for scripting or when the provider does not support SSE. On the Claude and Responses wires it changes what the terminal shows, not the request: the reply is streamed and folded before it is shown. On `openai-chat-completions` it changes the request, and a compaction asks the way the turns do.
+Streaming is recommended for interactive use. Non-streaming may be useful for scripting or when the provider does not support SSE. On the Claude, Responses, Interactions and Cloud Code wires it changes what the terminal shows, not the request: the reply is streamed and folded before it is shown. On `openai-chat-completions` it changes the request, and a compaction asks the way the turns do.
 
 `--no-stream` applies to every agent in the run, sub-agents included, whichever profile a sub-agent is pinned to. Neither mode puts a clock on a reply: a stream that stays silent for five minutes is treated as dead, and a whole reply may take as long as it takes, with a connection whose peer has gone caught by TCP and HTTP/2 keepalives instead.

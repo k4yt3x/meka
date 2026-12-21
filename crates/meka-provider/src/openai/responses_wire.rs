@@ -1818,22 +1818,11 @@ pub(super) async fn stream<B: ResponsesBackend>(
     drive_responses_sse_stream(
         response,
         backend.origin(),
-        restated_fields(&body_json),
+        crate::restated_fields(&body_json),
         event_sender,
         cancellation,
     )
     .await
-}
-
-/// The top-level fields of the serialized request `body`, which a response object restates.
-fn restated_fields(body: &str) -> Vec<String> {
-    match serde_json::from_str::<std::collections::BTreeMap<String, serde::de::IgnoredAny>>(body) {
-        Ok(fields) => fields.into_keys().collect(),
-        Err(error) => {
-            tracing::warn!("failed to read the request's fields back: {error}");
-            Vec::new()
-        }
-    }
 }
 
 /// The serialized request, within the profile's ceiling when it states one.

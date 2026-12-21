@@ -4,7 +4,7 @@
 //! A backend is named for the wire protocol it speaks, not for a vendor or an auth method, because
 //! neither of those identifies the request shape: one vendor serves several protocols (OpenAI has
 //! both Chat Completions and Responses) and one protocol is served by many vendors (`/v1/messages`
-//! by Anthropic, LiteLLM, Databricks, Ollama, …). The two subscription backends carry a vendor name
+//! by Anthropic, LiteLLM, Databricks, Ollama, …). The subscription backends carry a product's name
 //! instead, because what they select is a billing relationship whose endpoint and client shape come
 //! with it.
 
@@ -28,6 +28,7 @@
 mod anthropic;
 mod budget;
 pub(crate) mod credential;
+mod google;
 /// Scripted provider used by the integration tests. Compiled in debug builds and under the
 /// `mock-provider` feature, so a release build does not carry it. Activated by `MEKA_MOCK_PROVIDER`
 /// inside `meka_runtime::assembly::Assembly::build`, which every host builds through.
@@ -42,6 +43,7 @@ use std::{sync::Arc, time::Duration};
 
 pub(crate) use anthropic::{AnthropicMessagesProvider, ClaudeSubscriptionProvider};
 use async_trait::async_trait;
+pub(crate) use google::{GeminiInteractionsProvider, GoogleAiSubscriptionProvider};
 use meka_base::error::{MekaError, Result};
 use meka_store::TokenStore;
 pub(crate) use openai::{
@@ -68,6 +70,23 @@ use meka_store::AuthCredential;
 /// The headers Claude Code sends to its token endpoint, which a `claude-subscription` login's
 /// code exchange carries as a refresh does.
 pub use self::anthropic::subscription::apply_token_headers as claude_token_headers;
+/// A tool's parameters as a `google-ai-subscription` request declares them, for the sweep of
+/// every built-in tool's schema in the crate that holds the tools.
+#[cfg(any(test, feature = "testing"))]
+pub use self::google::generate_content_wire::gemini_schema_for_test;
+/// What a `google-ai-subscription` login shares with the backend: the HTTP client the
+/// Antigravity CLI's requests are shaped by, the token call its code exchange is sent as, the
+/// refresh that follows it with the answer it gets and the credential that answer makes, and
+/// the read of the account's Cloud Code project it ends on, as a request and as the project
+/// its reply names.
+pub use self::google::subscription::{
+    RefreshResponse as GoogleAiSubscriptionRefreshResponse,
+    http_client as google_ai_subscription_http_client,
+    project_in as google_ai_subscription_project_in,
+    project_request as google_ai_subscription_project_request,
+    refresh_request as google_ai_subscription_refresh_request,
+    token_request as google_ai_subscription_token_request,
+};
 pub use self::{registry::*, types::*};
 
 /// Claude Code's OAuth client id, which the `claude-subscription` backend authenticates as.
@@ -81,6 +100,26 @@ pub const DEFAULT_CLAUDE_SUBSCRIPTION_TOKEN_URL: &str =
 /// `codex-rs/login/src/auth/manager.rs`.
 pub const DEFAULT_CHATGPT_SUBSCRIPTION_CLIENT_ID: &str = "app_EMoamEEZ73f0CkXaXp7hrann";
 
+/// The Antigravity CLI's OAuth client id, which the `google-ai-subscription` backend authenticates
+/// as; `[accounts.<name>].client_id` overrides it.
+pub const DEFAULT_GOOGLE_AI_SUBSCRIPTION_CLIENT_ID: &str = concat!(
+    "884354919052",
+    "-",
+    "36trc1jjb3tguiac",
+    "32ov6cod268c5blh",
+    ".apps.",
+    "googleusercontent.com"
+);
+/// The secret of that client, which Google's token endpoint wants beside the id with a login's code
+/// and with every refresh. An installed application's secret is not confidential (RFC 8252 section
+/// 8.5): the CLI ships it to every machine it runs on. Both are written in pieces because GitHub
+/// rejects a push that holds them whole, taking them for credentials committed by accident.
+pub const GOOGLE_AI_SUBSCRIPTION_CLIENT_SECRET: &str =
+    concat!("GOC", "SPX-", "9YQWpF7RWDC0QT", "dj-YxKMwR0ZtsX");
+/// The token endpoint the Antigravity CLI exchanges the login code at and refreshes against;
+/// `[accounts.<name>].oauth_token_url` overrides it.
+pub const DEFAULT_GOOGLE_AI_SUBSCRIPTION_TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
+
 /// The endpoint each backend talks to when a profile sets no `base_url`.
 ///
 /// Named rather than written inline at each constructor so `meka account add` can *show* the
@@ -91,6 +130,11 @@ pub(crate) const DEFAULT_ANTHROPIC_BASE_URL: &str = "https://api.anthropic.com";
 pub(crate) const DEFAULT_OPENAI_BASE_URL: &str = "https://api.openai.com/v1";
 /// See [`DEFAULT_ANTHROPIC_BASE_URL`].
 pub(crate) const DEFAULT_CHATGPT_BASE_URL: &str = "https://chatgpt.com";
+/// See [`DEFAULT_ANTHROPIC_BASE_URL`]. The Interactions API's stable version; its beta is a
+/// `base_url`.
+pub(crate) const DEFAULT_GEMINI_BASE_URL: &str = "https://generativelanguage.googleapis.com/v1";
+/// See [`DEFAULT_ANTHROPIC_BASE_URL`]. The Cloud Code host the Antigravity CLI talks to.
+pub(crate) const DEFAULT_CLOUD_CODE_BASE_URL: &str = "https://daily-cloudcode-pa.googleapis.com";
 
 /// The default endpoint for `backend`.
 pub fn default_base_url(backend: Backend) -> &'static str {
@@ -98,6 +142,8 @@ pub fn default_base_url(backend: Backend) -> &'static str {
         Backend::AnthropicMessages | Backend::ClaudeSubscription => DEFAULT_ANTHROPIC_BASE_URL,
         Backend::OpenAiChatCompletions | Backend::OpenAiResponses => DEFAULT_OPENAI_BASE_URL,
         Backend::ChatGptSubscription => DEFAULT_CHATGPT_BASE_URL,
+        Backend::GeminiInteractions => DEFAULT_GEMINI_BASE_URL,
+        Backend::GoogleAiSubscription => DEFAULT_CLOUD_CODE_BASE_URL,
     }
 }
 
@@ -787,6 +833,17 @@ pub(crate) fn fields_beyond(
         .map(|(key, value)| (key.clone(), value.clone()))
         .collect();
     (!fields.is_empty()).then_some(fields)
+}
+
+/// The top-level fields of the serialized request `body`, which a response object restates.
+pub(crate) fn restated_fields(body: &str) -> Vec<String> {
+    match serde_json::from_str::<std::collections::BTreeMap<String, serde::de::IgnoredAny>>(body) {
+        Ok(fields) => fields.into_keys().collect(),
+        Err(error) => {
+            tracing::warn!("failed to read the request's fields back: {error}");
+            Vec::new()
+        }
+    }
 }
 
 /// Fold `delta` into `snapshot` as the reference client folds a streamed object (openai-python

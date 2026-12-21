@@ -42,6 +42,8 @@
 - [OpenAI Chat Completions](./providers/openai-chat-completions.md)
 - [OpenAI Responses](./providers/openai-responses.md)
 - [ChatGPT subscription](./providers/chatgpt-subscription.md)
+- [Gemini Interactions](./providers/gemini-interactions.md)
+- [Google AI subscription](./providers/google-ai-subscription.md)
 
 # Tools
 

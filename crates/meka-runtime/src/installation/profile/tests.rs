@@ -1135,6 +1135,52 @@ fn a_parameter_meka_writes_is_refused_by_both_write_doors() {
     assert!(message.contains("never sends `parameters`"), "{message}");
 }
 
+/// A field Meka writes keys inside is set whole, as the inline table a shell gives it, and reaches
+/// the file with the provider's keys; a key Meka writes there is refused by the check both write
+/// doors ask, naming the setting that decides it.
+#[test]
+fn a_nested_parameter_is_written_whole_and_a_key_meka_writes_inside_is_refused() {
+    let good = "[accounts.work]\nbackend = \"gemini-interactions\"\n\n[profiles.work]\n\
+                    account = \"work\"\nmodel = \"m\"\n";
+    let set = |literal: &str| {
+        let mut document = good.parse::<toml_edit::DocumentMut>().expect("parse");
+        set_profile_parameters(
+            &mut document,
+            "work",
+            &ParametersChange::Field(
+                "generation_config".to_string(),
+                Some(parameter_from_literal("generation_config", literal).expect("a literal")),
+            ),
+        );
+        document.to_string()
+    };
+
+    let written = set("{ temperature = 0.3 }");
+    refuse_a_profile_that_cannot_run(good, &written, "work").expect("the provider's key");
+    let parsed: config::ConfigFile = toml::from_str(&written).expect("parses");
+    assert_eq!(
+        parsed.profiles["work"].parameters,
+        Some(toml::from_str("generation_config = { temperature = 0.3 }").expect("a table")),
+        "{written}"
+    );
+
+    let refused = "`parameters.generation_config.thinking_level` is written by Meka on \
+                   'gemini-interactions'; set the profile's `effort` instead";
+    let written = set("{ temperature = 0.3, thinking_level = \"high\" }");
+    let message = refuse_a_profile_that_cannot_run(good, &written, "work")
+        .expect_err("a key Meka writes")
+        .to_string();
+    assert!(message.contains(refused), "{message}");
+    let message = refuse_unsendable_parameters(config::Backend::GeminiInteractions, &[(
+        "generation_config".to_string(),
+        parameter_from_literal("generation_config", "{ thinking_level = \"high\" }")
+            .expect("a literal"),
+    )])
+    .expect_err("a key Meka writes")
+    .to_string();
+    assert!(message.contains(refused), "{message}");
+}
+
 /// A shell's literal and a request's JSON reach the file as the TOML they mean, and a value
 /// TOML has no form for is refused naming where it sits.
 #[test]

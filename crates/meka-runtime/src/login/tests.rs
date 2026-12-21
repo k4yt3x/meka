@@ -1312,7 +1312,8 @@ async fn an_account_s_browser_login_commits_and_nothing_secret_is_answered_or_lo
     let logged = logs.logged();
     for failed in [
         "the browser login for 'claude' failed",
-        "the token exchange for 'claude' failed",
+        "a request of the browser login for 'claude' got no answer Meka can use: token exchange \
+         answered with no token Meka can read",
     ] {
         assert_eq!(logged.matches(failed).count(), 1, "{failed}: {logged}");
     }
@@ -1332,4 +1333,167 @@ async fn an_account_s_browser_login_commits_and_nothing_secret_is_answered_or_lo
     ]) {
         assert!(!said.contains(secret), "{secret} in {said}");
     }
+}
+
+/// Google's endpoints on loopback at one origin, as a `google-ai-subscription` login reaches them:
+/// the token endpoint, which answers an exchange with a token and a refresh with another, and Cloud
+/// Code, which answers the project read with a project; each request's first line is kept.
+struct GoogleEndpoints {
+    origin: String,
+    asked: Arc<Mutex<Vec<String>>>,
+}
+
+impl GoogleEndpoints {
+    async fn start() -> Self {
+        let listener = TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0)))
+            .await
+            .expect("a port for the endpoints");
+        let origin = format!("http://{}", listener.local_addr().expect("its address"));
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        tokio::spawn({
+            let asked = Arc::clone(&asked);
+            async move {
+                while let Ok((mut stream, _)) = listener.accept().await {
+                    let request = read_request(&mut stream).await;
+                    let line = request.lines().next().unwrap_or_default().to_string();
+                    let body = if request.contains("grant_type=refresh_token") {
+                        r#"{"access_token":"SECRET-ACCESS","expires_in":3599}"#
+                    } else if line.starts_with("POST /token ") {
+                        r#"{"access_token":"SECRET-EXCHANGED","refresh_token":"SECRET-REFRESH","expires_in":3599}"#
+                    } else {
+                        r#"{"cloudaicompanionProject":"test-project"}"#
+                    };
+                    meka_base::sync::lock(&asked).push(line);
+                    let response = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: \
+                         {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    stream
+                        .write_all(response.as_bytes())
+                        .await
+                        .expect("the response writes");
+                    stream.shutdown().await.expect("the connection closes");
+                }
+            }
+        });
+        Self { origin, asked }
+    }
+}
+
+/// A `google-ai-subscription` login runs against what its account states: the code Google's page
+/// shows is exchanged at the account's `oauth_token_url` and the token refreshed there, the
+/// account's project is then asked of its `base_url`, and the refreshed credential is committed
+/// once the account answers one.
+#[tokio::test]
+async fn a_google_ai_subscription_login_asks_the_account_s_own_endpoints() {
+    let google = soon(GoogleEndpoints::start()).await;
+    let install = Install::with(&format!(
+        "\n[accounts.google]\nbackend = \"google-ai-subscription\"\nbase_url = \
+         \"{0}\"\noauth_token_url = \"{0}/token\"\n",
+        google.origin
+    ));
+    let runtime = soon(install.runtime(&Scripts::new())).await;
+    let desk = Arc::new(Desk::default());
+    let login = soon(runtime.logins().begin(
+        LoginSubject::Account("google".to_string()),
+        Arc::clone(&desk) as _,
+    ))
+    .await
+    .expect("begun");
+    assert!(
+        desk.shown()
+            .starts_with("https://accounts.google.com/o/oauth2/auth?access_type=offline&"),
+        "{}",
+        desk.shown()
+    );
+
+    desk.paste("4/0AbC-dEf_g");
+    let end = soon(runtime.logins().ended(login)).await.expect("ended");
+
+    assert!(matches!(end, LoginEnd::Committed), "{end:?}");
+    assert_eq!(
+        soon(stored_token(&runtime, "google")).await.as_deref(),
+        Some("SECRET-ACCESS")
+    );
+    assert_eq!(*meka_base::sync::lock(&google.asked), [
+        "POST /token HTTP/1.1",
+        "POST /token HTTP/1.1",
+        "POST /v1internal:loadCodeAssist HTTP/1.1",
+    ]);
+}
+
+/// A token endpoint that answers the code's exchange and goes silent on the refresh after it ends
+/// the login as one whose requests were not answered: their bound is one, so its sentence names
+/// none of them, and neither does the error the login ends with. The clock is paused once the
+/// endpoint holds the refresh, so the bound passes at once.
+#[tokio::test]
+async fn a_login_whose_refresh_is_never_answered_ends_as_its_requests_unanswered() {
+    let listener = TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0)))
+        .await
+        .expect("a port for the endpoint");
+    let origin = format!("http://{}", listener.local_addr().expect("its address"));
+    let (held, holding) = tokio::sync::oneshot::channel();
+    tokio::spawn(async move {
+        let (mut exchange, _) = listener.accept().await.expect("the exchange connects");
+        read_request(&mut exchange).await;
+        let body = r#"{"access_token":"SECRET-EXCHANGED","refresh_token":"SECRET-REFRESH","expires_in":3599}"#;
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: \
+             {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        exchange
+            .write_all(response.as_bytes())
+            .await
+            .expect("the response writes");
+        exchange.shutdown().await.expect("the connection closes");
+        let (mut refresh, _) = listener.accept().await.expect("the refresh connects");
+        read_request(&mut refresh).await;
+        held.send(()).expect("the test waits for it");
+        // Held open and never answered.
+        std::future::pending::<()>().await;
+    });
+    let install = Install::with(&format!(
+        "\n[accounts.google]\nbackend = \"google-ai-subscription\"\nbase_url = \
+         \"{origin}\"\noauth_token_url = \"{origin}/token\"\n"
+    ));
+    let runtime = soon(install.runtime(&Scripts::new())).await;
+    let logs = meka_base::streams::capture::capture_logs(tracing::Level::INFO);
+    let desk = Arc::new(Desk::default());
+    let login = soon(runtime.logins().begin(
+        LoginSubject::Account("google".to_string()),
+        Arc::clone(&desk) as _,
+    ))
+    .await
+    .expect("begun");
+
+    desk.paste("4/0AbC-dEf_g");
+    soon(holding).await.expect("the refresh is held");
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(61)).await;
+    tokio::time::resume();
+    let end = soon(runtime.logins().ended(login)).await.expect("ended");
+
+    let LoginEnd::Failed(error) = end else {
+        panic!("the login failed: {end:?}");
+    };
+    assert!(
+        matches!(&error, MekaError::AccountLoginUnanswered { account } if account == "google"),
+        "{error:?}"
+    );
+    assert_eq!(
+        error.to_string(),
+        "a request of the login for account 'google' got no answer Meka can use; the reason is in \
+         the Meka log"
+    );
+    let logged = logs.logged();
+    assert!(
+        logged.contains(
+            "a request of the browser login for 'google' got no answer Meka can use: the login's \
+             requests were not answered within 60s"
+        ),
+        "{logged}"
+    );
+    assert!(!logged.contains("SECRET"), "{logged}");
 }

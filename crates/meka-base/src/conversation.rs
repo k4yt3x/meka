@@ -525,7 +525,8 @@ impl From<StopReason> for String {
 pub struct Stop {
     pub reason: StopReason,
     /// The provider's own stop value as it sent it (Claude's `stop_reason`, Chat Completions'
-    /// `finish_reason`, the Responses `status`); absent when the reply stated none.
+    /// `finish_reason`, the Responses or Interactions `status`); absent when the reply stated
+    /// none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub word: Option<String>,
     /// What the provider said about the stop beside its word, under its own names: Claude's
@@ -2061,6 +2062,15 @@ pub enum OpaqueReasoning {
         /// can open it, so it goes back there alone. `None` where nothing records which endpoint
         /// it was, which sends it nowhere. Always written, so a block without the key does not
         /// decode.
+        #[serde(deserialize_with = "Option::deserialize")]
+        origin: Option<String>,
+    },
+    /// Gemini. This *is* the reasoning, encrypted, and the block's parts hold only the summary the
+    /// server chose to show. It goes back to the endpoint that issued it alone.
+    ThoughtSignature {
+        signature: String,
+        /// The origin of the endpoint that issued it, as [`Self::Sealed`] records one. Always
+        /// written, so a block without the key does not decode.
         #[serde(deserialize_with = "Option::deserialize")]
         origin: Option<String>,
     },

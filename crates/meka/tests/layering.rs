@@ -1125,6 +1125,16 @@ const LABELS: &[(&str, &str)] = &[
         "[No message content]",
         "crates/meka-provider/src/anthropic/shared.rs",
     ),
+    // By its closing tag: the identity block the `google-ai-subscription` envelope opens with
+    // names the opening one to the model, as the client's own does.
+    (
+        "</USER_REQUEST>",
+        "crates/meka-provider/src/google/generate_content_wire.rs",
+    ),
+    (
+        "<ADDITIONAL_METADATA>",
+        "crates/meka-provider/src/google/generate_content_wire.rs",
+    ),
 ];
 
 /// A label is spelled by the file that renders it and nowhere else, so nothing reads meaning back

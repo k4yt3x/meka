@@ -1395,10 +1395,12 @@ pub struct SessionConfig {
 
 impl Backend {
     /// Every backend, in the order the names sort, which is the order a user is shown them.
-    pub const ALL: [Backend; 5] = [
+    pub const ALL: [Backend; 7] = [
         Self::AnthropicMessages,
         Self::ChatGptSubscription,
         Self::ClaudeSubscription,
+        Self::GeminiInteractions,
+        Self::GoogleAiSubscription,
         Self::OpenAiChatCompletions,
         Self::OpenAiResponses,
     ];
@@ -1409,6 +1411,8 @@ impl Backend {
             Self::AnthropicMessages => "anthropic-messages",
             Self::ChatGptSubscription => "chatgpt-subscription",
             Self::ClaudeSubscription => "claude-subscription",
+            Self::GeminiInteractions => "gemini-interactions",
+            Self::GoogleAiSubscription => "google-ai-subscription",
             Self::OpenAiChatCompletions => "openai-chat-completions",
             Self::OpenAiResponses => "openai-responses",
         }
@@ -1455,14 +1459,27 @@ impl Backend {
             // endpoint cannot vary.
             "cache_control" => matches!(self, Self::AnthropicMessages),
             // Not `chatgpt-subscription`: its endpoint is always ChatGPT, which takes both.
-            "encrypted_reasoning" | "reasoning_summary" => matches!(self, Self::OpenAiResponses),
+            "encrypted_reasoning" => matches!(self, Self::OpenAiResponses),
+            "reasoning_summary" => {
+                matches!(self, Self::OpenAiResponses | Self::GeminiInteractions)
+            }
             // Codex's own setting; an API-key profile sends the field among its `parameters`.
             "cyber_access_program" => matches!(self, Self::ChatGptSubscription),
-            // Chat Completions has no declaration to make.
-            "deferred_tools" => !matches!(self, Self::OpenAiChatCompletions),
+            // Chat Completions has no declaration to make, and neither has the Interactions API's
+            // stable version nor Cloud Code's `generateContent`.
+            "deferred_tools" => !matches!(
+                self,
+                Self::OpenAiChatCompletions | Self::GeminiInteractions | Self::GoogleAiSubscription
+            ),
+            // A `google-ai-subscription` model id carries its tier (`gemini-4-neon-high`), so that
+            // backend has no field for one.
+            "effort" => !matches!(self, Self::GoogleAiSubscription),
             // Not the subscriptions: their request copies an official client's, against an
             // endpoint that cannot vary.
-            "parameters" => !matches!(self, Self::ClaudeSubscription | Self::ChatGptSubscription),
+            "parameters" => !matches!(
+                self,
+                Self::ClaudeSubscription | Self::ChatGptSubscription | Self::GoogleAiSubscription
+            ),
             _ => true,
         }
     }
@@ -1473,6 +1490,10 @@ impl Backend {
     /// settings, so whether a parameter is allowed never turns on another key. Empty on the
     /// subscriptions, which read no `parameters`. A test beside each builder holds its list equal
     /// to what the builder writes.
+    ///
+    /// An entry with a dot names one key of a top-level object, where the wire keeps the provider's
+    /// fields beside Meka's (`generation_config` on the Interactions API): ownership there is by
+    /// key, so a parameter may state the object with every key but those.
     pub const fn reserved_request_fields(self) -> &'static [(&'static str, Option<&'static str>)] {
         match self {
             Self::AnthropicMessages => &[
@@ -1519,51 +1540,83 @@ impl Backend {
                 ("include", Some("the profile's `encrypted_reasoning`")),
                 ("prompt_cache_key", Some("the account's `prompt_cache_key`")),
             ],
-            Self::ClaudeSubscription | Self::ChatGptSubscription => &[],
+            Self::GeminiInteractions => &[
+                ("model", Some("the profile's `model`")),
+                ("input", None),
+                ("system_instruction", None),
+                ("tools", None),
+                ("store", None),
+                ("stream", None),
+                (
+                    "generation_config.thinking_level",
+                    Some("the profile's `effort`"),
+                ),
+                (
+                    "generation_config.thinking_summaries",
+                    Some("the profile's `reasoning_summary`"),
+                ),
+                (
+                    "generation_config.max_output_tokens",
+                    Some("the profile's `max_output_tokens`"),
+                ),
+            ],
+            Self::ClaudeSubscription | Self::ChatGptSubscription | Self::GoogleAiSubscription => {
+                &[]
+            }
         }
     }
 
     /// Whether this backend actually reads the account key `key`: `client_id` and `oauth_token_url`
-    /// are read only by the two OAuth backends. The sibling of [`Self::reads_profile_key`], asked
-    /// by `account add` and the load-time check.
+    /// are read only by the subscription backends. The sibling of [`Self::reads_profile_key`],
+    /// asked by `account add` and the load-time check.
     pub fn reads_account_key(self, key: &str) -> bool {
         match key {
-            "client_id" | "oauth_token_url" => {
-                matches!(self, Self::ClaudeSubscription | Self::ChatGptSubscription)
-            }
+            "client_id" | "oauth_token_url" => matches!(
+                self,
+                Self::ClaudeSubscription | Self::ChatGptSubscription | Self::GoogleAiSubscription
+            ),
             "interleaved_thinking" => matches!(self, Self::AnthropicMessages),
             "prompt_cache_key" => matches!(self, Self::OpenAiResponses),
             "stream_usage" => matches!(self, Self::OpenAiChatCompletions),
             "max_tool_name_bytes" => matches!(
                 self,
-                Self::AnthropicMessages | Self::OpenAiResponses | Self::OpenAiChatCompletions
+                Self::AnthropicMessages
+                    | Self::GeminiInteractions
+                    | Self::OpenAiResponses
+                    | Self::OpenAiChatCompletions
             ),
             _ => true,
         }
     }
 
     /// The request body ceiling this backend applies when the profile states none:
-    /// [`ANTHROPIC_MAX_REQUEST_BYTES`] on the Anthropic wires, none on the OpenAI wires, whose
-    /// endpoints' caps are the endpoints' own facts.
+    /// [`ANTHROPIC_MAX_REQUEST_BYTES`] on the Anthropic wires, none on the OpenAI and Google wires,
+    /// whose endpoints' caps are the endpoints' own facts.
     pub(crate) fn default_max_request_bytes(self) -> Option<usize> {
         match self {
             Self::AnthropicMessages | Self::ClaudeSubscription => Some(ANTHROPIC_MAX_REQUEST_BYTES),
-            Self::ChatGptSubscription | Self::OpenAiChatCompletions | Self::OpenAiResponses => None,
+            Self::ChatGptSubscription
+            | Self::GeminiInteractions
+            | Self::GoogleAiSubscription
+            | Self::OpenAiChatCompletions
+            | Self::OpenAiResponses => None,
         }
     }
 
     /// The longest tool name this backend's wire accepts, in bytes, as the protocol's owner
-    /// documents it: 128 on Anthropic's Messages API and OpenAI's Responses API, 64 on Chat
-    /// Completions. A longer name Meka holds is cut to it on the way out; see
-    /// `meka_provider::wire_names`. The default of an account's `max_tool_name_bytes` on a
-    /// backend whose endpoint the user names, and the cap itself on the two that have one.
+    /// documents it: 128 on Anthropic's Messages API, OpenAI's Responses API and Google's
+    /// Interactions API, 64 on Chat Completions and on `generateContent`. A longer name Meka holds
+    /// is cut to it on the way out; see `meka_provider::wire_names`. The default of an account's
+    /// `max_tool_name_bytes` on a backend whose endpoint the user names, and the cap itself on a
+    /// subscription.
     pub const fn max_tool_name_bytes(self) -> usize {
         match self {
             Self::AnthropicMessages
             | Self::ClaudeSubscription
             | Self::ChatGptSubscription
+            | Self::GeminiInteractions
             | Self::OpenAiResponses => 128,
-            Self::OpenAiChatCompletions => 64,
+            Self::GoogleAiSubscription | Self::OpenAiChatCompletions => 64,
         }
     }
 }
@@ -3870,11 +3923,11 @@ impl From<ThinkingMode> for String {
 /// How a profile's wire carries the tools a request defers: the endpoint's own declaration, or
 /// the array growth every endpoint takes.
 ///
-/// Unset, a profile takes `native` where the endpoint is known to honor it, the two subscription
-/// backends and an API-key backend with no `base_url`, and `append` everywhere else. A gateway
+/// Unset, a profile takes `native` where the endpoint is known to honor it, the Claude and ChatGPT
+/// subscriptions and an API-key backend with no `base_url`, and `append` everywhere else. A gateway
 /// that ignores `defer_loading` accepts it silently and then shows every deferred schema from the
-/// first request, so the default errs toward append and the key is the way to say otherwise,
-/// per profile because one gateway answers differently per model behind it.
+/// first request, so the default errs toward append and the key is the way to say otherwise, per
+/// profile because one gateway answers differently per model behind it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub enum DeferredTools {
@@ -3907,7 +3960,11 @@ impl DeferredTools {
         match backend {
             Backend::ClaudeSubscription | Backend::ChatGptSubscription => Self::Native,
             Backend::AnthropicMessages | Backend::OpenAiResponses if !has_base_url => Self::Native,
+            // Cloud Code's `generateContent` has no declaration to make, so this subscription
+            // appends where the other two declare.
+            Backend::GoogleAiSubscription => Self::Append,
             Backend::AnthropicMessages
+            | Backend::GeminiInteractions
             | Backend::OpenAiResponses
             | Backend::OpenAiChatCompletions => Self::Append,
         }

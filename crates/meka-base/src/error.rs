@@ -500,10 +500,13 @@ pub enum MekaError {
     #[error("{message}")]
     AccountLoginRejected { account: String, message: String },
 
-    /// An account's browser login whose token exchange got no answer Meka can read: the endpoint
-    /// unreachable, silent past its bound, or replying with something that is not a token.
+    /// An account's browser login one of whose requests got no answer Meka can use: the endpoint
+    /// unreachable, silent past its bound, or replying with something that is not what the request
+    /// asks for. It is said of every request a login makes, the code's exchange and what follows
+    /// it, so it names none of them.
     #[error(
-        "the token exchange for account '{account}' got no answer; the reason is in the Meka log"
+        "a request of the login for account '{account}' got no answer Meka can use; the reason is \
+         in the Meka log"
     )]
     AccountLoginUnanswered { account: String },
 
@@ -1828,10 +1831,13 @@ pub enum ProviderRequest {
 /// completions (400 / 422) to [`MekaError::InvalidRequest`] (so the agent loop can
 /// degrade-and-retry once), and everything else to [`MekaError::Provider`]. Anthropic returns HTTP
 /// 400 `invalid_request_error` with "prompt is too long"; OpenAI returns 400
-/// `context_length_exceeded` (or 413). The overflow check is matched on the body, because a bare
-/// 400 is shared with many unrelated errors, but only on a status that could *be* an overflow:
-/// never a 5xx, never a 429, and unconditionally on a 413. See the comment on `overflow` below for
-/// why the status is the half worth trusting when the two disagree.
+/// `context_length_exceeded` (or 413); Gemini returns 400 `invalid_request` with "The input token
+/// count exceeds the maximum number of tokens allowed" on the Interactions API, and
+/// `generateContent` states the count between the two halves of that sentence, so they are read
+/// apart. The overflow check is matched on the body, because a bare 400 is shared with many
+/// unrelated errors, but only on a status that could *be* an overflow: never a 5xx, never a 429,
+/// and unconditionally on a 413. See the comment on `overflow` below for why the status is the half
+/// worth trusting when the two disagree.
 ///
 /// The 400 / 422 bucket deliberately makes no attempt to tell a content problem from a parameter
 /// problem: a `max_tokens` above the model's ceiling, an unknown beta header and a mislabeled
@@ -1870,7 +1876,9 @@ pub fn provider_http_error(
                 || lower.contains("context_length_exceeded")
                 || lower.contains("context length exceeded")
                 || lower.contains("maximum context length")
-                || lower.contains("exceeds the maximum context")));
+                || lower.contains("exceeds the maximum context")
+                || (lower.contains("input token count")
+                    && lower.contains("exceeds the maximum number of tokens"))));
     let message = format!("API returned status {status}: {}", render_error_body(body));
     if overflow {
         MekaError::ContextOverflow(message)
@@ -1882,6 +1890,13 @@ pub fn provider_http_error(
             resets_after,
         }
     } else if status == reqwest::StatusCode::TOO_MANY_REQUESTS || status.is_server_error() {
+        // A Google API states a rate limit's wait in the body's `RetryInfo`, which stands where no
+        // `Retry-After` header states one.
+        let retry_after = retry_after.or_else(|| {
+            (status == reqwest::StatusCode::TOO_MANY_REQUESTS)
+                .then(|| ProviderErrorBody::parse(body).retry_delay)
+                .flatten()
+        });
         MekaError::RetryableProvider {
             message,
             retry_after,
@@ -2028,6 +2043,12 @@ struct ProviderErrorBody {
     /// When the ChatGPT backend says access resumes, as unix seconds, beside
     /// `usage_limit_reached`.
     resets_at: Option<i64>,
+    /// The `reason` of a `google.rpc.ErrorInfo` among the object's `details`, which is where a
+    /// Google API names why it rejected a request.
+    reason: Option<String>,
+    /// The `retryDelay` of a `google.rpc.RetryInfo` among the object's `details`: how long a
+    /// Google API asks a client to wait before it sends again.
+    retry_delay: Option<Duration>,
 }
 
 impl ProviderErrorBody {
@@ -2037,6 +2058,22 @@ impl ProviderErrorBody {
             return Self::default();
         };
         let object = value.get("error").unwrap_or(&value);
+        // A `google.rpc.Status` keeps what a client acts on in typed `details`, each named by the
+        // last segment of its `@type`.
+        let detail = |message: &str, field: &str| {
+            object
+                .get("details")
+                .and_then(|details| details.as_array())
+                .into_iter()
+                .flatten()
+                .filter(|detail| {
+                    detail
+                        .get("@type")
+                        .and_then(|name| name.as_str())
+                        .is_some_and(|name| name.rsplit('/').next() == Some(message))
+                })
+                .find_map(|detail| detail.get(field)?.as_str())
+        };
         Self {
             error_type: object
                 .get("type")
@@ -2047,23 +2084,36 @@ impl ProviderErrorBody {
                 .and_then(|value| value.as_str())
                 .map(str::to_string),
             resets_at: object.get("resets_at").and_then(|value| value.as_i64()),
+            reason: detail("google.rpc.ErrorInfo", "reason").map(str::to_string),
+            retry_delay: detail("google.rpc.RetryInfo", "retryDelay")
+                .and_then(parse_protobuf_duration),
         }
     }
 
-    /// Whether the object's `type` or `code` is one a backend documents as quota or billing.
+    /// Whether the object's `type`, `code` or `ErrorInfo` reason is one a backend documents as
+    /// quota or billing.
     fn names_exhaustion(&self) -> bool {
-        [&self.error_type, &self.code]
+        [&self.error_type, &self.code, &self.reason]
             .into_iter()
             .flatten()
             .any(|word| is_exhaustion_code(word))
     }
 }
 
+/// A `google.protobuf.Duration` as its JSON form writes it, seconds with an `s` (`"12.5s"`); `None`
+/// for anything else, a negative length included.
+fn parse_protobuf_duration(text: &str) -> Option<Duration> {
+    let seconds = text.strip_suffix('s')?.parse::<f64>().ok()?;
+    Duration::try_from_secs_f64(seconds).ok()
+}
+
 /// The codes a backend documents as "the account cannot pay for this now": what the Codex client
 /// reads off a 429 (`.local/references/codex/codex-rs/codex-api/src/api_bridge.rs`), which covers
-/// the OpenAI platform's `insufficient_quota` as well. A message's words are never read: an
-/// Anthropic API key over its limit answers a 400 `invalid_request_error` with the reset in prose
-/// alone, and that stays a permanent error.
+/// the OpenAI platform's `insufficient_quota` as well, the Interactions API's `quota_exceeded`, a
+/// key's daily quota spent, and the two `ErrorInfo` reasons Cloud Code rejects a Google AI
+/// subscription's request with once its window or its credits are spent. A message's words are
+/// never read: an Anthropic API key over its limit answers a 400 `invalid_request_error` with the
+/// reset in prose alone, and that stays a permanent error.
 fn is_exhaustion_code(word: &str) -> bool {
     matches!(
         word,
@@ -2074,6 +2124,9 @@ fn is_exhaustion_code(word: &str) -> bool {
             | "organization_spend_limit_exceeded"
             | "project_spend_limit_exceeded"
             | "organization_usage_limit_exceeded"
+            | "quota_exceeded"
+            | "QUOTA_EXHAUSTED"
+            | "INSUFFICIENT_G1_CREDITS_BALANCE"
     )
 }
 
@@ -2086,8 +2139,8 @@ struct Exhaustion {
 /// request now. Three rules, each structured, none reading message text:
 ///
 /// - a 402 on any endpoint, since Payment Required is the status's own meaning;
-/// - a 429 whose error object names a quota code, with the body's `resets_at` as the reset when it
-///   carries one;
+/// - a 429 whose error object names a quota code, with the body's `resets_at`, else its `RetryInfo`
+///   delay, as the reset when it carries one;
 /// - a 429 beside the Claude subscription's `anthropic-ratelimit-unified-reset`, which Claude Code
 ///   reads off the refused response to wait for the window (`withRetry.ts`,
 ///   `getRateLimitResetDelayMs`). A 429 without it is an ordinary rate limit.
@@ -2111,6 +2164,7 @@ fn exhaustion(
             resets_after: object
                 .resets_at
                 .and_then(duration_until_unix_seconds)
+                .or(object.retry_delay)
                 .or(retry_after),
         });
     }
@@ -2160,7 +2214,10 @@ pub fn provider_stream_error(code: &str, message: String) -> MekaError {
         "overloaded_error" | "rate_limit_error" | "api_error"
         // OpenAI Responses `error.code`; `server_is_overloaded` is the ChatGPT backend's, captured
         // on 2026-10-16 under `type: service_unavailable_error`.
-        | "server_error" | "rate_limit_exceeded" | "overloaded" | "server_is_overloaded" => {
+        | "server_error" | "rate_limit_exceeded" | "overloaded" | "server_is_overloaded"
+        // The Interactions API's `error.code`, beside the `api_error` and `rate_limit_exceeded`
+        // it shares with the wires above.
+        | "service_unavailable" | "deadline_exceeded" | "too_many_requests" => {
             MekaError::RetryableProvider {
                 message,
                 retry_after: None,

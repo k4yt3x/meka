@@ -189,7 +189,9 @@ fn a_cache_control_flag_is_kept_only_where_it_is_read() {
                 .takes_thinking()
                 .then_some(config::ThinkingMode::Off),
             context_window: Some(1_024),
-            effort: Some("low".to_string()),
+            effort: backend
+                .reads_profile_key("effort")
+                .then(|| "low".to_string()),
             ..Default::default()
         };
         // Every prompted setting is pinned, so this returns before any prompt: no stdin.
@@ -202,10 +204,10 @@ fn a_cache_control_flag_is_kept_only_where_it_is_read() {
     }
 }
 
-/// Chat Completions has no declaration to make, so the flag is refused there and kept on the
-/// four wires that have one.
+/// Chat Completions and the two Google wires have no declaration to make, so the flag is refused
+/// there and kept on the four wires that have one.
 #[test]
-fn a_deferred_tools_flag_is_refused_only_for_chat_completions() {
+fn a_deferred_tools_flag_is_refused_only_where_the_wire_declares_none() {
     for backend in config::Backend::ALL {
         let flags = ProfileTuning {
             deferred_tools: Some(config::DeferredTools::Native),
@@ -213,11 +215,18 @@ fn a_deferred_tools_flag_is_refused_only_for_chat_completions() {
                 .takes_thinking()
                 .then_some(config::ThinkingMode::Off),
             context_window: Some(1_024),
-            effort: Some("low".to_string()),
+            effort: backend
+                .reads_profile_key("effort")
+                .then(|| "low".to_string()),
             ..Default::default()
         };
         let resolved = resolve_tuning(flags, backend, "work", None, None);
-        if backend == config::Backend::OpenAiChatCompletions {
+        if matches!(
+            backend,
+            config::Backend::OpenAiChatCompletions
+                | config::Backend::GeminiInteractions
+                | config::Backend::GoogleAiSubscription
+        ) {
             assert!(resolved.is_err(), "{backend} kept a flag it never sends");
         } else {
             assert_eq!(
@@ -229,6 +238,36 @@ fn a_deferred_tools_flag_is_refused_only_for_chat_completions() {
     }
 }
 
+/// A `google-ai-subscription` profile has no effort to state: its model id carries the tier. With
+/// the window pinned nothing is left to ask, so no prompt opens, and the flag itself is refused
+/// like any other the backend never sends.
+#[test]
+fn a_google_ai_subscription_profile_is_neither_asked_for_an_effort_nor_takes_one() {
+    let backend = config::Backend::GoogleAiSubscription;
+    let pinned = ProfileTuning {
+        context_window: Some(1_024),
+        ..Default::default()
+    };
+    // Returns before any prompt, so no stdin is read.
+    let resolved =
+        resolve_tuning(pinned, backend, "work", None, None).expect("nothing is left to ask");
+    assert_eq!(resolved.effort, None);
+
+    let stated = ProfileTuning {
+        context_window: Some(1_024),
+        effort: Some("high".to_string()),
+        ..Default::default()
+    };
+    let Err(refused) = resolve_tuning(stated, backend, "work", None, None) else {
+        panic!("an effort is never sent");
+    };
+    let refused = refused.to_string();
+    assert_eq!(
+        refused,
+        "a 'google-ai-subscription' account never sends --effort; nothing was written"
+    );
+}
+
 /// The defaults line names what is still unset, and nothing else.
 ///
 /// It is the only thing that tells a user these settings exist: Meka never infers them, so
@@ -237,18 +276,29 @@ fn a_deferred_tools_flag_is_refused_only_for_chat_completions() {
 #[test]
 fn the_defaults_line_reports_only_the_settings_still_unset() {
     let bare = ProfileTuning::default();
-    let claude = unset_defaults_summary(&bare, true, 1_000_000).expect("something is unset");
+    let claude = unset_defaults_summary(&bare, config::Backend::ClaudeSubscription, 1_000_000)
+        .expect("something is unset");
     assert!(claude.contains("thinking adaptive"), "{claude}");
     assert!(claude.contains("context window 1000000"), "{claude}");
     assert!(claude.contains("reasoning effort"), "{claude}");
 
     // No thinking on a backend that has no such field, so it is not reported either.
-    let openai = unset_defaults_summary(&bare, false, 1_000_000).expect("something is unset");
+    let openai = unset_defaults_summary(&bare, config::Backend::OpenAiResponses, 1_000_000)
+        .expect("something is unset");
     assert!(!openai.contains("thinking"), "{openai}");
+
+    // No effort either on the backend whose model id carries its tier.
+    let google_ai_subscription =
+        unset_defaults_summary(&bare, config::Backend::GoogleAiSubscription, 1_000_000);
+    assert_eq!(
+        google_ai_subscription.as_deref(),
+        Some("context window 1000000")
+    );
 
     // The window reported is the one an unset profile would actually budget against, which is
     // `[session].context_window` when the user already set one.
-    let session_window = unset_defaults_summary(&bare, false, 262_144).expect("unset");
+    let session_window =
+        unset_defaults_summary(&bare, config::Backend::OpenAiResponses, 262_144).expect("unset");
     assert!(
         session_window.contains("context window 262144"),
         "{session_window}"
@@ -261,7 +311,8 @@ fn the_defaults_line_reports_only_the_settings_still_unset() {
         effort: None,
         ..Default::default()
     };
-    let partial = unset_defaults_summary(&pinned, true, 1_000_000).expect("effort is unset");
+    let partial = unset_defaults_summary(&pinned, config::Backend::ClaudeSubscription, 1_000_000)
+        .expect("effort is unset");
     assert!(!partial.contains("thinking"), "{partial}");
     assert!(!partial.contains("context window"), "{partial}");
     assert!(partial.contains("reasoning effort"), "{partial}");
@@ -275,7 +326,7 @@ fn the_defaults_line_reports_only_the_settings_still_unset() {
                 effort: Some("low".to_string()),
                 ..Default::default()
             },
-            true,
+            config::Backend::ClaudeSubscription,
             1_000_000,
         ),
         None
@@ -546,7 +597,7 @@ fn a_flag_only_setting_does_not_suppress_the_advanced_prompt() {
         ..Default::default()
     };
     assert!(
-        unset_defaults_summary(&all_three, true, 1_000).is_none(),
+        unset_defaults_summary(&all_three, config::Backend::ClaudeSubscription, 1_000).is_none(),
         "with the prompted three set there is no default left to report"
     );
 
@@ -555,8 +606,9 @@ fn a_flag_only_setting_does_not_suppress_the_advanced_prompt() {
         max_request_bytes: Some(1_024),
         ..Default::default()
     };
-    let summary = unset_defaults_summary(&only_flag_only, true, 1_000)
-        .expect("the prompted three are still unset, so their defaults are still worth naming");
+    let summary =
+        unset_defaults_summary(&only_flag_only, config::Backend::ClaudeSubscription, 1_000)
+            .expect("the prompted three are still unset, so their defaults are still worth naming");
     for expected in ["thinking", "context window", "reasoning effort"] {
         assert!(
             summary.contains(expected),

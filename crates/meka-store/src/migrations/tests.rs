@@ -613,6 +613,10 @@ fn the_ledger_is_append_only() {
         ("subagent_specs_name_every_term", 13751603330655265190_u64),
         ("redacted_images_name_their_item", 14672477052295132740_u64),
         ("tool_gates_name_their_arguments", 16095113386428739851_u64),
+        (
+            "thinking_blocks_record_a_thought_signature",
+            8772862175996257174_u64,
+        ),
     ];
     /// Every column-zero item of `production` that a step can name, by a call, as a value or
     /// as a constant it reads, whatever its visibility, with its text: an item the digest
@@ -8631,4 +8635,25 @@ fn a_0_97_development_archive_takes_every_flag_and_term() {
     for (term, absent) in every_term_absent() {
         assert_eq!(spec[term], absent, "{term}");
     }
+}
+
+/// An archive 0.97 wrote holds nothing this build reads another way, so it is read as it is, under
+/// this build's version.
+#[test]
+fn a_0_97_archive_is_read_as_it_is() {
+    let document = serde_json::json!({
+        "format_version": ARCHIVE_FORMAT_0_97,
+        "meka_version": "0.97.3",
+        "exported_at": "2020-01-01T00:00:00Z",
+        "root_session_id": "11111111-1111-4111-8111-111111111111",
+        "blobs": [],
+        "sessions": [],
+    });
+    let export = crate::export::parse_session_export(document.to_string().as_bytes())
+        .expect("a 0.97 archive reads");
+    assert_eq!(
+        export.format_version,
+        crate::export::SESSION_EXPORT_FORMAT_VERSION
+    );
+    assert_eq!(export.brought_from, Some(ARCHIVE_FORMAT_0_97));
 }

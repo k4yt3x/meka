@@ -13,7 +13,8 @@ use meka_base::{
 };
 use meka_provider::{
     DEFAULT_CHATGPT_SUBSCRIPTION_CLIENT_ID, DEFAULT_CLAUDE_SUBSCRIPTION_CLIENT_ID,
-    DEFAULT_CLAUDE_SUBSCRIPTION_TOKEN_URL,
+    DEFAULT_CLAUDE_SUBSCRIPTION_TOKEN_URL, DEFAULT_GOOGLE_AI_SUBSCRIPTION_CLIENT_ID,
+    DEFAULT_GOOGLE_AI_SUBSCRIPTION_TOKEN_URL, GOOGLE_AI_SUBSCRIPTION_CLIENT_SECRET,
 };
 /// What an account authenticates with: an API key, or the tokens a browser login acquired, as
 /// a request's body or the terminal hands one to the account's doors.
@@ -41,6 +42,16 @@ const CODEX_TOKEN_URL: &str = "https://auth.openai.com/oauth/token";
 const CODEX_REDIRECT_PORT: u16 = 1455;
 const CODEX_SCOPES: &str =
     "openid profile email offline_access api.connectors.read api.connectors.invoke";
+
+/// `google-ai-subscription` OAuth flow constants, as the Antigravity CLI 1.6.1 signs in: Google's
+/// authorization server, and the hosted page that shows the code the person pastes back.
+const GOOGLE_AI_SUBSCRIPTION_AUTHORIZE_URL: &str = "https://accounts.google.com/o/oauth2/auth";
+const GOOGLE_AI_SUBSCRIPTION_REDIRECT_URI: &str = "https://antigravity.google/oauth-callback";
+/// The one scope the client's sign-in link asks for.
+const GOOGLE_AI_SUBSCRIPTION_LOGIN_SCOPE: &str = "https://www.googleapis.com/auth/flexible-api";
+/// The scope the client's code exchange names, which is not the link's.
+const GOOGLE_AI_SUBSCRIPTION_EXCHANGE_SCOPE: &str =
+    "openid https://www.googleapis.com/auth/userinfo.email";
 /// The two OAuth overrides an account may state. Both are flag-only: they replace values Meka has
 /// to hardcode but does not own, and almost nobody states them.
 #[derive(Default)]
@@ -373,22 +384,26 @@ pub enum CredentialKind {
     ClaudeLogin,
     /// A ChatGPT subscription login, against OpenAI's.
     ChatGptLogin,
+    /// A Google AI subscription login, against Google's.
+    GoogleAiLogin,
     /// A key the user supplies, for any endpoint the backend's protocol reaches.
     ApiKey,
 }
 
 /// Which flow acquires this backend's credential, naming the *specific* login rather than "OAuth".
 ///
-/// The distinction is load-bearing: the two subscription flows use different client ids, scopes and
+/// The distinction is load-bearing: the subscription flows use different client ids, scopes and
 /// callback handling, and they are not interchangeable. The variant carries the vendor so the match
 /// decides it: one `OAuth` variant with the vendor picked by a string test inside the dispatch arm
-/// would let a third OAuth backend silently receive OpenAI's login while still satisfying a test
+/// would let another OAuth backend silently receive OpenAI's login while still satisfying a test
 /// that only asserted *some* kind existed.
 pub fn credential_kind(backend: config::Backend) -> CredentialKind {
     match backend {
         config::Backend::ClaudeSubscription => CredentialKind::ClaudeLogin,
         config::Backend::ChatGptSubscription => CredentialKind::ChatGptLogin,
+        config::Backend::GoogleAiSubscription => CredentialKind::GoogleAiLogin,
         config::Backend::AnthropicMessages
+        | config::Backend::GeminiInteractions
         | config::Backend::OpenAiChatCompletions
         | config::Backend::OpenAiResponses => CredentialKind::ApiKey,
     }
@@ -826,11 +841,11 @@ fn build_authorize_url(
 /// A login the person finishes in a browser, begun: the URL they open, and what completes it
 /// once they have.
 ///
-/// One flow for both subscription backends, which `meka account add`, `meka account login` and
-/// `POST /v1/accounts/{name}/login` run alike and differ in only one thing, how the person's
-/// answer reaches them: a line at the terminal, or a request. The PKCE verifier and the state are
-/// held here from the URL to the exchange, so a request completing a login can only complete the
-/// one that minted its URL.
+/// One flow for every subscription backend, which `meka account add`, `meka account login` and
+/// `POST /v1/accounts/{name}/login` run alike and differ in only one thing, how the person's answer
+/// reaches them: a line at the terminal, or a request. The PKCE verifier and the state are held
+/// here from the URL to the exchange, so a request completing a login can only complete the one
+/// that minted its URL.
 struct BrowserLogin {
     kind: CredentialKind,
     /// The URL the person opens.
@@ -839,9 +854,12 @@ struct BrowserLogin {
     state: String,
     client_id: String,
     token_url: String,
-    /// Where the browser is sent back to: the loopback listener for `chatgpt-subscription`,
-    /// Anthropic's hosted page for `claude-subscription`.
+    /// Where the browser is sent back to: the loopback listener for `chatgpt-subscription`, the
+    /// vendor's hosted page for the other two.
     redirect_uri: String,
+    /// The account's `base_url` where it states one: where a `google-ai-subscription` login asks
+    /// for the account's project.
+    base_url: Option<String>,
 }
 
 impl BrowserLogin {
@@ -852,6 +870,7 @@ impl BrowserLogin {
         backend: config::Backend,
         client_id: Option<&str>,
         oauth_token_url: Option<&str>,
+        base_url: Option<&str>,
     ) -> anyhow::Result<Self> {
         let kind = credential_kind(backend);
         let (code_verifier, code_challenge) = generate_pkce_pair()?;
@@ -871,6 +890,18 @@ impl BrowserLogin {
                     build_codex_authorize_url(client_id, &code_challenge, &state, &redirect_uri)?;
                 (client_id, token_url, redirect_uri, url)
             }
+            CredentialKind::GoogleAiLogin => {
+                let client_id = client_id.unwrap_or(DEFAULT_GOOGLE_AI_SUBSCRIPTION_CLIENT_ID);
+                let token_url = oauth_token_url.unwrap_or(DEFAULT_GOOGLE_AI_SUBSCRIPTION_TOKEN_URL);
+                let url =
+                    build_google_ai_subscription_authorize_url(client_id, &code_challenge, &state)?;
+                (
+                    client_id,
+                    token_url,
+                    GOOGLE_AI_SUBSCRIPTION_REDIRECT_URI.to_string(),
+                    url,
+                )
+            }
             CredentialKind::ApiKey => {
                 anyhow::bail!("'{backend}' takes an API key and has no browser login")
             }
@@ -883,6 +914,7 @@ impl BrowserLogin {
             client_id: client_id.to_string(),
             token_url: token_url.to_string(),
             redirect_uri,
+            base_url: base_url.map(str::to_string),
         })
     }
 
@@ -892,18 +924,19 @@ impl BrowserLogin {
         matches!(self.kind, CredentialKind::ChatGptLogin)
     }
 
-    /// What a pasted line is read as: the code Anthropic's page shows, or the URL the browser was
+    /// What a pasted line is read as: the code the vendor's page shows, or the URL the browser was
     /// sent to.
     const fn paste(&self) -> Paste {
         match self.kind {
-            CredentialKind::ClaudeLogin => Paste::AuthorizationCode,
+            CredentialKind::ClaudeLogin | CredentialKind::GoogleAiLogin => Paste::AuthorizationCode,
             CredentialKind::ChatGptLogin | CredentialKind::ApiKey => Paste::CallbackUrl,
         }
     }
 
     /// The code, and the state where the paste carries one, out of what the person pasted:
-    /// Anthropic's page hands back `code#state`; a Codex login gets the callback URL the browser
-    /// was sent to, or its bare query.
+    /// Anthropic's page hands back `code#state`; Google's hands back the code, and the URL the
+    /// browser was sent to carries it too; a Codex login gets the callback URL the browser was sent
+    /// to, or its bare query.
     fn parse_pasted(&self, input: &str) -> anyhow::Result<(String, Option<String>)> {
         let trimmed = input.trim();
         if trimmed.is_empty() {
@@ -917,6 +950,7 @@ impl BrowserLogin {
                 };
                 Ok((code.to_string(), state))
             }
+            CredentialKind::GoogleAiLogin => parse_google_ai_subscription_paste(trimmed),
             CredentialKind::ChatGptLogin | CredentialKind::ApiKey => {
                 match extract_codex_paste(trimmed) {
                     CodexCallback::Match { code, state } => Ok((code, Some(state))),
@@ -955,6 +989,16 @@ impl BrowserLogin {
                 )
                 .await
             }
+            CredentialKind::GoogleAiLogin => {
+                exchange_google_ai_subscription_code(
+                    code,
+                    &self.code_verifier,
+                    &self.client_id,
+                    &self.token_url,
+                    self.base_url.as_deref(),
+                )
+                .await
+            }
             CredentialKind::ChatGptLogin | CredentialKind::ApiKey => {
                 exchange_codex_code(
                     code,
@@ -975,14 +1019,15 @@ async fn bind_codex_listener() -> std::io::Result<tokio::net::TcpListener> {
     tokio::net::TcpListener::bind(format!("127.0.0.1:{CODEX_REDIRECT_PORT}")).await
 }
 
-/// How long the token endpoint has to answer an exchange. Bounded here because the exchange's
-/// client bounds its connect alone, and a login left on a silent endpoint would outlive the
-/// lifetime that ends it.
-const TOKEN_EXCHANGE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+/// How long a login's requests have to be answered, together, once its code is in hand: the
+/// exchange, and the requests a login makes after it. Bounded here because their client bounds its
+/// connect alone, and a login left on a silent endpoint would outlive the lifetime that ends it.
+const LOGIN_REQUESTS_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
-/// A token exchange the authorization server rejected, told apart from every other way a login
-/// fails: what it says is the server's, which a surface decides whether to relay, where a timeout
-/// or a listener's failure is Meka's own sentence.
+/// A token exchange the authorization server rejected, or the read a login ends on that its
+/// endpoint rejected, told apart from every other way a login fails: what it says is the server's,
+/// which a surface decides whether to relay, where a timeout or a listener's failure is Meka's own
+/// sentence.
 #[derive(Debug)]
 pub(crate) struct ExchangeRejected(anyhow::Error);
 
@@ -994,9 +1039,10 @@ impl std::fmt::Display for ExchangeRejected {
 
 impl std::error::Error for ExchangeRejected {}
 
-/// A token exchange that got no answer Meka can read: the endpoint unreachable, silent past its
-/// bound, or replying with something that is not a token. Told apart from [`ExchangeRejected`]
-/// because the remedy is the endpoint's, not the person's.
+/// A request of a login that got no answer Meka can use, the exchange or one that follows it: the
+/// endpoint unreachable, silent past its bound, or replying with something that is not what the
+/// request asks for. Its sentence names the request wherever one request is known to be it. Told
+/// apart from [`ExchangeRejected`] because the remedy is the endpoint's, not the person's.
 #[derive(Debug)]
 pub(crate) struct ExchangeFailed(anyhow::Error);
 
@@ -1008,23 +1054,35 @@ impl std::fmt::Display for ExchangeFailed {
 
 impl std::error::Error for ExchangeFailed {}
 
+/// How a token call that was answered with something other than a token is said to have failed.
+const NO_TOKEN: &str = "answered with no token Meka can read";
+
+/// `what`, a request of a login, kept from an answer Meka can use by `error`, in a sentence that
+/// names it and says `how` it failed.
+fn unanswered(what: &str, how: &str, error: impl std::fmt::Display) -> ExchangeFailed {
+    ExchangeFailed(anyhow::anyhow!("{what} {how}: {error}"))
+}
+
 /// Log an account in through the browser, with `prompt` as the person's side of it: `meka account
 /// add` and `meka account login` at a terminal, and `POST /v1/accounts/{name}/login` on the API.
 ///
 /// The URL is minted under the account's `client_id` and against its `oauth_token_url` where it
-/// states them, for the reason [`BrowserLogin::begin`] gives. A `chatgpt-subscription` login
-/// holds the loopback listener the browser is sent back to for `callback_timeout`, raced against
-/// a pasted callback URL where the prompt reads one; when the port is taken, the paste is all
-/// there is. A `claude-subscription` login takes the code Anthropic's page shows, pasted. A paste
-/// that carries no code, or another login's state, is refused to the prompt and waited past.
+/// states them, for the reason [`BrowserLogin::begin`] gives. A `chatgpt-subscription` login holds
+/// the loopback listener the browser is sent back to for `callback_timeout`, raced against a pasted
+/// callback URL where the prompt reads one; when the port is taken, the paste is all there is. A
+/// `claude-subscription` login takes the code Anthropic's page shows, pasted, and a
+/// `google-ai-subscription` login the code Google's page shows, then refreshes the token and asks
+/// the account's `base_url`, or the backend's own, for the account's project. A paste that carries
+/// no code, or another login's state, is refused to the prompt and waited past.
 pub async fn browser_login(
     backend: config::Backend,
     client_id: Option<&str>,
     oauth_token_url: Option<&str>,
+    base_url: Option<&str>,
     callback_timeout: std::time::Duration,
     prompt: &dyn LoginPrompt,
 ) -> anyhow::Result<AuthCredential> {
-    let login = BrowserLogin::begin(backend, client_id, oauth_token_url)?;
+    let login = BrowserLogin::begin(backend, client_id, oauth_token_url, base_url)?;
     let listener = if login.listens_on_loopback() {
         match bind_codex_listener().await {
             Ok(listener) => Some(listener),
@@ -1082,15 +1140,15 @@ pub async fn browser_login(
         }
     };
     match tokio::time::timeout(
-        TOKEN_EXCHANGE_TIMEOUT,
+        LOGIN_REQUESTS_TIMEOUT,
         login.complete(&code, state.as_deref()),
     )
     .await
     {
         Ok(exchanged) => exchanged,
         Err(_elapsed) => Err(ExchangeFailed(anyhow::anyhow!(
-            "the token exchange did not answer within {}s",
-            TOKEN_EXCHANGE_TIMEOUT.as_secs()
+            "the login's requests were not answered within {}s",
+            LOGIN_REQUESTS_TIMEOUT.as_secs()
         ))
         .into()),
     }
@@ -1157,7 +1215,6 @@ async fn exchange_claude_code(
     // The provider client, so the grant goes to `token_url` and nowhere a redirect points, and
     // the reply is read under the same bound as every other.
     let client = meka_provider::build_http_client("claude-subscription", |builder| builder)?;
-    let never = tokio_util::sync::CancellationToken::new();
     /// The exchange's body, in Claude Code 2.1.334's key order.
     #[derive(serde::Serialize)]
     struct CodeExchange<'a> {
@@ -1168,37 +1225,18 @@ async fn exchange_claude_code(
         code_verifier: &'a str,
         state: &'a str,
     }
-    let response = meka_provider::claude_token_headers(client.post(token_url))
-        .json(&CodeExchange {
+    let token: TokenResponse = token_call(
+        meka_provider::claude_token_headers(client.post(token_url)).json(&CodeExchange {
             grant_type: "authorization_code",
             code,
             redirect_uri: REDIRECT_URI,
             client_id,
             code_verifier,
             state,
-        })
-        .send()
-        .await
-        .map_err(|error| ExchangeFailed(error.into()))?;
-
-    if !response.status().is_success() {
-        let status = response.status();
-        let body = meka_base::error::read_whole_reply(response, None, &never)
-            .await
-            .unwrap_or_default();
-        return Err(ExchangeRejected(anyhow::anyhow!(
-            "token exchange failed ({}): {}",
-            status,
-            meka_base::error::render_error_body(&body)
-        ))
-        .into());
-    }
-
-    let body = meka_base::error::read_whole_reply(response, None, &never)
-        .await
-        .map_err(|error| ExchangeFailed(error.into()))?;
-    let token: TokenResponse =
-        serde_json::from_str(&body).map_err(|error| ExchangeFailed(error.into()))?;
+        }),
+        "token exchange",
+    )
+    .await?;
     let expires_at = token.expires_in.map(|seconds| {
         let now_millis = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -1218,6 +1256,161 @@ async fn exchange_claude_code(
         account_id: token.account.map(|account| account.uuid),
         scopes: meka_base::oauth::stated_scopes(token.scope.as_deref()),
     })
+}
+
+/// One of a login's token calls, sent and read as the answer `T`. An answer that is not one is the
+/// endpoint's failure.
+async fn token_call<T: serde::de::DeserializeOwned>(
+    request: reqwest::RequestBuilder,
+    what: &str,
+) -> anyhow::Result<T> {
+    let body = login_call(request, what).await?;
+    Ok(serde_json::from_str(&body).map_err(|error| unanswered(what, NO_TOKEN, error))?)
+}
+
+/// One request of a login, sent, and its reply's body. A status that rejects it is the server's
+/// rejection in its own words, whole, `what` naming the call: a suspended account's names the
+/// reason and where to appeal. A call that got no answer Meka can read is the endpoint's failure.
+async fn login_call(request: reqwest::RequestBuilder, what: &str) -> anyhow::Result<String> {
+    let never = tokio_util::sync::CancellationToken::new();
+    let response = request
+        .send()
+        .await
+        .map_err(|error| unanswered(what, "was not answered", error))?;
+
+    if !response.status().is_success() {
+        let status = response.status();
+        let body = meka_base::error::read_whole_reply(response, None, &never)
+            .await
+            .unwrap_or_default();
+        return Err(ExchangeRejected(anyhow::anyhow!(
+            "{what} failed ({status}): {}",
+            meka_base::error::render_error_body(&body)
+        ))
+        .into());
+    }
+
+    Ok(meka_base::error::read_whole_reply(response, None, &never)
+        .await
+        .map_err(|error| unanswered(what, "was not answered whole", error))?)
+}
+
+fn build_google_ai_subscription_authorize_url(
+    client_id: &str,
+    code_challenge: &str,
+    state: &str,
+) -> anyhow::Result<String> {
+    let mut url = reqwest::Url::parse(GOOGLE_AI_SUBSCRIPTION_AUTHORIZE_URL)?;
+    // The Antigravity CLI 1.6.1's parameters, in the order its own sign-in link lists them.
+    url.query_pairs_mut()
+        .append_pair("access_type", "offline")
+        .append_pair("client_id", client_id)
+        .append_pair("code_challenge", code_challenge)
+        .append_pair("code_challenge_method", "S256")
+        .append_pair("prompt", "consent")
+        .append_pair("redirect_uri", GOOGLE_AI_SUBSCRIPTION_REDIRECT_URI)
+        .append_pair("response_type", "code")
+        .append_pair("scope", GOOGLE_AI_SUBSCRIPTION_LOGIN_SCOPE)
+        .append_pair("state", state);
+    Ok(url.to_string())
+}
+
+/// The code out of what the person pasted into a `google-ai-subscription` login: the code Google's
+/// page shows, alone, or the URL the browser was sent to, whose query carries the code beside the
+/// login's state.
+fn parse_google_ai_subscription_paste(input: &str) -> anyhow::Result<(String, Option<String>)> {
+    let Some((_, query)) = input.split_once('?') else {
+        return Ok((input.to_string(), None));
+    };
+    let RedirectQuery { code, state, error } =
+        read_redirect_query(query.split('#').next().unwrap_or(query));
+    if let Some(error) = error {
+        anyhow::bail!("the authorization server rejected the login: {error}");
+    }
+    let Some(code) = code else {
+        anyhow::bail!(
+            "no 'code' in that URL; paste the code the page shows, or the full URL the browser \
+             was sent to"
+        )
+    };
+    Ok((code, state))
+}
+
+/// Exchange a `google-ai-subscription` login's code for the credential, as the Antigravity CLI
+/// 1.6.1 signs in: the exchange, at once a refresh naming the six scopes its requests are made
+/// under, and then Cloud Code at `base_url`, or the backend's own, asked for the account's project,
+/// which every request names. The credential is the refreshed access token beside the exchange's
+/// refresh token. An account with no project is one the Antigravity CLI never set up, and Meka does
+/// not onboard one.
+async fn exchange_google_ai_subscription_code(
+    code: &str,
+    code_verifier: &str,
+    client_id: &str,
+    token_url: &str,
+    base_url: Option<&str>,
+) -> anyhow::Result<AuthCredential> {
+    // The backend's own client and token calls, so the login reaches Google shaped as the backend's
+    // requests are, and for the reason `exchange_claude_code` gives.
+    let client = meka_provider::google_ai_subscription_http_client()?;
+    /// The exchange's answer as far as a login reads it: the grant every refresh spends.
+    #[derive(serde::Deserialize)]
+    struct Exchanged {
+        refresh_token: Option<String>,
+    }
+    // The form the Antigravity CLI 1.6.1 posts.
+    let exchanged: Exchanged = token_call(
+        meka_provider::google_ai_subscription_token_request(&client, token_url, &[
+            ("client_id", client_id),
+            ("client_secret", GOOGLE_AI_SUBSCRIPTION_CLIENT_SECRET),
+            ("code", code),
+            ("code_verifier", code_verifier),
+            ("grant_type", "authorization_code"),
+            ("redirect_uri", GOOGLE_AI_SUBSCRIPTION_REDIRECT_URI),
+            ("scope", GOOGLE_AI_SUBSCRIPTION_EXCHANGE_SCOPE),
+        ]),
+        "Google AI subscription token exchange",
+    )
+    .await?;
+    let Some(refresh_token) = exchanged.refresh_token else {
+        return Err(ExchangeFailed(anyhow::anyhow!(
+            "the token exchange answered with no refresh token"
+        ))
+        .into());
+    };
+    // The client refreshes at once and makes every later call with what that returns. The login
+    // does the same, so the project is read with the token a request will carry, and the credential
+    // is the one the backend's own refresh would have made of the answer.
+    let refreshed: meka_provider::GoogleAiSubscriptionRefreshResponse = token_call(
+        meka_provider::google_ai_subscription_refresh_request(
+            &client,
+            token_url,
+            client_id,
+            &refresh_token,
+        ),
+        "Google AI subscription token refresh",
+    )
+    .await?;
+
+    let project = login_call(
+        meka_provider::google_ai_subscription_project_request(
+            &client,
+            base_url,
+            &refreshed.access_token,
+        )
+        .map_err(|error| ExchangeFailed(error.into()))?,
+        "Google AI subscription project read",
+    )
+    .await?;
+    let project = meka_provider::google_ai_subscription_project_in(&project)
+        .map_err(|error| ExchangeFailed(error.into()))?;
+    if project.is_none() {
+        anyhow::bail!(
+            "the account has no Cloud Code project; sign in with the Antigravity CLI once to set \
+             it up, then log in again"
+        );
+    }
+
+    Ok(refreshed.into_credential(refresh_token))
 }
 
 fn build_codex_authorize_url(
@@ -1393,27 +1586,42 @@ fn parse_codex_callback_query(request: &str) -> CodexCallback {
     code_state_from_query(query_string)
 }
 
-/// Extract `(code, state)` from a URL query string (percent-decoded). Shared by the loopback
-/// callback and the pasted-URL fallback so both validate identically. An `error` param wins over
-/// `code`/`state`, so an explicit authorization denial surfaces as [`CodexCallback::AuthError`].
-fn code_state_from_query(query: &str) -> CodexCallback {
-    let mut code = None;
-    let mut state = None;
-    let mut error_param: Option<String> = None;
+/// What the query of a redirect back from an authorization server carries, percent-decoded.
+struct RedirectQuery {
+    code: Option<String>,
+    state: Option<String>,
+    error: Option<String>,
+}
+
+/// The `code`, `state` and `error` of a redirect's `query`: one reader for every login that takes
+/// the URL the browser was sent to.
+fn read_redirect_query(query: &str) -> RedirectQuery {
+    let mut read = RedirectQuery {
+        code: None,
+        state: None,
+        error: None,
+    };
     // `form_urlencoded` rather than a hand-rolled split, for the reason given at the matching site
     // in `mcp::auth`: a redirect query is form-encoded, so `+` is a space and decoding it as a
     // literal `+` corrupts any value that contains one.
     for (key, value) in url::form_urlencoded::parse(query.as_bytes()) {
         let decoded = value.into_owned();
         match key.as_ref() {
-            "code" => code = Some(decoded),
-            "state" => state = Some(decoded),
-            "error" => error_param = Some(decoded),
+            "code" => read.code = Some(decoded),
+            "state" => read.state = Some(decoded),
+            "error" => read.error = Some(decoded),
             _ => {}
         }
     }
+    read
+}
 
-    if let Some(message) = error_param {
+/// Extract `(code, state)` from a URL query string (percent-decoded). Shared by the loopback
+/// callback and the pasted-URL fallback so both validate identically. An `error` param wins over
+/// `code`/`state`, so an explicit authorization denial surfaces as [`CodexCallback::AuthError`].
+fn code_state_from_query(query: &str) -> CodexCallback {
+    let RedirectQuery { code, state, error } = read_redirect_query(query);
+    if let Some(message) = error {
         return CodexCallback::AuthError(message);
     }
     match (code, state) {
@@ -1455,40 +1663,20 @@ async fn exchange_codex_code(
 
     // The provider client, for the reason `exchange_claude_code` gives.
     let client = meka_provider::build_http_client("chatgpt-subscription", |builder| builder)?;
-    let never = tokio_util::sync::CancellationToken::new();
-    let response = client
-        .post(token_url)
-        .header("Content-Type", "application/x-www-form-urlencoded")
-        .body(body)
-        .send()
-        .await
-        .map_err(|error| ExchangeFailed(error.into()))?;
-
-    if !response.status().is_success() {
-        let status = response.status();
-        let body = meka_base::error::read_whole_reply(response, None, &never)
-            .await
-            .unwrap_or_default();
-        return Err(ExchangeRejected(anyhow::anyhow!(
-            "Codex token exchange failed ({}): {}",
-            status,
-            meka_base::error::render_error_body(&body)
-        ))
-        .into());
-    }
-
     #[derive(serde::Deserialize)]
     struct CodexTokenResponse {
         id_token: Option<String>,
         access_token: String,
         refresh_token: Option<String>,
     }
-
-    let body = meka_base::error::read_whole_reply(response, None, &never)
-        .await
-        .map_err(|error| ExchangeFailed(error.into()))?;
-    let token: CodexTokenResponse =
-        serde_json::from_str(&body).map_err(|error| ExchangeFailed(error.into()))?;
+    let token: CodexTokenResponse = token_call(
+        client
+            .post(token_url)
+            .header("Content-Type", "application/x-www-form-urlencoded")
+            .body(body),
+        "Codex token exchange",
+    )
+    .await?;
     let account_id = token.id_token.as_deref().and_then(extract_codex_account_id);
     let expires_at = extract_jwt_expiration_millis(&token.access_token);
 

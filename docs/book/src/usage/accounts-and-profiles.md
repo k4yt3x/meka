@@ -13,7 +13,7 @@ store, never the config file.
 
 | Command | Action |
 |---|---|
-| `meka account add <name> [--backend B] [--base-url U] [--client-id ID] [--oauth-token-url U] [--interleaved-thinking BOOL] [--prompt-cache-key BOOL] [--stream-usage BOOL] [--max-tool-name-bytes BYTES] [--api-key-stdin]` | Add an account. Prompts for the backend and base URL when not flagged, then acquires the secret (OAuth login for `claude-subscription` / `chatgpt-subscription`, API-key prompt for `anthropic-messages` / `openai-chat-completions` / `openai-responses`). `--api-key-stdin` reads the key from stdin instead, and then needs `--backend` as a flag too, since a prompt would consume the piped key; it is refused for the two subscription backends, which have no key to read. `--client-id` and `--oauth-token-url` are refused on an API-key backend, which never reads them, and each of `--interleaved-thinking`, `--prompt-cache-key` and `--stream-usage` on every backend but the one that reads it, as `--max-tool-name-bytes` is on the two subscription backends. `device_id` has no flag, because Meka resolves and persists it itself. |
+| `meka account add <name> [--backend B] [--base-url U] [--client-id ID] [--oauth-token-url U] [--interleaved-thinking BOOL] [--prompt-cache-key BOOL] [--stream-usage BOOL] [--max-tool-name-bytes BYTES] [--api-key-stdin]` | Add an account. Prompts for the backend and base URL when not flagged, then acquires the secret (OAuth login for `claude-subscription` / `chatgpt-subscription` / `google-ai-subscription`, API-key prompt for `anthropic-messages` / `openai-chat-completions` / `openai-responses` / `gemini-interactions`). `--api-key-stdin` reads the key from stdin instead, and then needs `--backend` as a flag too, since a prompt would consume the piped key; it is refused for the subscription backends, which have no key to read. `--client-id` and `--oauth-token-url` are refused on an API-key backend, which never reads them, and each of `--interleaved-thinking`, `--prompt-cache-key` and `--stream-usage` on every backend but the one that reads it, as `--max-tool-name-bytes` is on the subscription backends. `device_id` has no flag, because Meka resolves and persists it itself. |
 | `meka account list` | List configured accounts with backend, base URL, and whether each has a stored credential; `--format json` prints the same as one document. Also names any stored credential that no account claims (see [Leftover credentials](#leftover-credentials)). |
 | `meka account login <name> [--api-key-stdin]` | Re-acquire the secret for an existing account (re-authenticate, recover from a dead OAuth refresh token, or rotate an API key). `--api-key-stdin` reads the key from stdin for scripted rotation, and is refused on the subscription backends, which have no key to read. Every setting on the account is kept. |
 | `meka account remove <name>` | Remove the `[accounts.<name>]` entry from the config file, then delete the stored credential from the store. Refused while any profile names the account, naming the profiles: remove or repoint those first. Works on a name with only one of the two halves, so it can clean up after a hand-edit, or after a removal whose credential failed to delete. |
@@ -40,7 +40,7 @@ login.
 
 | Command | Action |
 |---|---|
-| `meka profile add <name> [--account A] [--model M] [...]` | Add a profile. Prompts for the account and model when not flagged (a sole account is offered as the default; the model prompt offers `claude-opus-5-5` on a Claude account and `gpt-6-astra` on an OpenAI one), then offers an optional advanced step covering thinking, context window and effort, plus the thinking budget if you answer `budgeted`. Every other [profile field](../configuration/config-file.md#profile-fields) has a flag writing the key of the same name: `--context-window`, `--max-output-tokens`, `--max-request-bytes`, `--effort`, `--vision`, `--deferred-tools`, `--thinking`, `--thinking-budget`, `--cache-control`, `--thinking-display <DISPLAY>`, `--encrypted-reasoning`, `--reasoning-summary` and `--cyber-access-program`; `--fallback <name>`, repeatable, adds to `fallbacks`, and `--parameter <field>=<value>`, repeatable, writes one of the [`parameters`](../configuration/config-file.md#parameters), so one non-interactive command can create a profile of any shape. An unflagged setting is left out of the profile so its documented default applies. Writes `default_profile` only when a second profile joins a sole one, naming the one that was alone. |
+| `meka profile add <name> [--account A] [--model M] [...]` | Add a profile. Prompts for the account and model when not flagged (a sole account is offered as the default; the model prompt offers `claude-opus-5-5` on a Claude account, `gpt-6-astra` on an OpenAI one, `gemini-4-neon` on `gemini-interactions` and `gemini-4-neon-high` on `google-ai-subscription`), then offers an optional advanced step covering thinking, context window and effort, each where the backend reads it, plus the thinking budget if you answer `budgeted`. Every other [profile field](../configuration/config-file.md#profile-fields) has a flag writing the key of the same name: `--context-window`, `--max-output-tokens`, `--max-request-bytes`, `--effort`, `--vision`, `--deferred-tools`, `--thinking`, `--thinking-budget`, `--cache-control`, `--thinking-display <DISPLAY>`, `--encrypted-reasoning`, `--reasoning-summary` and `--cyber-access-program`; `--fallback <name>`, repeatable, adds to `fallbacks`, and `--parameter <field>=<value>`, repeatable, writes one of the [`parameters`](../configuration/config-file.md#parameters), so one non-interactive command can create a profile of any shape. An unflagged setting is left out of the profile so its documented default applies. Writes `default_profile` only when a second profile joins a sole one, naming the one that was alone. |
 | `meka profile list` | List configured profiles with account, backend, model and the default marker; `--format json` prints the same as one document. Names any profile whose account is not configured. |
 | `meka profile set <name> <key> <value>` | Change one setting on an existing profile, in place. `--unset` in place of the value removes the key instead. See [Changing one setting](#changing-one-setting). |
 | `meka profile use <name>` | Set `default_profile` to this profile. |
@@ -125,7 +125,9 @@ can leave behind a profile the other would have declined:
   is the one place one can already be sitting; such a file warns at startup. The account keys
   `client_id` and `oauth_token_url` follow the same rule on `meka account add`, which refuses them
   for an API-key backend. [`parameters`](../configuration/config-file.md#parameters) is the same
-  on the two subscription backends, which send none.
+  on the subscription backends, which send none, and
+  [`effort`](../configuration/config-file.md#effort) on `google-ai-subscription`, where the
+  model id carries the tier.
 - **A parameter Meka writes itself**, such as `stream` or `max_completion_tokens`. Each field of
   the request has one owner, so the refusal names the profile field that decides it, where one
   does; the config is refused at load the same way.
@@ -228,6 +230,24 @@ $ meka account add chatgpt --backend chatgpt-subscription
 # Prints the ChatGPT OAuth login URL for you to open.
 $ meka profile add work --account chatgpt --model gpt-6-astra
 ```
+
+### `gemini-interactions`
+
+```console
+$ meka account add gemini --backend gemini-interactions
+# Prompts for your Gemini API key.
+$ meka profile add work --account gemini --model gemini-4-neon
+```
+
+### `google-ai-subscription`
+
+```console
+$ meka account add google --backend google-ai-subscription
+# Prints the Google sign-in URL for you to open, then takes the code its page shows.
+$ meka profile add work --account google --model gemini-4-neon-high
+```
+
+Read the warning [its page](../providers/google-ai-subscription.md) opens with first.
 
 ### Ollama (local, no key)
 

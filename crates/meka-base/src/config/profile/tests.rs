@@ -34,6 +34,7 @@ fn parameters_go_out_as_written_and_a_field_meka_writes_is_refused() {
     );
     for backend in [
         Backend::AnthropicMessages,
+        Backend::GeminiInteractions,
         Backend::OpenAiChatCompletions,
         Backend::OpenAiResponses,
     ] {
@@ -82,6 +83,69 @@ fn parameters_go_out_as_written_and_a_field_meka_writes_is_refused() {
         request_parameters(
             Backend::OpenAiChatCompletions,
             Some(&parameters("max_tokens = 100"))
+        )
+        .is_ok()
+    );
+}
+
+/// Where Meka writes keys inside a field, the field is shared key by key: the provider's keys go
+/// out as written, a key Meka writes is refused naming what decides it, and the field stated as
+/// anything but a table is refused, since the two could not share it.
+#[test]
+fn a_field_meka_writes_keys_inside_takes_every_other_key() {
+    let sent = request_parameters(
+        Backend::GeminiInteractions,
+        Some(&parameters(
+            "[generation_config]\ntemperature = 0.3\nstop_sequences = [\"END\"]\n",
+        )),
+    )
+    .expect("the provider's keys");
+    assert_eq!(
+        serde_json::Value::Object(sent),
+        serde_json::json!({
+            "generation_config": {"temperature": 0.3, "stop_sequences": ["END"]},
+        })
+    );
+
+    let refused = |text: &str| {
+        request_parameters(Backend::GeminiInteractions, Some(&parameters(text)))
+            .expect_err("a key Meka writes")
+    };
+    for (key, setting) in [
+        ("thinking_level", "`effort`"),
+        ("thinking_summaries", "`reasoning_summary`"),
+        ("max_output_tokens", "`max_output_tokens`"),
+    ] {
+        assert_eq!(
+            refused(&format!(
+                "[generation_config]\ntemperature = 0.3\n{key} = 1\n"
+            )),
+            format!(
+                "`parameters.generation_config.{key}` is written by Meka on \
+                 'gemini-interactions'; set the profile's {setting} instead"
+            )
+        );
+    }
+    assert_eq!(
+        refused("generation_config = 1"),
+        "`parameters.generation_config` holds fields Meka writes on 'gemini-interactions'; state \
+         it as a table"
+    );
+    // A top-level field of the same name as a key Meka writes inside is the provider's.
+    assert!(
+        request_parameters(
+            Backend::GeminiInteractions,
+            Some(&parameters("max_output_tokens = 100"))
+        )
+        .is_ok()
+    );
+    // On a backend that writes nothing inside the field, it is the provider's whole.
+    assert!(
+        request_parameters(
+            Backend::OpenAiResponses,
+            Some(&parameters(
+                "generation_config = { thinking_level = \"high\" }"
+            ))
         )
         .is_ok()
     );

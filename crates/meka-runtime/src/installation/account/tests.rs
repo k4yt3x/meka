@@ -147,6 +147,7 @@ async fn a_closed_input_parks_the_paste_while_a_listener_may_answer() {
         client_id: String::new(),
         token_url: String::new(),
         redirect_uri: String::new(),
+        base_url: None,
     };
     let parked = tokio::time::timeout(
         std::time::Duration::from_millis(300),
@@ -876,7 +877,15 @@ fn each_subscription_backend_gets_its_own_vendors_login() {
         CredentialKind::ChatGptLogin
     );
     assert_eq!(
+        credential_kind(config::Backend::GoogleAiSubscription),
+        CredentialKind::GoogleAiLogin
+    );
+    assert_eq!(
         credential_kind(config::Backend::OpenAiResponses),
+        CredentialKind::ApiKey
+    );
+    assert_eq!(
+        credential_kind(config::Backend::GeminiInteractions),
         CredentialKind::ApiKey
     );
 }
@@ -1064,5 +1073,582 @@ async fn the_code_exchange_posts_to_the_profiles_token_endpoint() {
         request.starts_with("POST /its/own/token "),
         "the exchange must post to the account's endpoint, got: {}",
         request.lines().next().unwrap_or_default()
+    );
+}
+
+/// The sign-in link is the Antigravity CLI 1.6.1's own, its parameters in the order the client
+/// lists them.
+#[test]
+fn the_google_ai_subscription_authorize_url_is_the_clients_own() {
+    let url =
+        build_google_ai_subscription_authorize_url("cid.apps.googleusercontent.com", "ch", "st")
+            .expect("the URL builds");
+    assert_eq!(
+        url,
+        "https://accounts.google.com/o/oauth2/auth?access_type=offline&\
+         client_id=cid.apps.googleusercontent.com&code_challenge=ch&code_challenge_method=S256&\
+         prompt=consent&redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback&\
+         response_type=code&scope=https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fflexible-api&state=st"
+    );
+}
+
+/// A `google-ai-subscription` login is minted under the account's client and against its token
+/// endpoint and its `base_url` where it states them, and the client's own otherwise. Its page shows
+/// a code, so nothing listens for the browser.
+#[test]
+fn a_google_ai_subscription_login_is_begun_on_what_the_account_states() {
+    let backend = config::Backend::GoogleAiSubscription;
+    let stated = BrowserLogin::begin(
+        backend,
+        Some("cid.apps.googleusercontent.com"),
+        Some("http://127.0.0.1:1/token"),
+        Some("http://127.0.0.1:1"),
+    )
+    .expect("the login begins");
+    assert_eq!(stated.kind, CredentialKind::GoogleAiLogin);
+    assert_eq!(stated.client_id, "cid.apps.googleusercontent.com");
+    assert_eq!(stated.token_url, "http://127.0.0.1:1/token");
+    assert_eq!(stated.base_url.as_deref(), Some("http://127.0.0.1:1"));
+    assert_eq!(stated.redirect_uri, GOOGLE_AI_SUBSCRIPTION_REDIRECT_URI);
+    assert!(
+        stated
+            .authorization_url
+            .contains("client_id=cid.apps.googleusercontent.com&")
+            && stated
+                .authorization_url
+                .ends_with(&format!("&state={}", stated.state)),
+        "{}",
+        stated.authorization_url
+    );
+    assert!(!stated.listens_on_loopback());
+    assert_eq!(stated.paste(), Paste::AuthorizationCode);
+
+    let unstated = BrowserLogin::begin(backend, None, None, None).expect("the login begins");
+    assert_eq!(unstated.client_id, DEFAULT_GOOGLE_AI_SUBSCRIPTION_CLIENT_ID);
+    assert_eq!(unstated.token_url, DEFAULT_GOOGLE_AI_SUBSCRIPTION_TOKEN_URL);
+    assert_eq!(unstated.base_url, None);
+}
+
+/// What the person pastes into a `google-ai-subscription` login is the code Google's page shows, or
+/// the URL the browser was sent to, whose query carries the code beside the login's state. A URL
+/// that states an error, or no code, is refused.
+#[test]
+fn a_google_ai_subscription_paste_is_the_code_or_the_callback_url() {
+    let login = BrowserLogin::begin(config::Backend::GoogleAiSubscription, None, None, None)
+        .expect("the login begins");
+    assert_eq!(
+        login.parse_pasted("  4/0AbC-dEf_g \n").expect("a code"),
+        ("4/0AbC-dEf_g".to_string(), None)
+    );
+    assert_eq!(
+        login
+            .parse_pasted(
+                "https://antigravity.google/oauth-callback?state=st&code=4%2F0AbC-dEf_g&\
+                 scope=https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fflexible-api#"
+            )
+            .expect("a callback URL"),
+        ("4/0AbC-dEf_g".to_string(), Some("st".to_string()))
+    );
+    let denied = login
+        .parse_pasted("https://antigravity.google/oauth-callback?error=access_denied&state=st")
+        .expect_err("a denial is refused");
+    assert_eq!(
+        denied.to_string(),
+        "the authorization server rejected the login: access_denied"
+    );
+    let codeless = login
+        .parse_pasted("https://antigravity.google/oauth-callback?state=st")
+        .expect_err("a URL with no code is refused");
+    assert!(codeless.to_string().starts_with("no 'code' in that URL"));
+    assert!(login.parse_pasted("   ").is_err());
+}
+
+/// One request an [`answering_endpoint`] was sent: its request line, its header lines but `Host`
+/// and `Content-Length`, and its body.
+struct ReceivedRequest {
+    line: String,
+    headers: Vec<String>,
+    body: String,
+}
+
+/// An endpoint that answers one request with each of `answers`, a status line and a JSON body, in
+/// the order the requests arrive, and hands back what it was sent, beside its origin.
+fn answering_endpoint(
+    answers: Vec<(&'static str, &'static str)>,
+) -> (String, std::thread::JoinHandle<Vec<ReceivedRequest>>) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    let port = listener.local_addr().expect("addr").port();
+    let received = std::thread::spawn(move || {
+        use std::io::{Read, Write};
+        let mut requests = Vec::new();
+        for (status_line, answer) in answers {
+            let (mut stream, _) = listener.accept().expect("accept");
+            let mut request = Vec::new();
+            let mut chunk = [0_u8; 1024];
+            // The whole request, so the answer is not written over a body still arriving.
+            let (head, body) = loop {
+                let read = stream.read(&mut chunk).expect("the request");
+                request.extend_from_slice(&chunk[..read]);
+                let text = String::from_utf8_lossy(&request).to_string();
+                let Some((head, body)) = text.split_once("\r\n\r\n") else {
+                    continue;
+                };
+                let length = head
+                    .lines()
+                    .find_map(|line| line.strip_prefix("Content-Length: "))
+                    .and_then(|length| length.parse::<usize>().ok())
+                    .unwrap_or(0);
+                if body.len() >= length {
+                    break (head.to_string(), body.to_string());
+                }
+            };
+            write!(
+                stream,
+                "HTTP/1.1 {status_line}\r\ncontent-type: application/json\r\ncontent-length: \
+                 {}\r\nconnection: close\r\n\r\n{answer}",
+                answer.len()
+            )
+            .expect("answer the request");
+            let mut lines = head.lines().map(str::to_string);
+            requests.push(ReceivedRequest {
+                line: lines.next().expect("a request line"),
+                headers: lines
+                    .filter(|line| {
+                        !line.starts_with("Host: ") && !line.starts_with("Content-Length: ")
+                    })
+                    .collect(),
+                body,
+            });
+        }
+        requests
+    });
+    (format!("http://127.0.0.1:{port}"), received)
+}
+
+/// What Google's token endpoint answered the Antigravity CLI's code exchange with, its masked
+/// members named.
+const GOOGLE_AI_SUBSCRIPTION_EXCHANGE_ANSWER: &str = r#"{"access_token":"exchanged","expires_in":3599,"refresh_token":"1//rt","scope":"openid https://www.googleapis.com/auth/userinfo.email","token_type":"Bearer","id_token":"masked"}"#;
+
+/// What it answered the refresh that follows with: the six scopes, and no refresh token.
+const GOOGLE_AI_SUBSCRIPTION_REFRESH_ANSWER: &str = r#"{"access_token":"refreshed","expires_in":3599,"scope":"https://www.googleapis.com/auth/aicode https://www.googleapis.com/auth/cclog https://www.googleapis.com/auth/cloud-platform https://www.googleapis.com/auth/experimentsandconfigs https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/userinfo.profile","token_type":"Bearer","id_token":"masked"}"#;
+
+/// What Cloud Code answers `loadCodeAssist` with for an account that has a project.
+const GOOGLE_AI_SUBSCRIPTION_PROJECT_ANSWER: &str =
+    r#"{"cloudaicompanionProject":"test-project","paidTier":{"id":"g1-pro-tier"}}"#;
+
+/// The header lines Go's HTTP client writes on a token call, beside the host and the length, and
+/// the one reqwest adds that the client does not send.
+const GO_TOKEN_CALL_HEADERS: [&str; 4] = [
+    "User-Agent: Go-http-client/1.1",
+    "Content-Type: application/x-www-form-urlencoded",
+    "Accept-Encoding: gzip",
+    "Accept: */*",
+];
+
+/// A form body read back as its pairs in order, so a test holds whatever the secret's value is.
+fn form_pairs(body: &str) -> Vec<(String, String)> {
+    url::form_urlencoded::parse(body.as_bytes())
+        .into_owned()
+        .collect()
+}
+
+/// A `google-ai-subscription` login is the three requests the Antigravity CLI 1.6.1 signs in with,
+/// in its order: the code exchange, at once a refresh naming the six scopes, and the read of the
+/// account's project under the token the refresh returned. Each token call is the client's form,
+/// its members in its order under the headers Go's HTTP client writes. The credential is the
+/// refreshed access token with its scopes, beside the exchange's refresh token.
+#[tokio::test]
+async fn a_google_ai_subscription_login_is_the_client_s_three_requests_in_order() {
+    let (origin, received) = answering_endpoint(vec![
+        ("200 OK", GOOGLE_AI_SUBSCRIPTION_EXCHANGE_ANSWER),
+        ("200 OK", GOOGLE_AI_SUBSCRIPTION_REFRESH_ANSWER),
+        ("200 OK", GOOGLE_AI_SUBSCRIPTION_PROJECT_ANSWER),
+    ]);
+
+    let credential = exchange_google_ai_subscription_code(
+        "4/0AbC-dEf_g",
+        "the_verifier-1.x",
+        "cid.apps.googleusercontent.com",
+        &format!("{origin}/token"),
+        Some(&origin),
+    )
+    .await
+    .expect("the login is granted");
+
+    let AuthCredential::OAuthToken {
+        access_token,
+        refresh_token,
+        expires_at,
+        account_id,
+        scopes,
+    } = credential
+    else {
+        panic!("a login mints an OAuth credential");
+    };
+    assert_eq!(access_token, "refreshed");
+    assert_eq!(refresh_token.as_deref(), Some("1//rt"));
+    assert!(expires_at.is_some());
+    assert_eq!(account_id, None);
+    assert_eq!(scopes.map(|scopes| scopes.len()), Some(6));
+
+    let requests = received.join().expect("the stub thread");
+    let [exchange, refresh, project] = requests.as_slice() else {
+        panic!("three requests");
+    };
+    let pair = |name: &str, value: &str| (name.to_string(), value.to_string());
+
+    assert_eq!(exchange.line, "POST /token HTTP/1.1");
+    assert_eq!(exchange.headers, GO_TOKEN_CALL_HEADERS);
+    assert_eq!(form_pairs(&exchange.body), [
+        pair("client_id", "cid.apps.googleusercontent.com"),
+        pair("client_secret", GOOGLE_AI_SUBSCRIPTION_CLIENT_SECRET),
+        pair("code", "4/0AbC-dEf_g"),
+        pair("code_verifier", "the_verifier-1.x"),
+        pair("grant_type", "authorization_code"),
+        pair("redirect_uri", "https://antigravity.google/oauth-callback"),
+        pair(
+            "scope",
+            "openid https://www.googleapis.com/auth/userinfo.email"
+        ),
+    ]);
+    assert!(
+        exchange.body.ends_with(
+            "&code=4%2F0AbC-dEf_g&code_verifier=the_verifier-1.x&grant_type=authorization_code&\
+             redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback&\
+             scope=openid+https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fuserinfo.email"
+        ),
+        "{}",
+        exchange.body
+    );
+
+    assert_eq!(refresh.line, "POST /token HTTP/1.1");
+    assert_eq!(refresh.headers, GO_TOKEN_CALL_HEADERS);
+    assert_eq!(form_pairs(&refresh.body), [
+        pair("client_id", "cid.apps.googleusercontent.com"),
+        pair("client_secret", GOOGLE_AI_SUBSCRIPTION_CLIENT_SECRET),
+        pair("grant_type", "refresh_token"),
+        pair("refresh_token", "1//rt"),
+        pair(
+            "scope",
+            "https://www.googleapis.com/auth/cloud-platform \
+             https://www.googleapis.com/auth/userinfo.email \
+             https://www.googleapis.com/auth/userinfo.profile \
+             https://www.googleapis.com/auth/cclog \
+             https://www.googleapis.com/auth/experimentsandconfigs \
+             https://www.googleapis.com/auth/aicode",
+        ),
+    ]);
+
+    assert_eq!(project.line, "POST /v1internal:loadCodeAssist HTTP/1.1");
+    assert_eq!(project.body, r#"{"metadata":{"ideType":"ANTIGRAVITY"}}"#);
+    assert!(
+        project
+            .headers
+            .contains(&"Authorization: Bearer refreshed".to_string()),
+        "{:?}",
+        project.headers
+    );
+}
+
+/// A login's credential expires the lifetime its token states after the login is granted: the
+/// refresh's here, which is the token kept, and not the exchange's.
+#[tokio::test]
+async fn a_google_ai_subscription_login_s_credential_expires_its_stated_lifetime_from_now() {
+    let now = || {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| since.as_millis() as i64)
+    };
+    let (origin, received) = answering_endpoint(vec![
+        ("200 OK", GOOGLE_AI_SUBSCRIPTION_EXCHANGE_ANSWER),
+        (
+            "200 OK",
+            r#"{"access_token":"refreshed","expires_in":1234,"token_type":"Bearer"}"#,
+        ),
+        ("200 OK", GOOGLE_AI_SUBSCRIPTION_PROJECT_ANSWER),
+    ]);
+
+    let before = now();
+    let credential = exchange_google_ai_subscription_code(
+        "4/0AbC-dEf_g",
+        "the_verifier-1.x",
+        "cid.apps.googleusercontent.com",
+        &format!("{origin}/token"),
+        Some(&origin),
+    )
+    .await
+    .expect("the login is granted");
+    let after = now();
+
+    let AuthCredential::OAuthToken { expires_at, .. } = credential else {
+        panic!("a login mints an OAuth credential");
+    };
+    let expires_at = expires_at.expect("an expiry");
+    assert!(
+        (before + 1_234_000..=after + 1_234_000).contains(&expires_at),
+        "{expires_at} from {before} to {after}"
+    );
+    received.join().expect("the stub thread");
+}
+
+/// A refresh answer that states no lifetime makes the credential the backend's own refresh would
+/// make of it, with an expiry: the login and the backend read a refresh by one rule, and a
+/// credential left without an expiry reads as due on every request.
+#[tokio::test]
+async fn a_google_ai_subscription_login_reads_its_refresh_as_the_backend_does() {
+    let (origin, received) = answering_endpoint(vec![
+        ("200 OK", GOOGLE_AI_SUBSCRIPTION_EXCHANGE_ANSWER),
+        (
+            "200 OK",
+            r#"{"access_token":"refreshed","token_type":"Bearer"}"#,
+        ),
+        ("200 OK", GOOGLE_AI_SUBSCRIPTION_PROJECT_ANSWER),
+    ]);
+
+    let credential = exchange_google_ai_subscription_code(
+        "4/0AbC-dEf_g",
+        "the_verifier-1.x",
+        "cid.apps.googleusercontent.com",
+        &format!("{origin}/token"),
+        Some(&origin),
+    )
+    .await
+    .expect("the login is granted");
+
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_millis() as i64);
+    let AuthCredential::OAuthToken {
+        expires_at,
+        refresh_token,
+        ..
+    } = credential
+    else {
+        panic!("a login mints an OAuth credential");
+    };
+    assert!(
+        expires_at.is_some_and(|expires_at| expires_at > now),
+        "{expires_at:?} against {now}"
+    );
+    assert_eq!(refresh_token.as_deref(), Some("1//rt"));
+    received.join().expect("the stub thread");
+}
+
+/// An account the Antigravity CLI never set up has no Cloud Code project, and Meka does not onboard
+/// one: the login is refused in Meka's own words, naming the remedy, and keeps no credential.
+#[tokio::test]
+async fn a_google_ai_subscription_login_refuses_an_account_with_no_project() {
+    let (origin, received) = answering_endpoint(vec![
+        ("200 OK", GOOGLE_AI_SUBSCRIPTION_EXCHANGE_ANSWER),
+        ("200 OK", GOOGLE_AI_SUBSCRIPTION_REFRESH_ANSWER),
+        ("200 OK", r#"{"currentTier":{"id":"free-tier"}}"#),
+    ]);
+
+    let error = exchange_google_ai_subscription_code(
+        "code",
+        "verifier",
+        "a-client",
+        &format!("{origin}/token"),
+        Some(&origin),
+    )
+    .await
+    .expect_err("an account with no project is refused");
+    received.join().expect("the stub thread");
+
+    assert_eq!(
+        error.to_string(),
+        "the account has no Cloud Code project; sign in with the Antigravity CLI once to set it \
+         up, then log in again"
+    );
+    assert!(error.downcast_ref::<ExchangeRejected>().is_none());
+    assert!(error.downcast_ref::<ExchangeFailed>().is_none());
+}
+
+/// A call of the login that a status rejects is the server's rejection, in its words behind the
+/// call's name: the code, the refresh, and the project read, whose body a suspended account answers
+/// with the reason and where to appeal, shown whole. A call with no answer Meka can read is the
+/// endpoint's failure: an exchange answered with no refresh token, and a project read nothing
+/// answers. Each ends the login as its kind, with nothing sent after it.
+#[tokio::test]
+async fn a_google_ai_subscription_login_tells_a_rejection_from_an_unanswered_call() {
+    const SUSPENDED: &str = r#"{"error":{"code":403,"message":"This account has been suspended.","status":"PERMISSION_DENIED","details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"TOS_VIOLATION","metadata":{"appeal_url":"https://antigravity.google/appeal"}}]}}"#;
+    let ended = |answers: Vec<(&'static str, &'static str)>| async move {
+        let (origin, received) = answering_endpoint(answers);
+        let error = exchange_google_ai_subscription_code(
+            "code",
+            "verifier",
+            "a-client",
+            &format!("{origin}/token"),
+            Some(&origin),
+        )
+        .await
+        .expect_err("the login ends");
+        // Every scripted answer was asked for.
+        received.join().expect("the stub thread");
+        error
+    };
+    let rejected_with = |error: &anyhow::Error, opening: &str, holding: &str| {
+        error.downcast_ref::<ExchangeRejected>().is_some()
+            && error.to_string().starts_with(opening)
+            && error.to_string().contains(holding)
+    };
+
+    let rejected = ended(vec![(
+        "400 Bad Request",
+        r#"{"error":"invalid_grant","error_description":"Malformed auth code."}"#,
+    )])
+    .await;
+    assert!(
+        rejected_with(
+            &rejected,
+            "Google AI subscription token exchange failed (400 Bad Request): ",
+            "invalid_grant"
+        ),
+        "{rejected}"
+    );
+
+    let rejected = ended(vec![
+        ("200 OK", GOOGLE_AI_SUBSCRIPTION_EXCHANGE_ANSWER),
+        ("400 Bad Request", r#"{"error":"invalid_scope"}"#),
+    ])
+    .await;
+    assert!(
+        rejected_with(
+            &rejected,
+            "Google AI subscription token refresh failed (400 Bad Request): ",
+            "invalid_scope"
+        ),
+        "{rejected}"
+    );
+
+    let rejected = ended(vec![
+        ("200 OK", GOOGLE_AI_SUBSCRIPTION_EXCHANGE_ANSWER),
+        ("200 OK", GOOGLE_AI_SUBSCRIPTION_REFRESH_ANSWER),
+        ("403 Forbidden", SUSPENDED),
+    ])
+    .await;
+    assert!(
+        rejected_with(
+            &rejected,
+            "Google AI subscription project read failed (403 Forbidden): ",
+            SUSPENDED
+        ),
+        "{rejected}"
+    );
+
+    let unanswered = ended(vec![(
+        "200 OK",
+        r#"{"access_token":"exchanged","expires_in":3599}"#,
+    )])
+    .await;
+    assert!(
+        unanswered.downcast_ref::<ExchangeFailed>().is_some()
+            && unanswered.to_string() == "the token exchange answered with no refresh token",
+        "{unanswered}"
+    );
+
+    // The token endpoint answers; nothing listens where the project is asked.
+    let (origin, received) = answering_endpoint(vec![
+        ("200 OK", GOOGLE_AI_SUBSCRIPTION_EXCHANGE_ANSWER),
+        ("200 OK", GOOGLE_AI_SUBSCRIPTION_REFRESH_ANSWER),
+    ]);
+    let refused = meka_base::error::RefusedPort::for_test();
+    let unanswered = exchange_google_ai_subscription_code(
+        "code",
+        "verifier",
+        "a-client",
+        &format!("{origin}/token"),
+        Some(&format!("http://127.0.0.1:{}", refused.port())),
+    )
+    .await
+    .expect_err("an unreachable endpoint ends the login");
+    received.join().expect("the stub thread");
+    assert!(
+        unanswered.downcast_ref::<ExchangeFailed>().is_some(),
+        "{unanswered}"
+    );
+}
+
+/// A call of the login that got no answer Meka can use says which call it was: a token call
+/// answered with something that is no token, the project read answered with something that is no
+/// JSON, and the project read nothing answers.
+#[tokio::test]
+async fn a_google_ai_subscription_login_names_the_call_that_got_no_answer() {
+    let ended = |answers: Vec<(&'static str, &'static str)>| async move {
+        let (origin, received) = answering_endpoint(answers);
+        let error = exchange_google_ai_subscription_code(
+            "code",
+            "verifier",
+            "a-client",
+            &format!("{origin}/token"),
+            Some(&origin),
+        )
+        .await
+        .expect_err("the login ends");
+        received.join().expect("the stub thread");
+        error
+    };
+    let named = |error: &anyhow::Error, opening: &str| {
+        error.downcast_ref::<ExchangeFailed>().is_some() && error.to_string().starts_with(opening)
+    };
+
+    let unanswered = ended(vec![("200 OK", "<html>no token</html>")]).await;
+    assert!(
+        named(
+            &unanswered,
+            "Google AI subscription token exchange answered with no token Meka can read: "
+        ),
+        "{unanswered}"
+    );
+
+    let unanswered = ended(vec![
+        ("200 OK", GOOGLE_AI_SUBSCRIPTION_EXCHANGE_ANSWER),
+        ("200 OK", r#"{"token_type":"Bearer"}"#),
+    ])
+    .await;
+    assert!(
+        named(
+            &unanswered,
+            "Google AI subscription token refresh answered with no token Meka can read: "
+        ),
+        "{unanswered}"
+    );
+
+    let unanswered = ended(vec![
+        ("200 OK", GOOGLE_AI_SUBSCRIPTION_EXCHANGE_ANSWER),
+        ("200 OK", GOOGLE_AI_SUBSCRIPTION_REFRESH_ANSWER),
+        ("200 OK", "<html>no project</html>"),
+    ])
+    .await;
+    assert!(
+        named(
+            &unanswered,
+            "provider error: invalid Google AI subscription loadCodeAssist JSON: "
+        ),
+        "{unanswered}"
+    );
+
+    // The token endpoint answers; nothing listens where the project is asked.
+    let (origin, received) = answering_endpoint(vec![
+        ("200 OK", GOOGLE_AI_SUBSCRIPTION_EXCHANGE_ANSWER),
+        ("200 OK", GOOGLE_AI_SUBSCRIPTION_REFRESH_ANSWER),
+    ]);
+    let refused = meka_base::error::RefusedPort::for_test();
+    let unanswered = exchange_google_ai_subscription_code(
+        "code",
+        "verifier",
+        "a-client",
+        &format!("{origin}/token"),
+        Some(&format!("http://127.0.0.1:{}", refused.port())),
+    )
+    .await
+    .expect_err("an unreachable endpoint ends the login");
+    received.join().expect("the stub thread");
+    assert!(
+        named(
+            &unanswered,
+            "Google AI subscription project read was not answered: "
+        ),
+        "{unanswered}"
     );
 }

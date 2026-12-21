@@ -10,6 +10,14 @@ takes `meka.db` alone can therefore carry a schema version its tables have not c
 Meka checks for that on open and refuses the store rather than running against it. Copy the `-wal`
 and `-shm` companions with the file.
 
+## 0.97 to 0.98
+
+Nothing in `config.toml` changes shape. The store moves forward on its first open, behind the
+automatic backup, so that a thinking block can record the signature a Gemini model returns with a
+thought; nothing converts. 0.97 refuses a store 0.98 has opened; downgrading means restoring the
+backup the upgrade took. Session archives are `format_version` 33; a 0.97 archive (32) imports as
+it is, and 0.97 refuses a 33.
+
 ## 0.96 to 0.97
 
 The store moves forward on its first open, behind the automatic backup: a turn or a compaction can

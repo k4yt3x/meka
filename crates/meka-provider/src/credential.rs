@@ -27,6 +27,26 @@ fn epoch_millis_after(now_millis: i64, duration: Duration) -> i64 {
 pub(crate) fn oauth_assumed_expiry(now_millis: i64) -> i64 {
     epoch_millis_after(now_millis, OAUTH_ASSUMED_LIFETIME)
 }
+/// Expiry to record for a refreshed token whose issuer stated `expires_in`, in seconds, or none.
+///
+/// An absent or nonsensical `expires_in` gets the assumed lifetime rather than `None` or "never".
+/// `None` reads as due, so a token whose issuer never states an expiry would send every later
+/// request back through the whole refresh path, rotating the refresh token each time. And a
+/// far-future stamp pins whatever the issuer actually minted for the rest of the process: the 401
+/// that would correct it forces one refresh, but a bounded guess is what makes that the exception
+/// rather than the only path off a dead token.
+pub(crate) fn refreshed_expiry(now_millis: i64, expires_in: Option<u64>) -> i64 {
+    // `try_from` rather than `as`: the cast wraps, and it happens before the `checked_mul` that
+    // makes this saturating, so an `expires_in` past `i64::MAX` would produce a negative and land
+    // the expiry in the past, the refresh-every-request loop the assumed lifetime avoids.
+    expires_in
+        .and_then(|seconds| i64::try_from(seconds).ok())
+        .and_then(|seconds| seconds.checked_mul(1000))
+        .map_or_else(
+            || oauth_assumed_expiry(now_millis),
+            |millis| now_millis.saturating_add(millis),
+        )
+}
 /// Whether an OAuth access token should be refreshed before the next request.
 ///
 /// `expires_at: None` means the issuer did not say when the token expires, which is not a promise
@@ -48,9 +68,9 @@ pub(crate) fn oauth_needs_refresh(
 }
 /// Whether a response is the backend rejecting the credential it was sent.
 ///
-/// One predicate for every request site on the two subscription backends, so a 401 means the same
-/// thing on a completion, a usage probe and a profile read: refresh once and send again. A 403 is
-/// not this; it is an account that lacks the permission, and no refresh changes that.
+/// One predicate for every request site on the subscription backends, so a 401 means the same thing
+/// on a completion, a usage probe and a profile read: refresh once and send again. A 403 is not
+/// this; it is an account that lacks the permission, and no refresh changes that.
 pub(crate) fn credential_was_rejected(status: reqwest::StatusCode) -> bool {
     status == reqwest::StatusCode::UNAUTHORIZED
 }
@@ -272,13 +292,13 @@ fn is_invalid_scope(status: reqwest::StatusCode, body: &str) -> bool {
 }
 /// Spend a refresh token at an issuer's token endpoint and hand back its decoded response.
 ///
-/// One copy for both subscription backends: send the grant, classify the answer, decode the
+/// One copy for every subscription backend: send the grant, classify the answer, decode the
 /// payload. The request differs, as each official client words it, and so does the payload
-/// (Claude's issuer states `expires_in` and an account uuid, ChatGPT's states neither and has to
-/// be read out of the JWTs), so those are the two generic parameters.
-/// Two hand-written copies of a classification are two chances to get it wrong and two places to
-/// remember when it changes. Both call sites keep a test of their own even so, since each still
-/// has to prove it reaches this function at all.
+/// (Claude's issuer states `expires_in` and an account uuid, ChatGPT's states neither and has to be
+/// read out of the JWTs), so those are the two generic parameters. Two hand-written copies of a
+/// classification are two chances to get it wrong and two places to remember when it changes. Both
+/// call sites keep a test of their own even so, since each still has to prove it reaches this
+/// function at all.
 ///
 /// Errors are classified where they belong rather than here: a call that got no answer through
 /// [`meka_base::error::provider_transport_error`], and an answered one through
@@ -477,9 +497,9 @@ pub(crate) struct OAuthAccess {
 
 /// The credential half of a subscription backend: the live token, the gate that serializes
 /// refreshes, the slot naming a token the backend rejected, and the row the token is kept on. One
-/// machine for both subscription backends, which each supply the exchange that mints a
-/// replacement, so a rule about when a token is refreshed, re-read, adopted or stored is written
-/// once and a race closed here is closed for both.
+/// machine for every subscription backend, which each supply the exchange that mints a replacement,
+/// so a rule about when a token is refreshed, re-read, adopted or stored is written once and a race
+/// closed here is closed for all of them.
 pub(crate) struct SubscriptionCredential {
     /// What every request reads. Taken for the reads and writes themselves and never held across a
     /// database or network await: with its write lock as the refresh gate, an endpoint that goes

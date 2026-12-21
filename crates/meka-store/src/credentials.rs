@@ -778,12 +778,14 @@ pub enum AuthCredential {
         /// The account the bearer token belongs to, as each subscription names it:
         /// `chatgpt-subscription` reads `chatgpt_account_id` out of the id_token JWT and sends it
         /// as `ChatGPT-Account-ID`; `claude-subscription` takes the token response's account UUID
-        /// and sends it in `metadata.user_id`.
+        /// and sends it in `metadata.user_id`; `google-ai-subscription` sends none and keeps none.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         account_id: Option<String>,
         /// The scopes the issuer last said the token carries, in its order, and `None` when it
         /// named none. `claude-subscription` records them, since its refresh names the scopes it
-        /// asks for; `chatgpt-subscription`, whose refresh names none, records none.
+        /// asks for; `chatgpt-subscription`, whose refresh names none, records none;
+        /// `google-ai-subscription` records them and reads none back, since its refresh names the
+        /// client's own six whatever the token carries.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         scopes: Option<Vec<String>>,
     },

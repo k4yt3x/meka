@@ -815,6 +815,14 @@ fn the_advertised_default_endpoint_is_the_one_the_backend_uses() {
         default_base_url(Backend::ChatGptSubscription),
         DEFAULT_CHATGPT_BASE_URL
     );
+    assert_eq!(
+        default_base_url(Backend::GeminiInteractions),
+        DEFAULT_GEMINI_BASE_URL
+    );
+    assert_eq!(
+        default_base_url(Backend::GoogleAiSubscription),
+        DEFAULT_CLOUD_CODE_BASE_URL
+    );
 }
 
 #[test]
@@ -895,6 +903,20 @@ fn every_opaque_shape_round_trips_and_an_absent_id_is_not_written() {
             OpaqueReasoning::Sealed {
                 encrypted_content: "E".to_string(),
                 id: None,
+                origin: None,
+            },
+        ),
+        (
+            r#"{"type":"thinking","parts":[{"kind":"summary","text":"s"}],"opaque":{"type":"thought_signature","signature":"G","origin":"https://generativelanguage.googleapis.com"}}"#,
+            OpaqueReasoning::ThoughtSignature {
+                signature: "G".to_string(),
+                origin: Some("https://generativelanguage.googleapis.com".to_string()),
+            },
+        ),
+        (
+            r#"{"type":"thinking","parts":[{"kind":"summary","text":"s"}],"opaque":{"type":"thought_signature","signature":"G","origin":null}}"#,
+            OpaqueReasoning::ThoughtSignature {
+                signature: "G".to_string(),
                 origin: None,
             },
         ),
@@ -1188,9 +1210,10 @@ fn message_serialization_roundtrip() {
     assert_eq!(deserialized.text_content(), "Let me read that.");
 }
 
-/// Every backend must actually build with the credential it takes.
+/// Every backend must actually build with the credential it takes, and names the model it was built
+/// for: the agent reads that name off the provider to see a change of model.
 ///
-/// Iterating [`Backend::ALL`] rather than naming five backends is the point: a sixth is covered
+/// Iterating [`Backend::ALL`] rather than naming seven backends is the point: an eighth is covered
 /// the day it is added.
 #[test]
 fn every_supported_backend_builds() {
@@ -1217,13 +1240,18 @@ fn every_supported_backend_builds() {
             "{backend} is supported but does not build: {:?}",
             built.err()
         );
+        assert_eq!(
+            built.ok().as_ref().and_then(|provider| provider.model()),
+            Some("some-model"),
+            "{backend} does not name the model it was built for"
+        );
     }
 }
 
 /// Every backend refuses the credential kind it cannot serve, and names one that can.
 ///
-/// The inverse of [`every_supported_backend_builds`], and iterating the list for the same
-/// reason: a sixth backend is covered the day it is added.
+/// The inverse of [`every_supported_backend_builds`], and iterating the list for the same reason:
+/// an eighth backend is covered the day it is added.
 ///
 /// A backend silently *accepting* an OAuth bundle it cannot serve would keep the bearer, discard
 /// `refresh_token` and `expires_at`, and be constructed with no `token_store`, so the credential
@@ -1326,6 +1354,31 @@ fn anthropic_messages_refuses_an_oauth_token() {
     assert!(result.is_err());
 }
 
+/// The refusal is the other API-key backends' sentence, naming the backend that bills a Google
+/// subscription.
+#[test]
+fn gemini_interactions_refuses_an_oauth_token() {
+    let result = ProviderBuilder::new(
+        Backend::GeminiInteractions,
+        AuthCredential::OAuthToken {
+            access_token: "token".to_string(),
+            refresh_token: None,
+            expires_at: None,
+            account_id: None,
+            scopes: None,
+        },
+        "gemini-4-neon",
+    )
+    .build();
+    assert!(
+        matches!(&result, Err(meka_base::error::MekaError::Config(message))
+            if message == "backend 'gemini-interactions' takes an API key, not an OAuth token; \
+                           'google-ai-subscription' bills a subscription"),
+        "{:?}",
+        result.err()
+    );
+}
+
 #[test]
 fn claude_subscription_refuses_an_api_key() {
     let result = ProviderBuilder::new(
@@ -1364,7 +1417,11 @@ fn a_chatgpt_subscription_profile_builds_from_an_oauth_token() {
 /// account's credential would stay stale.
 #[test]
 fn a_subscription_provider_is_not_built_without_the_account_its_credential_lives_under() {
-    for backend in [Backend::ClaudeSubscription, Backend::ChatGptSubscription] {
+    for backend in [
+        Backend::ClaudeSubscription,
+        Backend::ChatGptSubscription,
+        Backend::GoogleAiSubscription,
+    ] {
         let builder = || {
             ProviderBuilder::new(
                 backend,
@@ -1428,6 +1485,42 @@ fn chatgpt_subscription_refuses_an_api_key() {
     )
     .build();
     assert!(result.is_err());
+}
+
+#[test]
+fn a_google_ai_subscription_profile_builds_from_an_oauth_token() {
+    let result = ProviderBuilder::new(
+        Backend::GoogleAiSubscription,
+        AuthCredential::OAuthToken {
+            access_token: "google-access".to_string(),
+            refresh_token: Some("google-refresh".to_string()),
+            expires_at: Some(now_ms_in_far_future()),
+            account_id: None,
+            scopes: None,
+        },
+        "gemini-4-neon-high",
+    )
+    .credential_key(Some("work".to_string()))
+    .build();
+    assert!(result.is_ok());
+}
+
+/// The refusal names the backend that bills a Google API key.
+#[test]
+fn google_ai_subscription_refuses_an_api_key() {
+    let result = ProviderBuilder::new(
+        Backend::GoogleAiSubscription,
+        AuthCredential::ApiKey("AIza...".to_string()),
+        "gemini-4-neon-high",
+    )
+    .build();
+    assert!(
+        matches!(&result, Err(meka_base::error::MekaError::Config(message))
+            if message == "backend 'google-ai-subscription' takes an OAuth token, not an API \
+                           key; use 'gemini-interactions' to bill an API key"),
+        "{:?}",
+        result.err()
+    );
 }
 
 fn now_ms_in_far_future() -> i64 {

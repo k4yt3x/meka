@@ -1009,7 +1009,7 @@ fn load_warns_about_each_stated_key_the_backend_never_sends() {
 }
 
 /// Unset, the key takes the endpoint's answer: native where the endpoint is fixed or official,
-/// append behind a `base_url`, and Chat Completions never reads it at all.
+/// append behind a `base_url`, and Chat Completions and the two Google wires never read it at all.
 #[test]
 fn deferred_tools_defaults_to_native_on_an_official_endpoint_only() {
     use Backend::*;
@@ -1024,6 +1024,10 @@ fn deferred_tools_defaults_to_native_on_an_official_endpoint_only() {
         (OpenAiResponses, true, DeferredTools::Append),
         (OpenAiChatCompletions, false, DeferredTools::Append),
         (OpenAiChatCompletions, true, DeferredTools::Append),
+        (GeminiInteractions, false, DeferredTools::Append),
+        (GeminiInteractions, true, DeferredTools::Append),
+        (GoogleAiSubscription, false, DeferredTools::Append),
+        (GoogleAiSubscription, true, DeferredTools::Append),
     ] {
         assert_eq!(
             DeferredTools::default_for(backend, has_base_url),
@@ -1034,7 +1038,10 @@ fn deferred_tools_defaults_to_native_on_an_official_endpoint_only() {
     for backend in Backend::ALL {
         assert_eq!(
             backend.reads_profile_key("deferred_tools"),
-            backend != OpenAiChatCompletions,
+            !matches!(
+                backend,
+                OpenAiChatCompletions | GeminiInteractions | GoogleAiSubscription
+            ),
             "{backend}"
         );
     }
@@ -1123,6 +1130,94 @@ fn only_the_messages_backend_reads_the_cache_control_key() {
             "{backend}"
         );
     }
+}
+
+/// `gemini-interactions` reads the keys its wire has a field for and none of another backend's: on
+/// a profile the summary switch and `parameters` beside the keys every backend reads, on an account
+/// the tool-name cap alone. Its name parses, and sorts where the list a user is shown puts it.
+#[test]
+fn the_interactions_backend_reads_its_own_keys_alone() {
+    let backend = Backend::GeminiInteractions;
+    for key in [
+        "effort",
+        "max_output_tokens",
+        "max_request_bytes",
+        "reasoning_summary",
+        "parameters",
+    ] {
+        assert!(backend.reads_profile_key(key), "{key}");
+    }
+    for key in [
+        "thinking",
+        "thinking_budget",
+        "thinking_display",
+        "cache_control",
+        "encrypted_reasoning",
+        "deferred_tools",
+        "cyber_access_program",
+    ] {
+        assert!(!backend.reads_profile_key(key), "{key}");
+    }
+    assert!(backend.reads_account_key("max_tool_name_bytes"));
+    for key in [
+        "client_id",
+        "oauth_token_url",
+        "interleaved_thinking",
+        "prompt_cache_key",
+        "stream_usage",
+    ] {
+        assert!(!backend.reads_account_key(key), "{key}");
+    }
+    assert!(!backend.takes_thinking());
+    assert_eq!(backend.max_tool_name_bytes(), 128);
+    assert_eq!(backend.default_max_request_bytes(), None);
+    assert_eq!("gemini-interactions".parse::<Backend>(), Ok(backend));
+    assert!(Backend::ALL.is_sorted_by_key(|backend| backend.name()));
+    assert!(Backend::ALL.is_sorted());
+}
+
+/// `google-ai-subscription` reads what a subscription reads and nothing its wire has no field for:
+/// no effort, since a model id carries its tier, no `parameters`, since its request copies a
+/// client's, and on an account the two OAuth overrides alone. Its name parses, and sorts fifth.
+#[test]
+fn the_google_ai_subscription_backend_reads_a_subscription_s_keys_alone() {
+    let backend = Backend::GoogleAiSubscription;
+    for key in ["max_output_tokens", "max_request_bytes", "context_window"] {
+        assert!(backend.reads_profile_key(key), "{key}");
+    }
+    for key in [
+        "effort",
+        "parameters",
+        "reasoning_summary",
+        "encrypted_reasoning",
+        "deferred_tools",
+        "thinking",
+        "thinking_budget",
+        "thinking_display",
+        "cache_control",
+        "cyber_access_program",
+    ] {
+        assert!(!backend.reads_profile_key(key), "{key}");
+    }
+    for key in ["client_id", "oauth_token_url"] {
+        assert!(backend.reads_account_key(key), "{key}");
+    }
+    for key in [
+        "max_tool_name_bytes",
+        "interleaved_thinking",
+        "prompt_cache_key",
+        "stream_usage",
+    ] {
+        assert!(!backend.reads_account_key(key), "{key}");
+    }
+    assert!(!backend.takes_thinking());
+    assert!(backend.reserved_request_fields().is_empty());
+    assert_eq!(backend.max_tool_name_bytes(), 64);
+    assert_eq!(backend.default_max_request_bytes(), None);
+    assert_eq!("google-ai-subscription".parse::<Backend>(), Ok(backend));
+    assert_eq!(Backend::ALL.get(4), Some(&backend));
+    assert!(Backend::ALL.is_sorted_by_key(|backend| backend.name()));
+    assert!(Backend::ALL.is_sorted());
 }
 
 /// A config that does not parse must stop Meka, not be swapped for defaults: one mistyped key

@@ -25,6 +25,10 @@ pub enum Backend {
     ChatGptSubscription,
     /// Anthropic's Messages API, billed to a Claude subscription.
     ClaudeSubscription,
+    /// Google's Interactions API, billed to an API key.
+    GeminiInteractions,
+    /// Google's `generateContent` against Cloud Code, billed to a Google AI subscription.
+    GoogleAiSubscription,
     /// An OpenAI-compatible Chat Completions endpoint, billed to an API key.
     OpenAiChatCompletions,
     /// An OpenAI-compatible Responses endpoint, billed to an API key.
@@ -38,7 +42,7 @@ pub enum Backend {
 /// wire), so a wrong value cannot fail a request, and the user can state the real one via
 /// `[profiles.<name>].context_window`.
 ///
-/// 1M is right for the current flagships on both vendors and too generous for the smaller and older
+/// 1M is right for the current flagships on every vendor and too generous for the smaller and older
 /// models. That direction is deliberate but not free: planned compaction never fires when the real
 /// window is smaller, so those turns hit the provider's own limit and recover through the
 /// `ContextOverflow` compact-and-retry path instead, paying one rejected round trip each time. The
@@ -49,8 +53,8 @@ pub const DEFAULT_CONTEXT_WINDOW: u64 = 1_000_000;
 /// The request body ceiling the Anthropic wires apply when the profile states no
 /// `max_request_bytes`: the Messages API's documented 32 MiB less ~2 MiB held back for headers,
 /// URL, attestation patches and serialization slack. Bodies above it have their oldest images
-/// redacted before they are posted. The OpenAI wires apply none, since their endpoints' caps are
-/// the endpoints' own facts; [`Backend::default_max_request_bytes`] says which is which.
+/// redacted before they are posted. The OpenAI and Google wires apply none, since their endpoints'
+/// caps are the endpoints' own facts; [`Backend::default_max_request_bytes`] says which is which.
 pub const ANTHROPIC_MAX_REQUEST_BYTES: usize = 30 * crate::text::MIB;
 /// One named account from `[accounts.<name>]`: where a request goes and who Meka is when it
 /// arrives. Holds only non-secret settings; the credential (API key or OAuth bundle) is stored in
@@ -72,7 +76,7 @@ pub struct AccountConfig {
     pub backend: String,
     pub base_url: Option<String>,
     pub oauth_token_url: Option<String>,
-    /// OAuth client id override (advanced; `claude-subscription` / `chatgpt-subscription`).
+    /// OAuth client id override (advanced; the subscription backends).
     pub client_id: Option<String>,
     /// Whether the endpoint takes the `interleaved-thinking` beta, which `anthropic-messages`
     /// sends whenever thinking is on. Unset is `true`, the direct API's answer; an endpoint
@@ -87,8 +91,8 @@ pub struct AccountConfig {
     /// `true`; an endpoint that rejects the field sets it `false`, and its usage then reads zero
     /// unless it reports it unasked.
     pub stream_usage: Option<bool>,
-    /// The longest tool name the endpoint takes, in bytes, on the three backends whose endpoint
-    /// the user names. Unset is the wire's own limit as its owner documents it
+    /// The longest tool name the endpoint takes, in bytes, on the four backends whose endpoint the
+    /// user names. Unset is the wire's own limit as its owner documents it
     /// ([`crate::config::Backend::max_tool_name_bytes`]); a gateway holding names to less states
     /// what it holds them to, and a longer name is cut to it.
     #[serde(default, deserialize_with = "deserialize_tool_name_bytes")]
@@ -142,17 +146,19 @@ pub struct ProfileConfig {
     /// Anthropic's endpoint caps at 32 MiB and the Anthropic backends default to 30 MiB, but an
     /// `anthropic-messages` account reaches whatever `base_url` names, whose cap is its own fact.
     pub max_request_bytes: Option<u64>,
-    /// The reasoning-effort knob for every backend: Claude's `output_config.effort` and OpenAI's
-    /// `reasoning.effort`. Passed through verbatim (trimmed and lowercased); when unset the field
-    /// is omitted entirely, which is how Meka asks for the provider's own default. Meka picks no
-    /// tier of its own; see `meka_provider::resolve_effort_level`.
+    /// The reasoning-effort knob for every backend that has a field for one: Claude's
+    /// `output_config.effort`, OpenAI's `reasoning.effort` and Gemini's
+    /// `generation_config.thinking_level`; a `google-ai-subscription` model id carries its tier
+    /// instead. Passed through verbatim (trimmed and lowercased); when unset the field is omitted
+    /// entirely, which is how Meka asks for the provider's own default. Meka picks no tier of its
+    /// own; see `meka_provider::resolve_effort_level`.
     pub effort: Option<String>,
     /// Whether this profile's model accepts image input. Defaults to `true`; set `false` to stop
     /// ACP from advertising / accepting images for a text-only model.
     pub vision: Option<bool>,
     /// How the wire carries deferred tools, `native` or `append`; see
-    /// [`crate::config::DeferredTools`]. Unset takes the endpoint's answer: `native` on the
-    /// subscription backends and on an API-key backend with no `base_url`, `append` otherwise.
+    /// [`crate::config::DeferredTools`]. Unset takes the endpoint's answer: `native` on the Claude
+    /// and ChatGPT subscriptions and on an API-key backend with no `base_url`, `append` otherwise.
     pub deferred_tools: Option<crate::config::DeferredTools>,
     /// Claude-only: how this profile encodes extended thinking, `adaptive`, `budgeted`, or `off`.
     /// Defaults to `adaptive`. The right value depends on the model *and* on what the endpoint
@@ -183,9 +189,10 @@ pub struct ProfileConfig {
     /// so the model reasons on from where it was. Defaults to `true`, what OpenAI's own API
     /// carries for a reasoning model; a model or endpoint that rejects the field sets it `false`.
     pub encrypted_reasoning: Option<bool>,
-    /// `openai-responses` only: whether a request asks for `reasoning.summary`, the digest of the
-    /// model's reasoning Meka shows as its thinking. Defaults to `true`; a model or endpoint that
-    /// refuses the field sets it `false`.
+    /// `openai-responses` and `gemini-interactions` only: whether a request asks for the digest of
+    /// the model's reasoning Meka shows as its thinking, as `reasoning.summary: "auto"` on the
+    /// first and `generation_config.thinking_summaries: "auto"` on the second. Defaults to `true`;
+    /// a model or endpoint that rejects the field sets it `false`.
     pub reasoning_summary: Option<bool>,
     /// `chatgpt-subscription` only: the cyber access program a request asks for, sent as
     /// `access_programs.cyber` the way Codex sends it under `/daybreak`. A value of OpenAI's
@@ -195,9 +202,9 @@ pub struct ProfileConfig {
     pub cyber_access_program: Option<String>,
     /// Request body fields Meka sends as written and never reads, spelled as the provider
     /// documents them: `temperature`, `top_p`, a server's own extensions. Each is one top-level
-    /// field, and one Meka writes itself is refused, so nothing overrides anything; see
-    /// [`request_parameters`]. Read by the API-key backends alone, since a subscription's request
-    /// copies an official client's.
+    /// field, and one Meka writes itself is refused, as is a key Meka writes inside one, so
+    /// nothing overrides anything; see [`request_parameters`]. Read by the API-key backends alone,
+    /// since a subscription's request copies an official client's.
     pub parameters: Option<toml::Table>,
 }
 /// A string setting as a profile states it: a blank value states nothing, which is how resolution
@@ -532,9 +539,10 @@ pub fn resolve_profile(
 ///
 /// The one check, through [`resolve_profile`], which load, a session's resolution and every write
 /// door's reparse all reach. A field `backend` writes itself is refused naming the setting that
-/// decides it, since either owner winning would make the other's setting a lie. A value is held to
-/// what JSON can carry on every backend, so whatever a profile states can be shown; the map is
-/// empty on a backend that reads no `parameters`, where load warns and the write doors refuse.
+/// decides it, since either owner winning would make the other's setting a lie, and so is a key it
+/// writes inside a field that is otherwise the provider's. A value is held to what JSON can carry
+/// on every backend, so whatever a profile states can be shown; the map is empty on a backend that
+/// reads no `parameters`, where load warns and the write doors refuse.
 pub fn request_parameters(
     backend: Backend,
     parameters: Option<&toml::Table>,
@@ -560,17 +568,34 @@ fn check_parameter(
     if field.trim().is_empty() {
         return Err("a field of `parameters` needs a name".to_string());
     }
-    if let Some((_, decided_by)) = backend
-        .reserved_request_fields()
-        .iter()
-        .find(|(reserved, _)| *reserved == field)
-    {
-        return Err(match decided_by {
-            Some(setting) => format!(
-                "`parameters.{field}` is written by Meka on '{backend}'; set {setting} instead"
-            ),
-            None => format!("`parameters.{field}` is written by Meka on '{backend}'; remove it"),
-        });
+    let written_by_meka = |path: &str, decided_by: Option<&str>| match decided_by {
+        Some(setting) => {
+            format!("`parameters.{path}` is written by Meka on '{backend}'; set {setting} instead")
+        }
+        None => format!("`parameters.{path}` is written by Meka on '{backend}'; remove it"),
+    };
+    let mut keys_inside = Vec::new();
+    for (reserved, decided_by) in backend.reserved_request_fields() {
+        match reserved.split_once('.') {
+            None if *reserved == field => return Err(written_by_meka(field, *decided_by)),
+            Some((parent, key)) if parent == field => keys_inside.push((key, *decided_by)),
+            _ => {}
+        }
+    }
+    // Meka writes keys inside this field and the provider owns the rest of it, so the two share it
+    // only as a table, key by key.
+    if !keys_inside.is_empty() {
+        let toml::Value::Table(stated) = value else {
+            return Err(format!(
+                "`parameters.{field}` holds fields Meka writes on '{backend}'; state it as a table"
+            ));
+        };
+        if let Some((key, decided_by)) = keys_inside
+            .into_iter()
+            .find(|(key, _)| stated.contains_key(*key))
+        {
+            return Err(written_by_meka(&format!("{field}.{key}"), decided_by));
+        }
     }
     Ok((
         field.to_string(),

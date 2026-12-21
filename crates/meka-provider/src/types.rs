@@ -18,7 +18,8 @@ pub struct AccountUsage {
     pub note: Option<String>,
 }
 /// The shared reasoning-effort policy, applied identically by every provider that exposes an effort
-/// knob (Claude `output_config.effort`, OpenAI `reasoning.effort`).
+/// knob (Claude `output_config.effort`, OpenAI `reasoning.effort`, Gemini
+/// `generation_config.thinking_level`).
 ///
 /// Effort is a request parameter the *provider* owns: leaving the field off is not a degraded
 /// setting, it is how you ask for the provider's own default. Meka therefore sends it only when the
@@ -37,7 +38,9 @@ pub(crate) fn resolve_effort_level(configured: Option<&str>) -> Option<String> {
         .filter(|value| !value.is_empty())
         .map(str::to_ascii_lowercase)
 }
-/// Add a profile's `parameters` to a request `body`, each as the top-level field it names.
+/// Add a profile's `parameters` to a request `body`, each as the top-level field it names. An
+/// object under a name the body already holds as an object adds the keys that object lacks: the
+/// provider's keys beside the ones Meka writes there (`generation_config` on the Interactions API).
 ///
 /// Called by each API-key backend's one body builder, so the request-size budget counts them and a
 /// streamed and a whole request both carry them. A field Meka writes was refused at load (see
@@ -48,6 +51,19 @@ pub(crate) fn add_parameters(
     parameters: &serde_json::Map<String, serde_json::Value>,
 ) {
     for (field, value) in parameters {
+        if let (Some(serde_json::Value::Object(written)), serde_json::Value::Object(keys)) =
+            (body.get_mut(field), value)
+        {
+            for (key, value) in keys {
+                debug_assert!(
+                    !written.contains_key(key),
+                    "`{field}.{key}` is written by Meka and missing from its backend's reserved \
+                     fields"
+                );
+                written.entry(key.clone()).or_insert_with(|| value.clone());
+            }
+            continue;
+        }
         debug_assert!(
             !body.contains_key(field),
             "`{field}` is written by Meka and missing from its backend's reserved fields"
@@ -67,7 +83,8 @@ pub(crate) fn parameters_for_test() -> serde_json::Map<String, serde_json::Value
     ])
 }
 /// Assert that `body`, built with every switch on and [`parameters_for_test`], writes exactly the
-/// fields `backend` reserves and carries the parameters beside them as sent.
+/// fields `backend` reserves and carries the parameters beside them as sent. A field the backend
+/// reserves keys inside is compared key by key, as the list names them.
 #[cfg(test)]
 pub(crate) fn assert_writes_its_reserved_fields(
     backend: meka_base::config::Backend,
@@ -75,18 +92,30 @@ pub(crate) fn assert_writes_its_reserved_fields(
 ) {
     let parameters = parameters_for_test();
     let fields = body.as_object().expect("a request body is an object");
-    let mut written: Vec<&str> = fields
-        .keys()
-        .map(String::as_str)
-        .filter(|field| !parameters.contains_key(*field))
-        .collect();
-    written.sort_unstable();
     let mut reserved: Vec<&str> = backend
         .reserved_request_fields()
         .iter()
         .map(|(field, _)| *field)
         .collect();
     reserved.sort_unstable();
+    let shared = |field: &str| {
+        reserved.iter().any(|entry| {
+            entry
+                .split_once('.')
+                .is_some_and(|(parent, _)| parent == field)
+        })
+    };
+    let mut written: Vec<String> = fields
+        .iter()
+        .filter(|(field, _)| !parameters.contains_key(*field))
+        .flat_map(|(field, value)| match value.as_object() {
+            Some(keys) if shared(field) => {
+                keys.keys().map(|key| format!("{field}.{key}")).collect()
+            }
+            _ => vec![field.clone()],
+        })
+        .collect();
+    written.sort_unstable();
     assert_eq!(
         written, reserved,
         "{backend} reserves what its builder writes"

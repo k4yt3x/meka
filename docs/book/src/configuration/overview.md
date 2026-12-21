@@ -93,9 +93,10 @@ There is **no environment-variable tier** for accounts or profiles; an ambient `
 The credential for a session's profile is loaded from the store, keyed by the profile's account
 name. It is acquired interactively:
 
-- `meka account add <name>` runs the OAuth login (`claude-subscription`, `chatgpt-subscription`) or
-  prompts for the API key (`anthropic-messages`, `openai-chat-completions`, `openai-responses`) when
-  the account is created.
+- `meka account add <name>` runs the OAuth login (`claude-subscription`, `chatgpt-subscription`,
+  `google-ai-subscription`) or prompts for the API key (`anthropic-messages`,
+  `openai-chat-completions`, `openai-responses`, `gemini-interactions`) when the account is
+  created.
 - `meka account login <name>` re-acquires it for an existing account (rotate an API key, recover
   from a dead OAuth refresh token), keeping every setting on the account and every profile on it.
   Add `--api-key-stdin` to pipe the key in for scripted rotation.
@@ -163,8 +164,9 @@ are rotating because a key leaked. Every turn resolves its session's profile aga
 provider when the stored credential has changed since it was built, so `meka account login <name>`
 from a second process reaches every session at its next turn, one already resident included. A turn
 already running finishes on the provider it started with: on an **API-key** account it presents the
-old key until it ends, and on the **OAuth** backends (`claude-subscription`, `chatgpt-subscription`)
-it takes up the stored bundle when it next refreshes its token.
+old key until it ends, and on the **OAuth** backends (`claude-subscription`,
+`chatgpt-subscription`, `google-ai-subscription`) it takes up the stored bundle when it next
+refreshes its token.
 
 **To be certain a revoked credential is out of use, wait for the turns running when you rotated it
 to end, or restart the host.**

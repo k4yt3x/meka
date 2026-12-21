@@ -102,12 +102,18 @@ changed under the same profile is no switch, and a request the new model rejects
   Responses endpoint as a `reasoning` item holding its summary and reasoning text as they came.
   Claude's thinking text is a summary when the subscription's `thinking_display` is `summarized`,
   and so is reasoning OpenRouter's `reasoning_details` call a `reasoning.summary`; each goes as one.
-  Claude's protocol requires a signature on every thinking block, so it takes none of these.
+  Claude's protocol requires a signature on every thinking block, so it takes none of these. An
+  Interactions endpoint and Cloud Code take a summary, as an unsigned thought, and have no place
+  for raw reasoning text.
 - Claude's thinking goes back over Claude's protocol, the subscription's and the API's alike, with
   its signature, and a redacted block as it came.
 - Reasoning a Responses endpoint sealed goes back sealed only to the host that sealed it, under any
   model there; elsewhere its summary and reasoning text go without the seal, since no other host
   can open it.
+- A thought an Interactions endpoint or Cloud Code signed goes back signed only to the host that
+  signed it, under any model there; elsewhere its summary goes without the signature. A tool call
+  another provider made goes to either behind the placeholder signature Google documents for a
+  call its API did not generate.
 - What a protocol has no place for is not sent there. The history keeps it, and a switch back sends
   it again, unless Meka took it out of the conversation, as it does a rejected signature's thinking.
 

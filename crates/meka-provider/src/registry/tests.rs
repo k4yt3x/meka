@@ -381,3 +381,72 @@ async fn a_served_file_s_fallbacks_are_the_ones_its_profiles_resolve_on() {
     assert_eq!(settings.thinking_budget, 4_000);
     assert_eq!(settings.context_window, Some(123_456));
 }
+
+/// What the process keeps of a `google-ai-subscription` account lasts as long as the catalog names
+/// the account: every ask is answered with the one session, which a provider built for a profile on
+/// the account holds; a backend that keeps nothing of an account has none; and an account removed
+/// and added again under its name begins another, since it may be another login.
+#[tokio::test]
+async fn an_account_s_session_lasts_as_long_as_the_catalog_names_the_account() {
+    use meka_base::config::Backend;
+
+    let store = meka_store::Store::for_test().await;
+    store
+        .token_store()
+        .save_account_credential("work", &meka_store::AuthCredential::OAuthToken {
+            access_token: "access-test".to_string(),
+            refresh_token: Some("refresh-test".to_string()),
+            // A day ahead, so nothing is refreshed.
+            expires_at: Some(crate::credential::now_epoch_millis() + 86_400_000),
+            account_id: None,
+            scopes: None,
+        })
+        .await
+        .expect("save");
+    let file: meka_base::config::ConfigFile = toml::from_str(
+        "[accounts.work]\nbackend = \"google-ai-subscription\"\n\n[accounts.key]\nbackend = \
+         \"anthropic-messages\"\n\n[profiles.p]\naccount = \"work\"\nmodel = \
+         \"gemini-4-neon-high\"\n",
+    )
+    .expect("a config");
+    let registry = crate::ProviderRegistry::for_test_over(
+        file.accounts.clone(),
+        file.profiles.clone(),
+        store.token_store(),
+    );
+    let session = || {
+        registry
+            .account_session_for("work", Backend::GoogleAiSubscription)
+            .expect("the account keeps a session")
+    };
+
+    let first = session();
+    assert!(std::sync::Arc::ptr_eq(&first, &session()));
+    assert!(
+        registry
+            .account_session_for("key", Backend::AnthropicMessages)
+            .is_none()
+    );
+
+    let held = std::sync::Arc::strong_count(&first);
+    registry.resolve("p").await.expect("resolved");
+    assert_eq!(
+        std::sync::Arc::strong_count(&first),
+        held + 1,
+        "the provider built for the profile holds the account's session"
+    );
+
+    registry.replace_catalog(&file);
+    assert!(
+        std::sync::Arc::ptr_eq(&first, &session()),
+        "an account the file still names keeps its session"
+    );
+    let without: meka_base::config::ConfigFile =
+        toml::from_str("[accounts.key]\nbackend = \"anthropic-messages\"\n").expect("a config");
+    registry.replace_catalog(&without);
+    registry.replace_catalog(&file);
+    assert!(
+        !std::sync::Arc::ptr_eq(&first, &session()),
+        "an account added again under the name begins another session"
+    );
+}

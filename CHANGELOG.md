@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.98.0] - 2026-12-21
+
+### Added
+
+- Add the `gemini-interactions` backend: Gemini over Google's Interactions API with an API key.
+- Add the `google-ai-subscription` backend: Gemini billed to a Google AI subscription.
+- Let a `gemini-interactions` profile set `parameters.generation_config` beside Meka's own keys.
+
+### Changed
+
+- Session archives are `format_version` 33; a 0.97 archive is read as it is.
+
 ## [0.97.3] - 2026-12-10
 
 ### Changed
@@ -3520,7 +3532,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - GitHub Actions workflows for documentation deployment and release builds.
 - MIT license.
 
-[Unreleased]: https://github.com/k4yt3x/meka/compare/0.97.3...HEAD
+[Unreleased]: https://github.com/k4yt3x/meka/compare/0.98.0...HEAD
+[0.98.0]: https://github.com/k4yt3x/meka/compare/0.97.3...0.98.0
 [0.97.3]: https://github.com/k4yt3x/meka/compare/0.97.2...0.97.3
 [0.97.2]: https://github.com/k4yt3x/meka/compare/0.97.1...0.97.2
 [0.97.1]: https://github.com/k4yt3x/meka/compare/0.97.0...0.97.1

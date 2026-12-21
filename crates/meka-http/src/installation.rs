@@ -214,17 +214,15 @@ fn waited_end(relay: bool, subject: &LoginSubject, end: LoginEnd) -> ProblemDeta
 }
 
 /// What a login on `subject` that failed on `error` is answered with: an account's rejected
-/// exchange in the authorization server's words as `relay` allows, one that got no answer as the
-/// endpoint's failure, an MCP server's as its login words and logs it, every other as the door's
-/// refusal. Worded once a login: [`HttpLogins::failure`] keeps it.
+/// exchange in the authorization server's words as `relay` allows, one whose request got no answer
+/// as the endpoint's failure, an MCP server's as its login words and logs it, every other as the
+/// door's refusal. Worded once a login: [`HttpLogins::failure`] keeps it.
 fn failed(relay: bool, subject: &LoginSubject, error: MekaError) -> ProblemDetail {
     match (subject, error) {
         (LoginSubject::Account(_), MekaError::AccountLoginRejected { message, .. }) => {
             refused(rejection_sentence(relay, &message))
         }
-        (LoginSubject::Account(_), MekaError::AccountLoginUnanswered { .. }) => {
-            exchange_unanswered()
-        }
+        (LoginSubject::Account(_), MekaError::AccountLoginUnanswered { .. }) => login_unanswered(),
         (LoginSubject::Account(_), error) => {
             door_refusal(relay, "failed to store the account credential", error)
         }
@@ -722,7 +720,7 @@ pub(crate) async fn account_login_status(
         (status = 404, description = "No such login pending on the account, or one that lapsed", body = ProblemDetail),
         (status = 413, description = "Request body exceeds `[serve] max_body_bytes`", body = ProblemDetail),
         (status = 422, description = "No code in what was pasted, another login's state, or an exchange the authorization server rejected; or `config.toml` holds something startup would refuse, which refuses every write until it is repaired", body = ProblemDetail),
-        (status = 502, description = "The token exchange got no answer Meka can read, or the login lapsed; the reason is in the Meka log", body = ProblemDetail),
+        (status = 502, description = "A request of the login got no answer Meka can use, or the login lapsed; the reason is in the Meka log", body = ProblemDetail),
         (status = 503, description = "The server is shutting down", body = ProblemDetail),
         (status = 500, description = "Internal server error", body = ProblemDetail),
     ),
@@ -1416,13 +1414,13 @@ pub(crate) struct CreateAccountRequest {
         deserialize_with = "meka_base::text::deserialize_blank_as_none"
     )]
     pub(crate) base_url: Option<String>,
-    /// The OAuth token endpoint, read by the two subscription backends alone.
+    /// The OAuth token endpoint, read by the subscription backends alone.
     #[serde(
         default,
         deserialize_with = "meka_base::text::deserialize_blank_as_none"
     )]
     pub(crate) oauth_token_url: Option<String>,
-    /// The OAuth client id, read by the two subscription backends alone.
+    /// The OAuth client id, read by the subscription backends alone.
     #[serde(
         default,
         deserialize_with = "meka_base::text::deserialize_blank_as_none"
@@ -1434,7 +1432,7 @@ pub(crate) struct CreateAccountRequest {
     pub(crate) prompt_cache_key: Option<bool>,
     /// Whether a streamed request asks for its usage, read by `openai-chat-completions` alone.
     pub(crate) stream_usage: Option<bool>,
-    /// The longest tool name the endpoint takes, in bytes, read by the three API-key backends.
+    /// The longest tool name the endpoint takes, in bytes, read by the four API-key backends.
     pub(crate) max_tool_name_bytes: Option<usize>,
     /// The key an API-key backend presents, stored in the database and never in `config.toml`.
     /// Required on such a backend, refused on one that logs in through the browser.
@@ -1666,7 +1664,7 @@ pub(crate) struct LoginStarted {
     pub(crate) login_id: String,
     /// The URL the person opens.
     pub(crate) authorization_url: String,
-    /// What the person brings back and the client posts as `code`: `code`, the one Anthropic's
+    /// What the person brings back and the client posts as `code`: `code`, the one the vendor's
     /// page shows after the login, or `callback_url`, the address the browser was sent to.
     pub(crate) completes_with: &'static str,
     /// Whether the server holds the loopback listener the browser is sent back to, so a browser
@@ -1741,9 +1739,10 @@ pub(crate) fn not_completed_in_time(account: bool, subject: &str) -> ProblemDeta
     ))
 }
 
-/// The 502 for a token exchange that got no answer Meka can read.
-pub(crate) fn exchange_unanswered() -> ProblemDetail {
-    upstream("the token exchange got no answer; the reason is in the Meka log")
+/// The 502 for a login one of whose requests got no answer Meka can use: the code's exchange, or a
+/// request the login makes after it.
+pub(crate) fn login_unanswered() -> ProblemDetail {
+    upstream("a request of the login got no answer Meka can use; the reason is in the Meka log")
 }
 
 /// Refused for a blank paste, which the flow would wait past as a terminal does, so it is refused
@@ -1759,7 +1758,7 @@ pub(crate) fn refuse_a_blank_code(pasted: &str) -> Result<(), ProblemDetail> {
 #[derive(Debug, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct CompleteLoginRequest {
-    /// What the browser gave: the code Anthropic's page shows, as shown, or the callback URL a
+    /// What the browser gave: the code the vendor's page shows, as shown, or the callback URL a
     /// `chatgpt-subscription` login sent the browser to.
     pub(crate) code: String,
 }

@@ -502,7 +502,7 @@ impl ClaudeSubscriptionProvider {
 
         // The request and the shape of the answer are this backend's own; sending the grant and
         // judging what came back is the same act for every issuer, and lives in one place so it
-        // cannot drift between the two subscription backends (see
+        // cannot drift between the subscription backends (see
         // `crate::credential::exchange_refresh_token`). The request is the client's: its body in
         // the client's key order, under the headers its HTTP library sends, naming the scope the
         // client names for the token.
@@ -534,28 +534,9 @@ impl ClaudeSubscriptionProvider {
             })
             .await?;
 
-        // An absent or nonsensical `expires_in` gets the assumed lifetime rather than `None` or
-        // "never". `None` reads as due, so a token whose issuer never states an expiry would send
-        // every later request back through this whole path, rotating the refresh token each time.
-        // And a far-future stamp pins whatever the issuer actually minted for the rest of the
-        // process: the 401 that would correct it forces one refresh, but a bounded guess is what
-        // makes that the exception rather than the only path off a dead token.
-        let now = crate::credential::now_epoch_millis();
-        let expires_at = Some(data.expires_in.map_or_else(
-            || crate::credential::oauth_assumed_expiry(now),
-            |seconds| {
-                // `try_from` rather than `as`: the cast wraps, and it happens *before* the
-                // `checked_mul` that makes this saturating, so an `expires_in` past `i64::MAX`
-                // would produce a negative and land the expiry in the past, the exact
-                // refresh-every-request loop the comment above says this avoids.
-                i64::try_from(seconds)
-                    .ok()
-                    .and_then(|seconds| seconds.checked_mul(1000))
-                    .map_or_else(
-                        || crate::credential::oauth_assumed_expiry(now),
-                        |millis| now.saturating_add(millis),
-                    )
-            },
+        let expires_at = Some(crate::credential::refreshed_expiry(
+            crate::credential::now_epoch_millis(),
+            data.expires_in,
         ));
 
         Ok(AuthCredential::OAuthToken {

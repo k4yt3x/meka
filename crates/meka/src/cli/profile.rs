@@ -202,6 +202,8 @@ fn default_model_for(backend: config::Backend) -> &'static str {
         config::Backend::OpenAiChatCompletions
         | config::Backend::OpenAiResponses
         | config::Backend::ChatGptSubscription => "gpt-6-astra",
+        config::Backend::GeminiInteractions => "gemini-4-neon",
+        config::Backend::GoogleAiSubscription => "gemini-4-neon-high",
     }
 }
 
@@ -573,11 +575,11 @@ fn report_broken_profiles(config_file: &config::ConfigFile) {
 /// cannot drive.
 fn unset_defaults_summary(
     tuning: &ProfileTuning,
-    takes_thinking: bool,
+    backend: config::Backend,
     effective_window: u64,
 ) -> Option<String> {
     let mut defaults: Vec<String> = Vec::new();
-    if takes_thinking && tuning.thinking.is_none() {
+    if backend.takes_thinking() && tuning.thinking.is_none() {
         defaults.push(format!(
             "thinking {}",
             meka_base::config::ThinkingMode::default().name()
@@ -586,7 +588,7 @@ fn unset_defaults_summary(
     if tuning.context_window.is_none() {
         defaults.push(format!("context window {effective_window}"));
     }
-    if tuning.effort.is_none() {
+    if backend.reads_profile_key("effort") && tuning.effort.is_none() {
         defaults.push("the provider's own reasoning effort".to_string());
     }
     (!defaults.is_empty()).then(|| defaults.join(", "))
@@ -640,6 +642,9 @@ fn resolve_tuning(
     // about it nor told what it defaults to: writing the key there would produce a setting that
     // reads plausibly and does nothing.
     let takes_thinking = backend.takes_thinking();
+    // `effort` the same way: a `google-ai-subscription` model id carries its tier, so that profile
+    // is neither asked for one nor told what an unset one defaults to.
+    let takes_effort = backend.reads_profile_key("effort");
     // Refused ahead of any prompt, as the door refuses the keys over HTTP: a flag the backend never
     // sends would be written as a setting that reads plausibly and does nothing. Asked of the keys
     // the door itself will check, so no flag is missed.
@@ -660,13 +665,13 @@ fn resolve_tuning(
     refuse_unsendable_parameters(backend, &flags.parameters)
         .map_err(|error| anyhow::anyhow!("profile '{profile_name}': {error}"))?;
     let complete = flags.context_window.is_some()
-        && flags.effort.is_some()
+        && (!takes_effort || flags.effort.is_some())
         && (!takes_thinking || flags.thinking.is_some());
     if complete {
         return Ok(flags);
     }
     if !prompt_yes_no("Configure advanced settings? [y/N]: ")? {
-        if let Some(defaults) = unset_defaults_summary(&flags, takes_thinking, effective_window) {
+        if let Some(defaults) = unset_defaults_summary(&flags, backend, effective_window) {
             meka_base::streams::write_stderr_line(format!(
                 "Using defaults: {defaults}; change one with `meka profile set {profile_name} \
                  <key> <value>`."
@@ -711,6 +716,7 @@ fn resolve_tuning(
 
     let effort = match flags.effort {
         Some(effort) => Some(effort),
+        None if !takes_effort => None,
         None => {
             let input = prompt_line("  Reasoning effort (empty for the provider's default): ")?;
             (!input.is_empty()).then_some(input)

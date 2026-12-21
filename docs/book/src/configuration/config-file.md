@@ -130,6 +130,8 @@ The driver the account uses (required).
 | `openai-chat-completions` | OpenAI Chat Completions, `POST {base}/chat/completions` | API key |
 | `openai-responses` | OpenAI Responses, `POST {base}/responses` | API key |
 | `chatgpt-subscription` | OpenAI Responses, against `chatgpt.com/backend-api/codex` | ChatGPT subscription OAuth |
+| `gemini-interactions` | Google Interactions, `POST {base}/interactions` | API key (`x-goog-api-key`) |
+| `google-ai-subscription` | Google `generateContent`, against Cloud Code | Google AI subscription OAuth |
 
 An API-key backend is named for the protocol it speaks, because `base_url` decides the endpoint and
 the same protocol is served by many vendors. A subscription backend is named for the product,
@@ -149,6 +151,8 @@ If not set, defaults to:
 - `https://api.openai.com/v1` for the `openai-chat-completions` and `openai-responses` backends
 - `https://chatgpt.com` for the `chatgpt-subscription` backend (request path is `/backend-api/codex/responses`)
 - `https://api.anthropic.com` for the `anthropic-messages` and `claude-subscription` backends
+- `https://generativelanguage.googleapis.com/v1` for the `gemini-interactions` backend (the beta is `.../v1beta`)
+- `https://daily-cloudcode-pa.googleapis.com` for the `google-ai-subscription` backend
 
 Set it with `meka account add <name> --base-url <url>`, or edit the account table by hand.
 
@@ -184,6 +188,7 @@ overrides it everywhere that constant is used. Defaults:
 
 - `https://platform.claude.com/v1/oauth/token` for `claude-subscription`
 - `https://auth.openai.com/oauth/token` for `chatgpt-subscription`
+- `https://oauth2.googleapis.com/token` for `google-ai-subscription`
 
 It exists because that endpoint is the provider's fact, not Meka's, and a value baked into the
 binary either goes stale or sits on the far side of a proxy your network makes you use. Set it with
@@ -196,7 +201,7 @@ both.
 
 ### `client_id`
 
-OAuth client id override (advanced; `claude-subscription` / `chatgpt-subscription` only). Leave unset to use Meka's built-in default client ids.
+OAuth client id override (advanced; the three subscription backends only). Leave unset to use Meka's built-in default client ids.
 
 ### `interleaved_thinking`
 
@@ -237,9 +242,9 @@ stream_usage = false
 
 ### `max_tool_name_bytes`
 
-`anthropic-messages`, `openai-responses` and `openai-chat-completions` only. The longest tool name
-the endpoint takes, in bytes. Unset is the wire's own limit as its owner documents it: 128 on the
-Messages and Responses APIs, 64 on Chat Completions. A namespaced MCP tool name longer than this is
+`anthropic-messages`, `openai-responses`, `openai-chat-completions` and `gemini-interactions` only.
+The longest tool name the endpoint takes, in bytes. Unset is the wire's own limit as its owner
+documents it: 128 on the Messages, Responses and Interactions APIs, 64 on Chat Completions. The subscriptions' limits are fixed: 128, and 64 on `google-ai-subscription`. A namespaced MCP tool name longer than this is
 sent cut to it, ending in a hash of the whole name, and read back as the whole name. A gateway that
 holds names to less states what it holds them to; at least 16, which a cut name needs.
 
@@ -318,11 +323,12 @@ Override the per-request output (completion) token cap. When unset, each backend
 | Claude, [`thinking`](#thinking) `adaptive` | 128000 |
 | Claude, `budgeted` | twice the resolved budget, or 32000, whichever is larger |
 | Claude, `off` | 32000 |
+| `google-ai-subscription` | the cap the account's roster states for the model |
 | Every other backend | the endpoint's own |
 
-The Claude figures are Meka's own defaults for the two Anthropic backends. The adaptive one is what Claude Code 2.1.334 sends for Opus 5.5, the model `meka profile add` suggests, and the most any model that takes adaptive thinking accepts; Claude Code's per-model catalog says the same for Sonnet 5.5, Haiku 5.5, Fable 5.2 and Mythos 5.2 and 64000 for the rest of the line-up, and stating a figure here replaces the default. The OpenAI backends send no cap unless the profile states one, because each reaches whatever `base_url` names and the endpoint's default is that endpoint's fact.
+The Claude figures are Meka's own defaults for the two Anthropic backends. The adaptive one is what Claude Code 2.1.334 sends for Opus 5.5, the model `meka profile add` suggests, and the most any model that takes adaptive thinking accepts; Claude Code's per-model catalog says the same for Sonnet 5.5, Haiku 5.5, Fable 5.2 and Mythos 5.2 and 64000 for the rest of the line-up, and stating a figure here replaces the default. The OpenAI backends and `gemini-interactions` send no cap unless the profile states one, because each reaches whatever `base_url` names and the endpoint's default is that endpoint's fact. `google-ai-subscription` sends the cap the account's roster states for the model, as the Antigravity CLI does on every request, and a figure stated here replaces it.
 
-Some endpoints hold the cap back from the context window on every request and reject one whose input and cap together exceed it: OpenRouter does, and so do Claude models before 4.5. A cap near the window's size leaves the conversation little room there, so a model catalog's maximum output, which is the most such an endpoint accepts beside an empty prompt, does not belong here; leave the key unset unless replies are cut short. When an endpoint rejects a request as too long while the conversation is under [`context_ceiling_percent`](#sessioncontext_ceiling_percent) and the cap is what takes it past `context_window`, the turn fails naming this key instead of compacting.
+Some endpoints hold the cap back from the context window on every request and reject one whose input and cap together exceed it: OpenRouter does, and so do Claude models before 4.5. A cap near the window's size leaves the conversation little room there, so on such an endpoint a model catalog's maximum output, which is the most it accepts beside an empty prompt, does not belong here; leave the key unset unless replies are cut short. When an endpoint rejects a request as too long while the conversation is under [`context_ceiling_percent`](#sessioncontext_ceiling_percent) and the cap is what takes it past `context_window`, the turn fails naming this key instead of compacting.
 
 Under `thinking = "budgeted"` the value must exceed the profile's resolved thinking budget ([`thinking_budget`](#thinking_budget), else [`[thinking].budget`](#thinkingbudget), else 16000). `meka profile add` and `meka profile set` both refuse a profile that fails this, and it is validated again at startup.
 
@@ -340,8 +346,8 @@ is the first request after a switch or a fallback serves it, when the turn fails
 provider's rejection (see
 [What a profile switch carries](../usage/sessions.md#what-a-profile-switch-carries)). Unset, the
 Anthropic backends use **31457280** (30 MiB), which is Anthropic's 32 MiB cap less headroom, and the
-OpenAI backends apply no ceiling until one is stated: their endpoints' caps are the endpoints' own
-facts. An account reaches whatever its `base_url` names, so a profile on an endpoint with a smaller
+OpenAI and Gemini backends apply no ceiling until one is stated: their endpoints' caps are the
+endpoints' own facts. An account reaches whatever its `base_url` names, so a profile on an endpoint with a smaller
 cap states it here. Redaction removes tool-result images, oldest first; an image attached to the
 newest message is never removed, and a body that still does not fit is refused so the turn can
 degrade its own attachments instead. `openai-chat-completions` never sends tool-result images (that
@@ -358,7 +364,7 @@ max_request_bytes = 8388608
 
 ### `effort`
 
-One knob for reasoning effort across every backend: Claude sends it as `output_config.effort` (`claude-subscription` under the `effort-2025-11-24` beta, `anthropic-messages` directly), `openai-chat-completions` as `reasoning_effort` (with `max_completion_tokens` for the output cap), and the two Responses backends as `reasoning.effort` (with `max_output_tokens`).
+One knob for reasoning effort across every backend that has a field for one: Claude sends it as `output_config.effort` (`claude-subscription` under the `effort-2025-11-24` beta, `anthropic-messages` directly), `openai-chat-completions` as `reasoning_effort` (with `max_completion_tokens` for the output cap), the two Responses backends as `reasoning.effort` (with `max_output_tokens`), and `gemini-interactions` as `generation_config.thinking_level` (with `generation_config.max_output_tokens`). `google-ai-subscription` has none: a model id there carries its tier (`gemini-4-neon-high`), so the key is refused on such a profile.
 
 **When unset the field is omitted, and the provider applies its own default. `claude-subscription` is the exception: it sends `medium`, Claude Code's default for Opus 5.5.** That is the point of leaving it unset: effort is a request parameter the provider owns, and omitting it is how you ask for whatever that provider considers right. Meka picks no tier of its own, because it cannot know which tiers a given endpoint implements: `anthropic-messages` and `openai-chat-completions` reach any compatible server, including local ones serving weights that never had a reasoning knob, and a tier the backend doesn't implement is a rejected request rather than a graceful ignore.
 
@@ -388,15 +394,15 @@ vision  = false
 ### `deferred_tools`
 
 How a request carries the tools the agent has not loaded: `native` or `append`. Every backend but
-`openai-chat-completions` reads it. Under `append` a deferred tool is absent from the request until
+`openai-chat-completions`, `gemini-interactions` and `google-ai-subscription` reads it; those three always append. Under `append` a deferred tool is absent from the request until
 `tool_load` adds its schema to the `tools` array; the array heads the cached prefix, so the request
 after a load rewrites the whole cache once. Under `native` every deferred tool is declared from the
 first request with `defer_loading`, the array never changes, and `tool_load` and `tool_search`
 answer with a reference the endpoint expands in place: Anthropic's `tool_reference` block on
 `anthropic-messages` and `claude-subscription`; on `openai-responses` and `chatgpt-subscription`
 the endpoint's own `tool_search` item, which replaces the two discovery tools there and takes a
-`query` to find or a list of `names` to load. Unset is `native` on the two subscription backends
-and on `anthropic-messages` and `openai-responses` without a `base_url`, and `append` elsewhere: a
+`query` to find or a list of `names` to load. Unset is `native` on `claude-subscription` and
+`chatgpt-subscription` and on `anthropic-messages` and `openai-responses` without a `base_url`, and `append` elsewhere: a
 gateway that ignores `defer_loading` accepts it silently and shows the model every deferred schema
 from the first request, which costs more than `append` and is invisible. Whether a gateway honors
 it varies by model and by the upstream it routes a request to, so check a profile before setting
@@ -457,8 +463,8 @@ cache write equal to the cache read on every turn with no live input, and a `/st
 twice the real occupancy, since the two tiers are counted as separate tokens. Such a profile sets
 `false`, which sends no breakpoint at all and leaves the endpoint's own implicit caching to work; a
 Claude model on the same account keeps the default. The other backends never read it:
-`claude-subscription` pins its own breakpoint and the OpenAI wires have none, so `meka profile add
---cache-control` and `meka profile set` refuse it for them.
+`claude-subscription` pins its own breakpoint and the OpenAI and Google wires have none, so
+`meka profile add --cache-control` and `meka profile set` refuse it for them.
 
 ```toml
 [profiles.gemini]
@@ -507,11 +513,12 @@ its summary and reasoning text without the seal.
 
 ### `reasoning_summary`
 
-`openai-responses` only. Whether the request asks for `reasoning.summary`, the digest of the
-model's reasoning Meka shows as its thinking. Defaults to `true`. A model or endpoint that rejects
-the field sets it `false`, as a model that does not reason does on OpenAI's API, and the thinking
-then shows only what the endpoint streams unasked (vLLM and Ollama stream their reasoning text
-either way).
+`openai-responses` and `gemini-interactions` only. Whether the request asks for the digest of the
+model's reasoning Meka shows as its thinking: `reasoning.summary: "auto"` on `openai-responses`,
+`generation_config.thinking_summaries: "auto"` on `gemini-interactions`. Defaults to `true`. A
+model or endpoint that rejects the field sets it `false`, as a model that does not reason does on
+OpenAI's API, and the thinking then shows only what the endpoint streams unasked (vLLM and Ollama
+stream their reasoning text either way).
 
 ```toml
 [profiles.gpt41]
@@ -542,8 +549,8 @@ cyber_access_program = "daybreak_blue"
 
 ### `parameters`
 
-`anthropic-messages`, `openai-chat-completions` and `openai-responses` only. Fields Meka adds to
-every request the profile makes, sent as written: sampling settings such as `temperature` and
+`anthropic-messages`, `openai-chat-completions`, `openai-responses` and `gemini-interactions` only.
+Fields Meka adds to every request the profile makes, sent as written: sampling settings such as `temperature` and
 `top_p`, and anything else the endpoint accepts, a server's own extensions included. Each key is
 one top-level field of the request body, spelled as the provider's API reference spells it, and
 its value is any TOML value: a string, a number, a boolean, an array or a table. Meka reads none
@@ -570,15 +577,28 @@ it writes. A server's other name for one of them is not refused: on a server tha
 `max_tokens` and not `max_completion_tokens`, leave `max_output_tokens` unset and send
 `max_tokens` here.
 
+Where an API keeps its own fields and Meka's inside one object, that object is shared key by key.
+`gemini-interactions` is the case: its sampling fields sit in `generation_config` beside the
+`thinking_level`, `thinking_summaries` and `max_output_tokens` Meka writes there, so the table
+takes every key but those three, each refused naming its profile field, and Meka adds the rest to
+the object it sends:
+
+```toml
+[profiles.gemini.parameters.generation_config]
+temperature = 0.3
+top_p       = 0.95
+```
+
 The parameters go out on every request the profile makes, compaction summaries and sub-agents on
 the profile included. A value JSON cannot carry is refused: a date or time, and `nan` or `inf`.
-The two subscription backends read no `parameters`, because their request is the official
+The subscription backends read no `parameters`, because their request is the official
 client's; a table on such a profile is reported at startup and refused by `meka profile add` and
 `meka profile set`.
 
 Set one field with `meka profile set <name> parameters.<field> <value>`, the value a TOML literal
 (`0.6`, `true`, `'"text"'`, `'["a", "b"]'`, `'{ order = ["x"] }'`), or on `meka profile add` with
-`--parameter <field>=<value>`, repeatable.
+`--parameter <field>=<value>`, repeatable. A table such as `generation_config` is one field, set
+whole: `meka profile set <name> parameters.generation_config '{ temperature = 0.3 }'`.
 
 ## `[mcp]`
 

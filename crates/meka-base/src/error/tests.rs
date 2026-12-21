@@ -246,6 +246,9 @@ fn a_stream_error_is_retryable_only_for_a_documented_transient_code() {
         "server_error",
         "rate_limit_exceeded",
         "overloaded",
+        "service_unavailable",
+        "deadline_exceeded",
+        "too_many_requests",
     ] {
         assert!(
             matches!(
@@ -295,6 +298,17 @@ fn provider_http_error_maps_overflow() {
         provider_http_error(
             reqwest::StatusCode::BAD_REQUEST,
             r#"{"error":{"code":"context_length_exceeded"}}"#,
+            None,
+            ProviderRequest::Completion,
+            None
+        ),
+        MekaError::ContextOverflow(_)
+    ));
+    // Gemini: 400 invalid_request, the body of the `overflow` capture.
+    assert!(matches!(
+        provider_http_error(
+            reqwest::StatusCode::BAD_REQUEST,
+            r#"{"error":{"message":"The input token count exceeds the maximum number of tokens allowed (1048576).","code":"invalid_request"}}"#,
             None,
             ProviderRequest::Completion,
             None
@@ -393,9 +407,9 @@ fn a_402_is_exhausted_on_any_endpoint() {
     }
 }
 
-/// The codes the Codex client reads off a 429, as `type` or as `code`, are exhaustion, and a
-/// body's `resets_at` is the reset; a 429 naming none of them is the rate limit it always was,
-/// whatever its message says.
+/// The codes the Codex client reads off a 429 and the Interactions API's `quota_exceeded`, as
+/// `type` or as `code`, are exhaustion, and a body's `resets_at` is the reset; a 429 naming none of
+/// them is the rate limit it always was, whatever its message says.
 #[test]
 fn a_documented_quota_code_on_a_429_is_exhausted_with_its_reset() {
     let now = std::time::SystemTime::now()
@@ -410,6 +424,7 @@ fn a_documented_quota_code_on_a_429_is_exhausted_with_its_reset() {
         "organization_spend_limit_exceeded",
         "project_spend_limit_exceeded",
         "organization_usage_limit_exceeded",
+        "quota_exceeded",
     ] {
         for key in ["type", "code"] {
             let body = format!(
@@ -454,6 +469,142 @@ fn a_documented_quota_code_on_a_429_is_exhausted_with_its_reset() {
             None,
         ),
         MekaError::RetryableProvider { .. }
+    ));
+}
+
+/// A rejection as Cloud Code words one for a Google AI subscription: a `google.rpc.Status` whose
+/// `details` hold an `ErrorInfo` naming `reason` and, when `retry_delay` is given, a `RetryInfo`
+/// stating it. The shape is the one other readers of this wire handle; none was captured.
+fn cloud_code_rejection(
+    code: u16,
+    status: &str,
+    reason: &str,
+    retry_delay: Option<&str>,
+) -> String {
+    let mut details = vec![serde_json::json!({
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "reason": reason,
+        "domain": "cloudcode-pa.googleapis.com",
+        "metadata": {"model": "gemini-4-neon-high"},
+    })];
+    if let Some(retry_delay) = retry_delay {
+        details.push(serde_json::json!({
+            "@type": "type.googleapis.com/google.rpc.RetryInfo",
+            "retryDelay": retry_delay,
+        }));
+    }
+    serde_json::json!({"error": {
+        "code": code,
+        "message": "You have exhausted your capacity on this model.",
+        "status": status,
+        "details": details,
+    }})
+    .to_string()
+}
+
+/// Cloud Code names a spent window or spent credits as an `ErrorInfo` reason among the error's
+/// `details`: a 429 carrying one is exhaustion, its reset the `RetryInfo` delay beside it, which
+/// stands over `Retry-After` as a body's `resets_at` does, and `Retry-After` where there is none.
+#[test]
+fn a_quota_reason_among_the_details_of_a_429_is_exhausted_with_its_retry_delay() {
+    for reason in ["QUOTA_EXHAUSTED", "INSUFFICIENT_G1_CREDITS_BALANCE"] {
+        let exhausted = |retry_delay: Option<&str>| {
+            provider_http_error(
+                reqwest::StatusCode::TOO_MANY_REQUESTS,
+                &cloud_code_rejection(429, "RESOURCE_EXHAUSTED", reason, retry_delay),
+                Some(Duration::from_secs(5)),
+                ProviderRequest::Completion,
+                None,
+            )
+        };
+        assert!(
+            matches!(
+                exhausted(Some("12.5s")),
+                MekaError::ProviderExhausted { resets_after: Some(after), .. }
+                    if after == Duration::from_millis(12_500)
+            ),
+            "{reason}"
+        );
+        assert!(
+            matches!(
+                exhausted(None),
+                MekaError::ProviderExhausted { resets_after: Some(after), .. }
+                    if after == Duration::from_secs(5)
+            ),
+            "{reason}"
+        );
+    }
+}
+
+/// A 429 whose reason is no quota code stays the rate limit it is, whatever its message says,
+/// waited out for the `RetryInfo` delay where no `Retry-After` header states one. A delay that is
+/// no duration states nothing.
+#[test]
+fn any_other_429_stays_retryable_with_the_body_s_delay() {
+    let retried =
+        |retry_delay: Option<&str>, retry_after: Option<Duration>| match provider_http_error(
+            reqwest::StatusCode::TOO_MANY_REQUESTS,
+            &cloud_code_rejection(
+                429,
+                "RESOURCE_EXHAUSTED",
+                "RATE_LIMIT_EXCEEDED",
+                retry_delay,
+            ),
+            retry_after,
+            ProviderRequest::Completion,
+            None,
+        ) {
+            MekaError::RetryableProvider { retry_after, .. } => retry_after,
+            other => panic!("{retry_delay:?}: {other:?}"),
+        };
+    assert_eq!(retried(Some("3s"), None), Some(Duration::from_secs(3)));
+    assert_eq!(
+        retried(Some("0.250s"), None),
+        Some(Duration::from_millis(250))
+    );
+    assert_eq!(
+        retried(Some("3s"), Some(Duration::from_secs(7))),
+        Some(Duration::from_secs(7))
+    );
+    assert_eq!(retried(None, None), None);
+    for unread in ["soon", "-3s", "3"] {
+        assert_eq!(retried(Some(unread), None), None, "{unread}");
+    }
+}
+
+/// A 403 is permanent and its body is shown whole: a suspended account's names the reason and the
+/// address of the appeal the person has to make, and a quota reason on it changes nothing.
+#[test]
+fn a_403_is_permanent_and_shown_whole() {
+    let body = serde_json::json!({"error": {
+        "code": 403,
+        "message": "This account has been suspended.",
+        "status": "PERMISSION_DENIED",
+        "details": [{
+            "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+            "reason": "TOS_VIOLATION",
+            "domain": "cloudcode-pa.googleapis.com",
+            "metadata": {"appeal_url": "https://antigravity.google/appeal"},
+        }],
+    }})
+    .to_string();
+    for request in [ProviderRequest::Completion, ProviderRequest::Auxiliary] {
+        match provider_http_error(reqwest::StatusCode::FORBIDDEN, &body, None, request, None) {
+            MekaError::Provider(message) => {
+                assert!(message.ends_with(&body), "{request:?}: {message}");
+            }
+            other => panic!("{request:?}: {other:?}"),
+        }
+    }
+    assert!(matches!(
+        provider_http_error(
+            reqwest::StatusCode::FORBIDDEN,
+            &cloud_code_rejection(403, "PERMISSION_DENIED", "QUOTA_EXHAUSTED", Some("9s")),
+            None,
+            ProviderRequest::Completion,
+            None,
+        ),
+        MekaError::Provider(_)
     ));
 }
 
@@ -1109,6 +1260,7 @@ fn the_overflow_phrases_are_read_on_a_4xx_and_not_on_a_5xx() {
         "context length exceeded",
         "maximum context length",
         "exceeds the maximum context",
+        "input token count exceeds the maximum number of tokens",
     ] {
         assert!(
             matches!(
@@ -1137,6 +1289,67 @@ fn the_overflow_phrases_are_read_on_a_4xx_and_not_on_a_5xx() {
         ),
         "413 is a status rather than a guess, so it needs no phrase"
     );
+}
+
+/// Google words an overflow two ways. The Interactions API's is captured: "The input token count
+/// exceeds the maximum number of tokens allowed (1048576)." `generateContent` states the count
+/// between the two halves; that wording is the one other readers of the wire hold in their
+/// fixtures, and none was captured on Cloud Code. Either on a 400 is a context overflow, neither on
+/// a 5xx, and one half alone is no overflow: an output cap above a model's ceiling exceeds a
+/// maximum number of tokens too.
+#[test]
+fn both_of_google_s_overflow_wordings_are_an_overflow_on_a_400() {
+    let wordings = [
+        r#"{"error":{"message":"The input token count exceeds the maximum number of tokens allowed (1048576).","code":"invalid_request"}}"#,
+        r#"{"error":{"code":400,"message":"The input token count (1196265) exceeds the maximum number of tokens allowed (1048575).","status":"INVALID_ARGUMENT"}}"#,
+    ];
+    for wording in wordings {
+        assert!(
+            matches!(
+                provider_http_error(
+                    reqwest::StatusCode::BAD_REQUEST,
+                    wording,
+                    None,
+                    ProviderRequest::Completion,
+                    None
+                ),
+                MekaError::ContextOverflow(_)
+            ),
+            "{wording}"
+        );
+        assert!(
+            matches!(
+                provider_http_error(
+                    reqwest::StatusCode::SERVICE_UNAVAILABLE,
+                    wording,
+                    None,
+                    ProviderRequest::Completion,
+                    None
+                ),
+                MekaError::RetryableProvider { .. }
+            ),
+            "{wording}"
+        );
+    }
+    // Two made-up sentences that hold one half each.
+    for half in [
+        r#"{"error":{"code":400,"message":"The input token count (12) is below the minimum.","status":"INVALID_ARGUMENT"}}"#,
+        r#"{"error":{"code":400,"message":"max_output_tokens (99999) exceeds the maximum number of tokens allowed (65536).","status":"INVALID_ARGUMENT"}}"#,
+    ] {
+        assert!(
+            matches!(
+                provider_http_error(
+                    reqwest::StatusCode::BAD_REQUEST,
+                    half,
+                    None,
+                    ProviderRequest::Completion,
+                    None
+                ),
+                MekaError::InvalidRequest(_)
+            ),
+            "{half}"
+        );
+    }
 }
 
 /// The body is the tail of the message, so whitespace on it is whitespace on the console line.

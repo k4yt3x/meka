@@ -296,6 +296,116 @@ async fn every_tool_with_arguments_can_show_a_primary_param() {
     }
 }
 
+/// Every built-in's schema converts to the `Schema` a `google-ai-subscription` request declares it
+/// with: an object, holding at every depth only keys that message has a field for and types under
+/// the names it gives them, with every property the tool declares still declared.
+///
+/// The sweep is over the whole registry, and asserts it saw every name, for the reason
+/// `every_tool_with_arguments_can_show_a_primary_param` gives.
+#[tokio::test]
+async fn every_builtin_schema_converts_to_a_gemini_schema() {
+    /// The fields of Gemini's `Schema` message a converted schema may hold.
+    const SCHEMA_FIELDS: &[&str] = &[
+        "type",
+        "description",
+        "title",
+        "format",
+        "enum",
+        "properties",
+        "required",
+        "items",
+        "nullable",
+        "anyOf",
+        "minimum",
+        "maximum",
+        "pattern",
+        "default",
+        "example",
+        "minItems",
+        "maxItems",
+        "minLength",
+        "maxLength",
+        "minProperties",
+        "maxProperties",
+    ];
+    const TYPES: &[&str] = &["OBJECT", "STRING", "INTEGER", "NUMBER", "BOOLEAN", "ARRAY"];
+
+    fn assert_is_a_gemini_schema(tool: &str, path: &str, schema: &serde_json::Value) {
+        let object = schema
+            .as_object()
+            .unwrap_or_else(|| panic!("{tool}: {path} is not an object: {schema}"));
+        for (key, value) in object {
+            assert!(
+                SCHEMA_FIELDS.contains(&key.as_str()),
+                "{tool}: {path} holds `{key}`, which the message has no field for"
+            );
+            match key.as_str() {
+                "type" => assert!(
+                    value.as_str().is_some_and(|name| TYPES.contains(&name)),
+                    "{tool}: {path} names the type {value}"
+                ),
+                "properties" => {
+                    for (name, property) in value.as_object().expect("properties") {
+                        assert_is_a_gemini_schema(tool, &format!("{path}.{name}"), property);
+                    }
+                }
+                "items" => assert_is_a_gemini_schema(tool, &format!("{path}[]"), value),
+                "anyOf" => {
+                    for alternative in value.as_array().expect("alternatives") {
+                        assert_is_a_gemini_schema(tool, &format!("{path}|"), alternative);
+                    }
+                }
+                "minItems" | "maxItems" | "minLength" | "maxLength" | "minProperties"
+                | "maxProperties" => assert!(
+                    value
+                        .as_str()
+                        .is_some_and(|limit| limit.parse::<u64>().is_ok()),
+                    "{tool}: {path}.{key} is {value}, not an int64 as a string"
+                ),
+                _ => {}
+            }
+        }
+    }
+
+    let registry = registry_with_every_builtin().await;
+    let loaded: Vec<String> = MCP_META_TOOL_NAMES.iter().map(|n| n.to_string()).collect();
+
+    let mut swept: HashSet<String> = HashSet::new();
+    for definition in registry.definitions_active_with_loaded(&loaded) {
+        swept.insert(definition.name.clone());
+        let converted = meka_provider::gemini_schema_for_test(&definition.parameters);
+        assert_eq!(
+            converted.get("type"),
+            Some(&serde_json::json!("OBJECT")),
+            "{}",
+            definition.name
+        );
+        assert_is_a_gemini_schema(&definition.name, "parameters", &converted);
+        // Nothing a call needs is lost on the way: every property the tool declares is still
+        // declared.
+        let declared = |schema: &serde_json::Value| {
+            schema
+                .get("properties")
+                .and_then(|properties| properties.as_object())
+                .map(|properties| properties.keys().cloned().collect::<Vec<_>>())
+                .unwrap_or_default()
+        };
+        assert_eq!(
+            declared(&converted),
+            declared(&definition.parameters),
+            "{}",
+            definition.name
+        );
+    }
+
+    for name in BUILTIN_TOOL_NAMES {
+        assert!(
+            swept.contains(*name),
+            "{name} was never examined: `registry_with_every_builtin` does not register it"
+        );
+    }
+}
+
 /// A registry holding every name in [`BUILTIN_TOOL_NAMES`], for tests that must not silently
 /// skip a family.
 ///

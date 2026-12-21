@@ -210,6 +210,7 @@ async fn run_add(
         api_key_stdin,
         settings.client_id.as_deref(),
         settings.oauth_token_url.as_deref(),
+        base_url.as_deref(),
     )
     .await?;
 
@@ -261,6 +262,7 @@ async fn run_login(
         api_key_stdin,
         account.client_id.as_deref(),
         account.oauth_token_url.as_deref(),
+        account.base_url.as_deref(),
     )
     .await?;
     // Against the file as it stands once the person is done, which the browser step may have
@@ -399,13 +401,19 @@ async fn acquire_credential(
     // reason `client_id` is: a value that overrides a constant has to override it everywhere the
     // constant appears, the mint included.
     oauth_token_url: Option<&str>,
+    // The account's `base_url`, or `None` for the backend's own: where a login that ends on a
+    // request to the account's endpoint sends it.
+    base_url: Option<&str>,
 ) -> anyhow::Result<AuthCredential> {
     match credential_kind(backend) {
-        CredentialKind::ClaudeLogin | CredentialKind::ChatGptLogin => {
+        CredentialKind::ClaudeLogin
+        | CredentialKind::ChatGptLogin
+        | CredentialKind::GoogleAiLogin => {
             browser_login(
                 backend,
                 client_id,
                 oauth_token_url,
+                base_url,
                 BROWSER_LOGIN_WAIT,
                 &crate::cli::TerminalLogin,
             )
@@ -575,7 +583,7 @@ pub(super) fn prompt_line(prompt: &str) -> io::Result<String> {
 /// still speaks. The menu entries, in the order they are offered. Separate from [`prompt_backend`]
 /// so a test can check it against [`config::Backend::ALL`]: this is the last hand-written backend
 /// list, and a backend missing from it is simply never offered interactively, with nothing failing.
-fn backend_menu() -> [(config::Backend, &'static str); 5] {
+fn backend_menu() -> [(config::Backend, &'static str); 7] {
     [
         (
             config::Backend::ClaudeSubscription,
@@ -596,6 +604,14 @@ fn backend_menu() -> [(config::Backend, &'static str); 5] {
         (
             config::Backend::OpenAiResponses,
             "OpenAI-compatible Responses API key",
+        ),
+        (
+            config::Backend::GoogleAiSubscription,
+            "Google AI subscription login",
+        ),
+        (
+            config::Backend::GeminiInteractions,
+            "Gemini Interactions API key",
         ),
     ]
 }

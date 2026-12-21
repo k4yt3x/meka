@@ -368,6 +368,7 @@ enum Flow {
         began: LoginTerms,
         client_id: Option<String>,
         oauth_token_url: Option<String>,
+        base_url: Option<String>,
     },
     Server {
         name: String,
@@ -393,11 +394,13 @@ impl Flow {
                 began,
                 client_id,
                 oauth_token_url,
+                base_url,
             } => {
                 let credential = account::browser_login(
                     backend,
                     client_id.as_deref(),
                     oauth_token_url.as_deref(),
+                    base_url.as_deref(),
                     ACCOUNT_LOGIN_LIFETIME,
                     prompt.as_ref(),
                 )
@@ -442,8 +445,8 @@ impl Flow {
 }
 
 /// An account flow's failure as the error it ends the login with, logged once as HTTP logs it: a
-/// rejection in the authorization server's own words, an exchange with no answer Meka can read
-/// as the endpoint's, every other as Meka's own sentence about what the person did.
+/// rejection in the authorization server's own words, a request of the login with no answer Meka
+/// can use as the endpoint's, every other as Meka's own sentence about what the person did.
 fn account_failure(account: &str, error: &anyhow::Error) -> MekaError {
     if error.downcast_ref::<account::ExchangeRejected>().is_some() {
         tracing::warn!("the browser login for '{account}' failed: {error}");
@@ -452,7 +455,9 @@ fn account_failure(account: &str, error: &anyhow::Error) -> MekaError {
             message: error.to_string(),
         }
     } else if error.downcast_ref::<account::ExchangeFailed>().is_some() {
-        tracing::warn!("the token exchange for '{account}' failed: {error}");
+        tracing::warn!(
+            "a request of the browser login for '{account}' got no answer Meka can use: {error}"
+        );
         MekaError::AccountLoginUnanswered {
             account: account.to_string(),
         }
@@ -490,6 +495,7 @@ impl Runtime {
                     began: LoginTerms::of(configured),
                     client_id: configured.client_id.clone(),
                     oauth_token_url: configured.oauth_token_url.clone(),
+                    base_url: configured.base_url.clone(),
                 }
             }
             LoginSubject::Server(name) => {

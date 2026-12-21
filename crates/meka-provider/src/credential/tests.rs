@@ -315,6 +315,16 @@ fn an_unlabeled_expiry_is_refreshed_rather_than_trusted_forever() {
 }
 /// And "due" has to stay a one-shot.
 ///
+/// A refresh that states a lifetime is believed: the token expires that long after the refresh, and
+/// the assumed hour is for one that states none.
+#[test]
+fn a_refresh_s_stated_lifetime_is_believed() {
+    let now = 1_700_000_000_000;
+    assert_eq!(refreshed_expiry(now, Some(120)), now + 120_000);
+    assert_eq!(refreshed_expiry(now, Some(86_400)), now + 86_400_000);
+    assert_eq!(refreshed_expiry(now, None), oauth_assumed_expiry(now));
+}
+
 /// Handed straight back out of a refresh whose issuer stated no expiry, `None` makes the token
 /// due again the instant it arrives, so every request re-enters the slow path -- credential
 /// write lock, database re-read, full OAuth round trip -- serialized, rotating the refresh

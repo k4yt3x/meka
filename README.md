@@ -24,7 +24,8 @@ A general-purpose AI agent harness.
 - **Anthropic Messages**: Anthropic's own API. Also served by Bedrock, LiteLLM, Ollama, and others.
 - **OpenAI Chat Completions**: the industry standard. Supported by almost every provider.
 - **OpenAI Responses**: OpenAI's agent-oriented interface, recommended for new projects.
-- **Claude subscription** / **ChatGPT subscription**: sign in with your subscription plan.
+- **Gemini Interactions**: Google's Interactions API, for Gemini models with an API key.
+- **Claude subscription** / **ChatGPT subscription** / **Google AI subscription**: sign in with your subscription plan.
 
 ## Interfaces
 

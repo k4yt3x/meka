@@ -191,6 +191,37 @@ fn format_account_usage_shows_enabled_extra_usage() {
     );
 }
 
+/// A listing's bars start in one column however long its labels run, the widest being one of
+/// two-column characters, which takes more columns than it has characters.
+#[test]
+fn usage_bars_stay_in_one_column_when_a_label_runs_long() {
+    let window = |label: &str| meka_provider::UsageWindow {
+        label: label.into(),
+        used_percent: 40.0,
+        resets_at: None,
+    };
+    let usage = meka_provider::AccountUsage {
+        windows: vec![
+            window("Gemini Models: 5h"),
+            window("Claude and GPT models: weekly"),
+            window("双子座和其他所有的模型: 每周的用量上限"),
+        ],
+        extra_usage: None,
+        note: None,
+    };
+    let out = format_account_usage(&usage);
+    let bar_columns: Vec<usize> = out
+        .lines()
+        .filter_map(|line| line.split_once('['))
+        .map(|(before, _)| meka_base::text::display_width(before))
+        .collect();
+    assert_eq!(bar_columns.len(), 3, "got: {out:?}");
+    assert!(
+        bar_columns.iter().all(|column| *column == bar_columns[0]),
+        "got: {out:?}"
+    );
+}
+
 /// A turn whose last reply was cut, declined or stopped for a reason Meka has no class for says
 /// so where the row would otherwise call it finished, since its last answer reads as complete.
 #[test]
