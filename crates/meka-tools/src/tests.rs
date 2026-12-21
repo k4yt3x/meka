@@ -298,7 +298,11 @@ async fn every_tool_with_arguments_can_show_a_primary_param() {
 
 /// Every built-in's schema converts to the `Schema` a `google-ai-subscription` request declares it
 /// with: an object, holding at every depth only keys that message has a field for and types under
-/// the names it gives them, with every property the tool declares still declared.
+/// the names it gives them, with every property the tool declares still declared. And one the
+/// endpoint takes, which rejects a whole request over one declaration it faults: `items` on an
+/// array alone and on every array, `properties` and `required` on an object alone, every required
+/// name a declared property and every property named, every `enum` a list of strings none of which
+/// is empty, every size limit an int64.
 ///
 /// The sweep is over the whole registry, and asserts it saw every name, for the reason
 /// `every_tool_with_arguments_can_show_a_primary_param` gives.
@@ -328,12 +332,42 @@ async fn every_builtin_schema_converts_to_a_gemini_schema() {
         "minProperties",
         "maxProperties",
     ];
-    const TYPES: &[&str] = &["OBJECT", "STRING", "INTEGER", "NUMBER", "BOOLEAN", "ARRAY"];
+    const TYPES: &[&str] = &[
+        "OBJECT", "STRING", "INTEGER", "NUMBER", "BOOLEAN", "ARRAY", "NULL",
+    ];
 
     fn assert_is_a_gemini_schema(tool: &str, path: &str, schema: &serde_json::Value) {
         let object = schema
             .as_object()
             .unwrap_or_else(|| panic!("{tool}: {path} is not an object: {schema}"));
+        let kind = object.get("type").and_then(|kind| kind.as_str());
+        assert_eq!(
+            object.contains_key("items"),
+            kind == Some("ARRAY"),
+            "{tool}: {path} is {kind:?}, and only an array holds `items`, as every array does"
+        );
+        for key in ["properties", "required"] {
+            assert!(
+                !object.contains_key(key) || kind == Some("OBJECT"),
+                "{tool}: {path} is {kind:?} and holds `{key}`, which only an object does"
+            );
+        }
+        for name in object
+            .get("required")
+            .and_then(|required| required.as_array())
+            .into_iter()
+            .flatten()
+        {
+            let declared = name.as_str().is_some_and(|name| {
+                object
+                    .get("properties")
+                    .is_some_and(|properties| properties.get(name).is_some())
+            });
+            assert!(
+                declared,
+                "{tool}: {path} requires {name}, which it does not declare"
+            );
+        }
         for (key, value) in object {
             assert!(
                 SCHEMA_FIELDS.contains(&key.as_str()),
@@ -346,6 +380,10 @@ async fn every_builtin_schema_converts_to_a_gemini_schema() {
                 ),
                 "properties" => {
                     for (name, property) in value.as_object().expect("properties") {
+                        assert!(
+                            !name.is_empty(),
+                            "{tool}: {path} declares a nameless property"
+                        );
                         assert_is_a_gemini_schema(tool, &format!("{path}.{name}"), property);
                     }
                 }
@@ -355,11 +393,21 @@ async fn every_builtin_schema_converts_to_a_gemini_schema() {
                         assert_is_a_gemini_schema(tool, &format!("{path}|"), alternative);
                     }
                 }
+                "enum" => assert!(
+                    value.as_array().is_some_and(|values| values
+                        .iter()
+                        .all(|value| value.as_str().is_some_and(|value| !value.is_empty()))),
+                    "{tool}: {path}.enum is {value}, not a list of strings that say something"
+                ),
+                "description" | "title" | "format" | "pattern" => assert!(
+                    value.is_string(),
+                    "{tool}: {path}.{key} is {value}, not a string"
+                ),
                 "minItems" | "maxItems" | "minLength" | "maxLength" | "minProperties"
                 | "maxProperties" => assert!(
                     value
                         .as_str()
-                        .is_some_and(|limit| limit.parse::<u64>().is_ok()),
+                        .is_some_and(|limit| limit.parse::<i64>().is_ok_and(|limit| limit >= 0)),
                     "{tool}: {path}.{key} is {value}, not an int64 as a string"
                 ),
                 _ => {}

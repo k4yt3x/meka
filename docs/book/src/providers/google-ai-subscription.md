@@ -154,9 +154,13 @@ follows in the next user content, since a function response holds text alone.
 **Auth:** `Authorization: Bearer <access token>`
 **Streaming:** SSE, always. A non-streaming completion folds the stream internally.
 
-Tools are declared as Gemini's `Schema`, not JSON Schema: types in upper case, size limits as
-strings, a `$ref` inlined, and every key that message has no field for (`additionalProperties` among
-them) left out. A reference that leads back to itself is declared as a plain object. So are the
+Tools are declared as Gemini's `Schema`, not JSON Schema: types in upper case, size limits and
+`enum` values as strings, a list of types as alternatives (`anyOf`), a `$ref` inlined, and every key
+that message has no field for (`additionalProperties` among them) left out. The endpoint rejects a
+whole request over one declaration it faults, so what it would fault is left out as well: a value
+of another JSON type than its field's, `items` on anything but an array, `properties` and `required`
+on anything but an object, a required name no property declares. An array that says nothing of its
+items takes any. A reference that leads back to itself is declared as a plain object. So are the
 deepest references of a schema whose definitions, written in place of every reference, would pass a
 bound (64 KiB, or four times the schema's own size where that is more): the nearest are followed
 first, and the properties around a reference keep their own types.

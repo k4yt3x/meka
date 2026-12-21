@@ -2,25 +2,45 @@
 //! form, which is not JSON Schema.
 //!
 //! A tool's definition holds JSON Schema. The message names its types in upper case, holds its size
-//! limits as int64 fields, which JSON writes as decimal strings, has one field where JSON Schema
-//! has `anyOf` and `oneOf`, and has no field for a reference, a constant or a list of types. The
-//! conversion is total: whatever the message has no field for is left out, never refused, since a
-//! tool an MCP server defines is not Meka's to refuse and the endpoint judges what it is sent.
+//! limits as int64 fields, which JSON writes as decimal strings, lists the values of an `enum` as
+//! strings whatever their type, has one field where JSON Schema has `anyOf` and `oneOf`, and has no
+//! field for a reference, a constant or a list of types. The conversion is total: whatever the
+//! message has no field for is left out, never refused, since a tool an MCP server defines is not
+//! Meka's to refuse.
+//!
+//! What it writes is held to what the endpoint's validator requires of a declaration, since the
+//! endpoint rejects the whole request over one declaration it faults, and one tool's schema would
+//! fail every turn of a session that declares the tool. The validator faults a value of another
+//! JSON type than its field's, a type it has no name for, `items` on anything but an array and an
+//! array without them, `properties` and `required` on anything but an object, a required name no
+//! property declares, a property with no name, an `enum` value that is the empty string, and a size
+//! limit past an int64: each as Google's `generateContent` answered when asked on 2026-12-21. So a
+//! value its field cannot hold is left out, and the keys tied to a type are written on that type
+//! alone ([`settle`]). Nesting alone is not held to the endpoint's bound, 64 message levels, which
+//! a schema reaches some thirty objects deep.
 
-/// The keys the message has a field of the same name and form for, which go as they are.
-const KEPT: [&str; 11] = [
-    "description",
-    "title",
-    "format",
-    "enum",
-    "required",
-    "nullable",
-    "minimum",
-    "maximum",
-    "pattern",
-    "default",
-    "example",
+/// The message's types, under the names JSON Schema gives them.
+const TYPES: [(&str, &str); 7] = [
+    ("string", "STRING"),
+    ("number", "NUMBER"),
+    ("integer", "INTEGER"),
+    ("boolean", "BOOLEAN"),
+    ("array", "ARRAY"),
+    ("object", "OBJECT"),
+    ("null", "NULL"),
 ];
+
+/// The keys the message has a string field of the same name for.
+const STRINGS: [&str; 4] = ["description", "title", "format", "pattern"];
+
+/// The keys the message has a number field of the same name for.
+const NUMBERS: [&str; 2] = ["minimum", "maximum"];
+
+/// The keys the message has a field of the same name for that holds any value.
+const VALUES: [&str; 2] = ["default", "example"];
+
+/// The keys the endpoint ties to one type: `items` to an array, the other two to an object.
+const TIED: [&str; 3] = ["items", "properties", "required"];
 
 /// The size limits, which the message holds as int64 and its JSON form writes as strings.
 const LIMITS: [&str; 6] = [
@@ -196,6 +216,95 @@ fn convert(
     converted
 }
 
+/// The message's name for the type JSON Schema calls `name`, in whatever case; `None` for a name
+/// the message has no type for.
+fn message_type(name: &str) -> Option<&'static str> {
+    TYPES
+        .iter()
+        .find(|(json, _)| json.eq_ignore_ascii_case(name))
+        .map(|(_, message)| *message)
+}
+
+/// The types a schema states, as the message names them, and whether it lists `null` beside them: a
+/// list that names `null` is its other types made nullable, where `null` stated alone is a type.
+fn stated_types(object: &serde_json::Map<String, serde_json::Value>) -> (Vec<&'static str>, bool) {
+    match object.get("type") {
+        Some(serde_json::Value::String(name)) => (message_type(name).into_iter().collect(), false),
+        Some(serde_json::Value::Array(names)) => {
+            let mut types = Vec::new();
+            let mut nullable = false;
+            for kind in names
+                .iter()
+                .filter_map(serde_json::Value::as_str)
+                .filter_map(message_type)
+            {
+                if kind == "NULL" {
+                    nullable = true;
+                } else if !types.contains(&kind) {
+                    types.push(kind);
+                }
+            }
+            (types, nullable)
+        }
+        _ => (Vec::new(), false),
+    }
+}
+
+/// The values of an `enum` as the message lists them, which is as strings: a string as it is, and a
+/// number or a boolean as its JSON text, the way the message's own documentation lists the values
+/// of an integer. Anything else is no value the message can list, and neither is the empty string,
+/// which the endpoint rejects as one. A list left with none is not written.
+fn enum_values(members: &[serde_json::Value]) -> Option<serde_json::Value> {
+    use serde_json::Value;
+    let values: Vec<Value> = members
+        .iter()
+        .filter_map(|member| match member {
+            Value::String(text) => Some(text.clone()),
+            Value::Number(_) | Value::Bool(_) => Some(member.to_string()),
+            _ => None,
+        })
+        .filter(|value| !value.is_empty())
+        .map(Value::String)
+        .collect();
+    (!values.is_empty()).then_some(Value::Array(values))
+}
+
+/// Hold `schema`, a schema as it is written, to what the endpoint requires of the keys it ties to a
+/// type: `items` on an array alone, and on every array, where one that says nothing of its items
+/// takes any; `properties` and `required` on an object alone, every required name one of a property
+/// it declares.
+fn settle(schema: &mut serde_json::Map<String, serde_json::Value>) {
+    use serde_json::Value;
+    let kind = schema.get("type").and_then(Value::as_str);
+    let (array, object) = (kind == Some("ARRAY"), kind == Some("OBJECT"));
+    if array {
+        schema
+            .entry("items")
+            .or_insert_with(|| Value::Object(serde_json::Map::new()));
+    } else {
+        schema.remove("items");
+    }
+    if !object {
+        schema.remove("properties");
+    }
+    let declared: Vec<Value> = match (schema.get("required"), schema.get("properties")) {
+        (Some(Value::Array(required)), Some(Value::Object(properties))) if object => required
+            .iter()
+            .filter(|name| {
+                name.as_str()
+                    .is_some_and(|name| properties.contains_key(name))
+            })
+            .cloned()
+            .collect(),
+        _ => Vec::new(),
+    };
+    if declared.is_empty() {
+        schema.remove("required");
+    } else {
+        schema.insert("required".into(), Value::Array(declared));
+    }
+}
+
 /// One schema converted, its nested ones through [`convert`]. The budget of bytes is spent here
 /// alone, on a reference followed, so a pass that does not come up short writes a schema that holds
 /// no reference whole, whatever stands before it, down to the depth: a schema at the deepest level
@@ -242,22 +351,20 @@ fn convert_one(
         resolving.pop();
     }
 
-    // A list of types is one type that may also be null; a schema that names none and lists
-    // properties is an object.
-    let listed = object.get("type").and_then(Value::as_array);
-    let named = match object.get("type") {
-        Some(Value::String(name)) => Some(name.as_str()),
-        _ => listed
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-            .find(|name| *name != "null"),
+    // A schema that states no type is what its keys make it: an object where it lists properties,
+    // an array where it describes items.
+    let (mut types, nullable) = stated_types(object);
+    if types.is_empty() {
+        if object.contains_key("properties") {
+            types.push("OBJECT");
+        } else if object.contains_key("items") {
+            types.push("ARRAY");
+        }
     }
-    .or_else(|| object.contains_key("properties").then_some("object"));
-    if let Some(named) = named {
-        converted.insert("type".into(), Value::String(named.to_ascii_uppercase()));
+    if let [kind] = types.as_slice() {
+        converted.insert("type".into(), Value::String((*kind).to_string()));
     }
-    if listed.is_some_and(|names| names.iter().any(|name| name == "null")) {
+    if nullable {
         converted.insert("nullable".into(), Value::Bool(true));
     }
 
@@ -269,26 +376,62 @@ fn convert_one(
             // with the properties they name. A pass that has come up short is not kept and writes
             // none either.
             "properties" | "required" | "anyOf" | "oneOf" if budget.depth == 0 || budget.short => {}
-            key if KEPT.contains(&key) => {
-                converted.insert(key.to_string(), value.clone());
-            }
-            key if LIMITS.contains(&key) => {
-                let limit = match value {
-                    Value::Number(limit) => limit.as_u64().map(|limit| limit.to_string()),
-                    Value::String(limit) => Some(limit.clone()),
-                    _ => None,
-                };
-                if let Some(limit) = limit {
-                    converted.insert(key.to_string(), Value::String(limit));
+            key if STRINGS.contains(&key) => {
+                if value.is_string() {
+                    converted.insert(key.to_string(), value.clone());
                 }
             }
-            "const" => {
-                converted.insert("enum".into(), Value::Array(vec![value.clone()]));
+            key if NUMBERS.contains(&key) => {
+                if value.is_number() {
+                    converted.insert(key.to_string(), value.clone());
+                }
+            }
+            key if VALUES.contains(&key) => {
+                converted.insert(key.to_string(), value.clone());
+            }
+            "nullable" => {
+                if value.is_boolean() {
+                    converted.insert(key.clone(), value.clone());
+                }
+            }
+            key if LIMITS.contains(&key) => {
+                // A count, so none below zero, and none past what an int64 holds.
+                let limit = match value {
+                    Value::Number(limit) => limit.as_u64(),
+                    Value::String(limit) => limit.parse::<u64>().ok(),
+                    _ => None,
+                };
+                if let Some(limit) = limit.filter(|limit| i64::try_from(*limit).is_ok()) {
+                    converted.insert(key.to_string(), Value::String(limit.to_string()));
+                }
+            }
+            // The message lists no `null` among an `enum`'s values, and says a value may be null in
+            // a field of its own. A `null` among them allows one only where the schema has no type,
+            // its own or its definition's, and never against the schema's own word.
+            "enum" | "const" => {
+                let members = match value {
+                    Value::Array(members) if key == "enum" => members.as_slice(),
+                    _ if key == "const" => std::slice::from_ref(value),
+                    _ => &[],
+                };
+                if let Some(values) = enum_values(members) {
+                    converted.insert("enum".into(), values);
+                }
+                let untyped = types.is_empty() && !converted.contains_key("type");
+                if untyped && members.iter().any(Value::is_null) {
+                    converted.entry("nullable").or_insert(Value::Bool(true));
+                }
+            }
+            "required" => {
+                if value.is_array() {
+                    converted.insert(key.clone(), value.clone());
+                }
             }
             "properties" => {
                 if let Some(properties) = value.as_object() {
                     let properties = properties
                         .iter()
+                        .filter(|(name, _)| !name.is_empty())
                         .map(|(name, property)| {
                             (
                                 name.clone(),
@@ -319,6 +462,37 @@ fn convert_one(
             _ => {}
         }
     }
+
+    // Several types are alternatives, one of each type, which is how the message holds a value of
+    // more than one. A key tied to a type goes with the alternative of that type, and the rest,
+    // which say the same of every alternative, stay beside the list. They stand over the type and
+    // the alternatives of a definition the schema refers to, as every key beside a reference does.
+    // Alternatives the schema states itself stand in their place, and a schema at the deepest level
+    // is written without any.
+    if types.len() > 1 {
+        converted.remove("type");
+        let states_alternatives = ["anyOf", "oneOf"]
+            .iter()
+            .any(|key| object.get(*key).is_some_and(Value::is_array));
+        if !states_alternatives && budget.depth > 0 && !budget.short {
+            let alternatives = types
+                .iter()
+                .map(|kind| {
+                    let mut alternative = serde_json::Map::new();
+                    alternative.insert("type".into(), Value::String((*kind).to_string()));
+                    for key in TIED {
+                        if let Some(value) = converted.get(key) {
+                            alternative.insert(key.to_string(), value.clone());
+                        }
+                    }
+                    settle(&mut alternative);
+                    Value::Object(alternative)
+                })
+                .collect();
+            converted.insert("anyOf".into(), Value::Array(alternatives));
+        }
+    }
+    settle(&mut converted);
     Value::Object(converted)
 }
 

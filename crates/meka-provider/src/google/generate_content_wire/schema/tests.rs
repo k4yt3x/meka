@@ -204,7 +204,8 @@ fn a_type_is_named_in_upper_case_and_the_message_s_keys_are_kept() {
 }
 
 /// The six size limits are int64 fields, which the message's JSON form writes as decimal strings;
-/// one already a string goes as it is, and one that is neither is left out.
+/// one already a string of digits goes as the number it spells, and one that is no whole number, or
+/// past what an int64 holds, is left out.
 #[test]
 fn a_size_limit_goes_as_a_decimal_string() {
     assert_eq!(
@@ -214,7 +215,15 @@ fn a_size_limit_goes_as_a_decimal_string() {
             "maxProperties": 4,
             "properties": {
                 "name": {"type": "string", "minLength": 2, "maxLength": "64"},
-                "tags": {"type": "array", "minItems": 0, "maxItems": 8.5},
+                "tags": {"type": "array", "items": {}, "minItems": 0, "maxItems": 8.5},
+                "note": {"type": "string", "minLength": "a few", "maxLength": -1},
+                "long": {
+                    "type": "string",
+                    "minLength": 9_223_372_036_854_775_807_u64,
+                    "maxLength": 9_223_372_036_854_775_808_u64,
+                },
+                "longer": {"type": "string", "maxLength": "18446744073709551615"},
+                "spelled": {"type": "string", "minLength": "007", "maxLength": "+5"},
             },
         })),
         json!({
@@ -223,14 +232,19 @@ fn a_size_limit_goes_as_a_decimal_string() {
             "maxProperties": "4",
             "properties": {
                 "name": {"type": "STRING", "minLength": "2", "maxLength": "64"},
-                "tags": {"type": "ARRAY", "minItems": "0"},
+                "tags": {"type": "ARRAY", "items": {}, "minItems": "0"},
+                "note": {"type": "STRING"},
+                "long": {"type": "STRING", "minLength": "9223372036854775807"},
+                "longer": {"type": "STRING"},
+                "spelled": {"type": "STRING", "minLength": "7", "maxLength": "5"},
             },
         })
     );
 }
 
-/// A list of types is the one that is not `null`, nullable when `null` is listed; a constant is a
-/// one-value enum; `oneOf` goes in the one field the message has for alternatives.
+/// A list of one type and `null` is that type, nullable; a constant is a one-value enum, listed as
+/// the message lists every value, a string; `oneOf` goes in the one field the message has for
+/// alternatives.
 #[test]
 fn what_the_message_spells_another_way_is_respelled() {
     assert_eq!(
@@ -251,7 +265,7 @@ fn what_the_message_spells_another_way_is_respelled() {
     );
     assert_eq!(
         gemini_schema(&json!({"anyOf": [{"type": "boolean"}, {"const": 1}]})),
-        json!({"anyOf": [{"type": "BOOLEAN"}, {"enum": [1]}]})
+        json!({"anyOf": [{"type": "BOOLEAN"}, {"enum": ["1"]}]})
     );
 }
 
@@ -266,6 +280,264 @@ fn a_schema_with_properties_and_no_type_is_an_object() {
         gemini_schema(&json!({"description": "Anything."})),
         json!({"description": "Anything."})
     );
+}
+
+/// Several types are alternatives, one of each: the key the endpoint ties to one type goes with the
+/// alternative of that type, and what says the same of them all stays beside the list. `tool_load`
+/// names its tools this way, a name or a list of names, and the endpoint rejects `items` beside the
+/// type of a string. A `null` among the types makes the whole nullable, and alternatives the schema
+/// states itself stand in place of its types. Beside a reference, the types stand over the type and
+/// the alternatives of the definition.
+#[test]
+fn several_types_are_alternatives_each_with_the_keys_of_its_type() {
+    assert_eq!(
+        gemini_schema(&json!({
+            "type": ["string", "array"],
+            "items": {"type": "string"},
+            "description": "A name, or a list of names.",
+        })),
+        json!({
+            "description": "A name, or a list of names.",
+            "anyOf": [
+                {"type": "STRING"},
+                {"type": "ARRAY", "items": {"type": "STRING"}},
+            ],
+        })
+    );
+    assert_eq!(
+        gemini_schema(&json!({
+            "type": ["object", "array", "integer", "null", "object"],
+            "properties": {"a": {"type": "string"}, "b": {"type": "boolean"}},
+            "required": ["a"],
+            "minimum": 1,
+            "default": 3,
+        })),
+        json!({
+            "nullable": true,
+            "minimum": 1,
+            "default": 3,
+            "anyOf": [
+                {
+                    "type": "OBJECT",
+                    "properties": {"a": {"type": "STRING"}, "b": {"type": "BOOLEAN"}},
+                    "required": ["a"],
+                },
+                {"type": "ARRAY", "items": {}},
+                {"type": "INTEGER"},
+            ],
+        })
+    );
+    assert_eq!(
+        gemini_schema(&json!({
+            "type": ["string", "array"],
+            "items": {"type": "string"},
+            "anyOf": [{"minLength": 1}, {"minItems": 1}],
+        })),
+        json!({"anyOf": [{"minLength": "1"}, {"minItems": "1"}]})
+    );
+    assert_eq!(
+        gemini_schema(&json!({"type": ["string", "integer"], "anyOf": 5, "oneOf": "none"})),
+        json!({"anyOf": [{"type": "STRING"}, {"type": "INTEGER"}]})
+    );
+    assert_eq!(
+        gemini_schema(&json!({
+            "type": "object",
+            "properties": {
+                "point": {"$ref": "#/$defs/point", "type": ["object", "string"]},
+                "either": {"$ref": "#/$defs/either", "type": ["integer", "boolean"]},
+            },
+            "$defs": {
+                "point": {
+                    "type": "object",
+                    "description": "A point.",
+                    "properties": {"x": {"type": "number"}},
+                    "required": ["x"],
+                },
+                "either": {"anyOf": [{"type": "string"}, {"type": "array"}]},
+            },
+        })),
+        json!({
+            "type": "OBJECT",
+            "properties": {
+                "point": {
+                    "description": "A point.",
+                    "anyOf": [
+                        {
+                            "type": "OBJECT",
+                            "properties": {"x": {"type": "NUMBER"}},
+                            "required": ["x"],
+                        },
+                        {"type": "STRING"},
+                    ],
+                },
+                "either": {"anyOf": [{"type": "INTEGER"}, {"type": "BOOLEAN"}]},
+            },
+        })
+    );
+}
+
+/// An array describes its items, which the endpoint requires of every array: one that says nothing
+/// of them, or lists them by position, takes any. A schema that describes items and states no type
+/// is an array.
+#[test]
+fn an_array_always_describes_its_items() {
+    assert_eq!(
+        gemini_schema(&json!({"type": "array"})),
+        json!({"type": "ARRAY", "items": {}})
+    );
+    assert_eq!(
+        gemini_schema(&json!({"type": ["array", "null"], "items": [{"type": "string"}]})),
+        json!({"type": "ARRAY", "nullable": true, "items": {}})
+    );
+    assert_eq!(
+        gemini_schema(&json!({"items": {"type": "integer"}, "description": "Numbers."})),
+        json!({"type": "ARRAY", "items": {"type": "INTEGER"}, "description": "Numbers."})
+    );
+    assert_eq!(
+        gemini_schema(&json!({"type": "array", "items": {"type": "array"}})),
+        json!({"type": "ARRAY", "items": {"type": "ARRAY", "items": {}}})
+    );
+}
+
+/// A key the endpoint ties to a type is written on that type alone: `items` on an array,
+/// `properties` and `required` on an object. A required name is one of a property the object
+/// declares, and a property with no name is not declared.
+#[test]
+fn a_key_tied_to_a_type_is_written_on_that_type_alone() {
+    assert_eq!(
+        gemini_schema(&json!({
+            "type": "string",
+            "items": {"type": "string"},
+            "properties": {"a": {"type": "string"}},
+            "required": ["a"],
+            "pattern": "^a",
+        })),
+        json!({"type": "STRING", "pattern": "^a"})
+    );
+    assert_eq!(
+        gemini_schema(&json!({
+            "type": "object",
+            "items": {"type": "string"},
+            "properties": {"a": {"type": "string"}, "": {"type": "string"}},
+            "required": ["a", "", "missing", 7],
+        })),
+        json!({
+            "type": "OBJECT",
+            "properties": {"a": {"type": "STRING"}},
+            "required": ["a"],
+        })
+    );
+    assert_eq!(
+        gemini_schema(&json!({"type": "object", "required": ["a"]})),
+        json!({"type": "OBJECT"})
+    );
+    assert_eq!(
+        gemini_schema(&json!({"required": ["a"], "description": "No properties."})),
+        json!({"description": "No properties."})
+    );
+    // A type beside a reference stands over the definition's, and takes none of the keys tied to
+    // the type it replaces.
+    assert_eq!(
+        gemini_schema(&json!({
+            "type": "object",
+            "properties": {"point": {"$ref": "#/$defs/point", "type": "array"}},
+            "$defs": {
+                "point": {
+                    "type": "object",
+                    "properties": {"x": {"type": "number"}},
+                    "required": ["x"],
+                },
+            },
+        })),
+        json!({
+            "type": "OBJECT",
+            "properties": {"point": {"type": "ARRAY", "items": {}}},
+        })
+    );
+}
+
+/// A value the message's field cannot hold is left out, since the endpoint rejects the whole
+/// request over one: a description that is no string, a bound that is no number, a type the message
+/// has no name for. An `enum` lists its values as strings, a number or a boolean as its JSON text,
+/// and what is neither is no value it can list, as the empty string is not. A `null` among them
+/// makes the schema nullable where it has no type, its own or its definition's, and never against
+/// the schema's own word.
+#[test]
+fn a_value_the_message_cannot_hold_is_left_out() {
+    assert_eq!(
+        gemini_schema(&json!({
+            "type": "any",
+            "description": 5,
+            "title": {"en": "Thing"},
+            "format": ["uri"],
+            "pattern": 1,
+            "minimum": "one",
+            "maximum": null,
+            "nullable": "yes",
+            "default": {"kept": [1, null]},
+        })),
+        json!({"default": {"kept": [1, null]}})
+    );
+    assert_eq!(
+        gemini_schema(&json!({"type": "String", "description": "Typed in another case."})),
+        json!({"type": "STRING", "description": "Typed in another case."})
+    );
+    assert_eq!(
+        gemini_schema(&json!({"type": ["text", "null"]})),
+        json!({"nullable": true})
+    );
+    assert_eq!(
+        gemini_schema(
+            &json!({"type": "integer", "enum": [1, 2.5, "three", "", true, null, {}, [4]]})
+        ),
+        json!({"type": "INTEGER", "enum": ["1", "2.5", "three", "true"]})
+    );
+    assert_eq!(
+        gemini_schema(&json!({"type": ["string", "null"], "enum": ["auto", "screen", null]})),
+        json!({"type": "STRING", "nullable": true, "enum": ["auto", "screen"]})
+    );
+    assert_eq!(
+        gemini_schema(&json!({"enum": [null], "description": "Nothing to list."})),
+        json!({"nullable": true, "description": "Nothing to list."})
+    );
+    assert_eq!(gemini_schema(&json!({"enum": "a"})), json!({}));
+    assert_eq!(
+        gemini_schema(&json!({"const": false})),
+        json!({"enum": ["false"]})
+    );
+    assert_eq!(
+        gemini_schema(&json!({"enum": ["a", "b"]})),
+        json!({"enum": ["a", "b"]})
+    );
+    assert_eq!(
+        gemini_schema(&json!({"enum": ["a", null]})),
+        json!({"enum": ["a"], "nullable": true})
+    );
+    for schema in [
+        json!({"nullable": false, "enum": ["a", null]}),
+        json!({"enum": ["a", null], "nullable": false}),
+    ] {
+        assert_eq!(
+            gemini_schema(&schema).get("nullable"),
+            Some(&json!(false)),
+            "{schema}"
+        );
+    }
+    // A definition's type rules a null out as a stated one does.
+    assert_eq!(
+        gemini_schema(&json!({
+            "type": "object",
+            "properties": {"e": {"$ref": "#/$defs/e", "enum": ["b", null]}},
+            "$defs": {"e": {"type": "string", "enum": ["a"]}},
+        })),
+        json!({"type": "OBJECT", "properties": {"e": {"type": "STRING", "enum": ["b"]}}})
+    );
+    assert_eq!(
+        gemini_schema(&json!({"const": null})),
+        json!({"nullable": true})
+    );
+    assert_eq!(gemini_schema(&json!({"const": ""})), json!({}));
+    assert_eq!(gemini_schema(&json!({"const": {"a": 1}})), json!({}));
 }
 
 /// A local reference is replaced by what it names, from either table a schema keeps its definitions
@@ -372,7 +644,7 @@ fn what_the_message_has_no_field_for_is_left_out() {
             "properties": {
                 "a": {"type": "STRING"},
                 "b": {},
-                "c": {"type": "ARRAY"},
+                "c": {"type": "ARRAY", "items": {}},
             },
         })
     );
