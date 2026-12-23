@@ -120,3 +120,51 @@ async fn decoding_refuses_an_image_past_the_size_cap() {
     };
     assert_eq!(problem.status, 422);
 }
+
+/// A turn that ended on its account's login is not held against its `Idempotency-Key`: the retry is
+/// what goes on with the login replaced or renamed, so it has to run. A refusal of what was sent is
+/// held, and a retry reads it again.
+#[tokio::test]
+async fn a_turn_that_ended_on_its_account_s_login_runs_again_under_its_key() {
+    use meka_base::error::MekaError;
+
+    use crate::idempotency::{IdempotencyCache, LookupOutcome, hash_body};
+
+    let account = || "work".to_string();
+    for (failure, runs_again) in [
+        (
+            MekaError::AccountLoginSpent {
+                account: account(),
+                message: "invalid_grant".to_string(),
+            },
+            true,
+        ),
+        (
+            MekaError::AccountCredentialGone { account: account() },
+            true,
+        ),
+        (MekaError::AccountSignedInAgain { account: account() }, true),
+        (MekaError::EmptyPrompt, false),
+    ] {
+        let cache = IdempotencyCache::standard();
+        let hash = hash_body(b"body");
+        let LookupOutcome::Miss(ticket) = cache.lookup_and_mark("token", "s", "k", &hash).await
+        else {
+            panic!("a first request finds nothing under its key");
+        };
+        let response = Err(ProblemDetail::for_error(&failure, false));
+        commit_idempotency(Some(ticket), Uuid::new_v4(), &response, Some(&failure)).await;
+        // The slot of a ticket that was not committed is cleared by a task of its own.
+        let retried = loop {
+            match cache.lookup_and_mark("token", "s", "k", &hash).await {
+                LookupOutcome::InFlight => tokio::task::yield_now().await,
+                other => break other,
+            }
+        };
+        assert_eq!(
+            matches!(retried, LookupOutcome::Miss(_)),
+            runs_again,
+            "{failure}: {retried:?}"
+        );
+    }
+}

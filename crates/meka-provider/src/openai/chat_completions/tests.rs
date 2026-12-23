@@ -1215,7 +1215,7 @@ fn the_reserved_fields_are_what_the_builder_writes() {
     let reserved = meka_base::config::Backend::OpenAiChatCompletions.reserved_request_fields();
     for field in whole.as_object().expect("an object").keys() {
         assert!(
-            reserved.iter().any(|(reserved, _)| reserved == field)
+            reserved.iter().any(|reserved| reserved.field == field)
                 || crate::parameters_for_test().contains_key(field),
             "a whole request writes `{field}`, which is not reserved"
         );

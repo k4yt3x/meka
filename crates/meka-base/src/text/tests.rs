@@ -2,7 +2,7 @@ use super::{
     Column, Precision, TABLE_WIDTH, TOOL_SUMMARY_MAX_CHARS, clip_at_word_boundary, cut_chars,
     elide_to_width, excerpt, format_fields, format_size, format_table, format_timestamp,
     id_prefix_for_matching, prose_cell, quote_lines, short_description, take_columns,
-    unknown_account, unknown_name, wrap_to_width,
+    unknown_account, unknown_name, unknown_name_among, wrap_to_width,
 };
 
 /// Every line a reader may break at is quoted, so a payload cannot start one of its own
@@ -210,6 +210,15 @@ fn an_unknown_name_is_refused_beside_the_names_that_exist() {
     assert_eq!(
         unknown_name("account", "ghost", Vec::<String>::new()),
         "no account named 'ghost' (none configured)"
+    );
+    // Names the installation does not state are listed as what they are.
+    assert_eq!(
+        unknown_name_among("model", "ghost", ["a", "b"], "listed"),
+        "no model named 'ghost' (listed: a, b)"
+    );
+    assert_eq!(
+        unknown_name_among("model", "ghost", Vec::<String>::new(), "listed"),
+        "no model named 'ghost' (none listed)"
     );
 }
 

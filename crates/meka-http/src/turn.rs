@@ -778,7 +778,8 @@ fn mark_the_start(hold: Option<&std::path::Path>) {
 /// the next 24 hours, so the retry the cancellation invites could never run. A spent login, which
 /// `failure` names, is a fact about the account that the login its 422 asks for changes, so the
 /// retry after that login has to run, as the retry after the reload an account renamed or removed
-/// while in use asks for does. In all four cases the ticket's `Drop` clears the `Pending` entry so
+/// while in use asks for does, and the one an account signed in to again asks for outright. In
+/// every one of these cases the ticket's `Drop` clears the `Pending` entry so
 /// a retry re-executes.
 pub(crate) async fn commit_idempotency(
     ticket: Option<crate::idempotency::IdempotencyTicket>,
@@ -794,6 +795,7 @@ pub(crate) async fn commit_idempotency(
         Some(
             meka_base::error::MekaError::AccountLoginSpent { .. }
                 | meka_base::error::MekaError::AccountCredentialGone { .. }
+                | meka_base::error::MekaError::AccountSignedInAgain { .. }
         )
     ) || matches!(
         response,

@@ -578,11 +578,14 @@ fn check_parameter(
         None => format!("`parameters.{path}` is written by Meka on '{backend}'; remove it"),
     };
     let mut keys_inside = Vec::new();
-    for (reserved, decided_by) in backend.reserved_request_fields() {
-        match reserved.split_once('.') {
-            None if *reserved == field => return Err(written_by_meka(field, *decided_by)),
-            Some((parent, key)) if parent == field => keys_inside.push((key, *decided_by)),
-            _ => {}
+    for reserved in backend
+        .reserved_request_fields()
+        .iter()
+        .filter(|reserved| reserved.field == field)
+    {
+        match reserved.key {
+            None => return Err(written_by_meka(field, reserved.decided_by)),
+            Some(key) => keys_inside.push((key, reserved.decided_by)),
         }
     }
     // Meka writes keys inside this field and the provider owns the rest of it, so the two share it

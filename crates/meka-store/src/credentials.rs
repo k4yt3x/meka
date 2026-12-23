@@ -265,6 +265,25 @@ impl TokenStore {
         }
     }
 
+    /// Leave the account's row in place holding a credential no reader can parse, as a damaged
+    /// store does.
+    #[cfg(any(test, feature = "testing"))]
+    pub async fn damage_account_credential_for_test(&self, account: &str) -> Result<()> {
+        let account = account.to_string();
+        self.connection
+            .call(move |connection| -> rusqlite::Result<_> {
+                connection.execute(
+                    "UPDATE account_credentials SET credentials_json = '{' WHERE account = ?1",
+                    rusqlite::params![account],
+                )
+            })
+            .await
+            .map(|_| ())
+            .map_err(|error| {
+                MekaError::Database(format!("failed to damage account credential: {error}"))
+            })
+    }
+
     /// A value that changes whenever an account's stored credential does, without reading the
     /// credential.
     ///

@@ -160,12 +160,15 @@ The URL is used as given. An endpoint that answers with a redirect is refused, n
 it pointed to, rather than followed, so a credential never leaves the host you configured; set the
 final URL.
 
-**The two API families end their base URL in different places, and that is not Meka's choice.** An
+**The API families end their base URL in different places, and that is not Meka's choice.** An
 OpenAI-compatible base includes the version segment, which is why every provider documents one
 ending in `/v1` and why Meka appends only `/chat/completions`. A Claude base is the host *root*,
 because Meka reaches two different roots off it: `/v1/messages` for the turn, and `/api/oauth/...`
 for the subscription usage and profile endpoints. A base ending at `/v1` could not reach the second
-set. The official SDKs draw the line the same way.
+set. The official SDKs draw the line the same way. Google's two split the same way: a
+`gemini-interactions` base ends in the version (`/v1beta`, or `/v1`), and Meka appends only
+`/interactions`; a `google-ai-subscription` base is the host root, to which Meka appends
+`/v1internal:<method>`.
 
 A gateway that fronts both APIs therefore publishes two URLs, and its Anthropic one is often written
 with the `/v1` its OpenAI sibling needs (`https://api.synthetic.new/anthropic/v1`). Paste it as-is:
@@ -272,9 +275,9 @@ says so.
 
 ### `model`
 
-The model identifier to send to the provider, forwarded verbatim. Optional in the file, but a session cannot run without one: a profile that names no model is refused by name when a session tries to run on it. Meka does not gate which strings are valid, so an OpenAI-compatible endpoint accepts whatever that server exposes.
+The model identifier to send to the provider, forwarded verbatim. Optional in the file, but a session cannot run without one: a profile that names no model is refused by name when a session tries to run on it. Meka does not gate which strings are valid, so an OpenAI-compatible endpoint accepts whatever that server exposes. `google-ai-subscription` is the exception: it reads the account's roster before a profile's first request and refuses an id the roster does not list, naming the ones it does.
 
-`meka profile add` suggests `claude-opus-5-5` for a profile on a Claude account and `gpt-6-astra` for one on an OpenAI account. For the current line-ups, see [Anthropic's models overview](https://docs.claude.com/en/docs/about-claude/models/overview) and [OpenAI's models overview](https://platform.openai.com/docs/models); naming them here would go stale on someone else's schedule.
+`meka profile add` suggests `claude-opus-5-5` for a profile on a Claude account, `gpt-6-astra` for one on an OpenAI account, `gemini-4-neon` on `gemini-interactions` and `gemini-4-neon-high` on `google-ai-subscription`. For the current line-ups, see [Anthropic's models overview](https://docs.claude.com/en/docs/about-claude/models/overview) and [OpenAI's models overview](https://platform.openai.com/docs/models); naming them here would go stale on someone else's schedule.
 
 Change it with `meka profile set <name> model <value>`.
 
@@ -364,7 +367,7 @@ max_request_bytes = 8388608
 
 ### `effort`
 
-One knob for reasoning effort across every backend that has a field for one: Claude sends it as `output_config.effort` (`claude-subscription` under the `effort-2025-11-24` beta, `anthropic-messages` directly), `openai-chat-completions` as `reasoning_effort` (with `max_completion_tokens` for the output cap), the two Responses backends as `reasoning.effort` (with `max_output_tokens`), and `gemini-interactions` as `generation_config.thinking_level` (with `generation_config.max_output_tokens`). `google-ai-subscription` has none: a model id there carries its tier (`gemini-4-neon-high`), so the key is refused on such a profile.
+One knob for reasoning effort across every backend that has a field for one: Claude sends it as `output_config.effort` (`claude-subscription` under the `effort-2025-11-24` beta, `anthropic-messages` directly), `openai-chat-completions` as `reasoning_effort` (with `max_completion_tokens` for the output cap), the two Responses backends as `reasoning.effort` (with `max_output_tokens`), and `gemini-interactions` as `generation_config.thinking_level` (with `generation_config.max_output_tokens`). `google-ai-subscription` has none: a model id there carries its tier (`gemini-4-neon-high`), so `meka profile add` and `meka profile set` refuse the key on such a profile, and one written by hand is reported at startup and never sent.
 
 **When unset the field is omitted, and the provider applies its own default. `claude-subscription` is the exception: it sends `medium`, Claude Code's default for Opus 5.5.** That is the point of leaving it unset: effort is a request parameter the provider owns, and omitting it is how you ask for whatever that provider considers right. Meka picks no tier of its own, because it cannot know which tiers a given endpoint implements: `anthropic-messages` and `openai-chat-completions` reach any compatible server, including local ones serving weights that never had a reasoning knob, and a tier the backend doesn't implement is a rejected request rather than a graceful ignore.
 

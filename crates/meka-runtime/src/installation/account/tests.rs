@@ -62,6 +62,193 @@ fn a_tool_name_cap_is_refused_where_it_is_inert_too_small_or_too_large() {
     assert!(large.contains("holds at most"), "{large}");
 }
 
+/// A `base_url` the backend's request paths cannot be appended to is refused by the one check
+/// the doors ask, ahead of a login: a shape the `chatgpt-subscription` paths do not reach, and on
+/// either subscription anything its paths make no URL on, which the request a
+/// `google-ai-subscription` login ends on would otherwise be the first to find. Every other
+/// backend is asked nothing here, whatever its `base_url` says.
+#[test]
+fn a_base_url_the_backend_cannot_build_requests_on_is_refused() {
+    let refusal = |backend: &str, base_url: &str| {
+        refuse_an_unusable_base_url(backend.parse().expect("a backend"), Some(base_url))
+            .err()
+            .map(|error| error.to_string())
+    };
+    for unusable in [
+        "127.0.0.1:8080",
+        "localhost:8080",
+        "ftp://gateway.example",
+        "//gateway",
+    ] {
+        assert_eq!(
+            refusal("google-ai-subscription", unusable),
+            Some(format!(
+                "`base_url` '{unusable}' is not a URL the google-ai-subscription backend can \
+                 build requests on"
+            )),
+        );
+    }
+    for usable in [
+        "http://127.0.0.1:8080",
+        "https://gateway.example/cloud-code/",
+    ] {
+        assert_eq!(refusal("google-ai-subscription", usable), None, "{usable}");
+    }
+    let shape = refusal("chatgpt-subscription", "https://proxy.example/backend-api")
+        .expect("a shape the paths do not reach");
+    assert!(
+        shape.contains("is not a shape the chatgpt-subscription backend accepts"),
+        "{shape}"
+    );
+    assert_eq!(refusal("chatgpt-subscription", "https://chatgpt.com"), None);
+    // One sentence for what is no URL, whichever backend's paths it was to carry.
+    assert_eq!(
+        refusal("chatgpt-subscription", "not a url"),
+        Some(
+            "`base_url` 'not a url' is not a URL the chatgpt-subscription backend can build \
+             requests on"
+                .to_string()
+        ),
+    );
+    assert_eq!(refusal("openai-chat-completions", "127.0.0.1:8080"), None);
+    assert!(
+        refuse_an_unusable_base_url("google-ai-subscription".parse().expect("a backend"), None)
+            .is_ok()
+    );
+}
+
+/// Every login begins on that check, ahead of the URL the person would open: an account edited
+/// by hand passes no add, and its login would spend the code before the request it ends on found
+/// the `base_url` out.
+#[test]
+fn a_login_is_not_begun_on_a_base_url_the_backend_cannot_build_requests_on() {
+    let terms = |backend: &str, base_url: &str| {
+        LoginTerms::of(&config::AccountConfig {
+            backend: backend.to_string(),
+            base_url: Some(base_url.to_string()),
+            ..config::AccountConfig::default()
+        })
+        .expect("a backend")
+    };
+    let refused = BrowserLogin::begin(&terms("google-ai-subscription", "127.0.0.1:8080"))
+        .err()
+        .expect("no login is begun");
+    assert_eq!(
+        refused.to_string(),
+        "`base_url` '127.0.0.1:8080' is not a URL the google-ai-subscription backend can build \
+         requests on"
+    );
+    let shape = BrowserLogin::begin(&terms(
+        "chatgpt-subscription",
+        "https://proxy.example/backend-api",
+    ))
+    .err()
+    .expect("no login is begun");
+    assert!(
+        shape
+            .to_string()
+            .contains("is not a shape the chatgpt-subscription backend accepts"),
+        "{shape}"
+    );
+    assert!(BrowserLogin::begin(&terms("google-ai-subscription", "http://127.0.0.1:8080")).is_ok());
+    assert!(BrowserLogin::begin(&terms("claude-subscription", "127.0.0.1:8080")).is_ok());
+}
+
+/// The door that adds an account asks the check itself: an account added with no credential,
+/// ahead of its login, passes no login to ask it. Refused, nothing is written.
+#[tokio::test]
+async fn an_account_is_not_added_on_a_base_url_the_backend_cannot_build_requests_on() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::write(dir.path().join("config.toml"), "").expect("write config");
+    let token_store = meka_store::Store::for_test().await.token_store();
+    let directories = meka_base::paths::Directories::new(Some(dir.path().to_path_buf()), None);
+
+    let error = add_account(
+        &NewAccount {
+            name: "g",
+            backend: config::Backend::GoogleAiSubscription,
+            base_url: Some("127.0.0.1:8080"),
+            settings: &OAuthSettings::default(),
+            endpoint: EndpointSettings::default(),
+        },
+        None,
+        &token_store,
+        &directories,
+    )
+    .await
+    .expect_err("the account is refused");
+
+    assert_eq!(
+        error.to_string(),
+        "`base_url` '127.0.0.1:8080' is not a URL the google-ai-subscription backend can build \
+         requests on"
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("config.toml")).expect("read back"),
+        ""
+    );
+}
+
+/// A login commits only while the account states the terms it began on: its backend, its client,
+/// its token endpoint, and its `base_url`, where a `google-ai-subscription` login read the
+/// account's project. Moved to another of any while the person was in the browser, the commit is
+/// refused and stores nothing.
+#[tokio::test]
+async fn a_login_commits_only_on_the_terms_it_began_on() {
+    let token_store = meka_store::Store::for_test().await.token_store();
+    let credential = AuthCredential::OAuthToken {
+        access_token: "access-test".to_string(),
+        refresh_token: Some("refresh-test".to_string()),
+        expires_at: None,
+        account_id: None,
+        scopes: None,
+    };
+    let stating = |settings: &str| -> config::ConfigFile {
+        toml::from_str(&format!(
+            "[accounts.g]\nbackend = \"google-ai-subscription\"\n{settings}"
+        ))
+        .expect("a config")
+    };
+    let began_on = "base_url = \"http://127.0.0.1:1\"\nclient_id = \"cid\"\n";
+    let began = LoginTerms::of(&stating(began_on).accounts["g"]).expect("a backend");
+
+    for moved in [
+        "base_url = \"http://127.0.0.1:2\"\nclient_id = \"cid\"\n",
+        "client_id = \"cid\"\n",
+        "base_url = \"http://127.0.0.1:1\"\nclient_id = \"another\"\n",
+        "base_url = \"http://127.0.0.1:1\"\nclient_id = \"cid\"\noauth_token_url = \
+         \"http://127.0.0.1:1/token\"\n",
+    ] {
+        let error = commit_login(&stating(moved), "g", &began, &credential, &token_store)
+            .await
+            .expect_err("an account that moved is refused");
+        assert_eq!(
+            error.to_string(),
+            "account 'g' changed while its login ran; log in again",
+            "{moved}"
+        );
+        assert!(
+            token_store
+                .load_account_credential("g")
+                .await
+                .expect("the row")
+                .is_none(),
+            "{moved}"
+        );
+    }
+
+    commit_login(&stating(began_on), "g", &began, &credential, &token_store)
+        .await
+        .expect("an account that stayed commits");
+    assert!(
+        token_store
+            .load_account_credential("g")
+            .await
+            .expect("the row")
+            .is_some()
+    );
+}
+
 /// The credential table is keyed by account name and nothing prunes it, so a hand-deleted
 /// `[accounts.<name>]` block leaves a live API key or refresh token behind. This diff is the
 /// only thing that can name one.
@@ -1092,6 +1279,15 @@ fn the_google_ai_subscription_authorize_url_is_the_clients_own() {
     );
 }
 
+/// The terms of an account on `backend` that states nothing else.
+fn terms_of(backend: config::Backend) -> LoginTerms {
+    LoginTerms::of(&config::AccountConfig {
+        backend: backend.name().to_string(),
+        ..config::AccountConfig::default()
+    })
+    .expect("a backend")
+}
+
 /// A `google-ai-subscription` login is minted under the account's client and against its token
 /// endpoint and its `base_url` where it states them, and the client's own otherwise. Its page shows
 /// a code, so nothing listens for the browser.
@@ -1099,10 +1295,14 @@ fn the_google_ai_subscription_authorize_url_is_the_clients_own() {
 fn a_google_ai_subscription_login_is_begun_on_what_the_account_states() {
     let backend = config::Backend::GoogleAiSubscription;
     let stated = BrowserLogin::begin(
-        backend,
-        Some("cid.apps.googleusercontent.com"),
-        Some("http://127.0.0.1:1/token"),
-        Some("http://127.0.0.1:1"),
+        &LoginTerms::of(&config::AccountConfig {
+            backend: backend.name().to_string(),
+            client_id: Some("cid.apps.googleusercontent.com".to_string()),
+            oauth_token_url: Some("http://127.0.0.1:1/token".to_string()),
+            base_url: Some("http://127.0.0.1:1".to_string()),
+            ..config::AccountConfig::default()
+        })
+        .expect("a backend"),
     )
     .expect("the login begins");
     assert_eq!(stated.kind, CredentialKind::GoogleAiLogin);
@@ -1123,7 +1323,7 @@ fn a_google_ai_subscription_login_is_begun_on_what_the_account_states() {
     assert!(!stated.listens_on_loopback());
     assert_eq!(stated.paste(), Paste::AuthorizationCode);
 
-    let unstated = BrowserLogin::begin(backend, None, None, None).expect("the login begins");
+    let unstated = BrowserLogin::begin(&terms_of(backend)).expect("the login begins");
     assert_eq!(unstated.client_id, DEFAULT_GOOGLE_AI_SUBSCRIPTION_CLIENT_ID);
     assert_eq!(unstated.token_url, DEFAULT_GOOGLE_AI_SUBSCRIPTION_TOKEN_URL);
     assert_eq!(unstated.base_url, None);
@@ -1134,7 +1334,7 @@ fn a_google_ai_subscription_login_is_begun_on_what_the_account_states() {
 /// that states an error, or no code, is refused.
 #[test]
 fn a_google_ai_subscription_paste_is_the_code_or_the_callback_url() {
-    let login = BrowserLogin::begin(config::Backend::GoogleAiSubscription, None, None, None)
+    let login = BrowserLogin::begin(&terms_of(config::Backend::GoogleAiSubscription))
         .expect("the login begins");
     assert_eq!(
         login.parse_pasted("  4/0AbC-dEf_g \n").expect("a code"),
@@ -1460,8 +1660,8 @@ async fn a_google_ai_subscription_login_refuses_an_account_with_no_project() {
         "the account has no Cloud Code project; sign in with the Antigravity CLI once to set it \
          up, then log in again"
     );
-    assert!(error.downcast_ref::<ExchangeRejected>().is_none());
-    assert!(error.downcast_ref::<ExchangeFailed>().is_none());
+    assert!(error.downcast_ref::<LoginRejected>().is_none());
+    assert!(error.downcast_ref::<LoginUnanswered>().is_none());
 }
 
 /// A call of the login that a status rejects is the server's rejection, in its words behind the
@@ -1488,7 +1688,7 @@ async fn a_google_ai_subscription_login_tells_a_rejection_from_an_unanswered_cal
         error
     };
     let rejected_with = |error: &anyhow::Error, opening: &str, holding: &str| {
-        error.downcast_ref::<ExchangeRejected>().is_some()
+        error.downcast_ref::<LoginRejected>().is_some()
             && error.to_string().starts_with(opening)
             && error.to_string().contains(holding)
     };
@@ -1542,7 +1742,7 @@ async fn a_google_ai_subscription_login_tells_a_rejection_from_an_unanswered_cal
     )])
     .await;
     assert!(
-        unanswered.downcast_ref::<ExchangeFailed>().is_some()
+        unanswered.downcast_ref::<LoginUnanswered>().is_some()
             && unanswered.to_string() == "the token exchange answered with no refresh token",
         "{unanswered}"
     );
@@ -1564,8 +1764,48 @@ async fn a_google_ai_subscription_login_tells_a_rejection_from_an_unanswered_cal
     .expect_err("an unreachable endpoint ends the login");
     received.join().expect("the stub thread");
     assert!(
-        unanswered.downcast_ref::<ExchangeFailed>().is_some(),
+        unanswered.downcast_ref::<LoginUnanswered>().is_some(),
         "{unanswered}"
+    );
+    // The sentence carries the cause as the system says it, which the transport's own outer
+    // sentence leaves out.
+    let cause = std::net::TcpStream::connect(("127.0.0.1", refused.port()))
+        .expect_err("nothing listens there")
+        .to_string();
+    assert!(
+        unanswered
+            .to_string()
+            .starts_with("Google AI subscription project read was not answered: ")
+            && unanswered.to_string().contains(&cause),
+        "{unanswered} against {cause}"
+    );
+}
+
+/// A call of the login answered with a redirect is rejected naming where it pointed, which is the
+/// fact that corrects the account's URL: the client follows none, so the grant and the token go
+/// nowhere the account did not name. What the location carries in its query is not relayed.
+#[tokio::test]
+async fn a_google_ai_subscription_login_names_where_a_redirect_pointed() {
+    // The stub writes its status line as given, which here carries the header a redirect has.
+    let (origin, received) = answering_endpoint(vec![(
+        "302 Found\r\nLocation: https://elsewhere.example/token?key=secret",
+        "",
+    )]);
+    let error = exchange_google_ai_subscription_code(
+        "code",
+        "verifier",
+        "a-client",
+        &format!("{origin}/token"),
+        Some(&origin),
+    )
+    .await
+    .expect_err("a redirect ends the login");
+    received.join().expect("the stub thread");
+    assert!(error.downcast_ref::<LoginRejected>().is_some(), "{error}");
+    assert_eq!(
+        error.to_string(),
+        "Google AI subscription token exchange failed (302 Found): the endpoint redirected to \
+         'https://elsewhere.example/token'"
     );
 }
 
@@ -1589,7 +1829,7 @@ async fn a_google_ai_subscription_login_names_the_call_that_got_no_answer() {
         error
     };
     let named = |error: &anyhow::Error, opening: &str| {
-        error.downcast_ref::<ExchangeFailed>().is_some() && error.to_string().starts_with(opening)
+        error.downcast_ref::<LoginUnanswered>().is_some() && error.to_string().starts_with(opening)
     };
 
     let unanswered = ended(vec![("200 OK", "<html>no token</html>")]).await;

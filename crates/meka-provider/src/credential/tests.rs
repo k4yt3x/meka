@@ -256,7 +256,7 @@ async fn a_superseding_credential_is_adopted_only_when_it_can_authenticate() {
     let minted = || oauth("just-minted", Some(now_epoch_millis() + hour));
     // Every case below is a lost swap: a version the row is no longer at, which is what a
     // sibling's write between the read and this swap leaves behind.
-    let stale_version = Some("2000-01-01T00:00:00+00:00");
+    let stale_version = "2000-01-01T00:00:00+00:00";
     let plant = async |credential: AuthCredential| {
         token_store
             .save_account_credential("work", &credential)
@@ -295,6 +295,180 @@ async fn a_superseding_credential_is_adopted_only_when_it_can_authenticate() {
         "and a profile somebody repurposed to an API key is not a newer version of this token"
     );
 }
+
+/// A credential held to its login refuses the row another login was stored in, wherever a refresh
+/// comes to read it: ahead of the exchange, once the issuer refused the grant, and as the winner of
+/// the swap. The row keeps the login it holds, even one whose token expires sooner than the token
+/// in memory. What a sibling refreshed of the same login is adopted at each, and so is another
+/// login by a credential held to none.
+#[tokio::test]
+async fn a_credential_held_to_its_login_refuses_the_row_of_another() {
+    /// What the row is written over ahead of, as the refresh that reads it goes.
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum AheadOf {
+        TheExchange,
+        ItsRefusal,
+        TheSwap,
+    }
+    let hour = 3_600_000;
+    let login = |access: &str, refresh: &str, hours: i64| AuthCredential::OAuthToken {
+        access_token: access.to_string(),
+        refresh_token: Some(refresh.to_string()),
+        expires_at: Some(now_epoch_millis() + hours * hour),
+        account_id: None,
+        scopes: None,
+    };
+    let access_token = |credential: AuthCredential| match credential {
+        AuthCredential::OAuthToken { access_token, .. } => access_token,
+        AuthCredential::ApiKey(key) => key,
+    };
+    // What a rejected token is replaced with, or the refusal, and what the row holds after.
+    let refreshed = async |held: bool, written: AheadOf, row: AuthCredential| {
+        let store = meka_store::Store::for_test().await;
+        let token_store = store.token_store();
+        let save = async |credential: &AuthCredential| {
+            token_store
+                .save_account_credential("work", credential)
+                .await
+                .expect("write the row");
+        };
+        let mine = login("access-a", "refresh-a", 24);
+        save(&mine).await;
+        let credential = SubscriptionCredential::new(
+            mine,
+            Some(Arc::new(store.token_store())),
+            "work".to_string(),
+            "google-ai-subscription",
+        );
+        let credential = if held {
+            credential.held_to_its_login()
+        } else {
+            credential
+        };
+        credential.note_rejected(None).await;
+        if written == AheadOf::TheExchange {
+            save(&row).await;
+        }
+        let outcome = credential
+            .ensure_valid(async |_grant| {
+                if written != AheadOf::TheExchange {
+                    save(&row).await;
+                }
+                match written {
+                    AheadOf::ItsRefusal => Err(MekaError::AccountLoginSpent {
+                        account: "work".to_string(),
+                        message: "invalid_grant".to_string(),
+                    }),
+                    _ => Ok(login("minted", "refresh-a", 1)),
+                }
+            })
+            .await
+            .map(|access| access.access_token);
+        let stored = token_store
+            .load_account_credential_versioned("work")
+            .await
+            .expect("read the row")
+            .expect("the row");
+        (outcome, access_token(stored.credential))
+    };
+
+    for written in [AheadOf::TheExchange, AheadOf::ItsRefusal, AheadOf::TheSwap] {
+        for hours in [1, 48] {
+            let (outcome, stored) =
+                refreshed(true, written, login("access-b", "refresh-b", hours)).await;
+            assert!(
+                matches!(&outcome, Err(MekaError::AccountSignedInAgain { account }) if account == "work"),
+                "{written:?}, {hours} hours: {outcome:?}"
+            );
+            assert_eq!(stored, "access-b", "{written:?}, {hours} hours");
+        }
+        let (outcome, _) = refreshed(true, written, login("sibling", "refresh-a", 48)).await;
+        assert_eq!(outcome.expect("the same login"), "sibling", "{written:?}");
+        let (outcome, _) = refreshed(false, written, login("access-b", "refresh-b", 48)).await;
+        assert_eq!(outcome.expect("held to none"), "access-b", "{written:?}");
+    }
+}
+
+/// A refresh whose re-read ahead of the exchange failed reads the row again before it replaces it,
+/// and a credential held to its login leaves a row it cannot tell to be of that login as it is:
+/// another login stored while the exchange ran is refused, and a row that still cannot be read is
+/// not written. A row of the same login is replaced. A credential held to none asks the row's
+/// version alone and replaces each.
+#[tokio::test]
+async fn a_refresh_that_could_not_read_the_row_never_writes_over_another_login() {
+    let login = |access: &str, refresh: &str| AuthCredential::OAuthToken {
+        access_token: access.to_string(),
+        refresh_token: Some(refresh.to_string()),
+        expires_at: Some(now_epoch_millis() + 86_400_000),
+        account_id: None,
+        scopes: None,
+    };
+    // The outcome, and the access token the row then holds, or `None` for a row left unreadable.
+    let refreshed = async |held: bool, stored_meanwhile: Option<AuthCredential>| {
+        let store = meka_store::Store::for_test().await;
+        let token_store = store.token_store();
+        let mine = login("access-a", "refresh-a");
+        token_store
+            .save_account_credential("work", &mine)
+            .await
+            .expect("the row");
+        let credential = SubscriptionCredential::new(
+            mine,
+            Some(Arc::new(store.token_store())),
+            "work".to_string(),
+            "google-ai-subscription",
+        );
+        let credential = if held {
+            credential.held_to_its_login()
+        } else {
+            credential
+        };
+        credential.note_rejected(None).await;
+        token_store
+            .damage_account_credential_for_test("work")
+            .await
+            .expect("damage the row");
+        let outcome = credential
+            .ensure_valid(async |_grant| {
+                if let Some(credential) = &stored_meanwhile {
+                    token_store
+                        .save_account_credential("work", credential)
+                        .await
+                        .expect("a login lands");
+                }
+                Ok(login("minted", "refresh-a"))
+            })
+            .await
+            .map(|access| access.access_token);
+        let row = match token_store.load_account_credential("work").await {
+            Ok(Some(AuthCredential::OAuthToken { access_token, .. })) => Some(access_token),
+            Ok(other) => panic!("the row holds {other:?}"),
+            Err(_) => None,
+        };
+        (outcome, row)
+    };
+    let minted = Some("minted".to_string());
+
+    let (outcome, row) = refreshed(true, Some(login("access-b", "refresh-b"))).await;
+    assert!(
+        matches!(&outcome, Err(MekaError::AccountSignedInAgain { account }) if account == "work"),
+        "{outcome:?}"
+    );
+    assert_eq!(row.as_deref(), Some("access-b"));
+    let (outcome, row) = refreshed(true, Some(login("sibling", "refresh-a"))).await;
+    assert_eq!(outcome.expect("the same login"), "minted");
+    assert_eq!(row, minted);
+    let (outcome, row) = refreshed(true, None).await;
+    assert_eq!(outcome.expect("the token serves the request"), "minted");
+    assert_eq!(row, None, "a row nobody could read is not written");
+
+    for stored_meanwhile in [Some(login("access-b", "refresh-b")), None] {
+        let (outcome, row) = refreshed(false, stored_meanwhile).await;
+        assert_eq!(outcome.expect("held to none"), "minted");
+        assert_eq!(row, minted);
+    }
+}
+
 /// An issuer that omits `expires_in` is not promising the token is eternal. With `None` read as
 /// "valid forever" the refresh path is never entered, so the credential 401s on every request
 /// for the life of the process with nothing naming why.
@@ -313,8 +487,6 @@ fn an_unlabeled_expiry_is_refreshed_rather_than_trusted_forever() {
     // A `now` near the top of the range must not wrap into "not yet due".
     assert!(oauth_needs_refresh(Some(i64::MAX), true, i64::MAX));
 }
-/// And "due" has to stay a one-shot.
-///
 /// A refresh that states a lifetime is believed: the token expires that long after the refresh, and
 /// the assumed hour is for one that states none.
 #[test]
@@ -325,6 +497,8 @@ fn a_refresh_s_stated_lifetime_is_believed() {
     assert_eq!(refreshed_expiry(now, None), oauth_assumed_expiry(now));
 }
 
+/// And "due" has to stay a one-shot.
+///
 /// Handed straight back out of a refresh whose issuer stated no expiry, `None` makes the token
 /// due again the instant it arrives, so every request re-enters the slow path -- credential
 /// write lock, database re-read, full OAuth round trip -- serialized, rotating the refresh

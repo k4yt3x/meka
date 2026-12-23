@@ -22,7 +22,7 @@ fn message(text: &str) -> Message {
 #[test]
 fn a_body_over_the_ceiling_is_refused_as_meka_s_own() {
     let messages = vec![message("first"), message(&"x".repeat(4096))];
-    let error = fit_body_to_budget(&messages, 64, None, |messages| {
+    let error = fit_body_to_budget(&messages, Some(64), None, |messages| {
         Ok(serde_json::to_string(&serde_json::json!(
             messages.iter().map(|_| "x".repeat(64)).collect::<Vec<_>>()
         ))
@@ -45,9 +45,15 @@ fn a_body_over_the_ceiling_is_refused_as_meka_s_own() {
 fn a_body_that_fits_is_returned_unchanged() {
     let messages = vec![message("first")];
     let (body, notice) =
-        fit_body_to_budget(&messages, 4096, None, |_| Ok("{}".to_string())).expect("fits");
+        fit_body_to_budget(&messages, Some(4096), None, |_| Ok("{}".to_string())).expect("fits");
     assert_eq!(body, "{}");
     assert!(notice.is_none(), "nothing was redacted");
+    // A profile that states no ceiling has none: a body of any size goes as built.
+    let large = "x".repeat(1 << 20);
+    let (body, notice) =
+        fit_body_to_budget(&messages, None, None, |_| Ok(large.clone())).expect("no ceiling");
+    assert_eq!(body.len(), large.len());
+    assert!(notice.is_none());
 }
 
 fn image_message() -> Message {
@@ -69,7 +75,7 @@ fn fit_to_image_count(
     max_images: usize,
 ) -> (Vec<Message>, Option<meka_base::ports::Notice>) {
     let mut sent = Vec::new();
-    let (_, notice) = fit_body_to_budget(messages, 1 << 20, Some(max_images), |messages| {
+    let (_, notice) = fit_body_to_budget(messages, Some(1 << 20), Some(max_images), |messages| {
         sent = messages.to_vec();
         Ok("{}".to_string())
     })

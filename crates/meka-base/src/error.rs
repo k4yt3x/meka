@@ -495,8 +495,19 @@ pub enum MekaError {
     #[error("account '{account}' was renamed or removed while in use; start Meka again")]
     AccountCredentialGone { account: String },
 
-    /// An account's browser login the authorization server rejected at the token exchange.
-    /// `message` is its own words, as the exchange read them, for the log and a relay.
+    /// An account under whose name another login was stored while the one before it was in use, on
+    /// a backend that keeps something of a login beside its credential: the new login may be
+    /// another identity to the upstream, so what began under the old one does not go on under it.
+    /// What is asked next is asked under the new login.
+    #[error(
+        "account '{account}' was signed in to again while in use; try again to use the new login"
+    )]
+    AccountSignedInAgain { account: String },
+
+    /// An account's browser login that a server it asked rejected: the authorization server at
+    /// the code's exchange or the refresh after it, or the account's endpoint at the read a login
+    /// ends on. `message` is that server's own words, as the login read them, for the log and a
+    /// relay.
     #[error("{message}")]
     AccountLoginRejected { account: String, message: String },
 
@@ -1240,6 +1251,7 @@ impl MekaError {
             | Self::AccountLoginRequired { .. }
             | Self::AccountLoginSpent { .. }
             | Self::AccountCredentialGone { .. }
+            | Self::AccountSignedInAgain { .. }
             | Self::ImportNamesUnknownProfile { .. }
             | Self::ImportNamesNoProfile
             | Self::ImportNamesUnknownProject { .. }
@@ -1375,6 +1387,7 @@ impl MekaError {
             | Self::ProfileDefaultStillNeeded { .. }
             | Self::AccountLoginRequired { .. }
             | Self::AccountCredentialGone { .. }
+            | Self::AccountSignedInAgain { .. }
             | Self::ImportNamesUnknownProfile { .. }
             | Self::ImportNamesNoProfile
             | Self::ImportNamesUnknownProject { .. }
@@ -1451,8 +1464,7 @@ impl MekaError {
                 "account '{account}' must sign in again; run `meka account login {account}`"
             ),
             Self::AccountLoginRejected { account, .. } => format!(
-                "the authorization server rejected the login for account '{account}'; its reason \
-                 is in the Meka log"
+                "the login for account '{account}' was rejected; the reason is in the Meka log"
             ),
             Self::Provider(_) | Self::InvalidRequest(_) => {
                 "the provider rejected or failed this turn".to_string()
@@ -1913,6 +1925,22 @@ pub fn provider_http_error(
     }
 }
 
+/// Where the redirect these headers came with pointed, for the message that refuses it: the
+/// clients follow none, so it is the one fact that corrects the URL the request went to. Through
+/// the URL redaction, since a gateway may echo the request's query into it.
+pub fn redirect_location(headers: &reqwest::header::HeaderMap) -> String {
+    let location = headers
+        .get(reqwest::header::LOCATION)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("nowhere");
+    // The redaction reads absolute URLs alone, and a location may be relative.
+    crate::text::redact_urls(location)
+        .split(['?', '#'])
+        .next()
+        .unwrap_or_default()
+        .to_string()
+}
+
 /// Classify a provider call that produced no *usable* response: the request could not be delivered,
 /// the connection failed, or the response body could not be read back.
 ///
@@ -2033,7 +2061,8 @@ async fn read_whole_reply_within(
 }
 
 /// What a provider's error object says, read off an HTTP error body. Anthropic and OpenAI wrap it
-/// as `{"error": {...}}`; a bare object is read too.
+/// as `{"error": {...}}`; a bare object is read too, and so is the one-element array Google's
+/// gateway puts around the wrapped object when it answers ahead of the API.
 #[derive(Debug, Default, PartialEq, Eq)]
 struct ProviderErrorBody {
     /// The `type` of the error object.
@@ -2057,7 +2086,19 @@ impl ProviderErrorBody {
         let Ok(value) = serde_json::from_str::<serde_json::Value>(body) else {
             return Self::default();
         };
-        let object = value.get("error").unwrap_or(&value);
+        // An array of any other length names no one error to read.
+        let value = match value {
+            serde_json::Value::Array(mut wrapped) if wrapped.len() == 1 => {
+                wrapped.pop().unwrap_or_default()
+            }
+            value => value,
+        };
+        Self::of(value.get("error").unwrap_or(&value))
+    }
+
+    /// What the error object `object` says, wherever it arrived: in the body of a rejected
+    /// request, or in a stream.
+    fn of(object: &serde_json::Value) -> Self {
         // A `google.rpc.Status` keeps what a client acts on in typed `details`, each named by the
         // last segment of its `@type`.
         let detail = |message: &str, field: &str| {
@@ -2098,6 +2139,29 @@ impl ProviderErrorBody {
             .flatten()
             .any(|word| is_exhaustion_code(word))
     }
+
+    /// Whether the object, stated beside HTTP status `status` where one came with it, says that the
+    /// account cannot pay for the request now, and when it says access resumes: its `resets_at`,
+    /// else its `RetryInfo` delay. One rule for an error on a rejected request and for one in a
+    /// stream:
+    ///
+    /// - a 402 is exhaustion whatever the object says, since Payment Required is the status's own
+    ///   meaning;
+    /// - a 429, or an object no status came with, is where it names a quota code, type or reason;
+    /// - any other status is what it says, whatever reason rides beside it.
+    fn exhaustion(&self, status: Option<u64>) -> Option<Exhaustion> {
+        let exhausted = match status {
+            Some(402) => true,
+            Some(429) | None => self.names_exhaustion(),
+            Some(_) => false,
+        };
+        exhausted.then(|| Exhaustion {
+            resets_after: self
+                .resets_at
+                .and_then(duration_until_unix_seconds)
+                .or(self.retry_delay),
+        })
+    }
 }
 
 /// A `google.protobuf.Duration` as its JSON form writes it, seconds with an `s` (`"12.5s"`); `None`
@@ -2109,11 +2173,12 @@ fn parse_protobuf_duration(text: &str) -> Option<Duration> {
 
 /// The codes a backend documents as "the account cannot pay for this now": what the Codex client
 /// reads off a 429 (`.local/references/codex/codex-rs/codex-api/src/api_bridge.rs`), which covers
-/// the OpenAI platform's `insufficient_quota` as well, the Interactions API's `quota_exceeded`, a
-/// key's daily quota spent, and the two `ErrorInfo` reasons Cloud Code rejects a Google AI
-/// subscription's request with once its window or its credits are spent. A message's words are
-/// never read: an Anthropic API key over its limit answers a 400 `invalid_request_error` with the
-/// reset in prose alone, and that stays a permanent error.
+/// the OpenAI platform's `insufficient_quota` as well; the Interactions API's `quota_exceeded`, a
+/// key's daily quota spent, and its `payment_required`, a spent account, which a response states
+/// as a 402 and a stream can only state as the code; and the two `ErrorInfo` reasons Cloud Code
+/// rejects a Google AI subscription's request with once its window or its credits are spent. A
+/// message's words are never read: an Anthropic API key over its limit answers a 400
+/// `invalid_request_error` with the reset in prose alone, and that stays a permanent error.
 fn is_exhaustion_code(word: &str) -> bool {
     matches!(
         word,
@@ -2125,6 +2190,7 @@ fn is_exhaustion_code(word: &str) -> bool {
             | "project_spend_limit_exceeded"
             | "organization_usage_limit_exceeded"
             | "quota_exceeded"
+            | "payment_required"
             | "QUOTA_EXHAUSTED"
             | "INSUFFICIENT_G1_CREDITS_BALANCE"
     )
@@ -2136,11 +2202,10 @@ struct Exhaustion {
 }
 
 /// Whether a refused response is a documented statement that the account cannot pay for the
-/// request now. Three rules, each structured, none reading message text:
+/// request now. Two rules, each structured, neither reading message text:
 ///
-/// - a 402 on any endpoint, since Payment Required is the status's own meaning;
-/// - a 429 whose error object names a quota code, with the body's `resets_at`, else its `RetryInfo`
-///   delay, as the reset when it carries one;
+/// - what its error object says, by [`ProviderErrorBody::exhaustion`], with the response's
+///   `Retry-After` as the reset where the object states none;
 /// - a 429 beside the Claude subscription's `anthropic-ratelimit-unified-reset`, which Claude Code
 ///   reads off the refused response to wait for the window (`withRetry.ts`,
 ///   `getRateLimitResetDelayMs`). A 429 without it is an ordinary rate limit.
@@ -2150,27 +2215,17 @@ fn exhaustion(
     retry_after: Option<Duration>,
     window_reset: Option<Duration>,
 ) -> Option<Exhaustion> {
-    if status == reqwest::StatusCode::PAYMENT_REQUIRED {
+    let stated = ProviderErrorBody::parse(body).exhaustion(Some(u64::from(status.as_u16())));
+    if let Some(Exhaustion { resets_after }) = stated {
         return Some(Exhaustion {
-            resets_after: retry_after,
+            resets_after: resets_after.or(retry_after),
         });
     }
-    if status != reqwest::StatusCode::TOO_MANY_REQUESTS {
-        return None;
-    }
-    let object = ProviderErrorBody::parse(body);
-    if object.names_exhaustion() {
-        return Some(Exhaustion {
-            resets_after: object
-                .resets_at
-                .and_then(duration_until_unix_seconds)
-                .or(object.retry_delay)
-                .or(retry_after),
-        });
-    }
-    window_reset.map(|reset| Exhaustion {
-        resets_after: Some(reset),
-    })
+    window_reset
+        .filter(|_| status == reqwest::StatusCode::TOO_MANY_REQUESTS)
+        .map(|reset| Exhaustion {
+            resets_after: Some(reset),
+        })
 }
 
 /// How long until the instant `seconds` after the epoch; `None` once it has passed, since a reset
@@ -2236,6 +2291,11 @@ pub fn provider_stream_error(code: &str, message: String) -> MekaError {
 /// only, every numeric code would be "unknown" and a mid-stream rate limit would end the turn where
 /// the same limit on the headers backs off. `type` is the fallback when there is no string code.
 ///
+/// A relayed 402 is exhaustion, and so is a relayed 429, or an object that relays no status, naming
+/// a quota code, type or `ErrorInfo` reason, with the reset the object states: the rule a rejected
+/// request is judged by too, [`ProviderErrorBody::exhaustion`]. Any other relayed 429 waits for the
+/// object's `RetryInfo` delay.
+///
 /// The message is `what` happened, then the object as it arrived, cut by
 /// [`bounded_upstream_body`], as an error on a status shows its whole body: a gateway may put the
 /// cause in a field the spec does not define. A failure that states no error is `what` alone.
@@ -2246,23 +2306,35 @@ pub fn provider_stream_error_object(error: &serde_json::Value, what: &str) -> Me
     } else {
         format!("{what}: {}", bounded_upstream_body(&error.to_string()))
     };
-    if let Some(status) = error.get("code").and_then(|value| value.as_u64()) {
-        return if status == 429 || (500..600).contains(&status) {
-            MekaError::RetryableProvider {
-                message,
-                retry_after: None,
-                server_error_on_completion: false,
-            }
-        } else {
-            MekaError::Provider(message)
+    let stated = ProviderErrorBody::of(error);
+    let status = error.get("code").and_then(|value| value.as_u64());
+    if let Some(Exhaustion { resets_after }) = stated.exhaustion(status) {
+        return MekaError::ProviderExhausted {
+            message,
+            resets_after,
         };
     }
-    let code = error
-        .get("code")
-        .and_then(|value| value.as_str())
-        .or_else(|| error.get("type").and_then(|value| value.as_str()))
-        .unwrap_or("unknown");
-    provider_stream_error(code, message)
+    match status {
+        Some(429) => MekaError::RetryableProvider {
+            message,
+            retry_after: stated.retry_delay,
+            server_error_on_completion: false,
+        },
+        Some(status) if (500..600).contains(&status) => MekaError::RetryableProvider {
+            message,
+            retry_after: None,
+            server_error_on_completion: false,
+        },
+        Some(_) => MekaError::Provider(message),
+        None => {
+            let code = stated
+                .code
+                .as_deref()
+                .or(stated.error_type.as_deref())
+                .unwrap_or("unknown");
+            provider_stream_error(code, message)
+        }
+    }
 }
 
 /// Classify an OAuth token exchange the authorization server *answered*, whether by rejecting it or

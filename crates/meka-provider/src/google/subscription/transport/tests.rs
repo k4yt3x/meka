@@ -111,6 +111,78 @@ async fn a_request_carries_the_client_s_headers_in_order_over_a_gzipped_body() {
     assert_eq!(unzipped, json.to_string());
 }
 
+/// The protocols a TLS `ClientHello` offers in its ALPN extension, in its order: `hello` is the
+/// handshake message, as the record that carries it holds it.
+fn offered_protocols(hello: &[u8]) -> Vec<String> {
+    let sized = |at: usize, width: usize| {
+        hello[at..at + width]
+            .iter()
+            .fold(0_usize, |size, byte| size << 8 | usize::from(*byte))
+    };
+    // The handshake's type and length, the version and the random, then three vectors each
+    // behind its own length: the session id, the cipher suites and the compression methods.
+    let mut at = 4 + 2 + 32;
+    for width in [1, 2, 1] {
+        at += width + sized(at, width);
+    }
+    let end = at + 2 + sized(at, 2);
+    at += 2;
+    while at + 4 <= end {
+        let (kind, length) = (sized(at, 2), sized(at + 2, 2));
+        at += 4;
+        // The application-layer protocol negotiation extension: a list of names, each behind its
+        // length.
+        if kind == 16 {
+            let mut protocols = Vec::new();
+            let mut entry = at + 2;
+            while entry < at + length {
+                let size = usize::from(hello[entry]);
+                protocols.push(
+                    String::from_utf8_lossy(&hello[entry + 1..entry + 1 + size]).into_owned(),
+                );
+                entry += 1 + size;
+            }
+            return protocols;
+        }
+        at += length;
+    }
+    Vec::new()
+}
+
+/// The client speaks HTTP/1.1 alone, as the CLI does to Cloud Code and to the token endpoint: where
+/// a connection negotiates its protocol, in the TLS handshake, HTTP/1.1 is all the client offers.
+/// Over plain TCP nothing is negotiated, so this is the one place the choice shows.
+#[tokio::test]
+async fn a_tls_handshake_offers_http_1_1_alone() {
+    use tokio::io::AsyncReadExt as _;
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind an ephemeral port");
+    let port = listener.local_addr().expect("the bound address").port();
+    // The hello is all the listener reads: it answers nothing and hangs up.
+    let hello = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.expect("a connection");
+        let mut header = [0_u8; 5];
+        socket.read_exact(&mut header).await.expect("a record");
+        let mut record = vec![0_u8; usize::from(u16::from_be_bytes([header[3], header[4]]))];
+        socket.read_exact(&mut record).await.expect("the hello");
+        record
+    });
+
+    let outcome = http_client()
+        .expect("client")
+        .get(format!("https://127.0.0.1:{port}/"))
+        .timeout(std::time::Duration::from_secs(30))
+        .send()
+        .await;
+    assert!(outcome.is_err(), "a handshake nobody answers");
+
+    assert_eq!(offered_protocols(&hello.await.expect("the listener")), [
+        "http/1.1"
+    ]);
+}
+
 /// A control call's body is under the client's threshold and goes as it is, with no
 /// `Content-Encoding`.
 #[tokio::test]

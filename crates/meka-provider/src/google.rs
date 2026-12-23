@@ -2,7 +2,8 @@
 //!
 //! Two live here, on two wires Google serves Gemini over. The wires differ in every shape and share
 //! what Google's models ask of both, which is written here once: where a thought signature goes
-//! back, the placeholder that stands in for one, and the calls a result's function is named from.
+//! back, the placeholder that stands in for one, the calls a result's function is named from, and
+//! how a thought's summary is told as it streams.
 //!
 //! - [`interactions`]: `gemini-interactions`, Google's Interactions API, `POST
 //!   {base}/interactions`, against `generativelanguage.googleapis.com/v1beta` or whatever endpoint
@@ -19,7 +20,7 @@ pub(crate) mod interactions_wire;
 pub(crate) mod subscription;
 
 pub(crate) use interactions::GeminiInteractionsProvider;
-use meka_base::conversation::{ContentBlock, Message, OpaqueReasoning};
+use meka_base::conversation::{ContentBlock, Message, OpaqueReasoning, ReasoningKind};
 pub(crate) use subscription::GoogleAiSubscriptionProvider;
 
 /// The signature Google documents for a function call the API did not generate: the FAQ of its
@@ -51,4 +52,22 @@ fn calls_of(message: &Message) -> impl Iterator<Item = (&str, &str)> {
         ContentBlock::ToolUse { id, name, .. } => Some((id.as_str(), name.as_str())),
         _ => None,
     })
+}
+
+/// The events that add `words` to a thought's summary, which is one part on both wires: what
+/// streams of a summary are increments of one text, as the same reply unstreamed states it. The
+/// part opens ahead of its first words, and `summarized` records that it has.
+fn summary_words(summarized: &mut bool, words: &str) -> Vec<crate::StreamEvent> {
+    if words.is_empty() {
+        return Vec::new();
+    }
+    let mut events = Vec::with_capacity(2);
+    if !std::mem::replace(summarized, true) {
+        events.push(crate::StreamEvent::ThinkingPart {
+            kind: ReasoningKind::Summary,
+            number: None,
+        });
+    }
+    events.push(crate::StreamEvent::ThinkingDelta(words.to_string()));
+    events
 }

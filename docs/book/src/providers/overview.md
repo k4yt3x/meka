@@ -54,7 +54,8 @@ model   = "claude-opus-5-5"
 
 Two profiles on one account share one login, which is how one subscription runs two models. With
 one profile configured, it is the default. Once there are several, `meka profile use <name>` writes
-`default_profile`; `add` never does.
+`default_profile`; adding the second names the profile that was alone, so the default stays where
+it was.
 
 ## Selecting a profile
 
@@ -91,7 +92,7 @@ Every API-key account takes a `base_url`, so the protocol you pick is independen
 
 Where a server offers both OpenAI protocols, prefer [`openai-responses`](./openai-responses.md): it is what OpenAI recommends for new work and what the agent tooling ecosystem has moved to. Use `openai-chat-completions` for a server that does not serve Responses.
 
-Google's Interactions API is served by Google alone, on a stable and a beta version; [`gemini-interactions`](./gemini-interactions.md) reaches the beta by default, where tool retrieval is served, and the stable one through `base_url`. [`google-ai-subscription`](./google-ai-subscription.md) reaches Gemini over another wire, the one Google's Antigravity CLI speaks, to bill a Google AI subscription; read the warning that page opens with before choosing it.
+Google's Interactions API has a stable and a beta version; [`gemini-interactions`](./gemini-interactions.md) reaches the beta by default, where tool retrieval is served, and the stable one through `base_url`. [`google-ai-subscription`](./google-ai-subscription.md) reaches Gemini over another wire, the one Google's Antigravity CLI speaks, to bill a Google AI subscription; read the warning that page opens with before choosing it.
 
 Note that several of these also expose a **legacy `/v1/completions`** endpoint. That is a third, different protocol: a bare `prompt` string in, `choices[].text` out, no tool calling. Meka does not speak it. It cannot: the agent loop needs tool calls, which that protocol has no representation for.
 

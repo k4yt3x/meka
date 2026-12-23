@@ -28,6 +28,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `tool_load` and `tool_search` answer inline even when the call names a `scratchpad` entry.
 - An MCP server's instructions are sent only to an agent with a tool that reaches the server.
 - `GET /v1/sessions/{id}/tools` lists `tool_load` and `tool_search` only while a request has them.
+- Google's overflow, quota and retry-delay errors are recognized on every backend.
+- A browser login is refused when the account's `base_url` changed while the login ran.
+- `meka account login` refuses a `base_url` its backend cannot use before the browser opens.
 - Session archives are `format_version` 33; a 0.97 archive is read as it is.
 
 ### Fixed
@@ -35,6 +38,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Tool names in a result no longer run together when a loaded tool's reference is read as text.
 - `[tools]` or a sub-agent's scope withholding `tool_search` is honored on a `native` profile.
 - `tool_load` no longer tells a sub-agent the state of an MCP server it is denied.
+- A failed account login names its cause: why a request went unanswered, or where a redirect led.
+- A reply's model is recorded when only the last event of an `openai-responses` stream names it.
+- An error relayed inside a stream with status 402 counts as exhausted, so a fallback takes over.
+- A quota reason or retry delay Google states inside a stream is acted on, as on a rejection.
+- A reply stopped while the model was composing a tool call no longer reports that call as started.
+- A 402 whose body states when access resumes is shown with that time, as a 429 already is.
 
 ## [0.97.3] - 2026-12-10
 

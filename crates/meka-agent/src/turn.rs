@@ -2638,8 +2638,9 @@ impl Agent {
                 },
             );
             self.drop_unrun(std::mem::take(&mut unrun)).await;
-            // A call the stream opened and the reply closed without its end, refused for the
-            // arguments that never finished, is shown as it runs.
+            // A call the stream opened and never showed as started is shown as it runs: one the
+            // reply closed without its end, refused for the arguments that never finished, and one
+            // that closed as an inbox interrupt landed on a reply that had ended whole.
             if self.options.streaming {
                 for block in &assistant_message.content {
                     if let ContentBlock::ToolUse {
@@ -2657,7 +2658,7 @@ impl Agent {
                                 id: id.clone(),
                                 name: name.clone(),
                                 input: input.clone(),
-                                display_summary: None,
+                                display_summary: meka_tools::resolve_primary_param(name, input),
                                 unparsed: unparsed.clone(),
                             })
                             .await;
@@ -3882,6 +3883,17 @@ impl Agent {
                     id: id.clone(),
                     name: name.clone(),
                 }),
+                // A call that closes once the attempt was stopped is kept with the reply and not
+                // drawn, whether its driver closed what the stop left open or the model finished
+                // it as the stop landed: a stopped reply's calls never run, and
+                // [`EngineEvent::ToolCallComposing`] promises that none is shown as started. One
+                // that runs all the same, its reply having ended whole as an inbox interrupt
+                // landed, is shown as its round runs it.
+                StreamEvent::ToolUseEnd { .. } | StreamEvent::ToolCallRefused { .. }
+                    if cancellation.is_cancelled() =>
+                {
+                    None
+                }
                 StreamEvent::ToolUseEnd {
                     id, name, input, ..
                 } => Some(EngineEvent::ToolCallStarted {

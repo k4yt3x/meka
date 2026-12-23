@@ -29,7 +29,7 @@ use super::generate_content_wire::{self, drive_generate_content_sse_stream};
 use crate::{
     AccountIdentity, AccountUsage, CompletionRequest, DEFAULT_GOOGLE_AI_SUBSCRIPTION_CLIENT_ID,
     DEFAULT_GOOGLE_AI_SUBSCRIPTION_TOKEN_URL, GOOGLE_AI_SUBSCRIPTION_CLIENT_SECRET, Provider,
-    StreamEvent, UsageWindow,
+    StreamEvent, UsageWindow, credential::LoginMark,
 };
 
 /// Google's userinfo endpoint, which the client reads the account's address from.
@@ -50,25 +50,33 @@ const LOAD_CODE_ASSIST_BODY: &str = r#"{"metadata":{"ideType":"ANTIGRAVITY"}}"#;
 const NO_PROJECT: &str = "the account has no Cloud Code project; sign in with the Antigravity CLI \
                           once to set it up";
 
-/// One account's side of this process, as the client keeps one for its run. The registry keeps it
-/// for as long as its catalog names the account and hands it to each provider built for a profile
-/// on the account: a provider is rebuilt each time its credential is refreshed, and what is kept
-/// here outlasts one.
-pub(crate) struct AccountSession {
-    /// The session id every request of the account carries from this process. One per account: two
-    /// accounts are two logins, and one id under both would tie them together.
+/// One login's side of this process, as the client keeps one for its run. The registry keeps it
+/// for an account while the account stays on the login and hands it to each provider built for a
+/// profile on the account: a provider is rebuilt each time its credential is refreshed, and what
+/// is kept here outlasts one.
+pub(crate) struct LoginSession {
+    /// The login the session is of. Another login under the account's name, another Google
+    /// identity perhaps, begins a session of its own: one id under both would tie them together.
+    login: LoginMark,
+    /// The session id every request of the login carries from this process.
     id: String,
-    /// The trajectories announced to Cloud Code under the account.
+    /// The trajectories announced to Cloud Code under the login.
     announced: std::sync::Mutex<std::collections::HashSet<uuid::Uuid>>,
 }
 
-impl AccountSession {
-    /// A session that has announced nothing, under an id drawn for it.
-    pub(crate) fn new() -> Self {
+impl LoginSession {
+    /// A session of `login` that has announced nothing, under an id drawn for it.
+    pub(crate) fn new(login: LoginMark) -> Self {
         Self {
+            login,
             id: drawn_session_id(),
             announced: std::sync::Mutex::new(std::collections::HashSet::new()),
         }
+    }
+
+    /// Whether the session is that of `login`.
+    pub(crate) fn is_of(&self, login: &LoginMark) -> bool {
+        self.login == *login
     }
 }
 
@@ -196,7 +204,9 @@ impl QuotaSummary {
                         "{group_name}: {}",
                         bucket.window.or(bucket.display_name).unwrap_or_default()
                     ),
-                    used_percent: (1.0 - bucket.remaining_fraction.unwrap_or(1.0)) * 100.0,
+                    // The answer is proto3 JSON, which leaves a number out when it is zero: a
+                    // bucket that states no remainder has none left. An untouched one states `1`.
+                    used_percent: (1.0 - bucket.remaining_fraction.unwrap_or(0.0)) * 100.0,
                     resets_at: bucket.reset_time.as_deref().and_then(|time| {
                         chrono::DateTime::parse_from_rfc3339(time)
                             .ok()
@@ -223,11 +233,14 @@ pub(crate) struct GoogleAiSubscriptionProvider {
     model: String,
     client_id: String,
     oauth_token_url: String,
-    /// Where the account's address is read; [`USERINFO_URL`] outside a test.
-    userinfo_url: String,
-    /// The account's side of this process, which the registry keeps across this provider's
-    /// rebuilds; a provider built with none keeps one of its own.
-    session: std::sync::Arc<AccountSession>,
+    /// Where the account's address is read: [`USERINFO_URL`] for an account on the backend's own
+    /// endpoint, and nowhere for one that names a `base_url`, whose token goes to that host
+    /// alone.
+    userinfo_url: Option<String>,
+    /// The login's side of this process, which the registry keeps across this provider's rebuilds;
+    /// a provider built with none keeps one of its own. The credential is held to the same login,
+    /// so no token of another goes out beside it.
+    session: std::sync::Arc<LoginSession>,
     /// Per-request output token cap from the profile; `None` takes the roster's for the model.
     max_output_tokens: Option<u64>,
     /// See [`meka_base::config::ProfileConfig::max_request_bytes`]; unset means no ceiling here.
@@ -256,25 +269,29 @@ impl GoogleAiSubscriptionProvider {
             max_output_tokens,
             max_request_bytes,
             deferred_tools,
-            account_session,
+            login_session,
             ..
         } = settings;
+        let base_url = endpoint_of(base_url.as_deref());
         Ok(Self {
             client: transport::http_client()?,
-            session: account_session.unwrap_or_else(|| std::sync::Arc::new(AccountSession::new())),
+            session: login_session.unwrap_or_else(|| {
+                std::sync::Arc::new(LoginSession::new(LoginMark::of(&credential)))
+            }),
             credential: crate::credential::SubscriptionCredential::new(
                 credential,
                 token_store,
                 credential_key,
                 "google-ai-subscription",
-            ),
-            base_url: endpoint_of(base_url.as_deref()),
+            )
+            .held_to_its_login(),
+            userinfo_url: (base_url == endpoint_of(None)).then(|| USERINFO_URL.to_string()),
+            base_url,
             model,
             client_id: client_id
                 .unwrap_or_else(|| DEFAULT_GOOGLE_AI_SUBSCRIPTION_CLIENT_ID.to_string()),
             oauth_token_url: oauth_token_url
                 .unwrap_or_else(|| DEFAULT_GOOGLE_AI_SUBSCRIPTION_TOKEN_URL.to_string()),
-            userinfo_url: USERINFO_URL.to_string(),
             max_output_tokens,
             max_request_bytes,
             deferred_tools,
@@ -437,10 +454,11 @@ impl GoogleAiSubscriptionProvider {
                     ))
                 })?;
                 let entry = roster.models.get(&self.model).ok_or_else(|| {
-                    MekaError::Config(meka_base::text::unknown_name(
+                    MekaError::Config(meka_base::text::unknown_name_among(
                         "model",
                         &self.model,
                         roster.models.keys(),
+                        "listed",
                     ))
                 })?;
                 RosterModel::deserialize(entry).map_err(|error| {
@@ -454,7 +472,7 @@ impl GoogleAiSubscriptionProvider {
     }
 
     /// Tell Cloud Code of the conversation's trajectory, as the client does ahead of a
-    /// conversation's first request, at most once for the account in this process. A failure is no
+    /// conversation's first request, at most once for the login in this process. A failure is no
     /// reason to fail the turn: it is logged. A person's stop is no failure of the announcement: it
     /// ends the request as the interruption it is, with nothing logged.
     async fn announce_trajectory(
@@ -511,43 +529,68 @@ impl GoogleAiSubscriptionProvider {
         ))
     }
 
-    /// The request body `stream` sends, as it is before the transport compresses it.
-    ///
-    /// A named method rather than inline in `stream`, and the *only* body builder this backend has,
-    /// so a test asserting what is on the wire is asserting the shipping path rather than a
-    /// parallel copy of it.
-    fn build_body(
+    /// The address Google's userinfo at `userinfo_url` states for the account.
+    async fn email_at(
         &self,
-        context: &RequestContext<'_>,
-        system_prompt: &str,
-        messages: &[Message],
-        declared_tools: Option<&serde_json::Value>,
-    ) -> serde_json::Value {
-        let origin = self.origin();
-        let RequestContext {
+        userinfo_url: &str,
+        cancellation: &CancellationToken,
+    ) -> Result<Option<String>> {
+        #[derive(Deserialize)]
+        struct UserInfo {
+            email: Option<String>,
+        }
+
+        let response = self
+            .send(
+                "userinfo",
+                ProviderRequest::Auxiliary,
+                |access_token| {
+                    transport::get(&self.client, userinfo_url, access_token)
+                        .timeout(crate::credential::ACCOUNT_READ_TIMEOUT)
+                },
+                cancellation,
+            )
+            .await?;
+        let response = crate::succeeded(
+            response,
+            "userinfo",
+            ProviderRequest::Auxiliary,
+            cancellation,
+        )
+        .await?;
+        let text = meka_base::error::read_whole_reply(response, None, cancellation).await?;
+        let user: UserInfo = serde_json::from_str(&text).map_err(|error| {
+            MekaError::Provider(format!("invalid Google userinfo JSON: {error}"))
+        })?;
+        Ok(user.email)
+    }
+
+    /// What wraps a request made now: everything of it that is not the conversation, the prompt
+    /// or the tools, as the account, its roster and this process state it. Built once for a
+    /// request and handed to [`envelope::body`], the only body builder this backend has, so a
+    /// test asserting what is on the wire is asserting the shipping path, and every fit the
+    /// budget tries is the one request, under the one request id.
+    fn envelope<'a>(
+        &'a self,
+        project: &'a str,
+        roster_model: &'a RosterModel,
+        ids: &'a envelope::Ids,
+        turn: Option<u64>,
+        replays_signatures_from: Option<&'a str>,
+    ) -> envelope::Envelope<'a> {
+        envelope::Envelope {
             project,
-            roster_model,
+            model: &self.model,
+            model_enum: roster_model.model.as_deref(),
+            model_provider: roster_model.model_provider.as_deref(),
+            max_output_tokens: self.max_output_tokens.or(roster_model.max_output_tokens),
+            thinking_level: roster_model.thinking_level,
             ids,
             turn,
-        } = *context;
-        envelope::body(
-            &envelope::Envelope {
-                project,
-                model: &self.model,
-                model_enum: roster_model.model.as_deref(),
-                model_provider: roster_model.model_provider.as_deref(),
-                max_output_tokens: self.max_output_tokens.or(roster_model.max_output_tokens),
-                thinking_level: roster_model.thinking_level,
-                ids,
-                turn,
-                process_session: &self.session.id,
-                now_millis: crate::credential::now_epoch_millis(),
-                replays_signatures_from: origin.as_deref(),
-            },
-            system_prompt,
-            messages,
-            declared_tools,
-        )
+            process_session: &self.session.id,
+            now_millis: crate::credential::now_epoch_millis(),
+            replays_signatures_from,
+        }
     }
 
     /// The serialized request, within the profile's ceiling when it states one; see
@@ -557,14 +600,9 @@ impl GoogleAiSubscriptionProvider {
         build: impl Fn(&[Message]) -> serde_json::Value,
         messages: &[Message],
     ) -> Result<(String, Option<meka_base::ports::Notice>)> {
-        match self.max_request_bytes {
-            Some(max_request_bytes) => {
-                crate::budget::fit_body_to_budget(messages, max_request_bytes, None, |messages| {
-                    crate::budget::serialize_body(&build(messages))
-                })
-            }
-            None => Ok((crate::budget::serialize_body(&build(messages))?, None)),
-        }
+        crate::budget::fit_body_to_budget(messages, self.max_request_bytes, None, |messages| {
+            crate::budget::serialize_body(&build(messages))
+        })
     }
 }
 
@@ -587,21 +625,6 @@ pub fn refresh_request(
     ])
 }
 
-/// What a request is made under beside its conversation.
-#[derive(Clone, Copy)]
-struct RequestContext<'a> {
-    /// The account's Cloud Code project.
-    project: &'a str,
-    /// The profile's model as the account's roster lists it.
-    roster_model: &'a RosterModel,
-    ids: &'a envelope::Ids,
-    /// The turn the request belongs to, counted from one; `None` where the session numbers no turn
-    /// for it: a compaction's request, every request of a worker's session, which stamps no turn
-    /// position, and every request of a session whose row numbers nothing. Such a request names no
-    /// execution before it.
-    turn: Option<u64>,
-}
-
 /// The endpoint an account's requests go to: its `base_url`, or the backend's own.
 fn endpoint_of(base_url: Option<&str>) -> String {
     crate::normalize_base_url(base_url.unwrap_or(crate::DEFAULT_CLOUD_CODE_BASE_URL))
@@ -610,6 +633,19 @@ fn endpoint_of(base_url: Option<&str>) -> String {
 /// The URL of one of Cloud Code's methods at `base_url`.
 fn method_url(base_url: &str, method: &str) -> String {
     format!("{base_url}/v1internal:{method}")
+}
+
+/// Refuse a `base_url` Cloud Code's methods appended to make no request URL: one that is no
+/// `http` or `https` URL with a host. This backend's part of [`crate::check_base_url`].
+pub(crate) fn check_base_url(base_url: &str) -> Result<()> {
+    let url = method_url(&endpoint_of(Some(base_url)), "loadCodeAssist");
+    match reqwest::Url::parse(&url) {
+        Ok(url) if matches!(url.scheme(), "http" | "https") && url.has_host() => Ok(()),
+        _ => Err(crate::no_url_to_build_on(
+            meka_base::config::Backend::GoogleAiSubscription,
+            base_url,
+        )),
+    }
 }
 
 /// One of Cloud Code's small calls as a request: `payload` posted to `method` under `access_token`.
@@ -669,20 +705,9 @@ pub fn project_in(reply: &str) -> Result<Option<String>> {
     Ok(parse_code_assist(reply)?.project)
 }
 
-#[async_trait]
 impl crate::credential::RefreshesCredential for GoogleAiSubscriptionProvider {
-    /// Sent once more after a 401, on a credential refreshed for the purpose. A second rejection
-    /// gets the login remedy instead.
-    async fn refresh_after_rejection(&self, sent_authorization: Option<&str>) -> bool {
-        tracing::warn!(
-            "google-ai-subscription rejected the access token; refreshing it and retrying once"
-        );
-        self.credential.note_rejected(sent_authorization).await;
-        true
-    }
-
-    fn with_login_remedy(&self, error: MekaError) -> MekaError {
-        crate::credential::with_login_remedy(error, self.credential.account())
+    fn subscription_credential(&self) -> Option<&crate::credential::SubscriptionCredential> {
+        Some(&self.credential)
     }
 }
 
@@ -702,13 +727,10 @@ impl Provider for GoogleAiSubscriptionProvider {
         request: CompletionRequest<'_>,
         cancellation: CancellationToken,
     ) -> Result<crate::Completion> {
-        let (event_sender, event_receiver) = mpsc::channel::<StreamEvent>(1024);
-        let (stream_result, aggregated) = tokio::join!(
-            self.stream(request, event_sender, cancellation),
-            crate::aggregate_stream(event_receiver),
-        );
-        stream_result?;
-        Ok(aggregated)
+        crate::complete_by_streaming(|event_sender| {
+            self.stream(request, event_sender, cancellation)
+        })
+        .await
     }
 
     async fn stream(
@@ -732,19 +754,21 @@ impl Provider for GoogleAiSubscriptionProvider {
             attribution.root_session_id,
         );
 
-        let context = RequestContext {
+        let origin = self.origin();
+        let envelope = self.envelope(
             project,
             roster_model,
-            ids: &ids,
-            turn: attribution
+            &ids,
+            attribution
                 .turn_position
                 .map(|position| position.turn_index),
-        };
+            origin.as_deref(),
+        );
         // Converted once for the request, where the body is built once for each fit the budget
         // tries.
         let declared_tools = generate_content_wire::tools(tools);
         let (body_json, redaction_notice) = self.body_within_budget(
-            |messages| self.build_body(&context, system_prompt, messages, declared_tools.as_ref()),
+            |messages| envelope::body(&envelope, system_prompt, messages, declared_tools.as_ref()),
             messages,
         )?;
         // Announced once the request is known to be one Meka sends: a body past the profile's
@@ -753,16 +777,7 @@ impl Provider for GoogleAiSubscriptionProvider {
         if envelope::opens_a_conversation(messages) {
             self.announce_trajectory(&ids, &cancellation).await?;
         }
-        // A send error here means the consumer hung up already, which the SSE driver reports
-        // itself.
-        if let Some(notice) = redaction_notice
-            && event_sender
-                .send(StreamEvent::Notice(notice))
-                .await
-                .is_err()
-        {
-            tracing::trace!("stream event receiver dropped");
-        }
+        crate::forward_notice(redaction_notice, &event_sender).await;
 
         let payload = transport::Payload::from_json(body_json)?;
         let url = format!(
@@ -801,38 +816,17 @@ impl Provider for GoogleAiSubscriptionProvider {
     }
 
     async fn fetch_identity(&self) -> Result<Option<AccountIdentity>> {
-        #[derive(Deserialize)]
-        struct UserInfo {
-            email: Option<String>,
-        }
-
         let cancellation = CancellationToken::new();
-        let response = self
-            .send(
-                "userinfo",
-                ProviderRequest::Auxiliary,
-                |access_token| {
-                    transport::get(&self.client, &self.userinfo_url, access_token)
-                        .timeout(crate::credential::ACCOUNT_READ_TIMEOUT)
-                },
-                &cancellation,
-            )
-            .await?;
-        let response = crate::succeeded(
-            response,
-            "userinfo",
-            ProviderRequest::Auxiliary,
-            &cancellation,
-        )
-        .await?;
-        let text = meka_base::error::read_whole_reply(response, None, &cancellation).await?;
-        let user: UserInfo = serde_json::from_str(&text).map_err(|error| {
-            MekaError::Provider(format!("invalid Google userinfo JSON: {error}"))
-        })?;
+        // Google's userinfo is another host than the account's: an account that names a
+        // `base_url` is answered from there alone, with the plan and no address.
+        let email = match &self.userinfo_url {
+            Some(userinfo_url) => self.email_at(userinfo_url, &cancellation).await?,
+            None => None,
+        };
         let paid_tier = self.code_assist(&cancellation).await?.paid_tier.as_ref();
         Ok(Some(AccountIdentity {
             display_name: None,
-            email: user.email,
+            email,
             plan: paid_tier.and_then(|tier| tier.name.clone()),
             tier: paid_tier.and_then(|tier| tier.id.clone()),
             subscription_status: None,

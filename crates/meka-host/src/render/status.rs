@@ -140,14 +140,20 @@ pub fn format_account_usage(usage: &meka_runtime::doors::AccountUsage) -> String
     if usage.windows.is_empty() {
         out.push_str("  (no usage windows reported)\n");
     }
-    // Every label is padded to the widest of the listing, so a backend whose labels run long still
-    // has its bars in one column.
-    let label_width = usage
+    // A label may be an upstream's own words, a quota group's name, so each is made one line of
+    // what a terminal can show, as a listing's cells are.
+    let labels: Vec<String> = usage
         .windows
         .iter()
-        .map(|window| meka_base::text::display_width(&window.label))
+        .map(|window| meka_base::text::sanitize_to_line(&window.label, usize::MAX))
+        .collect();
+    // Every label is padded to the widest of the listing, so a backend whose labels run long still
+    // has its bars in one column.
+    let label_width = labels
+        .iter()
+        .map(|label| meka_base::text::display_width(label))
         .fold(USAGE_LABEL_WIDTH, usize::max);
-    for window in &usage.windows {
+    for (window, label) in usage.windows.iter().zip(&labels) {
         let percent = window.used_percent.clamp(0.0, 100.0);
         let reset = window
             .resets_at
@@ -157,8 +163,8 @@ pub fn format_account_usage(usage: &meka_runtime::doors::AccountUsage) -> String
         // Padded by display width, not char count, so a wide label does not push its bar over.
         let label = format!(
             "{}{}",
-            window.label,
-            " ".repeat(label_width.saturating_sub(meka_base::text::display_width(&window.label)))
+            label,
+            " ".repeat(label_width.saturating_sub(meka_base::text::display_width(label)))
         );
         out.push_str(&format!(
             "  {} {} {:>3}% used{}\n",

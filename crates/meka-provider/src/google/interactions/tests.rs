@@ -467,6 +467,51 @@ async fn a_request_is_posted_with_its_key_and_its_stream_folded() {
     );
 }
 
+/// A redaction made to fit the profile's ceiling is announced on the stream the request's reply
+/// arrives on, so the turn says what was left out of what it sent.
+#[tokio::test]
+async fn a_redaction_is_announced_on_the_reply_s_stream() {
+    let stream = concat!(
+        "data: {\"interaction\":{\"status\":\"completed\"},\
+         \"event_type\":\"interaction.completed\"}\n\n",
+        "data: [DONE]\n\n",
+    );
+    let (port, request) = answer_once("200 OK", "text/event-stream", stream.to_string()).await;
+    let mut provider = provider(None, Some(&format!("http://127.0.0.1:{port}/v1")));
+    provider.max_request_bytes = Some(4_000);
+    let messages = vec![
+        Message {
+            role: Role::User,
+            content: vec![ContentBlock::ToolResult {
+                tool_use_id: "call-1".to_string(),
+                content: vec![ToolResultContent::Image {
+                    source: meka_base::image::ImageSource::Base64 {
+                        media_type: "image/png".to_string(),
+                        data: "A".repeat(8_000),
+                    },
+                }],
+                is_error: false,
+                display: None,
+            }],
+            provider_fields: None,
+        },
+        Message::user("and now this"),
+    ];
+    let reply = provider
+        .complete(
+            CompletionRequest::new("", &messages, &[]),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("a whole reply");
+    let sent = request.await.expect("the request arrived");
+    assert!(
+        sent.contains(meka_base::conversation::BUDGET_REDACTION_NOTE),
+        "the request went redacted: {sent}"
+    );
+    assert_eq!(reply.notices.len(), 1, "{:?}", reply.notices);
+}
+
 /// A tool whose name is past the endpoint's cap is one name on the wire from end to end: the
 /// search that loaded it asks for the cut name, its result declares the tool under that name, and
 /// the call the model then makes under it comes back under the whole one.

@@ -1,6 +1,6 @@
 //! The SSE read loop every streaming driver shares.
 //!
-//! Three protocols decode their frames differently and agree on everything around them: a stall is
+//! Each protocol decodes its own frames, and all agree on everything around them: a stall is
 //! bounded by [`STREAM_IDLE_TIMEOUT`] and is a transport failure, cancellation is
 //! [`MekaError::Interrupted`], a caller that hangs up ends the read without an error, and every
 //! failure after the response head is announced on the channel before it is returned. That last one
@@ -63,6 +63,21 @@ pub(crate) async fn stream_error(
         tracing::trace!("stream event receiver dropped");
     }
     MekaError::StreamError(message)
+}
+
+/// Send `events` to the stream's consumer in order; `false` once nobody is listening, with what
+/// was left unsent.
+pub(crate) async fn send_all(
+    events: Vec<StreamEvent>,
+    event_sender: &mpsc::Sender<StreamEvent>,
+) -> bool {
+    for event in events {
+        if event_sender.send(event).await.is_err() {
+            tracing::trace!("stream event receiver dropped");
+            return false;
+        }
+    }
+    true
 }
 
 /// A frame's `data` as JSON. A frame that is not is part of a reply Meka could not read, so the

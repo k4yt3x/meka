@@ -4,10 +4,10 @@
 //! `max_request_bytes`, and a body that still does not fit is refused as
 //! [`MekaError::RequestTooLarge`], which the turn answers by degrading its own attachments. The
 //! Anthropic backends run this against a default ceiling, Anthropic's cap less headroom; the OpenAI
-//! and Google backends run it only when the profile states one, because their endpoints' caps are
-//! the endpoints' own facts and Meka will not guess at a number it would then send against. Without
-//! this on those backends, a window that has accumulated a few image reads ships a body of tens of
-//! megabytes on every turn with nothing to say so.
+//! and Google backends have a ceiling only when the profile states one, because their endpoints'
+//! caps are the endpoints' own facts and Meka will not guess at a number it would then send
+//! against. With none, a body goes as it was built, and a window that has accumulated a few image
+//! reads ships tens of megabytes on every turn with nothing to say so.
 
 use std::borrow::Cow;
 
@@ -176,7 +176,7 @@ fn redact_oldest_images_until(
 }
 
 /// Build a request body that fits `max_request_bytes`, redacting the oldest tool-result images when
-/// the first attempt does not.
+/// the first attempt does not. A profile that states no ceiling has none: its body goes as built.
 ///
 /// `build` takes a `messages` slice and returns the serialized JSON. It is called once on the
 /// messages as given and, if oversized, a second time on the redacted set.
@@ -187,7 +187,7 @@ fn redact_oldest_images_until(
 /// is `None`.
 pub(super) fn fit_body_to_budget<F>(
     messages: &[Message],
-    max_request_bytes: usize,
+    max_request_bytes: Option<usize>,
     // The most images a request may carry, on a wire whose API counts them.
     max_images: Option<usize>,
     mut build: F,
@@ -205,20 +205,23 @@ where
     });
     let (counted, mut stats) = redact_oldest_image_count(messages, images_to_drop);
     let body_json = build(counted.as_ref())?;
+    // The ceiling a body is over, where the profile has one and it is.
+    let over = |body_json: &str| max_request_bytes.filter(|max| body_json.len() > *max);
 
-    if body_json.len() <= max_request_bytes && stats.images_redacted == 0 {
+    if over(&body_json).is_none() && stats.images_redacted == 0 {
         return Ok((body_json, None));
     }
 
-    let body_json = if body_json.len() <= max_request_bytes {
-        body_json
-    } else {
-        let bytes_to_drop = body_json.len() - redaction_target(max_request_bytes);
-        let (redacted, by_size) = redact_oldest_images(counted.as_ref(), bytes_to_drop);
-        stats.images_redacted += by_size.images_redacted;
-        stats.bytes_freed += by_size.bytes_freed;
-        stats.positions.extend(by_size.positions);
-        build(redacted.as_ref())?
+    let body_json = match over(&body_json) {
+        None => body_json,
+        Some(max_request_bytes) => {
+            let bytes_to_drop = body_json.len() - redaction_target(max_request_bytes);
+            let (redacted, by_size) = redact_oldest_images(counted.as_ref(), bytes_to_drop);
+            stats.images_redacted += by_size.images_redacted;
+            stats.bytes_freed += by_size.bytes_freed;
+            stats.positions.extend(by_size.positions);
+            build(redacted.as_ref())?
+        }
     };
 
     // `RequestTooLarge`, Meka's own refusal: the request never left the process, so publishing it
@@ -228,7 +231,7 @@ where
     // was just redacted, which is exactly what the turn's degrade-and-retry exists to strip. As
     // `Provider` it would read as an outage, nothing would be degraded, and the session would stay
     // unusable until a rewind because every later request carries the same attachments.
-    if body_json.len() > max_request_bytes {
+    if let Some(max_request_bytes) = over(&body_json) {
         return Err(MekaError::RequestTooLarge(format!(
             "request body is {} after redacting old tool-result images, over this profile's \
              `max_request_bytes` of {}; run `/compact`",

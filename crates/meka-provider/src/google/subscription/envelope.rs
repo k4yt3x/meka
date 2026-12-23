@@ -143,10 +143,10 @@ pub(super) struct Envelope<'a> {
     pub(super) ids: &'a Ids,
     /// The turn the request belongs to, counted from one; `None` where the session numbers no turn
     /// for it: a compaction's request, every request of a worker's session, which stamps no turn
-    /// position, and every request of a session whose row numbers nothing. `last_execution_id` is
-    /// left out of each of those.
+    /// position, and every request of a session whose row numbers nothing. Such a request names
+    /// no execution before it: `last_execution_id` is left out.
     pub(super) turn: Option<u64>,
-    /// The account's session id in this process, a decimal integer.
+    /// The session id of the account's login in this process, a decimal integer.
     pub(super) process_session: &'a str,
     /// The request's time, in milliseconds since the Unix epoch.
     pub(super) now_millis: i64,
@@ -176,23 +176,11 @@ pub(super) fn opens_a_conversation(messages: &[Message]) -> bool {
     })
 }
 
-/// The body of one `streamGenerateContent` request, its keys in the order the client writes them.
-/// `declared_tools` is the request's `tools` as the wire declares them, when it has any.
-pub(super) fn body(
-    envelope: &Envelope<'_>,
-    system_prompt: &str,
-    messages: &[Message],
-    declared_tools: Option<&serde_json::Value>,
-) -> serde_json::Value {
-    let Envelope {
-        project,
-        model,
-        ids,
-        ..
-    } = envelope;
-    let tally = Tally::of(messages);
+/// The `labels` of a request, keys in the client's order: what names the conversation, where the
+/// request stands in it by `tally`, and whose model it runs on.
+fn labels(envelope: &Envelope<'_>, tally: &Tally) -> serde_json::Map<String, serde_json::Value> {
+    let ids = envelope.ids;
     let trajectory = ids.trajectory.to_string();
-    let cascade = ids.cascade.to_string();
     // The client's own flags for whose model a conversation runs on, as strings, from the vendor
     // the roster names for the model: a model id's spelling is the roster's to choose. Only a
     // Gemini model's flags are captured, all three `false`.
@@ -205,7 +193,10 @@ pub(super) fn body(
     );
 
     let mut labels = serde_json::Map::new();
-    labels.insert("cascade_id".into(), serde_json::json!(cascade));
+    labels.insert(
+        "cascade_id".into(),
+        serde_json::json!(ids.cascade.to_string()),
+    );
     // From the conversation's second turn on, the execution of the turn before this one.
     if let Some(turn) = envelope.turn.filter(|turn| *turn > 1) {
         labels.insert(
@@ -242,6 +233,26 @@ pub(super) fn body(
         "used_non_gemini_model".into(),
         serde_json::json!(off_gemini),
     );
+    labels
+}
+
+/// The body of one `streamGenerateContent` request, its keys in the order the client writes them.
+/// `declared_tools` is the request's `tools` as the wire declares them, when it has any.
+pub(super) fn body(
+    envelope: &Envelope<'_>,
+    system_prompt: &str,
+    messages: &[Message],
+    declared_tools: Option<&serde_json::Value>,
+) -> serde_json::Value {
+    let Envelope {
+        project,
+        model,
+        ids,
+        ..
+    } = envelope;
+    let tally = Tally::of(messages);
+    let trajectory = ids.trajectory.to_string();
+    let cascade = ids.cascade.to_string();
 
     let mut thinking_config =
         serde_json::Map::from_iter([("includeThoughts".into(), serde_json::Value::Bool(true))]);
@@ -278,7 +289,10 @@ pub(super) fn body(
     if let Some(declared_tools) = declared_tools {
         request.insert("tools".into(), declared_tools.clone());
     }
-    request.insert("labels".into(), serde_json::Value::Object(labels));
+    request.insert(
+        "labels".into(),
+        serde_json::Value::Object(labels(envelope, &tally)),
+    );
     request.insert(
         "generationConfig".into(),
         serde_json::Value::Object(generation_config),

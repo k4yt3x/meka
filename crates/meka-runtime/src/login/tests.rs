@@ -301,7 +301,8 @@ fn commit_of(subject: LoginSubject, token: String) -> LoginCommit {
             began: LoginTerms::of(&AccountConfig {
                 backend: "claude-subscription".to_string(),
                 ..AccountConfig::default()
-            }),
+            })
+            .expect("a backend"),
             credential: AuthCredential::OAuthToken {
                 access_token: token,
                 refresh_token: Some("SECRET-REFRESH".to_string()),

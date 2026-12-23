@@ -10341,6 +10341,204 @@ async fn a_tool_call_announces_composition_before_dispatch() {
     );
 }
 
+/// A provider whose first stream is stopped part way: it sends `before`, fires the token it was
+/// handed as a stop or an inbox interrupt does, then sends `after` and ends as `ended` says, as a
+/// driver that closes what the stop left open or one whose reply had ended whole as the stop
+/// landed. Every stream after it is `inner`'s.
+struct StoppedMidStream {
+    first: std::sync::Mutex<Option<StoppedStream>>,
+    inner: MockProvider,
+}
+
+/// What a [`StoppedMidStream`] provider's first stream sends around its stop, and how it ends.
+struct StoppedStream {
+    before: Vec<meka_provider::StreamEvent>,
+    after: Vec<meka_provider::StreamEvent>,
+    ended: Result<()>,
+}
+
+#[async_trait::async_trait]
+impl Provider for StoppedMidStream {
+    async fn complete(
+        &self,
+        request: meka_provider::CompletionRequest<'_>,
+        cancellation: CancellationToken,
+    ) -> Result<meka_provider::Completion> {
+        self.inner.complete(request, cancellation).await
+    }
+
+    async fn stream(
+        &self,
+        request: meka_provider::CompletionRequest<'_>,
+        event_sender: tokio::sync::mpsc::Sender<meka_provider::StreamEvent>,
+        cancellation: CancellationToken,
+    ) -> Result<()> {
+        let first = meka_base::sync::lock(&self.first).take();
+        let Some(StoppedStream {
+            before,
+            after,
+            ended,
+        }) = first
+        else {
+            return self.inner.stream(request, event_sender, cancellation).await;
+        };
+        for event in before {
+            event_sender.send(event).await.expect("the attempt reads");
+        }
+        cancellation.cancel();
+        for event in after {
+            event_sender.send(event).await.expect("the attempt reads");
+        }
+        ended
+    }
+}
+
+/// A call that closes once the attempt was stopped is not shown as started, whether its driver
+/// closed what the stop left open or the model finished it as the stop landed: a canceled turn
+/// leaves a composing call with nothing after it. The reply keeps the call, and a thought closed on
+/// the stop is shown as the block a replay of the log shows.
+#[tokio::test]
+async fn a_call_that_closes_after_a_stop_is_kept_and_not_shown_as_started() {
+    use meka_provider::StreamEvent;
+
+    let refused = StreamEvent::ToolCallRefused {
+        id: "call-1".to_string(),
+        name: "file_read".to_string(),
+        unparsed: meka_base::conversation::UnparsedArguments {
+            text: Some("{\"pa".to_string()),
+            error: "the reply ended before the call's arguments did".to_string(),
+        },
+        provider_fields: None,
+    };
+    let finished = StreamEvent::ToolUseEnd {
+        id: "call-1".to_string(),
+        name: "file_read".to_string(),
+        input: serde_json::json!({"path": "a.txt"}),
+        provider_fields: None,
+    };
+    for closed in [refused, finished] {
+        let provider = Arc::new(StoppedMidStream {
+            first: std::sync::Mutex::new(Some(StoppedStream {
+                before: vec![
+                    StreamEvent::ToolUseStart {
+                        id: "call-1".to_string(),
+                        name: "file_read".to_string(),
+                    },
+                    StreamEvent::Place(1),
+                    StreamEvent::ThinkingDelta("weighing it".to_string()),
+                ],
+                after: vec![
+                    StreamEvent::Place(0),
+                    closed.clone(),
+                    StreamEvent::Place(1),
+                    StreamEvent::ThinkingComplete {
+                        opaque: None,
+                        provider_fields: None,
+                    },
+                ],
+                ended: Err(MekaError::Interrupted),
+            })),
+            inner: MockProvider::from_rounds(Vec::new()),
+        });
+        let (agent, recorder) = agent_recording_for_test(provider).await;
+        let mut progress = StreamProgress::default();
+
+        let reply = agent
+            .run_streaming_attempt(
+                Arc::from("You are Meka."),
+                Arc::from([Message::user("read it")]),
+                Arc::from([]),
+                Arc::from([]),
+                meka_provider::Attribution::default(),
+                CancellationToken::new(),
+                &mut progress,
+            )
+            .await
+            .expect("what had arrived is returned");
+
+        assert_eq!(
+            shown(recorder.events()),
+            [
+                "composing:call-1",
+                "thinking:weighing it",
+                "thought:weighing it"
+            ],
+            "{closed:?}"
+        );
+        assert!(progress.cut, "{closed:?}");
+        assert!(
+            reply
+                .message
+                .content
+                .iter()
+                .any(|block| matches!(block, ContentBlock::ToolUse { id, .. } if id == "call-1")),
+            "{closed:?}: {:?}",
+            reply.message
+        );
+    }
+}
+
+/// An inbox interrupt that lands on a reply that had ended whole cuts nothing, so the reply's calls
+/// run, and one whose close arrived after the interrupt is shown as started when it does: once, on
+/// its own argument, ahead of its end.
+#[tokio::test]
+async fn a_call_that_closed_as_an_interrupt_landed_on_a_whole_reply_is_shown_as_it_runs() {
+    use meka_provider::StreamEvent;
+
+    let provider = Arc::new(StoppedMidStream {
+        first: std::sync::Mutex::new(Some(StoppedStream {
+            before: vec![StreamEvent::ToolUseStart {
+                id: "call-1".to_string(),
+                name: "file_read".to_string(),
+            }],
+            after: vec![
+                StreamEvent::ToolUseEnd {
+                    id: "call-1".to_string(),
+                    name: "file_read".to_string(),
+                    input: serde_json::json!({"path": "a.txt"}),
+                    provider_fields: None,
+                },
+                StreamEvent::MessageEnd {
+                    stop: meka_base::conversation::Stop::of(StopReason::ToolUse),
+                },
+            ],
+            ended: Ok(()),
+        })),
+        inner: MockProvider::from_rounds(vec![text_round("done")]),
+    });
+    let (agent, recorder) = agent_recording_for_test(provider).await;
+
+    agent
+        .run_turn(
+            &mut Conversation::new(),
+            crate::TurnInput::from_parts("read it".to_string(), Vec::new()).expect("a prompt"),
+            crate::TurnCancellation::new(),
+        )
+        .await
+        .expect("the turn runs on");
+
+    let told: Vec<String> = recorder
+        .events()
+        .into_iter()
+        .filter_map(|event| match event {
+            EngineEvent::ToolCallComposing { id, .. } => Some(format!("composing {id}")),
+            EngineEvent::ToolCallStarted {
+                id,
+                display_summary,
+                ..
+            } => Some(format!("started {id} on {display_summary:?}")),
+            EngineEvent::ToolCallDropped { id, .. } => Some(format!("dropped {id}")),
+            EngineEvent::ToolCallCompleted { id, .. } => Some(format!("completed {id}")),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(told, [
+        "composing call-1",
+        "started call-1 on Some(\"a.txt\")",
+        "completed call-1",
+    ]);
+}
+
 /// A tool that returns at once, for the ordinary completion path.
 struct QuickFixture;
 

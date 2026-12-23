@@ -42,14 +42,14 @@ fn credential_for_test() -> AuthCredential {
     }
 }
 
-/// A provider for `model` whose every request goes to `endpoint`: Cloud Code's calls, the token
-/// call and the userinfo read.
+/// A provider for `model` whose every request goes to `endpoint`: Cloud Code's calls and the token
+/// call.
 fn provider_at(
     endpoint: &ScriptedEndpoint,
     model: &str,
     credential: AuthCredential,
 ) -> GoogleAiSubscriptionProvider {
-    let mut provider = GoogleAiSubscriptionProvider::from_settings(
+    GoogleAiSubscriptionProvider::from_settings(
         crate::ProviderBuilder::new(
             meka_base::config::Backend::GoogleAiSubscription,
             credential,
@@ -63,9 +63,7 @@ fn provider_at(
         .max_output_tokens(None)
         .max_request_bytes(None),
     )
-    .expect("build test provider");
-    provider.userinfo_url = format!("{}/oauth2/v2/userinfo", endpoint.base_url);
-    provider
+    .expect("build test provider")
 }
 
 /// A provider for `model` that is asked for bodies alone, and sends nothing.
@@ -195,16 +193,15 @@ fn roster_model(model: &str) -> RosterModel {
 fn the_body_carries_what_the_account_and_its_roster_state() {
     let roster_model = roster_model("gemini-4-neon-low");
     let ids = envelope::Ids::of(uuid::Uuid::new_v4(), None);
-    let context = RequestContext {
-        project: "test-project",
-        roster_model: &roster_model,
-        ids: &ids,
-        turn: Some(1),
-    };
     let build = |max_output_tokens: Option<u64>| {
         let mut provider = provider_for_test("gemini-4-neon-low");
         provider.max_output_tokens = max_output_tokens;
-        let body = provider.build_body(&context, "You are Meka.", &[Message::user("Hello.")], None);
+        let body = envelope::body(
+            &provider.envelope("test-project", &roster_model, &ids, Some(1), None),
+            "You are Meka.",
+            &[Message::user("Hello.")],
+            None,
+        );
         assert_eq!(body["request"]["sessionId"], provider.session.id.as_str());
         body
     };
@@ -244,12 +241,12 @@ fn a_session_id_is_sixty_three_uniform_bits() {
     assert_eq!(always_set, 0, "a bit every draw set");
 }
 
-/// A provider carries the session it is handed, so every provider built for an account sends the
-/// account's one id and knows what the others announced; a provider handed none keeps one of its
-/// own, which is another's for another provider.
+/// A provider carries the session it is handed, so every provider built for an account on one login
+/// sends the login's one id and knows what the others announced; a provider handed none keeps one
+/// of its own, which is another's for another provider.
 #[test]
-fn a_provider_carries_the_account_session_it_is_handed() {
-    let provider_with = |session: Option<std::sync::Arc<AccountSession>>| {
+fn a_provider_carries_the_login_session_it_is_handed() {
+    let provider_with = |session: Option<std::sync::Arc<LoginSession>>| {
         GoogleAiSubscriptionProvider::from_settings(
             crate::ProviderBuilder::new(
                 meka_base::config::Backend::GoogleAiSubscription,
@@ -258,11 +255,11 @@ fn a_provider_carries_the_account_session_it_is_handed() {
             )
             .token_store(None)
             .credential_key(Some("work".to_string()))
-            .account_session(session),
+            .login_session(session),
         )
         .expect("build test provider")
     };
-    let session = std::sync::Arc::new(AccountSession::new());
+    let session = std::sync::Arc::new(LoginSession::new(LoginMark::of(&credential_for_test())));
     let first = provider_with(Some(std::sync::Arc::clone(&session)));
     let rebuilt = provider_with(Some(std::sync::Arc::clone(&session)));
     assert_eq!(first.session.id, session.id);
@@ -313,12 +310,6 @@ async fn a_request_past_the_ceiling_is_refused_before_anything_is_announced() {
 fn a_stated_ceiling_redacts_old_images() {
     let roster_model = roster_model("gemini-4-neon-high");
     let ids = envelope::Ids::of(uuid::Uuid::new_v4(), None);
-    let context = RequestContext {
-        project: "test-project",
-        roster_model: &roster_model,
-        ids: &ids,
-        turn: None,
-    };
     let image = "A".repeat(8_000);
     let messages = vec![
         Message {
@@ -336,8 +327,9 @@ fn a_stated_ceiling_redacts_old_images() {
     let within = |max_request_bytes: Option<usize>| {
         let mut provider = provider_for_test("gemini-4-neon-high");
         provider.max_request_bytes = max_request_bytes;
+        let envelope = provider.envelope("test-project", &roster_model, &ids, None, None);
         provider.body_within_budget(
-            |messages| provider.build_body(&context, "", messages, None),
+            |messages| envelope::body(&envelope, "", messages, None),
             &messages,
         )
     };
@@ -428,14 +420,12 @@ async fn a_model_the_roster_does_not_list_is_refused_with_the_ids_it_does() {
     let MekaError::Config(message) = &error else {
         panic!("a configuration error: {error:?}");
     };
-    assert!(message.contains("'gemini-4-neon'"), "{message}");
-    for id in [
-        "gemini-4-neon-high",
-        "gemini-4-neon-low",
-        "tab_flash_lite_preview",
-    ] {
-        assert!(message.contains(id), "{message}");
-    }
+    // The ids are the roster's, which the account lists and nothing configures.
+    assert_eq!(
+        message,
+        "no model named 'gemini-4-neon' (listed: gemini-4-neon-high, gemini-4-neon-low, \
+         tab_flash_lite_preview)"
+    );
     assert_eq!(lines(&endpoint), [
         "POST /v1internal:loadCodeAssist",
         "POST /v1internal:fetchAvailableModels",
@@ -680,6 +670,179 @@ async fn a_rejected_token_is_refreshed_once_and_the_call_sent_again() {
     ]);
 }
 
+/// A token Cloud Code rejects again once it has been refreshed is past what a refresh mends: the
+/// request fails naming the login that does.
+#[tokio::test]
+async fn a_token_rejected_again_after_its_refresh_names_the_login() {
+    const REJECTED: (&str, &str) = (
+        "401 Unauthorized",
+        r#"{"error":{"code":401,"status":"UNAUTHENTICATED"}}"#,
+    );
+    let endpoint = ScriptedEndpoint::answering(&[
+        REJECTED,
+        ("200 OK", r#"{"access_token":"fresh","expires_in":3599}"#),
+        REJECTED,
+    ])
+    .await;
+    let provider = provider_at(&endpoint, "gemini-4-neon-high", credential_for_test());
+
+    let error = match provider.fetch_usage().await {
+        Ok(_) => panic!("a token rejected twice fails the request"),
+        Err(error) => error,
+    };
+
+    assert!(
+        matches!(&error, MekaError::AccountLoginSpent { account, message }
+            if account == "work" && message.contains("UNAUTHENTICATED")),
+        "{error:?}"
+    );
+    assert_eq!(lines(&endpoint), [
+        "POST /v1internal:loadCodeAssist",
+        "POST /token",
+        "POST /v1internal:loadCodeAssist",
+    ]);
+}
+
+/// Another login stored under the account's name while a turn runs ends the turn once the turn's
+/// own token is rejected: its token, another person's perhaps, never goes out beside what the first
+/// login began, and no refresh writes over it. The next turn's provider is one of the new login,
+/// with a session of its own, which announces the conversation again.
+#[tokio::test]
+async fn another_login_stored_while_a_turn_runs_ends_the_turn() {
+    let endpoint = ScriptedEndpoint::answering(&[
+        ("200 OK", CODE_ASSIST),
+        ("200 OK", ROSTER),
+        ("200 OK", "{}"),
+        ("200 OK", DONE_REPLY),
+        (
+            "401 Unauthorized",
+            r#"{"error":{"code":401,"status":"UNAUTHENTICATED"}}"#,
+        ),
+        ("200 OK", CODE_ASSIST),
+        ("200 OK", ROSTER),
+        ("200 OK", "{}"),
+        ("200 OK", DONE_REPLY),
+    ])
+    .await;
+    let store = meka_store::Store::for_test().await;
+    let sign_in = async |access: &str, refresh: &str| {
+        store
+            .token_store()
+            .save_account_credential("work", &AuthCredential::OAuthToken {
+                access_token: access.to_string(),
+                refresh_token: Some(refresh.to_string()),
+                expires_at: Some(crate::credential::now_epoch_millis() + 86_400_000),
+                account_id: None,
+                scopes: None,
+            })
+            .await
+            .expect("store the login");
+    };
+    let file: meka_base::config::ConfigFile = toml::from_str(&format!(
+        "[accounts.work]\nbackend = \"google-ai-subscription\"\nbase_url = \
+         \"{}\"\noauth_token_url = \"{}\"\n\n[profiles.p]\naccount = \"work\"\nmodel = \
+         \"gemini-4-neon-high\"\n",
+        endpoint.base_url,
+        endpoint.token_url(),
+    ))
+    .expect("a config");
+    let registry =
+        crate::ProviderRegistry::for_test_over(file.accounts, file.profiles, store.token_store());
+    let messages = [Message::user("Reply with just the word done.")];
+    let session = uuid::Uuid::new_v4();
+
+    sign_in("access-a", "refresh-a").await;
+    let (first, _) = registry.resolve("p").await.expect("resolved");
+    first
+        .complete(request_for(&messages, session), CancellationToken::new())
+        .await
+        .expect("the turn's first request");
+    sign_in("access-b", "refresh-b").await;
+    let ended = first
+        .complete(request_for(&messages, session), CancellationToken::new())
+        .await
+        .expect_err("the turn's next request");
+    assert_eq!(
+        ended.to_string(),
+        "account 'work' was signed in to again while in use; try again to use the new login"
+    );
+    assert_eq!(ended.sentence(), ended.to_string());
+    assert!(
+        !ended.is_profile_unavailable(),
+        "no fallback answers for it: the account serves again at once"
+    );
+
+    let (next, _) = registry.resolve("p").await.expect("resolved");
+    let reply = next
+        .complete(request_for(&messages, session), CancellationToken::new())
+        .await
+        .expect("the next turn");
+    assert_eq!(words(&reply), "done");
+    let sent: Vec<(String, Option<String>)> = endpoint
+        .requests()
+        .into_iter()
+        .map(|request| {
+            let bearer = request
+                .headers
+                .into_iter()
+                .find(|(name, _)| name == "Authorization")
+                .map(|(_, value)| value);
+            (request.line, bearer)
+        })
+        .collect();
+    let of = |line: &str, bearer: &str| {
+        (
+            format!("POST /v1internal:{line}"),
+            Some(format!("Bearer {bearer}")),
+        )
+    };
+    assert_eq!(sent, [
+        of("loadCodeAssist", "access-a"),
+        of("fetchAvailableModels", "access-a"),
+        of("writeTrajectoryAcls", "access-a"),
+        of("streamGenerateContent?alt=sse", "access-a"),
+        of("streamGenerateContent?alt=sse", "access-a"),
+        of("loadCodeAssist", "access-b"),
+        of("fetchAvailableModels", "access-b"),
+        of("writeTrajectoryAcls", "access-b"),
+        of("streamGenerateContent?alt=sse", "access-b"),
+    ]);
+}
+
+/// A refresh Google's token endpoint refuses has spent its grant: it fails naming the login, in the
+/// endpoint's words, and is not sent again.
+#[tokio::test]
+async fn a_refused_refresh_names_the_login() {
+    let endpoint = ScriptedEndpoint::answering(&[(
+        "400 Bad Request",
+        r#"{"error":"invalid_grant","error_description":"Token has been expired or revoked."}"#,
+    )])
+    .await;
+    let provider = provider_at(&endpoint, "gemini-4-neon-high", credential_for_test());
+
+    let error = match provider
+        .refresh_oauth_token(crate::credential::RefreshGrant {
+            refresh_token: "1//refresh-test".to_string(),
+            after_rejection: false,
+            account_id: None,
+            scopes: None,
+        })
+        .await
+    {
+        Ok(_) => panic!("a refused refresh grants nothing"),
+        Err(error) => error,
+    };
+
+    assert!(
+        matches!(&error, MekaError::AccountLoginSpent { account, message }
+            if account == "work"
+                && message.starts_with("Google AI subscription OAuth token refresh")
+                && message.contains("invalid_grant")),
+        "{error:?}"
+    );
+    assert_eq!(lines(&endpoint), ["POST /token"]);
+}
+
 /// The usage view is one window per bucket of the account's quota summary, labeled by its group and
 /// the window it measures, or by the bucket's own name where it states no window, with what is used
 /// out of what remains and the reset the bucket states.
@@ -717,13 +880,77 @@ async fn usage_is_one_window_per_quota_bucket() {
     ]);
 }
 
+/// A bucket that states no remainder has none: the summary is proto3 JSON, which leaves a number
+/// out when it is zero, so the window reads as spent and never as untouched.
+#[test]
+fn a_bucket_that_states_no_remainder_is_spent() {
+    let summary: QuotaSummary = serde_json::from_str(
+        r#"{"groups":[{"displayName":"Gemini Models","buckets":[
+            {"bucketId":"gemini-5h","window":"5h","resetTime":"2026-12-20T15:21:45Z"},
+            {"bucketId":"gemini-weekly","window":"weekly","remainingFraction":1}]}]}"#,
+    )
+    .expect("a summary");
+    let used: Vec<(String, f64)> = summary
+        .into_account_usage()
+        .windows
+        .into_iter()
+        .map(|window| (window.label, window.used_percent))
+        .collect();
+    assert_eq!(used, [
+        ("Gemini Models: 5h".to_string(), 100.0),
+        ("Gemini Models: weekly".to_string(), 0.0),
+    ]);
+}
+
+/// An account that names a `base_url` is read there alone: its token is not sent to Google's
+/// userinfo, which is another host, and the identity view is the plan without the address. Only an
+/// account on the backend's own endpoint, however it spells that, has the address read.
+#[tokio::test]
+async fn an_account_on_an_endpoint_of_its_own_is_not_asked_of_at_google() {
+    let endpoint = ScriptedEndpoint::answering(&[("200 OK", CODE_ASSIST)]).await;
+    let provider = provider_at(&endpoint, "gemini-4-neon-high", credential_for_test());
+    assert_eq!(provider.userinfo_url, None);
+
+    let identity = provider
+        .fetch_identity()
+        .await
+        .expect("identity")
+        .expect("a subscription has an identity");
+
+    assert_eq!(lines(&endpoint), ["POST /v1internal:loadCodeAssist"]);
+    assert_eq!(identity.email, None);
+    assert_eq!(identity.plan.as_deref(), Some("Google AI Pro"));
+    assert_eq!(identity.tier.as_deref(), Some("g1-pro-tier"));
+
+    let on = |base_url: Option<&str>| {
+        GoogleAiSubscriptionProvider::from_settings(
+            crate::ProviderBuilder::new(
+                meka_base::config::Backend::GoogleAiSubscription,
+                credential_for_test(),
+                "gemini-4-neon-high".to_string(),
+            )
+            .base_url(base_url.map(str::to_string))
+            .token_store(None)
+            .credential_key(Some("work".to_string())),
+        )
+        .expect("build test provider")
+        .userinfo_url
+    };
+    for own in [None, Some("https://daily-cloudcode-pa.googleapis.com/")] {
+        assert_eq!(on(own).as_deref(), Some(USERINFO_URL), "{own:?}");
+    }
+    assert_eq!(on(Some("https://gateway.example")), None);
+}
+
 /// The identity view is the address Google's userinfo states and the plan `loadCodeAssist` names as
 /// the paid tier.
 #[tokio::test]
 async fn identity_is_the_address_and_the_paid_tier() {
     let endpoint =
         ScriptedEndpoint::answering(&[("200 OK", USERINFO), ("200 OK", CODE_ASSIST)]).await;
-    let provider = provider_at(&endpoint, "gemini-4-neon-high", credential_for_test());
+    let mut provider = provider_at(&endpoint, "gemini-4-neon-high", credential_for_test());
+    // Stands in for Google's userinfo, which an account on the backend's own endpoint is read at.
+    provider.userinfo_url = Some(format!("{}/oauth2/v2/userinfo", endpoint.base_url));
 
     let identity = provider
         .fetch_identity()
@@ -1097,16 +1324,16 @@ async fn a_signature_goes_back_only_to_the_base_url_it_was_issued_under() {
 
     let roster_model = roster_model("gemini-4-neon-high");
     let ids = envelope::Ids::of(uuid::Uuid::new_v4(), None);
-    let context = RequestContext {
-        project: "test-project",
-        roster_model: &roster_model,
-        ids: &ids,
-        turn: Some(2),
-    };
     let signed = |provider: &GoogleAiSubscriptionProvider| {
-        let body = provider
-            .build_body(&context, "You are Meka.", &history, None)
-            .to_string();
+        let origin = provider.origin();
+        let envelope = provider.envelope(
+            "test-project",
+            &roster_model,
+            &ids,
+            Some(2),
+            origin.as_deref(),
+        );
+        let body = envelope::body(&envelope, "You are Meka.", &history, None).to_string();
         assert!(body.contains(r#""text":"done""#), "{body}");
         body.contains(SIGNATURE)
     };

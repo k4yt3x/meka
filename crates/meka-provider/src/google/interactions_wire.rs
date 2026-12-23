@@ -408,8 +408,8 @@ pub(super) struct SseState {
     /// Whether the stream opened any step, which makes what it sent the reply rather than the
     /// terminal interaction's `steps`; see [`Self::finish_from_steps`].
     sent_a_step: bool,
-    /// The place the events returned so far are of; see [`StreamEvent::Place`].
-    place: u64,
+    /// The place the events returned so far are of.
+    place: crate::CurrentPlace,
     /// Whether the reply held a function call, which ends it for its tools whether the endpoint
     /// reports `requires_action` or `completed`.
     held_a_call: bool,
@@ -424,13 +424,12 @@ pub(super) struct SseState {
     /// What a failed interaction states of itself, its usage and fields, told ahead of its failure
     /// so the partial reply keeps them.
     told_before_failing: Vec<StreamEvent>,
-    /// The interaction's own fields as last stated, which [`Self::interaction_events`] are told
-    /// with.
-    fields: Option<ProviderFields>,
-    /// Events of the interaction itself that Meka reads nothing from, each as it came under its
-    /// type, several of one type as a list. They are the interaction's, not its steps', so the
-    /// reply's record keeps them beside its fields rather than in its content.
-    interaction_events: ProviderFields,
+    /// The steps a failed interaction states when the stream sent none, handed over after its
+    /// failure.
+    finished_by_failure: Vec<StreamEvent>,
+    /// What the interaction has said of itself: its own fields, and its events Meka reads
+    /// nothing from.
+    record: crate::ResponseRecord,
 }
 
 /// A step between its `step.start` and its `step.stop`.
@@ -444,11 +443,13 @@ struct OpenStep {
 /// What an open step is, with what its end needs. Each kind Meka reads keeps the fields of its
 /// start step that its block does not hold.
 enum StepKind {
-    /// A thought: whether its summary has begun, and the signature it has stated.
+    /// A thought: whether its summary has begun, the signature it has stated, and what started
+    /// it, which stands for a thought that ends holding neither.
     Thought {
         summarized: bool,
         signature: Option<String>,
         fields: Option<ProviderFields>,
+        started: serde_json::Value,
     },
     /// A function call: its arguments as they streamed, `None` until a delta comes, and as the
     /// start step stated them.
@@ -467,22 +468,16 @@ enum StepKind {
 
 /// The fields of the interaction object that are the interaction's own: all but its steps, which
 /// the reply holds, its model, how it ended and what it spent, which the reply's record holds, and
-/// what restates the request. `service_tier` is the interaction's even when the request set it: it
-/// is the tier actually used, which may differ from the one asked for.
+/// what restates the request; see [`crate::response_fields`].
 fn interaction_fields(
     interaction: &serde_json::Value,
     restated: &[String],
 ) -> Option<ProviderFields> {
-    let fields: ProviderFields = interaction
-        .as_object()?
-        .iter()
-        .filter(|(key, _)| {
-            !["steps", "model", "status", "usage"].contains(&key.as_str())
-                && (*key == "service_tier" || !restated.contains(key))
-        })
-        .map(|(key, value)| (key.clone(), value.clone()))
-        .collect();
-    (!fields.is_empty()).then_some(fields)
+    crate::response_fields(
+        interaction,
+        &["steps", "model", "status", "usage"],
+        restated,
+    )
 }
 
 /// The words of `content` when it is a `text` content, the one kind Meka reads words from.
@@ -505,22 +500,28 @@ fn entries_of<'a>(
         .flatten()
 }
 
-/// The events that add `words` to a thought's summary, which is one part: the deltas of a summary
-/// are increments of one text, as the same reply unstreamed states it. The part opens ahead of its
-/// first words, and `summarized` records that it has.
-fn summary_words(summarized: &mut bool, words: &str) -> Vec<StreamEvent> {
-    if words.is_empty() {
-        return Vec::new();
+/// The events that end a thought. One that holds no summary and no signature holds nothing a
+/// block could, so what `started` it is kept as it came, behind the end a reader of the stream
+/// closes its thinking on.
+fn thought_end(
+    summarized: bool,
+    opaque: Option<OpaqueReasoning>,
+    fields: Option<ProviderFields>,
+    started: serde_json::Value,
+) -> Vec<StreamEvent> {
+    if summarized || opaque.is_some() {
+        return vec![StreamEvent::ThinkingComplete {
+            opaque,
+            provider_fields: fields,
+        }];
     }
-    let mut events = Vec::with_capacity(2);
-    if !std::mem::replace(summarized, true) {
-        events.push(StreamEvent::ThinkingPart {
-            kind: ReasoningKind::Summary,
-            number: None,
-        });
-    }
-    events.push(StreamEvent::ThinkingDelta(words.to_string()));
-    events
+    vec![
+        StreamEvent::ThinkingComplete {
+            opaque: None,
+            provider_fields: None,
+        },
+        StreamEvent::Unrecognized(started),
+    ]
 }
 
 /// Which frame this is: the payload's `event_type`, falling back to the SSE `event:` line. The
@@ -532,19 +533,6 @@ fn frame_name<'a>(data: &'a serde_json::Value, event_name: &'a str) -> &'a str {
 }
 
 impl SseState {
-    /// Add `events` of the step at `index` to `out`, saying first which step they are of when the
-    /// events before them were another's.
-    fn at(&mut self, index: u64, events: Vec<StreamEvent>, out: &mut Vec<StreamEvent>) {
-        if events.is_empty() {
-            return;
-        }
-        if index != self.place {
-            out.push(StreamEvent::Place(index));
-            self.place = index;
-        }
-        out.extend(events);
-    }
-
     /// Keep `frame`, a step event Meka reads nothing from, as it came: at the place it names, or,
     /// naming none, where the events before it were.
     fn keep_unread(
@@ -553,37 +541,11 @@ impl SseState {
         frame: &serde_json::Value,
         out: &mut Vec<StreamEvent>,
     ) {
-        self.at(
-            index.unwrap_or(self.place),
+        self.place.at(
+            index.unwrap_or(self.place.get()),
             vec![StreamEvent::Unrecognized(frame.clone())],
             out,
         );
-    }
-
-    /// The interaction's fields to tell, `stated` by the interaction object when it states them,
-    /// with the interaction's own events beside them.
-    fn fields_with(&mut self, stated: Option<ProviderFields>) -> Option<StreamEvent> {
-        if let Some(stated) = stated {
-            self.fields = Some(stated);
-        }
-        let mut fields = self.fields.clone().unwrap_or_default();
-        fields.extend(self.interaction_events.clone());
-        (!fields.is_empty()).then_some(StreamEvent::ResponseFields(fields))
-    }
-
-    /// Keep `frame`, an event of a type Meka reads nothing from, as the interaction's own: its
-    /// record keeps it under the event's type.
-    fn keep_event(&mut self, name: &str, frame: &serde_json::Value, out: &mut Vec<StreamEvent>) {
-        let kept = match self.interaction_events.remove(name) {
-            None => frame.clone(),
-            Some(serde_json::Value::Array(mut frames)) => {
-                frames.push(frame.clone());
-                serde_json::Value::Array(frames)
-            }
-            Some(earlier) => serde_json::json!([earlier, frame]),
-        };
-        self.interaction_events.insert(name.to_string(), kept);
-        out.extend(self.fields_with(None));
     }
 
     /// Open `step` at `index`, with what its start step already holds: a thought's summary so far
@@ -611,6 +573,11 @@ impl SseState {
             step.as_object()
                 .and_then(|step| crate::fields_beyond(step, held))
         };
+        // A content entry's words are its block's; what it carries beside them, a text's
+        // `annotations` among it, stays at its place in the list.
+        let fields_with_entries = |held: &[&str], entries: &str| {
+            crate::fields_beyond_with_parts(step, held, &[(entries, &["type", "text"])])
+        };
         let mut events = Vec::new();
         let kind = match step.get("type").and_then(serde_json::Value::as_str) {
             Some("thought") => {
@@ -620,14 +587,15 @@ impl SseState {
                 let mut summarized = false;
                 for content in entries_of(step, "summary") {
                     match text_of(content) {
-                        Some(words) => events.extend(summary_words(&mut summarized, words)),
+                        Some(words) => events.extend(super::summary_words(&mut summarized, words)),
                         None => events.push(StreamEvent::Unrecognized(content.clone())),
                     }
                 }
                 StepKind::Thought {
                     summarized,
                     signature: text("signature"),
-                    fields: fields_beyond(&["type", "signature", "summary"]),
+                    fields: fields_with_entries(&["type", "signature"], "summary"),
+                    started: kept.clone(),
                 }
             }
             Some("function_call") => match (text("id"), text("name")) {
@@ -661,7 +629,7 @@ impl SseState {
                     }
                 }
                 StepKind::Output {
-                    fields: fields_beyond(&["type", "content"]),
+                    fields: fields_with_entries(&["type"], "content"),
                 }
             }
             _ => {
@@ -673,7 +641,7 @@ impl SseState {
             kind,
             unread: Vec::new(),
         });
-        self.at(index, events, out);
+        self.place.at(index, events, out);
     }
 
     /// Fold a `step.delta` into the step its index names. A delta of a type its step does not take
@@ -691,7 +659,7 @@ impl SseState {
                     (StepKind::Thought { summarized, .. }, Some("thought_summary")) => delta
                         .get("content")
                         .and_then(text_of)
-                        .map(|words| summary_words(summarized, words)),
+                        .map(|words| super::summary_words(summarized, words)),
                     (StepKind::Thought { signature, .. }, Some("thought_signature")) => {
                         text("signature").map(|stated| {
                             if !stated.is_empty() {
@@ -715,7 +683,7 @@ impl SseState {
                     _ => None,
                 };
                 match read {
-                    Some(events) => self.at(index, events, out),
+                    Some(events) => self.place.at(index, events, out),
                     None => step.unread.push(frame.clone()),
                 }
             }
@@ -737,7 +705,7 @@ impl SseState {
         match index.and_then(|index| Some((index, self.steps.remove(&index)?))) {
             Some((index, step)) => {
                 let events = self.finished(step);
-                self.at(index, events, out);
+                self.place.at(index, events, out);
             }
             None => self.keep_unread(index, frame, out),
         }
@@ -750,14 +718,19 @@ impl SseState {
     fn finished(&self, step: OpenStep) -> Vec<StreamEvent> {
         let mut events = match step.kind {
             StepKind::Thought {
-                signature, fields, ..
-            } => vec![StreamEvent::ThinkingComplete {
-                opaque: signature.map(|signature| OpaqueReasoning::ThoughtSignature {
+                summarized,
+                signature,
+                fields,
+                started,
+            } => thought_end(
+                summarized,
+                signature.map(|signature| OpaqueReasoning::ThoughtSignature {
                     signature,
                     origin: self.origin.clone(),
                 }),
-                provider_fields: fields,
-            }],
+                fields,
+                started,
+            ),
             StepKind::Call {
                 id,
                 name,
@@ -789,41 +762,50 @@ impl SseState {
 
     /// Close `step`, open at `index`, as one that never finished: its text as it stands, a thought
     /// unsigned, since a signature is whole only once its step stops, a call refused with the
-    /// arguments that had streamed.
+    /// arguments that had streamed, or with the ones its start step stated when none had. Each
+    /// keeps the fields its start step stated beside them.
     fn close_unfinished(&mut self, index: u64, step: OpenStep, out: &mut Vec<StreamEvent>) {
         let mut events = match step.kind {
-            StepKind::Thought { .. } => vec![StreamEvent::ThinkingComplete {
-                opaque: None,
-                provider_fields: None,
-            }],
+            StepKind::Thought {
+                summarized,
+                fields,
+                started,
+                ..
+            } => thought_end(summarized, None, fields, started),
             StepKind::Call {
-                id, name, streamed, ..
+                id,
+                name,
+                streamed,
+                stated,
+                fields,
             } => vec![StreamEvent::ToolCallRefused {
                 id,
                 name,
-                unparsed: crate::unfinished_call(streamed.unwrap_or_default()),
-                provider_fields: None,
+                unparsed: crate::unfinished_call(
+                    streamed
+                        .or_else(|| {
+                            stated
+                                .filter(|stated| !stated.is_null())
+                                .map(|stated| stated.to_string())
+                        })
+                        .unwrap_or_default(),
+                ),
+                provider_fields: fields,
             }],
-            StepKind::Output { .. } => vec![StreamEvent::TextEnd {
-                provider_fields: None,
+            StepKind::Output { fields } => vec![StreamEvent::TextEnd {
+                provider_fields: fields,
             }],
             StepKind::Other => Vec::new(),
         };
         events.extend(step.unread.into_iter().map(StreamEvent::Unrecognized));
-        self.at(index, events, out);
+        self.place.at(index, events, out);
     }
 
-    /// Hand over what the steps still open hold, in index order: the stream broke off before they
-    /// were done. What they streamed has been told as it arrived, and the fold closes each as it
-    /// stands.
+    /// Close the steps still open as unfinished, in index order: the reply ended over them, or the
+    /// stream broke off before they were done.
     fn release_open(&mut self, out: &mut Vec<StreamEvent>) {
         for (index, step) in std::mem::take(&mut self.steps) {
-            let events = step
-                .unread
-                .into_iter()
-                .map(StreamEvent::Unrecognized)
-                .collect();
-            self.at(index, events, out);
+            self.close_unfinished(index, step, out);
         }
     }
 
@@ -837,7 +819,7 @@ impl SseState {
             self.open_step(index, step, step, out);
             if let Some(open) = self.steps.remove(&index) {
                 let events = self.finished(open);
-                self.at(index, events, out);
+                self.place.at(index, events, out);
             }
         }
     }
@@ -855,18 +837,16 @@ pub(super) fn process_event(
     match event_name {
         "interaction.created" => {
             let interaction = data.get("interaction");
-            if let Some(model) = interaction
-                .and_then(|interaction| interaction.get("model"))
-                .and_then(serde_json::Value::as_str)
-                .filter(|model| !model.is_empty())
-            {
-                out.push(StreamEvent::Model(model.to_string()));
-            }
+            out.extend(
+                interaction
+                    .and_then(crate::response_model)
+                    .map(StreamEvent::Model),
+            );
             // Told as soon as it is known, so a reply cut short keeps it; the terminal event's
             // interaction is the whole of it.
             let stated = interaction
                 .and_then(|interaction| interaction_fields(interaction, &state.restated));
-            out.extend(state.fields_with(stated));
+            out.extend(state.record.tell(stated));
         }
 
         "interaction.status_update" => {
@@ -898,25 +878,40 @@ pub(super) fn process_event(
                 .filter(|usage| usage.is_object())
                 .map(|usage| StreamEvent::Usage(usage_from(usage)));
             let stated = interaction_fields(interaction, &state.restated);
+            let model = crate::response_model(interaction).map(StreamEvent::Model);
             if status == Some("failed") {
+                state.told_before_failing.extend(model);
                 state.told_before_failing.extend(usage);
-                let fields = state.fields_with(stated);
+                let fields = state.record.tell(stated);
                 state.told_before_failing.extend(fields);
-                let error = interaction.get("error").filter(|error| !error.is_null());
-                return Err(MekaError::StreamError(match error {
-                    Some(error) => format!(
-                        "the interaction failed: {}",
-                        meka_base::error::bounded_upstream_body(&error.to_string())
+                let mut finished = Vec::new();
+                state.finish_from_steps(interaction, &mut finished);
+                state.finished_by_failure = finished;
+                // An interaction states its faults as a list. The first is the failure's class
+                // and its words; the message carries it cut to a bound and the fields keep the
+                // rest, so the log has the list whole.
+                let errors = interaction.get("errors");
+                tracing::debug!("Interactions failed interaction errors: {errors:?}");
+                let stated = errors
+                    .and_then(|errors| errors.get(0))
+                    .filter(|error| !error.is_null());
+                return Err(match stated {
+                    Some(error) => meka_base::error::provider_stream_error_object(
+                        error,
+                        "the interaction failed",
                     ),
-                    None => "the interaction failed".to_string(),
-                }));
+                    // The interaction a stream event carries is typed with no `errors`, so a
+                    // failure that states none is the shape the wire is typed to send: a failure
+                    // of the stream, which is retried and which a fallback may answer, and no
+                    // verdict on the request.
+                    None => MekaError::StreamError("the interaction failed".to_string()),
+                });
             }
+            out.extend(model);
             state.finish_from_steps(interaction, &mut out);
-            for (index, step) in std::mem::take(&mut state.steps) {
-                state.close_unfinished(index, step, &mut out);
-            }
+            state.release_open(&mut out);
             out.extend(usage);
-            out.extend(state.fields_with(stated));
+            out.extend(state.record.tell(stated));
             out.push(StreamEvent::MessageEnd {
                 stop: interaction_stop(status, state.held_a_call),
             });
@@ -938,7 +933,7 @@ pub(super) fn process_event(
 
         other => {
             tracing::debug!("Interactions SSE event Meka reads nothing from: {other}");
-            state.keep_event(other, data, &mut out);
+            out.extend(state.record.keep(other, data));
         }
     }
     Ok(out)
@@ -1028,16 +1023,11 @@ pub(super) async fn drive_interactions_sse_stream(
         .await),
         Err(error) => Err(error),
     };
-    // What the steps still open hold is handed over after the failure is said, so it goes to the
-    // attempt's partial reply and leaves the retry the failure allows.
-    let mut held = Vec::new();
+    // What the steps still open hold goes last, however the stream ended. A failure has been said
+    // by then, so it goes to the attempt's partial reply and leaves the retry the failure allows.
+    let mut held = std::mem::take(&mut protocol.state.finished_by_failure);
     protocol.state.release_open(&mut held);
-    for event in held {
-        if event_sender.send(event).await.is_err() {
-            tracing::trace!("stream event receiver dropped");
-            break;
-        }
-    }
+    crate::sse::send_all(held, &event_sender).await;
     ended
 }
 
@@ -1061,22 +1051,23 @@ impl crate::sse::Protocol for InteractionsStream {
         let events = match process_event(frame_name(&data, &event.event), &data, &mut self.state) {
             Ok(events) => events,
             Err(error) => {
-                for told in std::mem::take(&mut self.state.told_before_failing) {
-                    if event_sender.send(told).await.is_err() {
-                        tracing::trace!("stream event receiver dropped");
-                        break;
-                    }
-                }
+                // What the interaction stated of itself goes ahead of its failure, so the partial
+                // reply keeps it.
+                let told = std::mem::take(&mut self.state.told_before_failing);
+                crate::sse::send_all(told, event_sender).await;
                 return Err(error);
             }
         };
-        for emit in events {
-            if event_sender.send(emit).await.is_err() {
-                tracing::trace!("stream event receiver dropped");
-                return Ok(Step::ReceiverGone);
-            }
+        if !crate::sse::send_all(events, event_sender).await {
+            return Ok(Step::ReceiverGone);
         }
-        Ok(Step::Continue)
+        // The terminal event ends the reply: what the connection does after it, a reset or a
+        // socket held open with no `[DONE]`, is no part of it.
+        Ok(if self.state.finished {
+            Step::Finished
+        } else {
+            Step::Continue
+        })
     }
 }
 

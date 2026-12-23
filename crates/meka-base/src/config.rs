@@ -1393,6 +1393,46 @@ pub struct SessionConfig {
     pub context_window: Option<u64>,
 }
 
+/// A request field Meka writes on a backend, which a profile's `parameters` may not name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReservedField {
+    /// The top-level field of the request.
+    pub field: &'static str,
+    /// The one key of that field Meka writes, where the field is an object the wire keeps the
+    /// provider's fields in beside it; `None` where the whole field is Meka's.
+    pub key: Option<&'static str>,
+    /// The setting that decides what Meka writes there, as a refusal names it, where one does.
+    pub decided_by: Option<&'static str>,
+}
+
+impl ReservedField {
+    /// A top-level field that is Meka's whole.
+    const fn whole(field: &'static str, decided_by: Option<&'static str>) -> Self {
+        Self {
+            field,
+            key: None,
+            decided_by,
+        }
+    }
+
+    /// One key of a top-level object the provider's fields share.
+    const fn key(field: &'static str, key: &'static str, decided_by: Option<&'static str>) -> Self {
+        Self {
+            field,
+            key: Some(key),
+            decided_by,
+        }
+    }
+
+    /// The field as a `parameters` path names it: the field, or the field and its key.
+    pub fn path(&self) -> String {
+        match self.key {
+            Some(key) => format!("{}.{key}", self.field),
+            None => self.field.to_string(),
+        }
+    }
+}
+
 impl Backend {
     /// Every backend, in the order the names sort, which is the order a user is shown them.
     pub const ALL: [Backend; 7] = [
@@ -1438,6 +1478,16 @@ impl Backend {
         matches!(self, Self::AnthropicMessages | Self::ClaudeSubscription)
     }
 
+    /// Whether the backend bills a subscription, signed in to as its official client signs in,
+    /// where every other backend bills an API key: its request copies that client's, against an
+    /// endpoint of the product's own.
+    pub const fn is_subscription(self) -> bool {
+        matches!(
+            self,
+            Self::ClaudeSubscription | Self::ChatGptSubscription | Self::GoogleAiSubscription
+        )
+    }
+
     /// Whether this backend actually sends the profile key `key`.
     ///
     /// [`Self::takes_thinking`] answers for the request *field*, which is the right question for
@@ -1472,10 +1522,7 @@ impl Backend {
             "effort" => !matches!(self, Self::GoogleAiSubscription),
             // Not the subscriptions: their request copies an official client's, against an
             // endpoint that cannot vary.
-            "parameters" => !matches!(
-                self,
-                Self::ClaudeSubscription | Self::ChatGptSubscription | Self::GoogleAiSubscription
-            ),
+            "parameters" => !self.is_subscription(),
             _ => true,
         }
     }
@@ -1502,75 +1549,106 @@ impl Backend {
     /// subscriptions, which read no `parameters`. A test beside each builder holds its list equal
     /// to what the builder writes.
     ///
-    /// An entry with a dot names one key of a top-level object, where the wire keeps the provider's
-    /// fields beside Meka's (`generation_config` on the Interactions API): ownership there is by
-    /// key, so a parameter may state the object with every key but those.
-    pub const fn reserved_request_fields(self) -> &'static [(&'static str, Option<&'static str>)] {
+    /// An entry that names a key is one key of a top-level object, where the wire keeps the
+    /// provider's fields beside Meka's (`generation_config` on the Interactions API): ownership
+    /// there is by key, so a parameter may state the object with every key but those.
+    pub const fn reserved_request_fields(self) -> &'static [ReservedField] {
         match self {
-            Self::AnthropicMessages => &[
-                ("model", Some("the profile's `model`")),
-                ("system", None),
-                ("messages", None),
-                ("tools", None),
-                ("stream", None),
-                ("max_tokens", Some("the profile's `max_output_tokens`")),
-                (
-                    "thinking",
-                    Some("the profile's `thinking` and `thinking_budget`"),
-                ),
-                ("output_config", Some("the profile's `effort`")),
-            ],
-            Self::OpenAiChatCompletions => &[
-                ("model", Some("the profile's `model`")),
-                ("messages", None),
-                ("tools", None),
-                ("stream", None),
-                ("stream_options", Some("the account's `stream_usage`")),
-                ("reasoning_effort", Some("the profile's `effort`")),
-                (
-                    "max_completion_tokens",
-                    Some("the profile's `max_output_tokens`"),
-                ),
-            ],
-            Self::OpenAiResponses => &[
-                ("model", Some("the profile's `model`")),
-                ("input", None),
-                ("instructions", None),
-                ("tools", None),
-                ("tool_choice", None),
-                ("store", None),
-                ("stream", None),
-                (
-                    "max_output_tokens",
-                    Some("the profile's `max_output_tokens`"),
-                ),
-                (
-                    "reasoning",
-                    Some("the profile's `effort` and `reasoning_summary`"),
-                ),
-                ("include", Some("the profile's `encrypted_reasoning`")),
-                ("prompt_cache_key", Some("the account's `prompt_cache_key`")),
-            ],
-            Self::GeminiInteractions => &[
-                ("model", Some("the profile's `model`")),
-                ("input", None),
-                ("system_instruction", None),
-                ("tools", None),
-                ("store", None),
-                ("stream", None),
-                (
-                    "generation_config.thinking_level",
-                    Some("the profile's `effort`"),
-                ),
-                (
-                    "generation_config.thinking_summaries",
-                    Some("the profile's `reasoning_summary`"),
-                ),
-                (
-                    "generation_config.max_output_tokens",
-                    Some("the profile's `max_output_tokens`"),
-                ),
-            ],
+            Self::AnthropicMessages => {
+                const {
+                    &[
+                        ReservedField::whole("model", Some("the profile's `model`")),
+                        ReservedField::whole("system", None),
+                        ReservedField::whole("messages", None),
+                        ReservedField::whole("tools", None),
+                        ReservedField::whole("stream", None),
+                        ReservedField::whole(
+                            "max_tokens",
+                            Some("the profile's `max_output_tokens`"),
+                        ),
+                        ReservedField::whole(
+                            "thinking",
+                            Some("the profile's `thinking` and `thinking_budget`"),
+                        ),
+                        ReservedField::whole("output_config", Some("the profile's `effort`")),
+                    ]
+                }
+            }
+            Self::OpenAiChatCompletions => {
+                const {
+                    &[
+                        ReservedField::whole("model", Some("the profile's `model`")),
+                        ReservedField::whole("messages", None),
+                        ReservedField::whole("tools", None),
+                        ReservedField::whole("stream", None),
+                        ReservedField::whole(
+                            "stream_options",
+                            Some("the account's `stream_usage`"),
+                        ),
+                        ReservedField::whole("reasoning_effort", Some("the profile's `effort`")),
+                        ReservedField::whole(
+                            "max_completion_tokens",
+                            Some("the profile's `max_output_tokens`"),
+                        ),
+                    ]
+                }
+            }
+            Self::OpenAiResponses => {
+                const {
+                    &[
+                        ReservedField::whole("model", Some("the profile's `model`")),
+                        ReservedField::whole("input", None),
+                        ReservedField::whole("instructions", None),
+                        ReservedField::whole("tools", None),
+                        ReservedField::whole("tool_choice", None),
+                        ReservedField::whole("store", None),
+                        ReservedField::whole("stream", None),
+                        ReservedField::whole(
+                            "max_output_tokens",
+                            Some("the profile's `max_output_tokens`"),
+                        ),
+                        ReservedField::whole(
+                            "reasoning",
+                            Some("the profile's `effort` and `reasoning_summary`"),
+                        ),
+                        ReservedField::whole(
+                            "include",
+                            Some("the profile's `encrypted_reasoning`"),
+                        ),
+                        ReservedField::whole(
+                            "prompt_cache_key",
+                            Some("the account's `prompt_cache_key`"),
+                        ),
+                    ]
+                }
+            }
+            Self::GeminiInteractions => {
+                const {
+                    &[
+                        ReservedField::whole("model", Some("the profile's `model`")),
+                        ReservedField::whole("input", None),
+                        ReservedField::whole("system_instruction", None),
+                        ReservedField::whole("tools", None),
+                        ReservedField::whole("store", None),
+                        ReservedField::whole("stream", None),
+                        ReservedField::key(
+                            "generation_config",
+                            "thinking_level",
+                            Some("the profile's `effort`"),
+                        ),
+                        ReservedField::key(
+                            "generation_config",
+                            "thinking_summaries",
+                            Some("the profile's `reasoning_summary`"),
+                        ),
+                        ReservedField::key(
+                            "generation_config",
+                            "max_output_tokens",
+                            Some("the profile's `max_output_tokens`"),
+                        ),
+                    ]
+                }
+            }
             Self::ClaudeSubscription | Self::ChatGptSubscription | Self::GoogleAiSubscription => {
                 &[]
             }
@@ -1582,20 +1660,12 @@ impl Backend {
     /// asked by `account add` and the load-time check.
     pub fn reads_account_key(self, key: &str) -> bool {
         match key {
-            "client_id" | "oauth_token_url" => matches!(
-                self,
-                Self::ClaudeSubscription | Self::ChatGptSubscription | Self::GoogleAiSubscription
-            ),
+            "client_id" | "oauth_token_url" => self.is_subscription(),
             "interleaved_thinking" => matches!(self, Self::AnthropicMessages),
             "prompt_cache_key" => matches!(self, Self::OpenAiResponses),
             "stream_usage" => matches!(self, Self::OpenAiChatCompletions),
-            "max_tool_name_bytes" => matches!(
-                self,
-                Self::AnthropicMessages
-                    | Self::GeminiInteractions
-                    | Self::OpenAiResponses
-                    | Self::OpenAiChatCompletions
-            ),
+            // Not the subscriptions: the endpoint is the product's own, and its cap with it.
+            "max_tool_name_bytes" => !self.is_subscription(),
             _ => true,
         }
     }

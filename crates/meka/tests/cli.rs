@@ -1325,6 +1325,167 @@ fn a_terminal_login_refuses_a_stale_paste_and_reads_again() {
     assert!(stderr.contains("nothing was pasted"), "{stderr}");
 }
 
+/// A terminal login of a `google-ai-subscription` account asks the account's own endpoints: its
+/// `oauth_token_url` for the code's exchange and the refresh after it, and its `base_url` for the
+/// account's project. `account login` reads them off the account, and `account add` takes them
+/// from the flags it is about to record.
+#[test]
+fn a_terminal_google_login_asks_the_account_s_own_endpoints() {
+    let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let port = support::spawn_http_listener({
+        let asked = std::sync::Arc::clone(&asked);
+        move |request| {
+            asked
+                .lock()
+                .expect("the requests")
+                .push(format!("{} {}", request.method, request.path));
+            let body = match request.path.as_str() {
+                "/token" if request.body.contains("grant_type=authorization_code") => {
+                    r#"{"access_token":"exchanged","expires_in":3599,"refresh_token":"1//rt"}"#
+                }
+                "/token" => r#"{"access_token":"refreshed","expires_in":3599}"#,
+                "/v1internal:loadCodeAssist" => r#"{"cloudaicompanionProject":"test-project"}"#,
+                _ => return "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n".to_string(),
+            };
+            format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: \
+                 {}\r\n\r\n{body}",
+                body.len()
+            )
+        }
+    });
+    let base_url = format!("http://127.0.0.1:{port}");
+    let token_url = format!("{base_url}/token");
+    let install = Install::new();
+    install.write_config(&format!(
+        "[accounts.g]\nbackend = \"google-ai-subscription\"\nbase_url = \
+         \"{base_url}\"\noauth_token_url = \"{token_url}\"\n"
+    ));
+    let pasting = |args: &[&str]| {
+        let mut child = install
+            .meka(args)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .expect("spawn Meka");
+        {
+            use std::io::Write;
+            let mut stdin = child.stdin.take().expect("piped stdin");
+            stdin.write_all(b"4/0AbC-dEf_g\n").expect("write the code");
+        }
+        child.wait_with_output().expect("wait for Meka")
+    };
+    let a_login = [
+        "POST /token",
+        "POST /token",
+        "POST /v1internal:loadCodeAssist",
+    ];
+
+    let login = pasting(&["account", "login", "g"]);
+    assert!(
+        login.status.success(),
+        "{}",
+        String::from_utf8_lossy(&login.stderr)
+    );
+    assert_eq!(*asked.lock().expect("the requests"), a_login);
+
+    let add = pasting(&[
+        "account",
+        "add",
+        "g2",
+        "--backend",
+        "google-ai-subscription",
+        "--base-url",
+        &base_url,
+        "--oauth-token-url",
+        &token_url,
+    ]);
+    assert!(
+        add.status.success(),
+        "{}",
+        String::from_utf8_lossy(&add.stderr)
+    );
+    assert_eq!(
+        *asked.lock().expect("the requests"),
+        [a_login, a_login].concat()
+    );
+}
+
+/// `account add` refuses a `base_url` the backend cannot build requests on ahead of the browser
+/// login, whose code would otherwise be spent finding it out: no login is begun and no account
+/// written.
+#[test]
+fn account_add_refuses_an_unusable_base_url_ahead_of_the_login() {
+    let install = Install::new();
+    install.write_config("");
+    let output = run_isolated(&install, &[
+        "account",
+        "add",
+        "g",
+        "--backend",
+        "google-ai-subscription",
+        "--base-url",
+        "127.0.0.1:1",
+    ]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !output.status.success()
+            && stderr.contains(
+                "`base_url` '127.0.0.1:1' is not a URL the google-ai-subscription backend can \
+                 build requests on"
+            ),
+        "{stderr}"
+    );
+    assert!(
+        !stderr.contains("accounts.google.com"),
+        "no login was begun: {stderr}"
+    );
+    let listed = run_isolated(&install, &["account", "list"]);
+    assert!(
+        String::from_utf8_lossy(&listed.stderr).contains("No accounts."),
+        "{}",
+        String::from_utf8_lossy(&listed.stderr)
+    );
+}
+
+/// `account login` refuses it too, on an account whose `base_url` was written by hand and so
+/// passed no add: no login is begun, where the code would be spent before the request the login
+/// ends on found the endpoint out.
+#[test]
+fn account_login_refuses_an_unusable_base_url_ahead_of_the_login() {
+    for (backend, base_url, refusal, authorizes_at) in [
+        (
+            "google-ai-subscription",
+            "127.0.0.1:1",
+            "`base_url` '127.0.0.1:1' is not a URL the google-ai-subscription backend can build \
+             requests on",
+            "accounts.google.com",
+        ),
+        (
+            "chatgpt-subscription",
+            "https://proxy.example/backend-api",
+            "is not a shape the chatgpt-subscription backend accepts",
+            "auth.openai.com",
+        ),
+    ] {
+        let install = Install::new();
+        install.write_config(&format!(
+            "[accounts.work]\nbackend = \"{backend}\"\nbase_url = \"{base_url}\"\n"
+        ));
+        let output = run_isolated(&install, &["account", "login", "work"]);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            !output.status.success() && stderr.contains(refusal),
+            "{backend}: {stderr}"
+        );
+        assert!(
+            !stderr.contains(authorizes_at),
+            "{backend}: no login was begun: {stderr}"
+        );
+    }
+}
+
 /// `-p -` is the prompt on stdin, whole, with the newline a shell appends trimmed off.
 #[test]
 fn the_prompt_can_be_read_from_stdin() {

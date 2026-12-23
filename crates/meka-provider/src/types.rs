@@ -92,18 +92,16 @@ pub(crate) fn assert_writes_its_reserved_fields(
 ) {
     let parameters = parameters_for_test();
     let fields = body.as_object().expect("a request body is an object");
-    let mut reserved: Vec<&str> = backend
-        .reserved_request_fields()
+    let reserved_fields = backend.reserved_request_fields();
+    let mut reserved: Vec<String> = reserved_fields
         .iter()
-        .map(|(field, _)| *field)
+        .map(meka_base::config::ReservedField::path)
         .collect();
     reserved.sort_unstable();
     let shared = |field: &str| {
-        reserved.iter().any(|entry| {
-            entry
-                .split_once('.')
-                .is_some_and(|(parent, _)| parent == field)
-        })
+        reserved_fields
+            .iter()
+            .any(|reserved| reserved.key.is_some() && reserved.field == field)
     };
     let mut written: Vec<String> = fields
         .iter()

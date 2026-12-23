@@ -572,6 +572,52 @@ fn any_other_429_stays_retryable_with_the_body_s_delay() {
     }
 }
 
+/// Google's gateway answers ahead of the API in a shape of its own, a one-element array around the
+/// `google.rpc.Status` (captured for a key it refused; `findings.md`). The error is the one the
+/// array wraps, so its quota reason and its delay are read as an object's are; an array of any
+/// other length names no one error.
+#[test]
+fn the_gateway_s_array_body_is_read_as_the_error_it_wraps() {
+    let answered = |body: String| {
+        provider_http_error(
+            reqwest::StatusCode::TOO_MANY_REQUESTS,
+            &body,
+            None,
+            ProviderRequest::Completion,
+            None,
+        )
+    };
+    let rejection = |reason: &str, retry_delay: &str| {
+        cloud_code_rejection(429, "RESOURCE_EXHAUSTED", reason, Some(retry_delay))
+    };
+    let limited = answered(format!("[{}]", rejection("RATE_LIMIT_EXCEEDED", "7s")));
+    assert!(
+        matches!(
+            limited,
+            MekaError::RetryableProvider { retry_after: Some(after), .. }
+                if after == Duration::from_secs(7)
+        ),
+        "{limited:?}"
+    );
+    let spent = answered(format!("[{}]", rejection("QUOTA_EXHAUSTED", "9s")));
+    assert!(
+        matches!(
+            spent,
+            MekaError::ProviderExhausted { resets_after: Some(after), .. }
+                if after == Duration::from_secs(9)
+        ),
+        "{spent:?}"
+    );
+    let two = answered(format!("[{0},{0}]", rejection("QUOTA_EXHAUSTED", "9s")));
+    assert!(
+        matches!(two, MekaError::RetryableProvider {
+            retry_after: None,
+            ..
+        }),
+        "{two:?}"
+    );
+}
+
 /// A 403 is permanent and its body is shown whole: a suspended account's names the reason and the
 /// address of the appeal the person has to make, and a quota reason on it changes nothing.
 #[test]
@@ -609,7 +655,7 @@ fn a_403_is_permanent_and_shown_whole() {
 }
 
 /// The Claude subscription states its window's reset in a header on the 429 that rejects the
-/// request; a 429 without it is an ordinary rate limit.
+/// request; a 429 without it is an ordinary rate limit, and beside another status it says nothing.
 #[test]
 fn a_429_beside_the_window_reset_is_exhausted() {
     assert!(matches!(
@@ -631,6 +677,16 @@ fn a_429_beside_the_window_reset_is_exhausted() {
             None,
         ),
         MekaError::RetryableProvider { .. }
+    ));
+    assert!(matches!(
+        provider_http_error(
+            reqwest::StatusCode::FORBIDDEN,
+            r#"{"error":{"type":"permission_error","message":"no access"}}"#,
+            None,
+            ProviderRequest::Completion,
+            Some(Duration::from_secs(300)),
+        ),
+        MekaError::Provider(_)
     ));
 }
 
@@ -660,6 +716,188 @@ fn a_usage_limit_stated_in_prose_alone_stays_what_its_status_says() {
         ),
         MekaError::Provider(_)
     ));
+}
+
+/// An error that states the account cannot pay is exhaustion with the reset it states, whether a
+/// rejected request's body or a stream carries it: on a 402, and on a 429 that names a quota. A
+/// rate limit that names none and a fault that names one are not. The response's own `Retry-After`
+/// stands where the object states no reset.
+#[test]
+fn an_exhausted_account_reads_alike_on_a_rejection_and_in_a_stream() {
+    let in_an_hour = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("after the epoch")
+        .as_secs()
+        + 3_600;
+    let hour = Duration::from_secs(3_590)..=Duration::from_secs(3_600);
+    let delayed = |reason: &str| {
+        serde_json::json!([
+            {"@type": "type.googleapis.com/google.rpc.ErrorInfo", "reason": reason},
+            {"@type": "type.googleapis.com/google.rpc.RetryInfo", "retryDelay": "12s"},
+        ])
+    };
+    let twelve = Duration::from_secs(12)..=Duration::from_secs(12);
+    let rejected = |error: &serde_json::Value, retry_after: Option<Duration>| {
+        let status = u16::try_from(error["code"].as_u64().expect("a status")).expect("a status");
+        provider_http_error(
+            reqwest::StatusCode::from_u16(status).expect("a status"),
+            &serde_json::json!({"error": error}).to_string(),
+            retry_after,
+            ProviderRequest::Completion,
+            None,
+        )
+    };
+    for (error, reset) in [
+        (
+            serde_json::json!({"code": 402, "details": delayed("PLAN_LAPSED")}),
+            Some(twelve.clone()),
+        ),
+        (
+            serde_json::json!({
+                "code": 402, "resets_at": in_an_hour, "details": delayed("PLAN_LAPSED"),
+            }),
+            Some(hour.clone()),
+        ),
+        (
+            serde_json::json!({
+                "code": 429, "resets_at": in_an_hour, "details": delayed("QUOTA_EXHAUSTED"),
+            }),
+            Some(hour),
+        ),
+        (
+            serde_json::json!({"code": 429, "details": delayed("RATE_LIMIT_EXCEEDED")}),
+            None,
+        ),
+        (
+            serde_json::json!({"code": 500, "details": delayed("QUOTA_EXHAUSTED")}),
+            None,
+        ),
+    ] {
+        for (door, class) in [
+            (
+                "a rejection",
+                rejected(&error, Some(Duration::from_secs(5))),
+            ),
+            ("a stream", provider_stream_error_object(&error, "failed")),
+        ] {
+            match (&reset, &class) {
+                (
+                    Some(reset),
+                    MekaError::ProviderExhausted {
+                        resets_after: Some(after),
+                        ..
+                    },
+                ) if reset.contains(after) => {}
+                (None, MekaError::RetryableProvider { .. }) => {}
+                _ => panic!("{door}: {error}: {class:?}"),
+            }
+        }
+    }
+    let unstated = rejected(
+        &serde_json::json!({"code": 402}),
+        Some(Duration::from_secs(5)),
+    );
+    assert!(
+        matches!(&unstated, MekaError::ProviderExhausted { resets_after: Some(after), .. }
+            if *after == Duration::from_secs(5)),
+        "{unstated:?}"
+    );
+}
+
+/// An error object in a stream that relays no status is exhaustion by whatever it names a quota in,
+/// its `type` or its `ErrorInfo` reason beside a `code` that says something else, and the error
+/// carries the reset the object states: its `resets_at`, else its `RetryInfo` delay.
+#[test]
+fn a_stream_error_with_no_status_is_exhausted_by_any_word_for_a_quota() {
+    let in_an_hour = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("after the epoch")
+        .as_secs()
+        + 3_600;
+    let of_type = provider_stream_error_object(
+        &serde_json::json!({
+            "code": "rejected", "type": "insufficient_quota", "resets_at": in_an_hour,
+        }),
+        "failed",
+    );
+    assert!(
+        matches!(&of_type, MekaError::ProviderExhausted { resets_after: Some(after), .. }
+            if (Duration::from_secs(3_590)..=Duration::from_secs(3_600)).contains(after)),
+        "{of_type:?}"
+    );
+    let of_reason = provider_stream_error_object(
+        &serde_json::json!({"code": "rejected", "details": [
+            {
+                "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+                "reason": "QUOTA_EXHAUSTED",
+            },
+            {"@type": "type.googleapis.com/google.rpc.RetryInfo", "retryDelay": "12s"},
+        ]}),
+        "failed",
+    );
+    assert!(
+        matches!(&of_reason, MekaError::ProviderExhausted { resets_after: Some(after), .. }
+            if *after == Duration::from_secs(12)),
+        "{of_reason:?}"
+    );
+}
+
+/// A numeric code in a stream's error object is the status it relays: a 402 is exhaustion, and a
+/// `google.rpc.Status` is exhaustion by its `ErrorInfo` reason on a 429, with its `RetryInfo` delay
+/// as the reset, and otherwise a rate limit waited out for that delay. Any other status stays what
+/// it says.
+#[test]
+fn a_status_relayed_in_a_stream_is_classed_with_what_its_details_state() {
+    let in_a_stream = |body: String| {
+        let frame: serde_json::Value = serde_json::from_str(&body).expect("a body");
+        provider_stream_error_object(&frame["error"], "the endpoint reported an error")
+    };
+    let spent = provider_stream_error_object(
+        &serde_json::json!({"code": 402, "message": "credits are depleted"}),
+        "the endpoint reported an error",
+    );
+    assert!(
+        matches!(spent, MekaError::ProviderExhausted {
+            resets_after: None,
+            ..
+        }),
+        "{spent:?}"
+    );
+    let exhausted = in_a_stream(cloud_code_rejection(
+        429,
+        "RESOURCE_EXHAUSTED",
+        "QUOTA_EXHAUSTED",
+        Some("12.5s"),
+    ));
+    assert!(
+        matches!(
+            exhausted,
+            MekaError::ProviderExhausted { resets_after: Some(after), .. }
+                if after == Duration::from_millis(12_500)
+        ),
+        "{exhausted:?}"
+    );
+    let limited = in_a_stream(cloud_code_rejection(
+        429,
+        "RESOURCE_EXHAUSTED",
+        "RATE_LIMIT_EXCEEDED",
+        Some("3s"),
+    ));
+    assert!(
+        matches!(
+            limited,
+            MekaError::RetryableProvider { retry_after: Some(after), .. }
+                if after == Duration::from_secs(3)
+        ),
+        "{limited:?}"
+    );
+    let denied = in_a_stream(cloud_code_rejection(
+        403,
+        "PERMISSION_DENIED",
+        "QUOTA_EXHAUSTED",
+        Some("9s"),
+    ));
+    assert!(matches!(denied, MekaError::Provider(_)), "{denied:?}");
 }
 
 /// A gateway relaying a quota code inside a 200 stream is read the way the status would be.
@@ -1393,6 +1631,30 @@ fn parse_retry_after_present_integer_seconds() {
     let mut headers = reqwest::header::HeaderMap::new();
     headers.insert(reqwest::header::RETRY_AFTER, "30".parse().unwrap());
     assert_eq!(parse_retry_after(&headers), Some(Duration::from_secs(30)));
+}
+
+/// A refused redirect names where it pointed, without the userinfo and the query a gateway may have
+/// copied from the request, and one that names no place is told as pointing nowhere.
+#[test]
+fn a_redirect_names_where_it_pointed_and_nothing_that_rode_in_the_url() {
+    let pointing_to = |location: Option<&str>| {
+        let mut headers = reqwest::header::HeaderMap::new();
+        if let Some(location) = location {
+            headers.insert(
+                reqwest::header::LOCATION,
+                location.parse().expect("a header value"),
+            );
+        }
+        redirect_location(&headers)
+    };
+    assert_eq!(
+        pointing_to(Some("https://user:secret@elsewhere.invalid/v1?key=secret")),
+        "https://elsewhere.invalid/v1"
+    );
+    assert_eq!(pointing_to(Some("/v2/messages")), "/v2/messages");
+    assert_eq!(pointing_to(Some("/token/?key=secret#secret")), "/token/");
+    assert_eq!(pointing_to(Some("/token/#secret")), "/token/");
+    assert_eq!(pointing_to(None), "nowhere");
 }
 
 #[test]

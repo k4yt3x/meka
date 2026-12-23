@@ -1041,12 +1041,73 @@ fn run_events(frames: &[(&str, serde_json::Value)]) -> (Vec<StreamEvent>, Result
 /// The events `body` decodes to through the real driver, which alone decides what the end of a
 /// stream means, with the request's fields as a request states them.
 async fn decode_sse(body: &str) -> (Vec<StreamEvent>, Result<()>) {
+    decode_response(
+        http::Response::builder()
+            .status(200)
+            .header("content-type", "text/event-stream")
+            .body(body.to_string())
+            .expect("build response")
+            .into(),
+    )
+    .await
+}
+
+/// [`decode_sse`] over a response whose body is `body` and then whatever `after` yields: a
+/// connection that fails, or one the endpoint holds open.
+async fn decode_sse_then(
+    body: String,
+    after: impl futures::Stream<Item = std::io::Result<String>> + Send + Sync + 'static,
+) -> (Vec<StreamEvent>, Result<()>) {
+    use futures::StreamExt as _;
+    let stream = futures::stream::once(async move { Ok(body) }).chain(after);
+    decode_response(
+        http::Response::builder()
+            .status(200)
+            .header("content-type", "text/event-stream")
+            .body(reqwest::Body::wrap_stream(stream))
+            .expect("build response")
+            .into(),
+    )
+    .await
+}
+
+/// The events a stream decodes to through the real driver when the turn is stopped once an event
+/// `seen` answers for has arrived, and how the driver ended. The stream sends `body` and then holds
+/// its connection open, so nothing but the stop ends it.
+async fn decode_sse_until_stopped(
+    body: String,
+    seen: impl Fn(&StreamEvent) -> bool,
+) -> (Vec<StreamEvent>, Result<()>) {
+    use futures::StreamExt as _;
+    let stream = futures::stream::once(async move { Ok::<_, std::io::Error>(body) })
+        .chain(futures::stream::pending());
     let response: reqwest::Response = http::Response::builder()
         .status(200)
         .header("content-type", "text/event-stream")
-        .body(body.to_string())
+        .body(reqwest::Body::wrap_stream(stream))
         .expect("build response")
         .into();
+    let (sender, mut receiver) = mpsc::channel(1024);
+    let cancellation = CancellationToken::new();
+    let driver = tokio::spawn(drive_interactions_sse_stream(
+        response,
+        Some(GEMINI_ORIGIN.to_string()),
+        Vec::new(),
+        sender,
+        cancellation.clone(),
+    ));
+    let mut events = Vec::new();
+    while let Some(event) = receiver.recv().await {
+        if seen(&event) {
+            cancellation.cancel();
+        }
+        events.push(event);
+    }
+    (events, driver.await.expect("the driver"))
+}
+
+/// The events `response` decodes to through the real driver, and how it ended.
+async fn decode_response(response: reqwest::Response) -> (Vec<StreamEvent>, Result<()>) {
     let (sender, mut receiver) = mpsc::channel(1024);
     let restated = ["model", "input", "store", "stream", "generation_config"]
         .map(str::to_string)
@@ -1280,6 +1341,7 @@ fn a_call_is_told_as_it_streams() {
         "call read_note call_1510331747393092509",
         "arguments {\"name\":\"alpha\"}",
         "call end {\"name\":\"alpha\"}",
+        "model gemini-4-hydrogen",
         "usage 127 in, 71 out",
         "fields object",
         "end ToolUse",
@@ -1768,6 +1830,47 @@ async fn the_done_frame_ends_the_stream() {
     outcome.expect("a stream that reached its terminal event is complete");
 }
 
+/// A reply is whole at `interaction.completed`, where the driver stops reading: a connection that
+/// resets after it, one the endpoint holds open with no `[DONE]`, and a frame that follows it cost
+/// nothing of the reply.
+#[tokio::test(start_paused = true)]
+async fn a_reply_is_whole_at_its_terminal_event_whatever_follows() {
+    let mut frames = streamed_output(0, "PONG");
+    frames.push((
+        "interaction.completed",
+        json!({"interaction": {"status": "completed"}}),
+    ));
+    let whole = sse_body(&frames);
+    let reset = futures::stream::once(async {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::ConnectionReset,
+            "connection reset by peer",
+        ))
+    });
+    for (what, (events, outcome)) in [
+        ("a reset", decode_sse_then(whole.clone(), reset).await),
+        (
+            "a socket held open",
+            decode_sse_then(whole.clone(), futures::stream::pending()).await,
+        ),
+        (
+            "a frame that is no JSON",
+            decode_sse(&(whole.clone() + "data: {half a frame\n\n")).await,
+        ),
+    ] {
+        outcome.unwrap_or_else(|error| panic!("{what} after the terminal event: {error}"));
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, StreamEvent::Error(_))),
+            "{what}: {events:?}"
+        );
+        let reply = completion_of(events);
+        assert_eq!(reply.message.content, [text("PONG")], "{what}");
+        assert_eq!(reply.stop.reason, StopReason::EndTurn, "{what}");
+    }
+}
+
 /// A stream that ends before `interaction.completed`, with its bytes or at `[DONE]`, is a cut
 /// reply: an error the retry path sees, never a short turn committed as a whole one. What had
 /// streamed stays for the partial reply, and what the open step held unread follows the error.
@@ -1846,6 +1949,78 @@ async fn a_stream_cut_before_its_terminal_event_is_an_error() {
     }]);
 }
 
+/// A stop leaves the record a broken stream leaves: every step still open is closed as unfinished,
+/// a thought unsigned and a call refused with the arguments that had streamed, each with the fields
+/// its start step stated and what it received unread after it. The driver closes them on every end;
+/// what a stop leaves undrawn is its reader's to decide.
+#[tokio::test]
+async fn a_stop_leaves_the_record_a_broken_stream_leaves() {
+    let stray = json!({
+        "index": 1,
+        "delta": {"type": "text", "text": "stray"},
+        "event_type": "step.delta",
+    });
+    let frames = [
+        (
+            "step.start",
+            json!({"index": 0, "step": {"type": "thought", "summary": []}}),
+        ),
+        (
+            "step.delta",
+            json!({"index": 0, "delta": {
+                "type": "thought_summary", "content": {"type": "text", "text": "plan"},
+            }}),
+        ),
+        (
+            "step.start",
+            json!({"index": 1, "step": {
+                "type": "function_call", "id": "c", "name": "file_read", "arguments": {},
+                "trace": "t",
+            }}),
+        ),
+        ("step.delta", stray.clone()),
+        (
+            "step.delta",
+            json!({"index": 1, "delta": {"type": "arguments_delta", "arguments": "{\"pa"}}),
+        ),
+    ];
+    let recorded = |events: Vec<StreamEvent>| {
+        let mut accumulator = crate::MessageAccumulator::new();
+        events.into_iter().for_each(|event| accumulator.push(event));
+        accumulator
+            .partial()
+            .expect("what streamed")
+            .message
+            .content
+    };
+    let (stopped, outcome) = decode_sse_until_stopped(sse_body(&frames), |event| {
+        matches!(event, StreamEvent::ToolArgumentsDelta(_))
+    })
+    .await;
+    assert!(
+        matches!(outcome, Err(MekaError::Interrupted)),
+        "{outcome:?}"
+    );
+    let (broken, outcome) = decode_sse(&sse_body(&frames)).await;
+    assert!(
+        matches!(&outcome, Err(MekaError::StreamError(_))),
+        "{outcome:?}"
+    );
+    let stopped = recorded(stopped);
+    assert_eq!(stopped, recorded(broken));
+    assert!(
+        matches!(stopped.as_slice(), [
+            ContentBlock::Thinking { .. },
+            ContentBlock::ToolUse { id, unparsed: Some(unparsed), provider_fields: Some(fields), .. },
+            ContentBlock::Unrecognized { parts },
+        ] if id == "c"
+            && *unparsed == crate::unfinished_call("{\"pa".to_string())
+            && fields.get("trace") == Some(&json!("t"))
+            && *parts == [stray]),
+        "{stopped:?}"
+    );
+}
+
 /// The stream's own `error` frame fails the request, classed by the code it names: a transient one
 /// is retried, a spent quota fails over, and any other is permanent.
 #[test]
@@ -1871,48 +2046,150 @@ fn an_error_frame_is_classed_by_its_code() {
             "{code}: {error:?}"
         );
     }
-    assert!(matches!(
-        failed("quota_exceeded"),
-        MekaError::ProviderExhausted { .. }
-    ));
+    for code in ["quota_exceeded", "payment_required"] {
+        let error = failed(code);
+        assert!(
+            matches!(error, MekaError::ProviderExhausted { .. }),
+            "{code}: {error:?}"
+        );
+    }
     assert!(matches!(failed("invalid_request"), MekaError::Provider(_)));
+    // A gateway may relay the error's fields at the frame's top level, or beside an `error` that
+    // is no object: the frame is then the error.
+    for frame in [
+        json!({"code": "service_unavailable", "message": "it broke"}),
+        json!({"error": "it broke", "code": "service_unavailable"}),
+    ] {
+        let (_, outcome) = run_events(&[("error", frame.clone())]);
+        assert!(
+            matches!(&outcome, Err(MekaError::RetryableProvider { message, .. })
+                if message.contains("it broke")),
+            "{frame}: {outcome:?}"
+        );
+    }
 }
 
-/// A failed interaction is a stream error naming what the interaction says went wrong, and its
-/// usage and fields are told ahead of it, so the partial reply keeps them.
+/// A failed interaction fails the request with the first of the `errors` it states, classed by
+/// that error's code as the stream's own `error` frame is, so a spent quota fails over and a
+/// transient fault is retried. One that states none is a stream that failed.
 #[test]
-fn a_failed_interaction_is_a_stream_error_with_its_cause() {
-    let (events, outcome) = run_events(&[(
-        "interaction.completed",
-        json!({"interaction": {
-            "status": "failed",
-            "error": {"code": "internal", "message": "the model crashed"},
-            "usage": {"total_input_tokens": 7},
-            "object": "interaction",
-        }}),
-    )]);
+fn a_failed_interaction_is_classed_by_the_errors_it_states() {
+    let failed = |errors: serde_json::Value| {
+        let (_, outcome) = run_events(&[(
+            "interaction.completed",
+            json!({"interaction": {"status": "failed", "errors": errors}}),
+        )]);
+        outcome.expect_err("a failed interaction fails the request")
+    };
+    let error = failed(json!([
+        {"code": "quota_exceeded", "message": "the daily quota is spent"},
+        {"code": "internal", "message": "and then it crashed"},
+    ]));
     assert!(
-        matches!(&outcome, Err(MekaError::StreamError(message))
+        matches!(&error, MekaError::ProviderExhausted { message, .. }
+            if message.starts_with("the interaction failed: ")
+                && message.contains("the daily quota is spent")),
+        "{error:?}"
+    );
+    let error = failed(json!([{"code": "service_unavailable", "message": "busy"}]));
+    assert!(
+        matches!(error, MekaError::RetryableProvider { .. }),
+        "{error:?}"
+    );
+    let error = failed(json!([{"code": "internal", "message": "the model crashed"}]));
+    assert!(
+        matches!(&error, MekaError::Provider(message)
             if message.starts_with("the interaction failed: ")
                 && message.contains("the model crashed")),
+        "{error:?}"
+    );
+    // The stream's own interaction is typed with no `errors`: a failure that states none is a
+    // failure of the stream, which is retried and which a fallback may answer.
+    for stated in [json!([]), json!(null), json!([null])] {
+        let error = failed(stated.clone());
+        assert!(
+            matches!(&error, MekaError::StreamError(message)
+                if message == "the interaction failed"),
+            "{stated}: {error:?}"
+        );
+    }
+}
+
+/// What a failed interaction states of itself reaches the partial reply through the driver: its
+/// model, its usage and its fields ahead of the failure, and the steps it states when the stream
+/// sent none, so a reply that failed once it was written is kept as far as it came.
+#[tokio::test]
+async fn a_failed_interaction_hands_over_what_it_states() {
+    let failure = json!({"interaction": {
+        "status": "failed",
+        "errors": [{"code": "internal", "message": "the model crashed"}],
+        "usage": {"total_input_tokens": 7},
+        "model": "gemini-4-hydrogen",
+        "object": "interaction",
+        "steps": [
+            {"type": "model_output", "content": [{"type": "text", "text": "half an ans"}]},
+        ],
+    }});
+    let partial_of = |events: Vec<StreamEvent>| {
+        let mut accumulator = crate::MessageAccumulator::new();
+        events.into_iter().for_each(|event| accumulator.push(event));
+        accumulator.partial().expect("what the interaction held")
+    };
+    let (events, outcome) =
+        decode_sse(&sse_body(&[("interaction.completed", failure.clone())])).await;
+    assert!(
+        matches!(&outcome, Err(MekaError::Provider(message))
+            if message.contains("the model crashed")),
         "{outcome:?}"
     );
+    let said = events
+        .iter()
+        .position(|event| matches!(event, StreamEvent::Error(_)))
+        .expect("the failure is said on the stream");
     assert!(
-        matches!(events.as_slice(), [
+        matches!(&events[..said], [
+            StreamEvent::Model(model),
             StreamEvent::Usage(TokenUsage { input_tokens: 7, .. }),
             StreamEvent::ResponseFields(fields),
-        ] if fields.contains_key("error")),
+        ] if model == "gemini-4-hydrogen"
+            && fields.contains_key("errors")
+            && fields.contains_key("object")
+            && !fields.contains_key("steps")),
         "{events:?}"
     );
-    let (_, outcome) = run_events(&[(
-        "interaction.completed",
-        json!({"interaction": {"status": "failed"}}),
-    )]);
-    assert!(
-        matches!(&outcome, Err(MekaError::StreamError(message))
-            if message == "the interaction failed"),
-        "{outcome:?}"
-    );
+    let partial = partial_of(events);
+    assert_eq!(partial.message.content, [text("half an ans")]);
+    assert_eq!(partial.model.as_deref(), Some("gemini-4-hydrogen"));
+    assert_eq!(partial.usage.input_tokens, 7);
+
+    // What the stream sent is the reply; the failed interaction restating it adds nothing.
+    let mut frames = streamed_output(0, "streamed");
+    frames.push(("interaction.completed", failure));
+    let (events, outcome) = decode_sse(&sse_body(&frames)).await;
+    outcome.expect_err("a failed interaction");
+    assert_eq!(partial_of(events).message.content, [text("streamed")]);
+}
+
+/// The model a reply names is told by whichever event names it: the terminal one when no event
+/// before it did, an empty name being none, so a reply the terminal event states whole is recorded
+/// with its model.
+#[test]
+fn a_model_only_the_terminal_event_names_is_the_reply_s() {
+    let (events, outcome) = run_events(&[
+        ("interaction.created", json!({"interaction": {"model": ""}})),
+        (
+            "interaction.completed",
+            json!({"interaction": {
+                "status": "completed",
+                "model": "gemini-4-hydrogen",
+                "steps": [{"type": "model_output", "content": [{"type": "text", "text": "PONG"}]}],
+            }}),
+        ),
+    ]);
+    outcome.expect("a whole reply");
+    let reply = completion_of(events);
+    assert_eq!(reply.message.content, [text("PONG")]);
+    assert_eq!(reply.model.as_deref(), Some("gemini-4-hydrogen"));
 }
 
 /// How an interaction's status ends the reply: a call ends it for its tools under either word, both
@@ -2018,6 +2295,36 @@ fn usage_is_told_from_every_frame_that_states_it() {
     );
 }
 
+/// A `usage` that is no object states no count. Told, it would stand as zero over the count an
+/// earlier frame stated.
+#[test]
+fn a_usage_that_is_no_object_tells_nothing() {
+    let mut delta = streamed_output(0, "hi");
+    delta[1].1["metadata"] = json!({"total_usage": null});
+    let mut stop = streamed_output(0, "hi");
+    stop[2].1["usage"] = json!(null);
+    for frames in [
+        vec![(
+            "interaction.status_update",
+            json!({"status": "in_progress", "usage": null}),
+        )],
+        delta,
+        stop,
+        vec![(
+            "interaction.completed",
+            json!({"interaction": {"status": "completed", "usage": null}}),
+        )],
+    ] {
+        let (events, _) = run_events(&frames);
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, StreamEvent::Usage(_))),
+            "{frames:?}"
+        );
+    }
+}
+
 /// What a start step already holds is the beginning of its step: a thought's summary so far, which
 /// its deltas go on in the same part, a signature that is not empty, a model output's text, and the
 /// arguments of a call that streams none. A step's fields beyond those are kept with its block.
@@ -2101,6 +2408,187 @@ fn what_a_start_step_holds_begins_its_step() {
     ]);
 }
 
+/// A content entry's fields beyond its words are its block's, kept at the entry's place in the
+/// list its step stated it in: a text's `annotations`, and whatever a summary's entry carries.
+#[test]
+fn a_content_entry_keeps_its_fields_beyond_its_words() {
+    let citations = json!([{"type": "url_citation", "url": "https://example.com"}]);
+    let (events, outcome) = run_events(&[
+        (
+            "step.start",
+            json!({"index": 0, "step": {
+                "type": "thought",
+                "signature": "WHOLE",
+                "summary": [{"type": "text", "text": "Plan", "trace": "s1"}],
+            }}),
+        ),
+        ("step.stop", json!({"index": 0})),
+        (
+            "step.start",
+            json!({"index": 1, "step": {
+                "type": "model_output",
+                "content": [
+                    {"type": "text", "text": "Hello"},
+                    {"type": "text", "text": ", cited.", "annotations": citations},
+                ],
+            }}),
+        ),
+        ("step.stop", json!({"index": 1})),
+        (
+            "interaction.completed",
+            json!({"interaction": {"status": "completed"}}),
+        ),
+    ]);
+    outcome.expect("a whole reply");
+    let fields = |value: serde_json::Value| value.as_object().cloned();
+    assert_eq!(completion_of(events).message.content, [
+        ContentBlock::Thinking {
+            parts: vec![ReasoningPart::summary("Plan")],
+            opaque: Some(OpaqueReasoning::ThoughtSignature {
+                signature: "WHOLE".to_string(),
+                origin: Some(GEMINI_ORIGIN.to_string()),
+            }),
+            provider_fields: fields(json!({"summary": [{"trace": "s1"}]})),
+        },
+        ContentBlock::Text {
+            text: "Hello, cited.".to_string(),
+            provider_fields: fields(json!({"content": [{}, {"annotations": citations}]})),
+        },
+    ]);
+}
+
+/// A thought that ends with no words and no signature holds nothing a block could, so it is kept
+/// as it came, whether its step stopped or the reply ended over it, as a think cut at the output
+/// cap does.
+#[test]
+fn a_thought_with_no_words_and_no_signature_is_kept_as_it_came() {
+    let start = json!({"index": 0, "step": {"type": "thought"}});
+    for stopped in [true, false] {
+        let mut frames = vec![("step.start", start.clone())];
+        if stopped {
+            frames.push(("step.stop", json!({"index": 0})));
+        }
+        frames.push((
+            "interaction.completed",
+            json!({"interaction": {"status": "incomplete"}}),
+        ));
+        let (events, outcome) = run_events(&frames);
+        outcome.expect("an incomplete reply is a stop");
+        // The thought's end is told ahead of what is kept of it: a reader of the stream closes
+        // the thinking it was shown beginning on that.
+        assert!(
+            matches!(events.as_slice(), [
+                StreamEvent::ThinkingProgress { .. },
+                StreamEvent::ThinkingComplete {
+                    opaque: None,
+                    provider_fields: None,
+                },
+                StreamEvent::Unrecognized(_),
+                ..
+            ]),
+            "stopped: {stopped}: {events:?}"
+        );
+        assert_eq!(
+            completion_of(events).message.content,
+            [ContentBlock::Unrecognized {
+                parts: vec![start.clone()],
+            }],
+            "stopped: {stopped}"
+        );
+    }
+}
+
+/// A signature delta that states no signature signs nothing: the thought stays signed as its start
+/// step signed it, or unsigned.
+#[test]
+fn a_signature_delta_with_no_signature_signs_nothing() {
+    let content_of = |step: serde_json::Value| {
+        let (events, outcome) = run_events(&[
+            ("step.start", json!({"index": 0, "step": step})),
+            (
+                "step.delta",
+                json!({"index": 0, "delta": {"type": "thought_signature", "signature": ""}}),
+            ),
+            ("step.stop", json!({"index": 0})),
+            (
+                "interaction.completed",
+                json!({"interaction": {"status": "completed"}}),
+            ),
+        ]);
+        outcome.expect("a whole reply");
+        completion_of(events).message.content
+    };
+    assert_eq!(
+        content_of(json!({"type": "thought", "signature": "WHOLE"})),
+        [signed_block("WHOLE")]
+    );
+    assert_eq!(
+        content_of(json!({
+            "type": "thought",
+            "summary": [{"type": "text", "text": "Plan"}],
+        })),
+        [thought(vec![ReasoningPart::summary("Plan")], None)]
+    );
+}
+
+/// Words are read from a `text` content alone. A content of another type is kept as it came where
+/// it arrived, on a start step among its step's blocks and in a summary's delta behind its step,
+/// and one that carries a `text` of its own is still not the reply's words.
+#[test]
+fn a_content_that_is_no_text_is_kept_as_it_came() {
+    let image = json!({"type": "image", "mime_type": "image/png", "data": "AAAA"});
+    let captioned = json!({"type": "audio", "text": "a transcript"});
+    let drawn = json!({"index": 0, "delta": {"type": "thought_summary", "content": image}});
+    let (events, outcome) = run_events(&[
+        (
+            "step.start",
+            json!({"index": 0, "step": {
+                "type": "thought",
+                "summary": [{"type": "text", "text": "Plan"}, image],
+            }}),
+        ),
+        ("step.delta", drawn.clone()),
+        (
+            "step.delta",
+            json!({"index": 0, "delta": {"type": "thought_signature", "signature": "SIG"}}),
+        ),
+        ("step.stop", json!({"index": 0})),
+        (
+            "step.start",
+            json!({"index": 1, "step": {
+                "type": "model_output",
+                "content": [captioned, {"type": "text", "text": "words"}],
+            }}),
+        ),
+        ("step.stop", json!({"index": 1})),
+        (
+            "interaction.completed",
+            json!({"interaction": {"status": "completed"}}),
+        ),
+    ]);
+    outcome.expect("a whole reply");
+    let laid_out: Vec<serde_json::Value> = completion_of(events)
+        .message
+        .content
+        .into_iter()
+        .map(|block| match block {
+            ContentBlock::Thinking { parts, .. } => {
+                json!(meka_base::conversation::reasoning_text(&parts))
+            }
+            ContentBlock::Text { text, .. } => json!(text),
+            ContentBlock::Unrecognized { parts } => json!(parts),
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(laid_out, [
+        json!([image]),
+        json!("Plan"),
+        json!([drawn]),
+        json!([captioned]),
+        json!("words"),
+    ]);
+}
+
 /// A delta of a type its step does not take, a delta or a stop for a step that is not open and a
 /// call that names no id are kept as they came, each at the place it names, and the call is never
 /// run. A delta an open step does not take follows the step, so its block is not split.
@@ -2147,6 +2635,29 @@ fn a_frame_its_step_does_not_take_is_kept_as_it_came() {
         },
     ]);
     assert_eq!(reply.stop.reason, StopReason::EndTurn);
+}
+
+/// A step frame that names no index is kept where the events before it were, which is the step
+/// the stream was on, never the reply's first place.
+#[test]
+fn a_frame_that_names_no_index_is_kept_where_the_stream_was() {
+    let indexless = json!({"delta": {"type": "text", "text": "whose?"}});
+    let mut frames = streamed_output(0, "first");
+    frames.extend(streamed_output(2, "second"));
+    frames.push(("step.delta", indexless.clone()));
+    frames.push((
+        "interaction.completed",
+        json!({"interaction": {"status": "completed"}}),
+    ));
+    let (events, outcome) = run_events(&frames);
+    outcome.expect("a whole reply");
+    assert_eq!(completion_of(events).message.content, [
+        text("first"),
+        text("second"),
+        ContentBlock::Unrecognized {
+            parts: vec![indexless],
+        },
+    ]);
 }
 
 /// A step still open when the interaction completes is closed as it stands: text as its words, a
@@ -2238,6 +2749,103 @@ fn a_step_left_open_is_closed_as_unfinished() {
             provider_fields: None,
         },
     ]);
+}
+
+/// A step that never finishes keeps what its start step stated: its fields beyond the ones its
+/// block holds, and the arguments of a call that streamed none, refused as cut. What it received
+/// unread follows it. The reply ending over it and the stream breaking off close it alike.
+#[tokio::test]
+async fn an_unfinished_step_keeps_what_its_start_stated() {
+    let stray = json!({
+        "index": 0,
+        "delta": {"type": "arguments_delta", "arguments": "{}"},
+        "event_type": "step.delta",
+    });
+    let frames = vec![
+        (
+            "step.start",
+            json!({"index": 0, "step": {
+                "type": "model_output",
+                "content": [{"type": "text", "text": "half"}],
+                "error": {"code": 13, "message": "cut"},
+            }}),
+        ),
+        ("step.delta", stray.clone()),
+        (
+            "step.start",
+            json!({"index": 1, "step": {
+                "type": "thought",
+                "summary": [{"type": "text", "text": "Plan"}],
+                "trace": "t1",
+            }}),
+        ),
+        (
+            "step.start",
+            json!({"index": 2, "step": {
+                "type": "function_call",
+                "id": "c",
+                "name": "t",
+                "arguments": {"name": "alpha"},
+                "trace": "t2",
+            }}),
+        ),
+        // Arguments stated as null are no arguments stated.
+        (
+            "step.start",
+            json!({"index": 3, "step": {
+                "type": "function_call", "id": "d", "name": "t", "arguments": null,
+            }}),
+        ),
+    ];
+    let fields = |value: serde_json::Value| value.as_object().cloned();
+    let unfinished = [
+        ContentBlock::Text {
+            text: "half".to_string(),
+            provider_fields: fields(json!({"error": {"code": 13, "message": "cut"}})),
+        },
+        ContentBlock::Unrecognized { parts: vec![stray] },
+        ContentBlock::Thinking {
+            parts: vec![ReasoningPart::summary("Plan")],
+            opaque: None,
+            provider_fields: fields(json!({"trace": "t1"})),
+        },
+        ContentBlock::ToolUse {
+            id: "c".to_string(),
+            name: "t".to_string(),
+            input: json!({}),
+            unparsed: Some(crate::unfinished_call("{\"name\":\"alpha\"}".to_string())),
+            provider_fields: fields(json!({"trace": "t2"})),
+        },
+        ContentBlock::ToolUse {
+            id: "d".to_string(),
+            name: "t".to_string(),
+            input: json!({}),
+            unparsed: Some(crate::unfinished_call(String::new())),
+            provider_fields: None,
+        },
+    ];
+
+    let mut ended = frames.clone();
+    ended.push((
+        "interaction.completed",
+        json!({"interaction": {"status": "incomplete"}}),
+    ));
+    let (events, outcome) = decode_sse(&sse_body(&ended)).await;
+    outcome.expect("an incomplete reply is a stop");
+    assert_eq!(completion_of(events).message.content, unfinished);
+
+    let (events, outcome) = decode_sse(&sse_body(&frames)).await;
+    outcome.expect_err("a stream cut before its terminal event");
+    let mut accumulator = crate::MessageAccumulator::new();
+    events.into_iter().for_each(|event| accumulator.push(event));
+    assert_eq!(
+        accumulator
+            .partial()
+            .expect("what streamed")
+            .message
+            .content,
+        unfinished
+    );
 }
 
 /// A call whose arguments are no JSON object is refused with what the model sent, never run on an
@@ -2332,6 +2940,27 @@ fn an_event_meka_reads_nothing_from_is_kept_with_the_interaction_s_fields() {
         json!({
             "object": "interaction",
             "service_tier": "flex",
+            "interaction.heartbeat": [{"beat": 1}, {"beat": 2}],
+        })
+    );
+    // The terminal event's interaction is the whole of its fields, and the events stay beside
+    // them.
+    let ended = process_event(
+        "interaction.completed",
+        &json!({"interaction": {"status": "completed", "created": "2026-12-20T11:11:25Z"}}),
+        &mut state,
+    )
+    .expect("no failure");
+    let Some(StreamEvent::ResponseFields(fields)) = ended
+        .iter()
+        .find(|event| matches!(event, StreamEvent::ResponseFields(_)))
+    else {
+        panic!("{ended:?}");
+    };
+    assert_eq!(
+        serde_json::Value::Object(fields.clone()),
+        json!({
+            "created": "2026-12-20T11:11:25Z",
             "interaction.heartbeat": [{"beat": 1}, {"beat": 2}],
         })
     );

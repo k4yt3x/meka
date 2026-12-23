@@ -76,19 +76,37 @@ pub(crate) fn credential_was_rejected(status: reqwest::StatusCode) -> bool {
 }
 /// A request site's answer to a rejected credential.
 ///
-/// The API-key backends take the defaults: nothing to refresh, nothing to add to the rejection. The
-/// subscription backends replace the token once and name the login remedy on the second rejection.
+/// An API-key backend states no credential that refreshes: nothing to replace, nothing to add to
+/// the rejection. A subscription backend names its [`SubscriptionCredential`], and the policy is
+/// written here once for all of them: the token is replaced once, and a second rejection names
+/// the login.
 #[async_trait::async_trait]
-pub(crate) trait RefreshesCredential {
+pub(crate) trait RefreshesCredential: Sync {
+    /// The credential a subscription backend's requests are made under; `None` on a backend
+    /// whose credential is a key.
+    fn subscription_credential(&self) -> Option<&SubscriptionCredential> {
+        None
+    }
+
     /// Whether a rejected credential has been replaced for one more attempt. `sent_authorization`
     /// is the `Authorization` header the rejected request carried, so the backend records the
     /// token that was rejected rather than whatever is current when the rejection lands.
-    async fn refresh_after_rejection(&self, _sent_authorization: Option<&str>) -> bool {
-        false
+    async fn refresh_after_rejection(&self, sent_authorization: Option<&str>) -> bool {
+        match self.subscription_credential() {
+            Some(credential) => {
+                credential.note_rejected(sent_authorization).await;
+                true
+            }
+            None => false,
+        }
     }
+
     /// The error to return when the credential is rejected again.
     fn with_login_remedy(&self, error: MekaError) -> MekaError {
-        error
+        match self.subscription_credential() {
+            Some(credential) => with_login_remedy(error, credential.account()),
+            None => error,
+        }
     }
 }
 
@@ -295,10 +313,10 @@ fn is_invalid_scope(status: reqwest::StatusCode, body: &str) -> bool {
 /// One copy for every subscription backend: send the grant, classify the answer, decode the
 /// payload. The request differs, as each official client words it, and so does the payload
 /// (Claude's issuer states `expires_in` and an account uuid, ChatGPT's states neither and has to be
-/// read out of the JWTs), so those are the two generic parameters. Two hand-written copies of a
-/// classification are two chances to get it wrong and two places to remember when it changes. Both
-/// call sites keep a test of their own even so, since each still has to prove it reaches this
-/// function at all.
+/// read out of the JWTs, Google's states `expires_in` and no new refresh token), so those are the
+/// two generic parameters. A hand-written copy of a classification per backend is a chance each
+/// to get it wrong and a place each to remember when it changes. Every call site keeps a test of
+/// its own even so, since each still has to prove it reaches this function at all.
 ///
 /// Errors are classified where they belong rather than here: a call that got no answer through
 /// [`meka_base::error::provider_transport_error`], and an answered one through
@@ -402,38 +420,17 @@ where
 /// A write that cannot be made at all is a warning rather than an error: the session in hand still
 /// has a working token, and failing the turn over a persistence problem would be the worse trade.
 ///
-/// `observed_version` is the row's version as the refresh saw it when it re-read the row; the swap
-/// replaces the row only if it is still at that version. A refresh that could not read the row
-/// first (`None`) asks for the version now, so it still cannot overwrite a sibling's newer write
-/// unseen.
+/// `version` is the row's version as the refresh saw it when it re-read the row, or as
+/// [`SubscriptionCredential::version_to_replace`] read it for one that could not; the swap replaces
+/// the row only if it is still at that version.
 pub(crate) async fn store_refreshed_credential(
     store: &TokenStore,
     account: &str,
-    observed_version: Option<&str>,
+    version: &str,
     refreshed: AuthCredential,
 ) -> AuthCredential {
-    let version = match observed_version {
-        Some(version) => version.to_string(),
-        None => match store.account_credential_version(account).await {
-            Ok(Some(version)) => version,
-            Ok(None) => {
-                tracing::warn!(
-                    "'{account}' no longer has a stored credential; the refreshed token was not \
-                     persisted"
-                );
-                return refreshed;
-            }
-            Err(error) => {
-                tracing::warn!(
-                    "failed to read the stored credential's version for '{account}': {error}; the \
-                     next launch will need `meka account login`"
-                );
-                return refreshed;
-            }
-        },
-    };
     match store
-        .replace_account_credential(account, &version, &refreshed)
+        .replace_account_credential(account, version, &refreshed)
         .await
     {
         Ok(meka_store::CredentialWrite::Stored) => refreshed,
@@ -471,6 +468,28 @@ pub(crate) async fn store_refreshed_credential(
             );
             refreshed
         }
+    }
+}
+
+/// Which login a credential is of, as far as a process can tell: a digest of its refresh token.
+/// Where the issuer rotates none, as Google does not, a refresh keeps it and another login changes
+/// it, whichever process made that login. The digest and never the token: it is held for as long as
+/// the process runs, only ever compared, and has no form a log could show.
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct LoginMark(Option<[u8; 32]>);
+
+impl LoginMark {
+    /// The mark of the login `credential` is of. A credential with no refresh token is of no
+    /// login a later one could be told from.
+    pub(crate) fn of(credential: &AuthCredential) -> Self {
+        use sha2::Digest as _;
+        Self(match credential {
+            AuthCredential::OAuthToken {
+                refresh_token: Some(refresh_token),
+                ..
+            } => Some(sha2::Sha256::digest(refresh_token.as_bytes()).into()),
+            AuthCredential::OAuthToken { .. } | AuthCredential::ApiKey(_) => None,
+        })
     }
 }
 
@@ -528,6 +547,8 @@ pub(crate) struct SubscriptionCredential {
     account: String,
     /// The backend's name, for the refusal of a credential that is not an OAuth token.
     backend: &'static str,
+    /// See [`Self::held_to_its_login`].
+    held_to_its_login: bool,
 }
 
 impl SubscriptionCredential {
@@ -544,7 +565,31 @@ impl SubscriptionCredential {
             token_store,
             account,
             backend,
+            held_to_its_login: false,
         }
+    }
+
+    /// The credential, held to the login it is of: where the account's row turns out to hold
+    /// another login's, that one is refused with [`MekaError::AccountSignedInAgain`] rather than
+    /// adopted, and never overwritten. For a backend that keeps something of the login beside the
+    /// credential, which would go out under another identity's token, and whose issuer rotates no
+    /// refresh token, which is how [`LoginMark`] tells one login from another.
+    pub(crate) fn held_to_its_login(self) -> Self {
+        Self {
+            held_to_its_login: true,
+            ..self
+        }
+    }
+
+    /// Refuse `row`, what the account's row holds now, where this is held to a login and `row` is
+    /// of another than `held` is.
+    fn refuse_another_login(&self, held: &AuthCredential, row: &AuthCredential) -> Result<()> {
+        if self.held_to_its_login && LoginMark::of(held) != LoginMark::of(row) {
+            return Err(MekaError::AccountSignedInAgain {
+                account: self.account.clone(),
+            });
+        }
+        Ok(())
     }
 
     /// The account the credential is stored under.
@@ -559,6 +604,10 @@ impl SubscriptionCredential {
     /// [`Self::rejected_access_token`] gives. Without it the current token is taken, which is
     /// right only while no refresh has landed in between.
     pub(crate) async fn note_rejected(&self, sent_authorization: Option<&str>) {
+        tracing::warn!(
+            "{backend} rejected the access token; refreshing it and retrying once",
+            backend = self.backend
+        );
         let current = match &*self.credential.read().await {
             AuthCredential::OAuthToken { access_token, .. } => Some(access_token.clone()),
             AuthCredential::ApiKey(_) => None,
@@ -573,27 +622,28 @@ impl SubscriptionCredential {
 
     /// The row's credential, installed and returned, when the row has moved past `observed_version`
     /// to a live token other than the one this refresh set out from; `None` leaves the rejection
-    /// to stand.
+    /// to stand, and a row of another login is refused; see [`Self::held_to_its_login`].
     async fn adopt_a_row_moved_past(
         &self,
         store: &TokenStore,
         observed_version: Option<&str>,
         entry_access_token: &str,
-    ) -> Option<OAuthAccess> {
+    ) -> Result<Option<OAuthAccess>> {
         let latest = match store.load_account_credential_versioned(&self.account).await {
             Ok(Some(latest)) => latest,
-            Ok(None) => return None,
+            Ok(None) => return Ok(None),
             Err(error) => {
                 tracing::warn!(
                     "failed to re-read the {backend} credential after a rejected refresh: {error}",
                     backend = self.backend
                 );
-                return None;
+                return Ok(None);
             }
         };
         if observed_version == Some(latest.version.as_str()) {
-            return None;
+            return Ok(None);
         }
+        self.refuse_another_login(&*self.credential.read().await, &latest.credential)?;
         let AuthCredential::OAuthToken {
             access_token,
             expires_at,
@@ -602,12 +652,12 @@ impl SubscriptionCredential {
             ..
         } = &latest.credential
         else {
-            return None;
+            return Ok(None);
         };
         if access_token == entry_access_token
             || oauth_needs_refresh(*expires_at, refresh_token.is_some(), now_epoch_millis())
         {
-            return None;
+            return Ok(None);
         }
         tracing::info!(
             "adopting the {backend} credential another process refreshed",
@@ -619,7 +669,49 @@ impl SubscriptionCredential {
         };
         *self.credential.write().await = latest.credential;
         meka_base::sync::lock(&self.rejected_access_token).take();
-        Some(access)
+        Ok(Some(access))
+    }
+
+    /// The version of the row `refreshed` is to replace, for a refresh whose re-read ahead of the
+    /// exchange failed, read as the row stands now. Held to its login, the row is read whole and
+    /// refused when it is another login's, stored while the exchange ran, which a swap on the
+    /// version alone would write over. `None`, once warned about, for a row that is gone or cannot
+    /// be read, which is left as it is.
+    async fn version_to_replace(
+        &self,
+        store: &TokenStore,
+        refreshed: &AuthCredential,
+    ) -> Result<Option<String>> {
+        let version = if self.held_to_its_login {
+            match store.load_account_credential_versioned(&self.account).await {
+                Ok(Some(row)) => {
+                    self.refuse_another_login(refreshed, &row.credential)?;
+                    Ok(Some(row.version))
+                }
+                Ok(None) => Ok(None),
+                Err(error) => Err(error),
+            }
+        } else {
+            store.account_credential_version(&self.account).await
+        };
+        let account = &self.account;
+        match version {
+            Ok(Some(version)) => Ok(Some(version)),
+            Ok(None) => {
+                tracing::warn!(
+                    "'{account}' no longer has a stored credential; the refreshed token was not \
+                     persisted"
+                );
+                Ok(None)
+            }
+            Err(error) => {
+                tracing::warn!(
+                    "failed to read the stored credential's version for '{account}': {error}; the \
+                     next launch will need `meka account login`"
+                );
+                Ok(None)
+            }
+        }
     }
 
     fn not_oauth(&self) -> MekaError {
@@ -630,7 +722,8 @@ impl SubscriptionCredential {
     }
 
     /// The access token to send, refreshed first when it is due or was rejected, and refused
-    /// instead of refreshed once the account's row is gone.
+    /// instead of refreshed once the account's row is gone, or is another login's where this is
+    /// held to one.
     ///
     /// A stalled refresh blocks only another refresh, and the bounded HTTP timeout ends even
     /// that. `refresh` is the backend's exchange: given the grant the credential holds, it mints
@@ -696,6 +789,8 @@ impl SubscriptionCredential {
         // case, a refresh in this process whose persist failed: adopting it would spend a refresh
         // token the issuer has already retired while the live one sits here. The row's version is
         // kept either way: the refresh below replaces the row on it, so a stale row catches up.
+        // A row of another login is refused ahead of that, whichever of the two is newer: taken for
+        // a stale one, it would be written over with a token of the login it replaced.
         let mut observed_version = None;
         let mut row_is_gone = false;
         if let Some(store) = &self.token_store {
@@ -707,6 +802,7 @@ impl SubscriptionCredential {
                     } = latest;
                     observed_version = Some(version);
                     let mut credential = self.credential.write().await;
+                    self.refuse_another_login(&credential, &latest)?;
                     if row_is_at_least_as_new(&credential, &latest) {
                         *credential = latest;
                     }
@@ -793,7 +889,7 @@ impl SubscriptionCredential {
                             observed_version.as_deref(),
                             &entry_access_token,
                         )
-                        .await
+                        .await?
                 {
                     return Ok(access);
                 }
@@ -806,13 +902,24 @@ impl SubscriptionCredential {
         // back is the newer credential to use instead of this one.
         let new_credential = match &self.token_store {
             Some(store) => {
-                store_refreshed_credential(
-                    store,
-                    &self.account,
-                    observed_version.as_deref(),
-                    refreshed,
-                )
-                .await
+                let version = match observed_version {
+                    Some(version) => Some(version),
+                    None => self.version_to_replace(store, &refreshed).await?,
+                };
+                match version {
+                    Some(version) => {
+                        let current = store_refreshed_credential(
+                            store,
+                            &self.account,
+                            &version,
+                            refreshed.clone(),
+                        )
+                        .await;
+                        self.refuse_another_login(&refreshed, &current)?;
+                        current
+                    }
+                    None => refreshed,
+                }
             }
             None => refreshed,
         };

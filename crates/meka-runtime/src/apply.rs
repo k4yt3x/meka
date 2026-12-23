@@ -34,7 +34,7 @@ use super::{
 };
 use crate::installation::{
     self,
-    account::{self, CredentialKind, EndpointSettings, NewAccount, OAuthSettings},
+    account::{self, EndpointSettings, NewAccount, OAuthSettings},
     mcp::{self, ServerChanges, ServerSecrets},
     profile::{self, ProfileChanges, ProfileTuning},
 };
@@ -289,7 +289,7 @@ struct Asked {
 /// What the queue runs: an edit a host asked, or a login's commit, which only `Logins` makes.
 enum Queued {
     Edit(Box<InstallationEdit>),
-    Login(LoginCommit),
+    Login(Box<LoginCommit>),
 }
 
 /// What an edit's door did beyond what serving answers, kept as the door returns, ahead of the
@@ -326,7 +326,7 @@ impl Runtime {
 
     /// Commit what a login obtained, queued as an edit is.
     pub(super) fn commit_login(&self, commit: LoginCommit) -> Pending<Applied> {
-        self.enqueue(Queued::Login(commit))
+        self.enqueue(Queued::Login(Box::new(commit)))
     }
 
     fn enqueue(&self, queued: Queued) -> Pending<Applied> {
@@ -379,7 +379,7 @@ impl Runtime {
         let mut owed = Done::default();
         let ran = match queued {
             Queued::Edit(edit) => self.run_edit(*edit, &mut owed).await,
-            Queued::Login(commit) => self.run_commit(commit, &mut owed).await,
+            Queued::Login(commit) => self.run_commit(*commit, &mut owed).await,
         };
         // Whatever the edit answered: a door that wrote and then failed serves the file all the
         // same, and a serving that fails past the catalog has replaced it.
@@ -636,9 +636,8 @@ impl Runtime {
         name: &str,
         configured: &meka_base::config::AccountConfig,
     ) -> Result<()> {
-        let refreshes = account::validate_backend(&configured.backend).is_ok_and(|backend| {
-            !matches!(account::credential_kind(backend), CredentialKind::ApiKey)
-        });
+        let refreshes =
+            account::validate_backend(&configured.backend).is_ok_and(Backend::is_subscription);
         let store = &self.assembly().store;
         if !refreshes
             || !store

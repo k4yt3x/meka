@@ -76,9 +76,9 @@ pub use self::anthropic::subscription::apply_token_headers as claude_token_heade
 pub use self::google::generate_content_wire::gemini_schema_for_test;
 /// What a `google-ai-subscription` login shares with the backend: the HTTP client the
 /// Antigravity CLI's requests are shaped by, the token call its code exchange is sent as, the
-/// refresh that follows it with the answer it gets and the credential that answer makes, and
-/// the read of the account's Cloud Code project it ends on, as a request and as the project
-/// its reply names.
+/// refresh that follows it with the answer it gets and the credential that answer makes, the
+/// read of the account's Cloud Code project it ends on, as a request and as the project its
+/// reply names.
 pub use self::google::subscription::{
     RefreshResponse as GoogleAiSubscriptionRefreshResponse,
     http_client as google_ai_subscription_http_client,
@@ -145,6 +145,32 @@ pub fn default_base_url(backend: Backend) -> &'static str {
         Backend::GeminiInteractions => DEFAULT_GEMINI_BASE_URL,
         Backend::GoogleAiSubscription => DEFAULT_CLOUD_CODE_BASE_URL,
     }
+}
+
+/// Refuse a `base_url` an account states that `backend` cannot build its requests on: one of a
+/// shape the `chatgpt-subscription` paths do not reach, and one Cloud Code's methods appended to
+/// make no URL. Every other backend appends its paths to any `base_url` and is asked nothing. For
+/// the doors that add an account or log one in, ahead of the login: its last request, or the
+/// account's first turn, would otherwise be the first to find out.
+pub fn check_base_url(backend: Backend, base_url: &str) -> Result<()> {
+    match backend {
+        Backend::ChatGptSubscription => {
+            openai::subscription::chatgpt_base_url_shape(base_url).map(drop)
+        }
+        Backend::GoogleAiSubscription => google::subscription::check_base_url(base_url),
+        Backend::AnthropicMessages
+        | Backend::ClaudeSubscription
+        | Backend::GeminiInteractions
+        | Backend::OpenAiChatCompletions
+        | Backend::OpenAiResponses => Ok(()),
+    }
+}
+
+/// The refusal of a `base_url` that is no URL `backend`'s request paths can be appended to.
+pub(crate) fn no_url_to_build_on(backend: Backend, base_url: &str) -> MekaError {
+    MekaError::Installation(format!(
+        "`base_url` '{base_url}' is not a URL the {backend} backend can build requests on"
+    ))
 }
 
 /// The origin of the endpoint `url` names, `scheme://host[:port]`, which the reasoning an endpoint
@@ -375,18 +401,22 @@ pub struct Attribution {
     /// The session the request serves, when it serves one. A ChatGPT request carries it as the
     /// cache affinity the Codex client sends (`prompt_cache_key`, `session-id`, `thread-id`):
     /// without it the endpoint spreads one conversation's requests across machines, and the prompt
-    /// cache answers a fraction of them.
+    /// cache answers a fraction of them. A Google AI subscription request names it as its cascade,
+    /// and its trajectory and executions follow from it.
     pub session_id: Option<Uuid>,
     /// The session of the conversation the request belongs to: the one above, or for a worker's
     /// request the session at the root of its family. A Claude subscription request names it as
     /// its session (`X-Claude-Code-Session-Id`, `metadata.user_id.session_id`), which Claude Code
-    /// keeps one of for a conversation and its sub-agents alike.
+    /// keeps one of for a conversation and its sub-agents alike, and a Google AI subscription
+    /// request as its root cascade.
     pub root_session_id: Option<Uuid>,
     /// Who opened the turn this request belongs to, which a Claude subscription reports as
     /// `cc_turn_origin`. A compaction has none.
     pub turn_origin: Option<meka_base::turn::TurnSource>,
-    /// Where the turn stands in its conversation (`cc_prompt_index` and `cc_turn_index`). A
-    /// compaction has none, and neither does a turn of a session that numbers nothing.
+    /// Where the turn stands in its conversation: a Claude subscription's `cc_prompt_index` and
+    /// `cc_turn_index`, and the turn whose execution a Google AI subscription request names as
+    /// the one before it. A compaction has none, and neither does a turn of a session that numbers
+    /// nothing.
     pub turn_position: Option<meka_base::stats::TurnPosition>,
     /// Set on a compaction's own requests: what set it going, for the compaction headers.
     pub compaction: Option<CompactionKind>,
@@ -629,9 +659,9 @@ pub trait Provider: Send + Sync {
     }
 
     /// The reasoning-effort value this provider will send on the wire (its settled
-    /// `output_config.effort` / `reasoning.effort`), or `None` when it sends none. For display only
-    /// (the `/status` model block); the request path reads the same settled slot. Default: `None`
-    /// (providers with no effort knob).
+    /// `output_config.effort`, `reasoning.effort` or `generation_config.thinking_level`), or `None`
+    /// when it sends none. For display only (the `/status` model block); the request path reads the
+    /// same settled slot. Default: `None` (providers with no effort knob).
     fn resolved_effort(&self) -> Option<String> {
         None
     }
@@ -677,18 +707,13 @@ pub(crate) async fn succeeded(
         return Ok(response);
     }
     // Refused with where it pointed rather than classified by its status: the client follows no
-    // redirect (see `build_http_client`), so the location is the one fact that corrects
-    // `base_url`. Through the URL redaction, since a gateway may echo the request's query into it.
+    // redirect (see `build_http_client`).
     if status.is_redirection() {
-        let location = response
-            .headers()
-            .get(reqwest::header::LOCATION)
-            .and_then(|value| value.to_str().ok())
-            .unwrap_or("nowhere");
-        return Err(MekaError::Provider(meka_base::text::redact_urls(&format!(
+        let location = meka_base::error::redirect_location(response.headers());
+        return Err(MekaError::Provider(format!(
             "the {what} endpoint redirected to '{location}' ({status}); set `base_url` to the \
              endpoint itself"
-        ))));
+        )));
     }
     let retry_after = meka_base::error::parse_retry_after(response.headers());
     let window_reset = meka_base::error::parse_window_reset(response.headers());
@@ -833,6 +858,142 @@ pub(crate) fn fields_beyond(
         .map(|(key, value)| (key.clone(), value.clone()))
         .collect();
     (!fields.is_empty()).then_some(fields)
+}
+
+/// [`fields_beyond`] for an object that lists parts: its fields beyond `held`, the ones its blocks
+/// hold, with each list of parts under a key of `parts` kept as the parts' own remainders, in
+/// place: each part's fields beyond those listed beside the key. A part left with nothing is an
+/// empty object, so the places hold; a list whose parts all are is left out, since its blocks
+/// restate it. An empty list stays, since no block tells it from a list never stated, and so does
+/// a value under the key that is no list.
+pub(crate) fn fields_beyond_with_parts(
+    object: &serde_json::Value,
+    held: &[&str],
+    parts: &[(&str, &[&str])],
+) -> Option<meka_base::conversation::ProviderFields> {
+    let object = object.as_object()?;
+    let mut fields = fields_beyond(object, held).unwrap_or_default();
+    for (key, part_held) in parts {
+        let Some(list) = object.get(*key).and_then(serde_json::Value::as_array) else {
+            continue;
+        };
+        fields.remove(*key);
+        let remainders: Vec<serde_json::Value> = list
+            .iter()
+            .map(|part| {
+                serde_json::Value::Object(
+                    part.as_object()
+                        .and_then(|part| fields_beyond(part, part_held))
+                        .unwrap_or_default(),
+                )
+            })
+            .collect();
+        if remainders.is_empty()
+            || remainders
+                .iter()
+                .any(|part| part.as_object().is_some_and(|part| !part.is_empty()))
+        {
+            fields.insert((*key).to_string(), serde_json::Value::Array(remainders));
+        }
+    }
+    (!fields.is_empty()).then_some(fields)
+}
+
+/// The fields of a response object that are the response's own: all but `held`, which the reply
+/// and its record hold (its output, its model, how it ended), and what restates the request.
+/// `service_tier` is the response's even when the request set it: it is the tier actually used,
+/// which may differ from the one asked for.
+pub(crate) fn response_fields(
+    response: &serde_json::Value,
+    held: &[&str],
+    restated: &[String],
+) -> Option<meka_base::conversation::ProviderFields> {
+    let fields: meka_base::conversation::ProviderFields = response
+        .as_object()?
+        .iter()
+        .filter(|(key, _)| {
+            !held.contains(&key.as_str()) && (*key == "service_tier" || !restated.contains(key))
+        })
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect();
+    (!fields.is_empty()).then_some(fields)
+}
+
+/// The model `response` names, when it names one: a whole reply, a chunk of one, or the response an
+/// event of a stream states. A stream may name it more than once, and the accumulator keeps the
+/// first told, so a terminal event's names the reply only when no event before it did.
+pub(crate) fn response_model(response: &serde_json::Value) -> Option<String> {
+    response
+        .get("model")
+        .and_then(serde_json::Value::as_str)
+        .filter(|model| !model.is_empty())
+        .map(str::to_string)
+}
+
+/// What a streamed response says of itself beside its output, on a wire whose response is an
+/// object its events state: the fields that object stated last, and the events of the response's
+/// own that Meka reads nothing from, each as it came under its type, several of one type as a
+/// list. Those events are the response's, not its output's, so the reply's record keeps them
+/// beside its fields rather than in its content.
+#[derive(Default)]
+pub(crate) struct ResponseRecord {
+    stated: Option<meka_base::conversation::ProviderFields>,
+    events: meka_base::conversation::ProviderFields,
+}
+
+impl ResponseRecord {
+    /// The event that tells the response's fields, `stated` by the response object when it states
+    /// them, with the response's own events beside them; `None` while there is nothing to tell.
+    pub(crate) fn tell(
+        &mut self,
+        stated: Option<meka_base::conversation::ProviderFields>,
+    ) -> Option<StreamEvent> {
+        if let Some(stated) = stated {
+            self.stated = Some(stated);
+        }
+        let mut fields = self.stated.clone().unwrap_or_default();
+        fields.extend(self.events.clone());
+        (!fields.is_empty()).then_some(StreamEvent::ResponseFields(fields))
+    }
+
+    /// Keep `frame`, an event of the response's own that Meka reads nothing from, under `name`,
+    /// the event's type, and tell the fields with it.
+    pub(crate) fn keep(&mut self, name: &str, frame: &serde_json::Value) -> Option<StreamEvent> {
+        let kept = match self.events.remove(name) {
+            None => frame.clone(),
+            Some(serde_json::Value::Array(mut frames)) => {
+                frames.push(frame.clone());
+                serde_json::Value::Array(frames)
+            }
+            Some(earlier) => serde_json::json!([earlier, frame]),
+        };
+        self.events.insert(name.to_string(), kept);
+        self.tell(None)
+    }
+}
+
+/// The place the events a decoder has returned so far are of; see [`StreamEvent::Place`].
+#[derive(Default)]
+pub(crate) struct CurrentPlace(u64);
+
+impl CurrentPlace {
+    /// The place itself.
+    pub(crate) fn get(&self) -> u64 {
+        self.0
+    }
+
+    /// Add `events` of the part at `place` to `out`, saying first which part they are of when the
+    /// events before them were another's.
+    pub(crate) fn at(&mut self, place: u64, events: Vec<StreamEvent>, out: &mut Vec<StreamEvent>) {
+        if events.is_empty() {
+            return;
+        }
+        if place != self.0 {
+            out.push(StreamEvent::Place(place));
+            self.0 = place;
+        }
+        out.extend(events);
+    }
 }
 
 /// The top-level fields of the serialized request `body`, which a response object restates.
@@ -1475,6 +1636,37 @@ pub(crate) async fn aggregate_stream(mut receiver: mpsc::Receiver<StreamEvent>) 
         accumulator.push(event);
     }
     accumulator.finish()
+}
+
+/// A whole reply as a stream's, folded in place with nobody watching: how a provider answers
+/// [`Provider::complete`] with a request that streams, which on some wires is every request it
+/// sends. `stream` is the provider's own, handed the sender the fold reads from.
+pub(crate) async fn complete_by_streaming<Stream, Streamed>(stream: Stream) -> Result<Completion>
+where
+    Stream: FnOnce(mpsc::Sender<StreamEvent>) -> Streamed,
+    Streamed: Future<Output = Result<()>>,
+{
+    let (event_sender, event_receiver) = mpsc::channel::<StreamEvent>(1024);
+    let (streamed, folded) = tokio::join!(stream(event_sender), aggregate_stream(event_receiver));
+    streamed?;
+    Ok(folded)
+}
+
+/// Tell `notice`, what a request left out to fit its ceiling, on the stream its reply arrives on,
+/// ahead of anything the provider says, so a host shows it before the reply. A send that fails
+/// means the consumer hung up already, which the SSE driver reports itself.
+pub(crate) async fn forward_notice(
+    notice: Option<Notice>,
+    event_sender: &mpsc::Sender<StreamEvent>,
+) {
+    if let Some(notice) = notice
+        && event_sender
+            .send(StreamEvent::Notice(notice))
+            .await
+            .is_err()
+    {
+        tracing::trace!("stream event receiver dropped");
+    }
 }
 
 /// Hand over each call the fragments assembled, in index order, read as a whole reply's call is

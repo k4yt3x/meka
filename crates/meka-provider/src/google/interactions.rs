@@ -8,7 +8,7 @@
 //! `generation_config.thinking_summaries` goes out by default behind the profile's
 //! `reasoning_summary`, since a model that does not think may reject the field where one that does
 //! needs it for its thinking to be shown. The endpoint's `tool_search` goes out behind the
-//! profile's `deferred_tools`, since the stable version and some models refuse it.
+//! profile's `deferred_tools`, since the stable version and some models reject it.
 
 use async_trait::async_trait;
 use meka_base::{conversation::Message, error::Result};
@@ -122,27 +122,14 @@ impl GeminiInteractionsProvider {
         tools: &[ToolDefinition],
         deferred_tools: &[ToolDefinition],
     ) -> Result<(String, Option<meka_base::ports::Notice>)> {
-        match self.max_request_bytes {
-            Some(max_request_bytes) => {
-                crate::budget::fit_body_to_budget(messages, max_request_bytes, None, |messages| {
-                    crate::budget::serialize_body(&self.build_body(
-                        system_prompt,
-                        messages,
-                        tools,
-                        deferred_tools,
-                    ))
-                })
-            }
-            None => Ok((
-                crate::budget::serialize_body(&self.build_body(
-                    system_prompt,
-                    messages,
-                    tools,
-                    deferred_tools,
-                ))?,
-                None,
-            )),
-        }
+        crate::budget::fit_body_to_budget(messages, self.max_request_bytes, None, |messages| {
+            crate::budget::serialize_body(&self.build_body(
+                system_prompt,
+                messages,
+                tools,
+                deferred_tools,
+            ))
+        })
     }
 }
 
@@ -167,13 +154,10 @@ impl Provider for GeminiInteractionsProvider {
         request: CompletionRequest<'_>,
         cancellation: CancellationToken,
     ) -> Result<crate::Completion> {
-        let (event_sender, event_receiver) = mpsc::channel::<StreamEvent>(1024);
-        let (stream_result, aggregated) = tokio::join!(
-            self.stream(request, event_sender, cancellation),
-            crate::aggregate_stream(event_receiver),
-        );
-        stream_result?;
-        Ok(aggregated)
+        crate::complete_by_streaming(|event_sender| {
+            self.stream(request, event_sender, cancellation)
+        })
+        .await
     }
 
     async fn stream(
@@ -191,16 +175,7 @@ impl Provider for GeminiInteractionsProvider {
         } = request;
         let (body_json, redaction_notice) =
             self.body_within_budget(system_prompt, messages, tools, deferred_tools)?;
-        // A send error here means the consumer hung up already, which the SSE driver reports
-        // itself.
-        if let Some(notice) = redaction_notice
-            && event_sender
-                .send(StreamEvent::Notice(notice))
-                .await
-                .is_err()
-        {
-            tracing::trace!("stream event receiver dropped");
-        }
+        crate::forward_notice(redaction_notice, &event_sender).await;
 
         let response = crate::credential::send_with_one_refresh(
             self,

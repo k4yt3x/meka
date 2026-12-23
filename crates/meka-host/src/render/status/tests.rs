@@ -191,6 +191,44 @@ fn format_account_usage_shows_enabled_extra_usage() {
     );
 }
 
+/// A label is an upstream's own words on some backends, and reaches the terminal as one line of
+/// what it can show: an escape sequence and a line break in a quota group's name draw nothing and
+/// break no row, and the bars stay in their column.
+#[test]
+fn a_usage_label_is_one_line_of_printable_text() {
+    let window = |label: &str| meka_provider::UsageWindow {
+        label: label.into(),
+        used_percent: 40.0,
+        resets_at: None,
+    };
+    let usage = meka_provider::AccountUsage {
+        windows: vec![
+            window("Gemini\x1b[2J Models\nweekly\r: 5h"),
+            window("Claude and GPT models: weekly"),
+        ],
+        extra_usage: None,
+        note: None,
+    };
+    let out = format_account_usage(&usage);
+    assert!(
+        !out.chars().any(|c| c == '\x1b' || c == '\r'),
+        "got: {out:?}"
+    );
+    let rows: Vec<&str> = out.lines().collect();
+    assert_eq!(rows.len(), 3, "got: {out:?}");
+    assert!(
+        rows[1].starts_with("  Gemini Models weekly : 5h"),
+        "got: {out:?}"
+    );
+    let bar_columns: Vec<usize> = rows[1..]
+        .iter()
+        .filter_map(|line| line.split_once('['))
+        .map(|(before, _)| meka_base::text::display_width(before))
+        .collect();
+    assert_eq!(bar_columns.len(), 2, "got: {out:?}");
+    assert_eq!(bar_columns[0], bar_columns[1], "got: {out:?}");
+}
+
 /// A listing's bars start in one column however long its labels run, the widest being one of
 /// two-column characters, which takes more columns than it has characters.
 #[test]

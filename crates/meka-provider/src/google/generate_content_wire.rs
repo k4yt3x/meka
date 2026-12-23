@@ -101,7 +101,7 @@ pub(super) fn contents(
                     .map(|text| serde_json::json!({"text": text}))
                     .into_iter()
                     .collect();
-                parts.extend(images.into_iter().filter_map(inline_data));
+                parts.extend(images.into_iter().map(inline_data));
                 if !parts.is_empty() {
                     contents.push(serde_json::json!({"role": "user", "parts": parts}));
                 }
@@ -133,10 +133,10 @@ pub(super) fn carries_words_or_images(message: &Message) -> bool {
 /// the turn asks of the model, and a model that reads this client's tags may pass over what sits
 /// outside them. The context block follows in the element the client keeps for what it adds itself.
 /// No other function spells a tag.
-fn user_parts(message: &Message) -> (Option<String>, Vec<&ImageSource>) {
+fn user_parts(message: &Message) -> (Option<String>, Vec<LoadedImage<'_>>) {
     let mut requests: Vec<std::borrow::Cow<'_, str>> = Vec::new();
     let mut contexts: Vec<&str> = Vec::new();
-    let mut images: Vec<&ImageSource> = Vec::new();
+    let mut images: Vec<LoadedImage<'_>> = Vec::new();
     for block in &message.content {
         match block {
             ContentBlock::TurnContext { text } => contexts.push(text),
@@ -149,21 +149,15 @@ fn user_parts(message: &Message) -> (Option<String>, Vec<&ImageSource>) {
             | ContentBlock::BackgroundReport { .. }
             | ContentBlock::Invocation { .. }
             | ContentBlock::Resource { .. } => requests.extend(block.model_text()),
-            // An image whose bytes were never loaded goes as the sentence that says so, where the
-            // image stood among the words.
-            ContentBlock::Image { source } => match source.base64_data() {
-                Some(_) => images.push(source),
-                None => requests.push(std::borrow::Cow::Borrowed(
-                    meka_base::image::UNRESOLVED_IMAGE_PLACEHOLDER,
-                )),
-            },
+            ContentBlock::Image { source } => take_image(source, &mut requests, &mut images),
             // A result's images follow it here, since a `functionResponse` holds text alone. Not
             // captured: the client's own tools return none.
             ContentBlock::ToolResult { content, .. } => {
-                images.extend(content.iter().filter_map(|item| match item {
-                    ToolResultContent::Image { source } => Some(source),
-                    _ => None,
-                }));
+                for item in content {
+                    if let ToolResultContent::Image { source } = item {
+                        take_image(source, &mut requests, &mut images);
+                    }
+                }
             }
             ContentBlock::Thinking { .. }
             | ContentBlock::RedactedThinking { .. }
@@ -186,12 +180,28 @@ fn user_parts(message: &Message) -> (Option<String>, Vec<&ImageSource>) {
     ((!text.is_empty()).then_some(text), images)
 }
 
-/// An `inlineData` part, or `None` for an image whose bytes were never loaded.
-fn inline_data(source: &ImageSource) -> Option<serde_json::Value> {
-    let data = source.base64_data()?;
-    Some(serde_json::json!({
-        "inlineData": {"mimeType": source.media_type(), "data": data},
-    }))
+/// An image whose bytes are here: its MIME type and its base64 payload.
+type LoadedImage<'a> = (&'a str, &'a str);
+
+/// Take the image at `source` into a user message's parts: among `images`, which follow the text,
+/// or, its bytes never loaded, among `requests` as the sentence that says so, where the image
+/// stood among the words.
+fn take_image<'a>(
+    source: &'a ImageSource,
+    requests: &mut Vec<std::borrow::Cow<'a, str>>,
+    images: &mut Vec<LoadedImage<'a>>,
+) {
+    match source.base64_data() {
+        Some(data) => images.push((source.media_type(), data)),
+        None => requests.push(std::borrow::Cow::Borrowed(
+            meka_base::image::UNRESOLVED_IMAGE_PLACEHOLDER,
+        )),
+    }
+}
+
+/// An `inlineData` part.
+fn inline_data((media_type, data): LoadedImage<'_>) -> serde_json::Value {
+    serde_json::json!({"inlineData": {"mimeType": media_type, "data": data}})
 }
 
 /// A `functionResponse` part: the call's id, the function's name where the conversation holds the
@@ -333,7 +343,7 @@ pub(super) struct SseState {
     /// How many blocks the reply has opened, the next block's place; see [`StreamEvent::Place`].
     blocks: u64,
     /// The place the events returned so far are of.
-    place: u64,
+    place: crate::CurrentPlace,
     /// Whether the reply held a function call, which ends it for its tools: the endpoint ends such
     /// a reply with `STOP` like any other.
     held_a_call: bool,
@@ -358,7 +368,8 @@ enum Ending {
     Blocked(String),
 }
 
-/// A block between its first part and the part of another kind that ends it.
+/// A block between its first part and what ends it: a part of another kind, a part that carries
+/// a signature, or the reply's end.
 enum OpenBlock {
     /// A thought: whether its summary has begun, the signature a part of it carried, and its parts'
     /// fields beyond the ones read.
@@ -393,19 +404,6 @@ fn restate(fields: &mut ProviderFields, stated: ProviderFields) -> bool {
 }
 
 impl SseState {
-    /// Add `events` of a block to `out`: at the next place when they open the block, and saying
-    /// which place they are of when the events before them were another's.
-    fn at(&mut self, place: u64, events: Vec<StreamEvent>, out: &mut Vec<StreamEvent>) {
-        if events.is_empty() {
-            return;
-        }
-        if place != self.place {
-            out.push(StreamEvent::Place(place));
-            self.place = place;
-        }
-        out.extend(events);
-    }
-
     /// The place of the block that opens now.
     fn next_place(&mut self) -> u64 {
         let place = self.blocks;
@@ -413,7 +411,8 @@ impl SseState {
         place
     }
 
-    /// Close the block in progress, since a part of another kind arrived or the reply ended.
+    /// Close the block in progress: a part of another kind arrived, a part carried the block's
+    /// signature, or the reply ended.
     fn close_open(&mut self, out: &mut Vec<StreamEvent>) {
         let event = match self.open.take() {
             Some(OpenBlock::Thought {
@@ -427,7 +426,8 @@ impl SseState {
             },
             None => return,
         };
-        self.at(self.blocks.saturating_sub(1), vec![event], out);
+        self.place
+            .at(self.blocks.saturating_sub(1), vec![event], out);
     }
 
     /// `signature` as the block that carries it forward, under the endpoint that issued it.
@@ -446,7 +446,7 @@ impl SseState {
             opaque: Some(self.signed(signature.to_string())),
             provider_fields: None,
         };
-        self.at(place, vec![event], out);
+        self.place.at(place, vec![event], out);
     }
 
     /// Fold one part of the candidate's content.
@@ -478,7 +478,7 @@ impl SseState {
                 let progress = StreamEvent::ThinkingProgress {
                     estimated_tokens: None,
                 };
-                self.at(place, vec![progress], out);
+                self.place.at(place, vec![progress], out);
             }
             let mut events = Vec::new();
             if let Some(OpenBlock::Thought {
@@ -495,17 +495,14 @@ impl SseState {
                 if let Some(signature) = signature {
                     *held = Some(signature.to_string());
                 }
-                if !words.is_empty() {
-                    if !std::mem::replace(summarized, true) {
-                        events.push(StreamEvent::ThinkingPart {
-                            kind: ReasoningKind::Summary,
-                            number: None,
-                        });
-                    }
-                    events.push(StreamEvent::ThinkingDelta(words.to_string()));
-                }
+                events.extend(super::summary_words(summarized, words));
             }
-            self.at(self.blocks.saturating_sub(1), events, out);
+            self.place.at(self.blocks.saturating_sub(1), events, out);
+            // A signature is that of the words it came with, so the part that carries one ends
+            // the block: a thought part after it is a thought of its own.
+            if signature.is_some() {
+                self.close_open(out);
+            }
         } else if let Some(words) = text {
             let beyond = fields_beyond(part, &["text", "thoughtSignature"]);
             // A text part with nothing in it opens no block: the reply's last frame carries one,
@@ -526,7 +523,7 @@ impl SseState {
                 } else {
                     vec![StreamEvent::TextDelta(words.to_string())]
                 };
-                self.at(self.blocks.saturating_sub(1), events, out);
+                self.place.at(self.blocks.saturating_sub(1), events, out);
             }
             if let Some(signature) = signature {
                 self.close_open(out);
@@ -536,13 +533,21 @@ impl SseState {
             // A part of a shape Meka reads nothing from, kept as it came.
             self.close_open(out);
             let place = self.next_place();
-            self.at(place, vec![StreamEvent::Unrecognized(part.clone())], out);
+            self.place
+                .at(place, vec![StreamEvent::Unrecognized(part.clone())], out);
         }
     }
 
     /// A `functionCall` part as a call: its arguments are an object here, and anything else refuses
-    /// the call with what was there. One that names no id or no name is in a shape the wire does
-    /// not define, kept as it came and never run.
+    /// the call with what was there. One that names no function is in a shape nothing can run,
+    /// kept as it came.
+    ///
+    /// The call's `id` is optional on this wire. A call whose `id` is absent, empty or no string
+    /// runs under an id made here, and it and its response go back under that id: an id is what
+    /// pairs a call part with its response part within one request, and the endpoint keeps no
+    /// memory of the ones it issued, which is why a call another provider made goes back under
+    /// an id this endpoint never saw. What such a call did state for an `id` stays among its
+    /// fields, as any field the block does not hold.
     fn call(
         &mut self,
         part: &serde_json::Value,
@@ -556,13 +561,19 @@ impl SseState {
                 .map(str::to_string)
         };
         let place = self.next_place();
-        let (Some(id), Some(name)) = (named("id"), named("name")) else {
-            self.at(place, vec![StreamEvent::Unrecognized(part.clone())], out);
+        let Some(name) = named("name") else {
+            self.place
+                .at(place, vec![StreamEvent::Unrecognized(part.clone())], out);
             return;
         };
         self.held_a_call = true;
         let mut fields = fields_beyond(part, &["functionCall", "thoughtSignature"]);
-        let beyond = fields_beyond(call, &["id", "name", "args"]);
+        let stated_id = named("id");
+        let beyond = match stated_id {
+            Some(_) => fields_beyond(call, &["id", "name", "args"]),
+            None => fields_beyond(call, &["name", "args"]),
+        };
+        let id = stated_id.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
         if !beyond.is_empty() {
             fields.insert("functionCall".into(), serde_json::Value::Object(beyond));
         }
@@ -577,7 +588,7 @@ impl SseState {
             },
             crate::tool_use_event(id, name, &arguments, (!fields.is_empty()).then_some(fields)),
         ];
-        self.at(place, events, out);
+        self.place.at(place, events, out);
     }
 
     /// The events that end the reply, once a frame said how it ended: what a later frame left open
@@ -777,12 +788,7 @@ pub(super) async fn drive_generate_content_sse_stream(
         )
         .await);
     };
-    for event in ending {
-        if event_sender.send(event).await.is_err() {
-            tracing::trace!("stream event receiver dropped");
-            break;
-        }
-    }
+    crate::sse::send_all(ending, &event_sender).await;
     Ok(())
 }
 
@@ -799,11 +805,9 @@ impl crate::sse::Protocol for GenerateContentStream {
         event_sender: &mpsc::Sender<StreamEvent>,
     ) -> Result<Step> {
         let data = crate::sse::frame_json("generateContent", &event.data)?;
-        for emit in process_event(&data, &mut self.state)? {
-            if event_sender.send(emit).await.is_err() {
-                tracing::trace!("stream event receiver dropped");
-                return Ok(Step::ReceiverGone);
-            }
+        let events = process_event(&data, &mut self.state)?;
+        if !crate::sse::send_all(events, event_sender).await {
+            return Ok(Step::ReceiverGone);
         }
         Ok(Step::Continue)
     }

@@ -140,8 +140,8 @@ fn session_id_of(attribution: &crate::Attribution) -> String {
 /// The `claude-subscription` backend: one profile's model and the OAuth credential it bills.
 pub struct ClaudeSubscriptionProvider {
     client: reqwest::Client,
-    /// The token, its refresh gate, the rejected slot and the row, in the one machine both
-    /// subscription backends run.
+    /// The token, its refresh gate, the rejected slot and the row, in the one machine every
+    /// subscription backend runs.
     credential: crate::credential::SubscriptionCredential,
     base_url: String,
     model: String,
@@ -419,15 +419,6 @@ impl ClaudeSubscriptionProvider {
         ))
     }
 
-    /// Record that the backend rejected the bearer a request carried, so every credential read
-    /// until it is replaced refreshes it instead of trusting the stored expiry.
-    async fn note_credential_rejected(&self, sent_authorization: Option<&str>) {
-        tracing::warn!(
-            "claude-subscription rejected the access token; refreshing it and retrying once"
-        );
-        self.credential.note_rejected(sent_authorization).await;
-    }
-
     /// Make one of the account reads (usage, profile, stats) and hand back its reply as text.
     ///
     /// The three share everything but what the client's own request for each looks like and the
@@ -695,18 +686,9 @@ impl ClaudeSubscriptionProvider {
     }
 }
 
-#[async_trait]
 impl crate::credential::RefreshesCredential for ClaudeSubscriptionProvider {
-    /// Sent once more after a 401, on a credential refreshed for the purpose; see
-    /// [`crate::credential::SubscriptionCredential`]. A second rejection gets the login
-    /// remedy instead.
-    async fn refresh_after_rejection(&self, sent_authorization: Option<&str>) -> bool {
-        self.note_credential_rejected(sent_authorization).await;
-        true
-    }
-
-    fn with_login_remedy(&self, error: MekaError) -> MekaError {
-        crate::credential::with_login_remedy(error, self.credential.account())
+    fn subscription_credential(&self) -> Option<&crate::credential::SubscriptionCredential> {
+        Some(&self.credential)
     }
 }
 

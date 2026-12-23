@@ -528,7 +528,7 @@ fn a_value_the_message_cannot_hold_is_left_out() {
         gemini_schema(&json!({
             "type": "object",
             "properties": {"e": {"$ref": "#/$defs/e", "enum": ["b", null]}},
-            "$defs": {"e": {"type": "string", "enum": ["a"]}},
+            "$defs": {"e": {"type": "string", "enum": ["a", "b"]}},
         })),
         json!({"type": "OBJECT", "properties": {"e": {"type": "STRING", "enum": ["b"]}}})
     );
@@ -574,7 +574,7 @@ fn a_local_reference_is_inlined() {
             "{table}"
         );
     }
-    // A reference to anywhere else names nothing Meka holds, and is left out like any key the
+    // A reference to another document names nothing Meka holds, and is left out like any key the
     // message has no field for.
     assert_eq!(
         gemini_schema(&json!({"$ref": "https://example.com/point.json", "title": "Point"})),
@@ -583,6 +583,126 @@ fn a_local_reference_is_inlined() {
     assert_eq!(
         gemini_schema(&json!({"$ref": "#/$defs/Missing"})),
         json!({})
+    );
+}
+
+/// A local reference is a JSON Pointer into the document, so it names any schema the document
+/// holds and not a definition alone: the TypeScript MCP SDK with zod 3 writes a schema used twice
+/// as a reference to the property that held it first. `~1` and `~0` spell a `/` and a `~` in a
+/// name, a fragment's percent-encoding is undone first, and `#` is the document itself.
+#[test]
+fn a_local_reference_names_any_schema_of_the_document() {
+    let schema = json!({
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "properties": {
+            "from": {
+                "type": "object",
+                "properties": {
+                    "x": {"type": "number", "description": "Column."},
+                    "y": {"type": "number", "description": "Row."},
+                },
+                "required": ["x", "y"],
+                "additionalProperties": false,
+                "description": "Where it starts.",
+            },
+            "to": {
+                "type": "object",
+                "properties": {
+                    "x": {"$ref": "#/properties/from/properties/x"},
+                    "y": {"$ref": "#/properties/from/properties/y"},
+                },
+                "required": ["x", "y"],
+                "additionalProperties": false,
+            },
+            "period": {"type": "string", "enum": ["day", "week", "month"]},
+            "compare_with": {"$ref": "#/properties/period"},
+        },
+        "required": ["from", "to", "period", "compare_with"],
+        "additionalProperties": false,
+    });
+    let converted = gemini_schema(&schema);
+    assert_eq!(
+        converted["properties"]["compare_with"],
+        json!({"type": "STRING", "enum": ["day", "week", "month"]})
+    );
+    assert_eq!(
+        converted["properties"]["to"],
+        json!({
+            "type": "OBJECT",
+            "properties": {
+                "x": {"type": "NUMBER", "description": "Column."},
+                "y": {"type": "NUMBER", "description": "Row."},
+            },
+            "required": ["x", "y"],
+        })
+    );
+
+    let named = |reference: &str| {
+        gemini_schema(&json!({
+            "type": "object",
+            "properties": {"it": {"$ref": reference}},
+            "$defs": {
+                "A": {"type": "object", "properties": {"x": {"type": "integer"}}},
+                "a/b": {"type": "boolean"},
+                "m~n": {"type": "number"},
+                "my type": {"type": "string"},
+            },
+        }))["properties"]["it"]
+            .clone()
+    };
+    for (reference, kind) in [
+        ("#/$defs/A/properties/x", "INTEGER"),
+        ("#/$defs/a~1b", "BOOLEAN"),
+        ("#/$defs/m~0n", "NUMBER"),
+        ("#/$defs/my%20type", "STRING"),
+        ("#/%24defs/A/properties/x", "INTEGER"),
+    ] {
+        assert_eq!(named(reference), json!({"type": kind}), "{reference}");
+    }
+    // A fragment that is no pointer, a pointer to nothing and one whose bytes are no text name
+    // nothing.
+    for reference in ["#A", "#/$defs/a/b", "#/$defs/my%2", "#/$defs/%FF"] {
+        assert_eq!(named(reference), json!({}), "{reference}");
+    }
+
+    // One schema is one however a reference spells it: a cycle closes where its pointer repeats.
+    let spelled_twice = json!({
+        "type": "object",
+        "properties": {"root": {"$ref": "#/$defs/Node"}},
+        "$defs": {"Node": {
+            "type": "object",
+            "properties": {"next": {"$ref": "#/%24defs/Node"}},
+        }},
+    });
+    assert_eq!(
+        gemini_schema(&spelled_twice)["properties"]["root"],
+        json!({"type": "OBJECT", "properties": {"next": {"type": "OBJECT"}}})
+    );
+
+    // A schema that holds itself is followed once and ends where the cycle closes.
+    let tree = json!({
+        "type": "object",
+        "properties": {
+            "name": {"type": "string"},
+            "children": {"type": "array", "items": {"$ref": "#"}},
+        },
+    });
+    assert_eq!(
+        gemini_schema(&tree),
+        json!({
+            "type": "OBJECT",
+            "properties": {
+                "name": {"type": "STRING"},
+                "children": {"type": "ARRAY", "items": {
+                    "type": "OBJECT",
+                    "properties": {
+                        "name": {"type": "STRING"},
+                        "children": {"type": "ARRAY", "items": {"type": "OBJECT"}},
+                    },
+                }},
+            },
+        })
     );
 }
 
@@ -618,6 +738,123 @@ fn a_reference_cycle_ends_at_an_empty_object() {
     );
 }
 
+/// A reference that is not followed is written as the type its definition states, never as an
+/// object whatever it is, with the keys beside it: a recursive JSON value's items are of no one
+/// type, and the description beside a reference that closes a cycle stays.
+#[test]
+fn a_reference_that_is_not_followed_keeps_its_type_and_the_keys_beside_it() {
+    let schema = json!({
+        "type": "object",
+        "properties": {
+            "value": {"$ref": "#/$defs/Json"},
+            "tree": {"$ref": "#/$defs/Node"},
+            "names": {"$ref": "#/$defs/Names"},
+        },
+        "$defs": {
+            "Json": {"anyOf": [
+                {"type": "string"},
+                {"type": "number"},
+                {"type": "array", "items": {"$ref": "#/$defs/Json"}},
+            ]},
+            "Node": {
+                // An object by its properties alone, which is the type the cycle closes on.
+                "properties": {
+                    "left": {"$ref": "#/$defs/Node", "description": "Left child."},
+                },
+            },
+            "Names": {
+                "type": ["array", "null"],
+                "items": {"anyOf": [{"type": "string"}, {"$ref": "#/$defs/Names"}]},
+            },
+        },
+    });
+    assert_eq!(
+        gemini_schema(&schema)["properties"],
+        json!({
+            "value": {"anyOf": [
+                {"type": "STRING"},
+                {"type": "NUMBER"},
+                {"type": "ARRAY", "items": {}},
+            ]},
+            "tree": {
+                "type": "OBJECT",
+                "properties": {
+                    "left": {"type": "OBJECT", "description": "Left child."},
+                },
+            },
+            "names": {
+                "type": "ARRAY",
+                "nullable": true,
+                "items": {"anyOf": [
+                    {"type": "STRING"},
+                    {"type": "ARRAY", "nullable": true, "items": {}},
+                ]},
+            },
+        })
+    );
+}
+
+/// Every member of an `allOf` applies, which is what the keys of one schema do, so the members are
+/// folded into the schema that lists them: their properties by name, what they require together,
+/// a description or a default standing over the one before it, and the schema's own keys over them
+/// all. zod writes an intersection so, and Pydantic a field of a model's type that has a default.
+#[test]
+fn the_members_of_an_all_of_are_folded_into_the_schema() {
+    assert_eq!(
+        gemini_schema(&json!({"allOf": [
+            {"type": "object", "properties": {"a": {"type": "string"}}, "required": ["a"]},
+            {"type": "object", "properties": {"b": {"type": "number"}}, "required": ["b"]},
+        ]})),
+        json!({
+            "type": "OBJECT",
+            "properties": {"a": {"type": "STRING"}, "b": {"type": "NUMBER"}},
+            "required": ["a", "b"],
+        })
+    );
+    assert_eq!(
+        gemini_schema(&json!({
+            "type": "object",
+            "properties": {"color": {
+                "allOf": [{"$ref": "#/$defs/Color"}],
+                "default": "red",
+                "description": "Mine.",
+            }},
+            "$defs": {"Color": {
+                "type": "string",
+                "enum": ["red", "green"],
+                "description": "Theirs.",
+            }},
+        })),
+        json!({
+            "type": "OBJECT",
+            "properties": {"color": {
+                "type": "STRING",
+                "enum": ["red", "green"],
+                "default": "red",
+                "description": "Mine.",
+            }},
+        })
+    );
+    // A member may require a property the schema itself declares.
+    assert_eq!(
+        gemini_schema(&json!({
+            "type": "object",
+            "properties": {"a": {"type": "string"}, "b": {"type": "string"}},
+            "allOf": [{"required": ["a"]}, {"required": ["missing"]}],
+        })),
+        json!({
+            "type": "OBJECT",
+            "properties": {"a": {"type": "STRING"}, "b": {"type": "STRING"}},
+            "required": ["a"],
+        })
+    );
+    // Members that are no schema fold nothing in.
+    assert_eq!(
+        gemini_schema(&json!({"type": "string", "allOf": [true, 7, {"minLength": 2}]})),
+        json!({"type": "STRING", "minLength": "2"})
+    );
+}
+
 /// The conversion is total: every key the message has no field for is left out at every depth, and
 /// a schema that is no object is one that says nothing.
 #[test]
@@ -632,7 +869,7 @@ fn what_the_message_has_no_field_for_is_left_out() {
             "not": {"type": "null"},
             "if": {"required": ["a"]},
             "then": {"required": ["b"]},
-            "allOf": [{"required": ["a"]}],
+            "dependentRequired": {"a": ["b"]},
             "properties": {
                 "a": {"type": "string", "examples": ["x"], "readOnly": true},
                 "b": true,
@@ -697,7 +934,7 @@ fn a_fan_of_references_over_a_large_definition_stays_small() {
 
 /// Many properties that name one definition with a long `enum` would copy it once each. The
 /// definition is followed for as many of them as the bound has room for it whole, and the
-/// properties past those are plain objects.
+/// properties past those state its type alone.
 #[test]
 fn many_properties_naming_one_large_definition_stay_small() {
     let choices: Vec<String> = (0..64).map(|choice| format!("{choice:0>255}")).collect();
@@ -728,12 +965,12 @@ fn many_properties_naming_one_large_definition_stay_small() {
         .filter(|property| property["enum"].is_array())
         .count();
     assert_eq!(followed, inlined_bound(given) / json_bytes(&choice));
-    assert_eq!(converted["properties"]["p2999"], json!({"type": "OBJECT"}));
+    assert_eq!(converted["properties"]["p2999"], json!({"type": "STRING"}));
 }
 
 /// A definition is written whole or not at all: sixteen references to one of 4096 bytes spend to
-/// the byte what a small schema has and are all followed, the seventeenth is a plain object, and
-/// the plain property after it keeps its type.
+/// the byte what a small schema has and are all followed, the seventeenth states the definition's
+/// type alone, and the plain property after it keeps its type.
 #[test]
 fn a_definition_is_followed_while_the_bound_has_room_for_it_whole() {
     let description = "d".repeat(4062);
@@ -760,7 +997,7 @@ fn a_definition_is_followed_while_the_bound_has_room_for_it_whole() {
             "{index}"
         );
     }
-    assert_eq!(converted["properties"]["p16"], json!({"type": "OBJECT"}));
+    assert_eq!(converted["properties"]["p16"], json!({"type": "STRING"}));
     assert_eq!(converted["properties"]["plain"], json!({"type": "INTEGER"}));
 }
 
@@ -1078,18 +1315,20 @@ fn a_name_in_both_tables_is_read_from_the_table_the_reference_names() {
     );
 }
 
-/// Every key beside a reference stands over the definition's: a description, the properties, what
-/// is required, and a type.
+/// The keys beside a reference apply with the definition's, as JSON Schema applies both: its
+/// properties join the definition's by name, what either requires is required, and a name the
+/// definition requires may be one declared beside the reference alone. Every other key stands over
+/// the definition's: a description, a type, which rules null out where the definition's does.
 #[test]
-fn every_key_beside_a_reference_stands_over_the_definition_s() {
+fn the_keys_beside_a_reference_apply_with_the_definition_s() {
     let schema = json!({
         "type": "object",
         "properties": {
             "point": {
                 "$ref": "#/$defs/point",
                 "description": "Mine.",
-                "properties": {"z": {"type": "boolean"}},
-                "required": ["z"],
+                "properties": {"z": {"type": "boolean"}, "y": {"type": "integer"}},
+                "required": ["z", "x"],
             },
             "count": {"$ref": "#/$defs/count", "type": ["string", "null"]},
         },
@@ -1097,7 +1336,7 @@ fn every_key_beside_a_reference_stands_over_the_definition_s() {
             "point": {
                 "type": "object",
                 "description": "Theirs.",
-                "properties": {"x": {"type": "number"}},
+                "properties": {"x": {"type": "number"}, "y": {"type": "number"}},
                 "required": ["x"],
             },
             "count": {"type": "integer", "minimum": 1},
@@ -1111,16 +1350,297 @@ fn every_key_beside_a_reference_stands_over_the_definition_s() {
                 "point": {
                     "type": "OBJECT",
                     "description": "Mine.",
-                    "properties": {"z": {"type": "BOOLEAN"}},
-                    "required": ["z"],
+                    "properties": {
+                        "x": {"type": "NUMBER"},
+                        "y": {"type": "INTEGER"},
+                        "z": {"type": "BOOLEAN"},
+                    },
+                    "required": ["x", "z"],
                 },
-                "count": {"type": "STRING", "nullable": true, "minimum": 1},
+                "count": {"type": "STRING", "minimum": 1},
             },
+        })
+    );
+    assert_eq!(
+        gemini_schema(&json!({
+            "$ref": "#/$defs/needs",
+            "properties": {"a": {"type": "string"}},
+            "$defs": {"needs": {"required": ["a"]}},
+        })),
+        json!({
+            "type": "OBJECT",
+            "properties": {"a": {"type": "STRING"}},
+            "required": ["a"],
         })
     );
 }
 
-/// Nesting that holds no reference is bounded by the same depth as a chain of references is.
+/// What two schemas that apply together say of one thing is held together, since both apply: a
+/// property both name keeps what each says of it, however deep, of two lists of values the ones
+/// both list stand, of two bounds the tighter, and null is allowed only where neither rules it
+/// out. The order of an `allOf`'s members, which means nothing, decides none of it.
+#[test]
+fn what_two_schemas_say_of_one_property_is_held_together() {
+    let order = json!({
+        "type": "object",
+        "properties": {
+            "status": {"type": "string", "enum": ["open", "closed"]},
+            "name": {"type": "string", "minLength": 1},
+            "tags": {"type": "array", "items": {"type": "string"}},
+            "address": {"type": "object", "properties": {"city": {"type": "string"}}},
+            "lines": {
+                "type": "array",
+                "items": {"type": "object", "properties": {"sku": {"type": "string"}}},
+            },
+        },
+    });
+    // A member that only describes, requires or retypes an inherited property refines it.
+    let refined = gemini_schema(&json!({
+        "allOf": [
+            {"$ref": "#/$defs/Order"},
+            {
+                "properties": {
+                    "status": {"description": "Where it stands."},
+                    "name": {},
+                    "tags": {"type": "array"},
+                    "address": {"required": ["city"]},
+                    "lines": {"items": {"required": ["sku"]}},
+                },
+                "required": ["name"],
+            },
+        ],
+        "$defs": {"Order": order},
+    }));
+    assert_eq!(
+        refined,
+        json!({
+            "type": "OBJECT",
+            "properties": {
+                "status": {
+                    "type": "STRING",
+                    "enum": ["open", "closed"],
+                    "description": "Where it stands.",
+                },
+                "name": {"type": "STRING", "minLength": "1"},
+                "tags": {"type": "ARRAY", "items": {"type": "STRING"}},
+                "address": {
+                    "type": "OBJECT",
+                    "properties": {"city": {"type": "STRING"}},
+                    "required": ["city"],
+                },
+                "lines": {
+                    "type": "ARRAY",
+                    "items": {
+                        "type": "OBJECT",
+                        "properties": {"sku": {"type": "STRING"}},
+                        "required": ["sku"],
+                    },
+                },
+            },
+            "required": ["name"],
+        })
+    );
+    // The same keys beside the reference, in place of a member.
+    assert_eq!(
+        gemini_schema(&json!({
+            "$ref": "#/$defs/Order",
+            "properties": {"name": {}},
+            "required": ["name"],
+            "$defs": {"Order": order},
+        }))["properties"]["name"],
+        json!({"type": "STRING", "minLength": "1"})
+    );
+
+    // A tag's one value stays the tag's whichever member states it first.
+    let base = json!({
+        "type": "object",
+        "properties": {"kind": {"type": "string", "enum": ["a", "b", "c"]}},
+    });
+    for members in [
+        json!([{"properties": {"kind": {"const": "a"}}}, {"$ref": "#/$defs/Base"}]),
+        json!([{"$ref": "#/$defs/Base"}, {"properties": {"kind": {"const": "a"}}}]),
+    ] {
+        assert_eq!(
+            gemini_schema(&json!({"allOf": members, "$defs": {"Base": base}}))["properties"]["kind"],
+            json!({"type": "STRING", "enum": ["a"]}),
+            "{members}"
+        );
+    }
+    // Values no two lists share make no list.
+    assert_eq!(
+        gemini_schema(&json!({"allOf": [{"enum": ["a"]}, {"enum": ["b"]}]})),
+        json!({})
+    );
+    // A property whose type the later schema changes keeps no key of the type it had.
+    assert_eq!(
+        gemini_schema(&json!({"allOf": [
+            {"properties": {"tags": {"type": "array", "items": {"type": "string"}}}},
+            {"properties": {"tags": {"type": "string"}}},
+        ]})),
+        json!({"type": "OBJECT", "properties": {"tags": {"type": "STRING"}}})
+    );
+
+    // The tighter bound stands, whichever comes first.
+    for members in [
+        json!([
+            {"type": "integer", "minimum": 5, "maximum": 20, "minLength": 2, "maxItems": 9},
+            {"type": "integer", "minimum": 0, "maximum": 10, "minLength": 5, "maxItems": 3},
+        ]),
+        json!([
+            {"type": "integer", "minimum": 0, "maximum": 10, "minLength": 5, "maxItems": 3},
+            {"type": "integer", "minimum": 5, "maximum": 20, "minLength": 2, "maxItems": 9},
+        ]),
+    ] {
+        assert_eq!(
+            gemini_schema(&json!({"allOf": members})),
+            json!({
+                "type": "INTEGER",
+                "minimum": 5,
+                "maximum": 10,
+                "minLength": "5",
+                "maxItems": "3",
+            }),
+            "{members}"
+        );
+    }
+
+    // Null is allowed where both allow it. A schema that states no type says nothing of it, though
+    // its keys make it an object, and one that lists its values says whether null is among them.
+    let nullable = |members: serde_json::Value| {
+        gemini_schema(&json!({"allOf": members}))
+            .get("nullable")
+            .cloned()
+    };
+    assert_eq!(
+        nullable(json!([{"type": ["string", "null"]}, {"type": "string"}])),
+        None
+    );
+    assert_eq!(
+        nullable(json!([{"type": "string"}, {"type": ["string", "null"]}])),
+        None
+    );
+    assert_eq!(
+        nullable(json!([{"type": ["string", "null"]}, {"type": ["string", "null"]}])),
+        Some(json!(true))
+    );
+    assert_eq!(
+        nullable(json!([{"type": ["string", "null"]}, {"description": "A name."}])),
+        Some(json!(true))
+    );
+    assert_eq!(
+        nullable(json!([{"type": ["object", "null"]}, {"properties": {"a": {}}}])),
+        Some(json!(true))
+    );
+    assert_eq!(
+        nullable(json!([{"type": ["string", "null"]}, {"enum": ["a"]}])),
+        None
+    );
+    assert_eq!(
+        nullable(json!([{"type": ["string", "null"]}, {"enum": ["a", null]}])),
+        Some(json!(true))
+    );
+}
+
+/// What many schemas say together is joined in time that grows with what they say, the names they
+/// require and what each says of one property alike: a server may send as many as it likes, and the
+/// conversion runs on every request.
+#[test]
+fn what_many_schemas_say_together_is_joined_in_linear_time() {
+    let names: Vec<String> = (0..60_000).map(|number| format!("p{number}")).collect();
+    let properties: serde_json::Map<String, serde_json::Value> =
+        names.iter().map(|name| (name.clone(), json!({}))).collect();
+    let required_twice = json!({
+        "type": "object",
+        "properties": properties,
+        "allOf": [{"required": names}, {"required": names}],
+    });
+    let refined = |name: &String| {
+        json!({"properties": {"a": {
+            "type": "object",
+            "properties": {(name.as_str()): {}},
+            "required": [name],
+        }}})
+    };
+    let refined_by_each = json!({"allOf": names.iter().map(refined).collect::<Vec<_>>()});
+
+    let started = std::time::Instant::now();
+    let required_twice = gemini_schema(&required_twice);
+    let refined_by_each = gemini_schema(&refined_by_each);
+    let took = started.elapsed();
+
+    assert_eq!(required_twice["required"], json!(names));
+    assert_eq!(refined_by_each["properties"]["a"]["required"], json!(names));
+    assert!(took < std::time::Duration::from_secs(20), "{took:?}");
+}
+
+/// What schemars 1.2 writes for an internally tagged enum, which is how rmcp hands a Rust MCP
+/// server's tool to a client: each variant is a reference to its struct with the tag beside it. A
+/// variant is declared with its struct's fields and the tag, each required as the two say.
+#[test]
+fn an_internally_tagged_enum_is_declared_with_each_variant_s_fields() {
+    let schema = json!({
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "Args",
+        "type": "object",
+        "properties": {"action": {"$ref": "#/$defs/Action"}},
+        "required": ["action"],
+        "$defs": {
+            "Action": {"oneOf": [
+                {
+                    "$ref": "#/$defs/Move",
+                    "type": "object",
+                    "properties": {"action": {"const": "Move", "type": "string"}},
+                    "required": ["action"],
+                },
+                {
+                    "$ref": "#/$defs/Stop",
+                    "type": "object",
+                    "properties": {"action": {"const": "Stop", "type": "string"}},
+                    "required": ["action"],
+                },
+            ]},
+            "Move": {
+                "type": "object",
+                "properties": {
+                    "speed": {"format": "uint32", "minimum": 0, "type": "integer"},
+                    "to": {"description": "Where to.", "type": "string"},
+                },
+                "required": ["to", "speed"],
+            },
+            "Stop": {
+                "type": "object",
+                "properties": {"reason": {"type": "string"}},
+                "required": ["reason"],
+            },
+        },
+    });
+    assert_eq!(
+        gemini_schema(&schema)["properties"]["action"],
+        json!({"anyOf": [
+            {
+                "type": "OBJECT",
+                "properties": {
+                    "speed": {"type": "INTEGER", "format": "uint32", "minimum": 0},
+                    "to": {"type": "STRING", "description": "Where to."},
+                    "action": {"type": "STRING", "enum": ["Move"]},
+                },
+                "required": ["to", "speed", "action"],
+            },
+            {
+                "type": "OBJECT",
+                "properties": {
+                    "reason": {"type": "STRING"},
+                    "action": {"type": "STRING", "enum": ["Stop"]},
+                },
+                "required": ["reason", "action"],
+            },
+        ]})
+    );
+}
+
+/// Nesting that holds no reference is bounded by the same depth as a chain of references is. The
+/// array the depth cuts states its type, with items that say nothing: an array is declared with
+/// its items or not at all.
 #[test]
 fn nesting_without_a_reference_is_bounded_by_the_same_depth() {
     let mut schema = json!({"type": "string"});
@@ -1130,14 +1650,15 @@ fn nesting_without_a_reference_is_bounded_by_the_same_depth() {
 
     let converted = gemini_schema(&schema);
 
-    let mut depth = 0;
+    let mut arrays = 0;
     let mut innermost = &converted;
     while let Some(items) = innermost.get("items") {
+        assert_eq!(innermost["type"], "ARRAY");
         innermost = items;
-        depth += 1;
+        arrays += 1;
     }
-    assert!(depth <= MAX_DEPTH, "{depth}");
-    assert_eq!(innermost, &json!({"type": "OBJECT"}));
+    assert_eq!(arrays, MAX_DEPTH + 1);
+    assert_eq!(innermost, &json!({}));
 }
 
 /// A chain of definitions that each hold the next nests as deep as it is long, and following it to
@@ -1164,15 +1685,16 @@ fn a_chain_of_references_is_bounded_by_its_depth() {
         depth += 1;
     }
     assert!(depth <= MAX_DEPTH, "{depth}");
-    assert_eq!(innermost, &json!({"type": "OBJECT"}));
+    // The depth cuts a schema that only refers, which states no type of its own.
+    assert_eq!(innermost, &json!({}));
 }
 
 /// The bound holds where the depth ends a schema too. A schema at the deepest level is written
-/// without its properties and its alternatives, each of which would be a plain object there and
-/// larger than a small one as it was sent, and without the names it requires. So a definition of
-/// many small alternatives followed at that level takes no more than it was charged, and a list of
-/// small properties or alternatives is written no larger there than it was sent. One level above it
-/// a schema is written whole.
+/// without its properties and its alternatives, each of which would state its type alone there,
+/// which can be more than a small one was as it was sent, and without the names it requires. So a
+/// definition of many small alternatives followed at that level takes no more than it was charged,
+/// and a list of small properties or alternatives is written no larger there than it was sent. One
+/// level above it a schema is written whole.
 #[test]
 fn what_the_depth_cuts_is_written_no_larger_than_it_was_sent() {
     let under = |arrays: usize, mut schema: serde_json::Value| {
@@ -1229,6 +1751,14 @@ fn what_the_depth_cuts_is_written_no_larger_than_it_was_sent() {
     });
     assert_eq!(
         innermost(&gemini_schema(&under(MAX_DEPTH - 1, object.clone()))),
+        json!({"type": "OBJECT"})
+    );
+    // One that states no type is the object its properties make it, though they are not written.
+    assert_eq!(
+        innermost(&gemini_schema(&under(
+            MAX_DEPTH - 1,
+            json!({"properties": {"path": {"type": "string"}}})
+        ))),
         json!({"type": "OBJECT"})
     );
     assert_eq!(

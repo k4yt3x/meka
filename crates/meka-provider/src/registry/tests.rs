@@ -382,29 +382,35 @@ async fn a_served_file_s_fallbacks_are_the_ones_its_profiles_resolve_on() {
     assert_eq!(settings.context_window, Some(123_456));
 }
 
-/// What the process keeps of a `google-ai-subscription` account lasts as long as the catalog names
-/// the account: every ask is answered with the one session, which a provider built for a profile on
-/// the account holds; a backend that keeps nothing of an account has none; and an account removed
-/// and added again under its name begins another, since it may be another login.
+/// What the process keeps of a `google-ai-subscription` account is its login's: every ask under
+/// one login is answered with the one session, which a provider built for a profile on the account
+/// holds, and which a refresh, the same grant under a new access token, keeps. Another login under
+/// the account's name, made by any door in any process, begins another session, and so does an
+/// account removed and added again. Two accounts never share one, whatever their credentials; and a
+/// backend that keeps nothing of an account has none.
 #[tokio::test]
-async fn an_account_s_session_lasts_as_long_as_the_catalog_names_the_account() {
+async fn an_account_s_session_is_that_of_its_login() {
     use meka_base::config::Backend;
 
-    let store = meka_store::Store::for_test().await;
-    store
-        .token_store()
-        .save_account_credential("work", &meka_store::AuthCredential::OAuthToken {
-            access_token: "access-test".to_string(),
-            refresh_token: Some("refresh-test".to_string()),
+    let credential =
+        |access_token: &str, refresh_token: &str| meka_store::AuthCredential::OAuthToken {
+            access_token: access_token.to_string(),
+            refresh_token: Some(refresh_token.to_string()),
             // A day ahead, so nothing is refreshed.
             expires_at: Some(crate::credential::now_epoch_millis() + 86_400_000),
             account_id: None,
             scopes: None,
-        })
+        };
+    let store = meka_store::Store::for_test().await;
+    let login = credential("access-test", "refresh-test");
+    store
+        .token_store()
+        .save_account_credential("work", &login)
         .await
         .expect("save");
     let file: meka_base::config::ConfigFile = toml::from_str(
-        "[accounts.work]\nbackend = \"google-ai-subscription\"\n\n[accounts.key]\nbackend = \
+        "[accounts.work]\nbackend = \"google-ai-subscription\"\n\n[accounts.other]\nbackend = \
+         \"google-ai-subscription\"\n\n[accounts.key]\nbackend = \
          \"anthropic-messages\"\n\n[profiles.p]\naccount = \"work\"\nmodel = \
          \"gemini-4-neon-high\"\n",
     )
@@ -414,19 +420,26 @@ async fn an_account_s_session_lasts_as_long_as_the_catalog_names_the_account() {
         file.profiles.clone(),
         store.token_store(),
     );
-    let session = || {
+    let session = |account: &str, credential: &meka_store::AuthCredential| {
         registry
-            .account_session_for("work", Backend::GoogleAiSubscription)
+            .login_session_for(account, Backend::GoogleAiSubscription, credential)
             .expect("the account keeps a session")
     };
 
-    let first = session();
-    assert!(std::sync::Arc::ptr_eq(&first, &session()));
+    let first = session("work", &login);
+    assert!(std::sync::Arc::ptr_eq(&first, &session("work", &login)));
     assert!(
         registry
-            .account_session_for("key", Backend::AnthropicMessages)
+            .login_session_for("key", Backend::AnthropicMessages, &login)
             .is_none()
     );
+
+    // Another account is another session, under the same login as under another, and asking for
+    // it leaves the first account's where it was.
+    let other = session("other", &login);
+    assert!(!std::sync::Arc::ptr_eq(&first, &other));
+    assert!(std::sync::Arc::ptr_eq(&other, &session("other", &login)));
+    assert!(std::sync::Arc::ptr_eq(&first, &session("work", &login)));
 
     let held = std::sync::Arc::strong_count(&first);
     registry.resolve("p").await.expect("resolved");
@@ -436,17 +449,43 @@ async fn an_account_s_session_lasts_as_long_as_the_catalog_names_the_account() {
         "the provider built for the profile holds the account's session"
     );
 
+    let refreshed = credential("access-refreshed", "refresh-test");
+    assert!(
+        std::sync::Arc::ptr_eq(&first, &session("work", &refreshed)),
+        "a refresh keeps the grant, and the session with it"
+    );
     registry.replace_catalog(&file);
     assert!(
-        std::sync::Arc::ptr_eq(&first, &session()),
+        std::sync::Arc::ptr_eq(&first, &session("work", &login)),
         "an account the file still names keeps its session"
     );
+
+    // A login stores another grant under the name, here as any process's would: the provider the
+    // next resolve builds is handed a session of that login, not the first one's.
+    let again = credential("access-again", "refresh-of-another-login");
+    store
+        .token_store()
+        .save_account_credential("work", &again)
+        .await
+        .expect("save");
+    registry.resolve("p").await.expect("resolved");
+    let second = session("work", &again);
+    assert!(
+        !std::sync::Arc::ptr_eq(&first, &second),
+        "another login under the name begins another session"
+    );
+    assert_eq!(
+        std::sync::Arc::strong_count(&second),
+        3,
+        "held here, by the registry and by the provider built after the login"
+    );
+
     let without: meka_base::config::ConfigFile =
         toml::from_str("[accounts.key]\nbackend = \"anthropic-messages\"\n").expect("a config");
     registry.replace_catalog(&without);
     registry.replace_catalog(&file);
     assert!(
-        !std::sync::Arc::ptr_eq(&first, &session()),
+        !std::sync::Arc::ptr_eq(&second, &session("work", &again)),
         "an account added again under the name begins another session"
     );
 }

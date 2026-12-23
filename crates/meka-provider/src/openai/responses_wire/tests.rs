@@ -1330,6 +1330,34 @@ async fn a_stream_that_sent_no_item_takes_the_terminal_output_as_its_reply() {
     assert_eq!(completion.stop.reason, StopReason::ToolUse);
 }
 
+/// The model a response names is told by whichever event names it: the terminal one when no
+/// event before it did, so a reply taken from the terminal output is recorded with its model,
+/// and what a failed response held with its.
+#[tokio::test]
+async fn a_model_only_the_terminal_event_names_is_the_reply_s() {
+    let response = serde_json::json!({"response": {
+        "model": "gpt-terminal",
+        "error": {"code": "server_error", "message": "it broke"},
+        "output": [{"type": "message", "role": "assistant",
+            "content": [{"type": "output_text", "text": "A."}]}],
+    }});
+    for event in ["response.completed", "response.incomplete"] {
+        let (events, outcome) = responses_events(&[(event, response.clone())]).await;
+        outcome.expect("a stop");
+        assert_eq!(
+            completion_of(events).model.as_deref(),
+            Some("gpt-terminal"),
+            "{event}"
+        );
+    }
+    let (events, outcome) = responses_events(&[("response.failed", response)]).await;
+    outcome.expect_err("a failed response");
+    let mut accumulator = crate::MessageAccumulator::new();
+    events.into_iter().for_each(|event| accumulator.push(event));
+    let partial = accumulator.partial().expect("what the response held");
+    assert_eq!(partial.model.as_deref(), Some("gpt-terminal"));
+}
+
 /// What the stream sent is the reply, so an item it sent is recorded once however it
 /// numbered it: from one rather than zero, or at an index a finished item used before. An item
 /// the output lists and the stream left out is not added beside what it sent. A part that

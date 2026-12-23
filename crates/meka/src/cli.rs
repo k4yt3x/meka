@@ -473,8 +473,8 @@ pub(crate) enum ProfileAction {
     /// Add a profile
     ///
     /// Prompts for the account and model when not flagged, then offers an optional advanced step
-    /// (thinking, context window, effort). Does not touch `default_profile`: a sole profile is
-    /// the default, and `meka profile use` picks among several.
+    /// (thinking, context window, effort). A sole profile is the default; when a second joins it,
+    /// the first is written as `default_profile`, and `meka profile use` picks another.
     Add {
         /// Profile name
         name: String,

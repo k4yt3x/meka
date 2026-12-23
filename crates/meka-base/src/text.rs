@@ -1224,15 +1224,27 @@ pub fn unknown_name(
     given: &str,
     known: impl IntoIterator<Item = impl AsRef<str>>,
 ) -> String {
+    unknown_name_among(noun, given, known, "configured")
+}
+
+/// [`unknown_name`] for names the installation does not state: `known_as` is the word for what
+/// the names in `known` are, `listed` for the models an account's roster lists, where the ones a
+/// `config.toml` holds are `configured`.
+pub fn unknown_name_among(
+    noun: &str,
+    given: &str,
+    known: impl IntoIterator<Item = impl AsRef<str>>,
+    known_as: &str,
+) -> String {
     let known: Vec<String> = known
         .into_iter()
         .map(|name| name.as_ref().to_string())
         .collect();
     if known.is_empty() {
-        format!("no {noun} named '{given}' (none configured)")
+        format!("no {noun} named '{given}' (none {known_as})")
     } else {
         format!(
-            "no {noun} named '{given}' (configured: {})",
+            "no {noun} named '{given}' ({known_as}: {})",
             known.join(", ")
         )
     }

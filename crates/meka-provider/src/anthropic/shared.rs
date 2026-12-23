@@ -786,13 +786,10 @@ pub(super) async fn complete<B: ClaudeBackend>(
     request: CompletionRequest<'_>,
     cancellation: CancellationToken,
 ) -> Result<crate::Completion> {
-    let (event_sender, event_receiver) = mpsc::channel::<StreamEvent>(1024);
-    let (streamed, folded) = tokio::join!(
-        stream(backend, request, event_sender, cancellation),
-        crate::aggregate_stream(event_receiver),
-    );
-    streamed?;
-    Ok(folded)
+    crate::complete_by_streaming(|event_sender| {
+        stream(backend, request, event_sender, cancellation)
+    })
+    .await
 }
 
 /// One streaming Claude call, with the same retry-once policy as [`complete`]. A redaction notice
@@ -823,12 +820,7 @@ pub(super) async fn stream<B: ClaudeBackend>(
                 &attribution,
             ))
         })?;
-    // A send error here means the consumer hung up already, which the SSE driver reports itself.
-    if let Some(notice) = redaction_notice
-        && let Err(error) = event_sender.send(StreamEvent::Notice(notice)).await
-    {
-        tracing::debug!("failed to forward redaction notice into stream: {error}");
-    }
+    crate::forward_notice(redaction_notice, &event_sender).await;
     let body_json = backend.finish_body(system_prompt, body_json)?;
     let body_length = body_json.len();
 
@@ -1724,7 +1716,7 @@ where
     let prepared = downscale_oversized_images(messages);
     crate::budget::fit_body_to_budget(
         prepared.as_ref(),
-        max_request_bytes,
+        Some(max_request_bytes),
         Some(crate::budget::ANTHROPIC_MAX_REQUEST_IMAGES),
         build,
     )

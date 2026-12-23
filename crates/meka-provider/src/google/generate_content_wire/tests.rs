@@ -6,7 +6,7 @@
 //! length says nothing.
 
 use meka_base::{
-    conversation::{InboxClass, NudgeKind},
+    conversation::{InboxClass, InvocationKind, NudgeKind},
     error::MekaError,
 };
 use serde_json::json;
@@ -546,6 +546,71 @@ fn a_thought_s_parts_are_one_block_with_its_signature() {
     );
 }
 
+/// A thought part that carries a signature ends its block, so a signature stays with the words it
+/// came on: two signed thought parts in a row are two blocks, and each goes back under its own.
+#[test]
+fn a_signed_thought_part_ends_its_block() {
+    let captured = Captured {
+        model: "gemini-4-neon",
+        response_id: "r",
+        trace_id: "t",
+    };
+    let parts = json!([
+        {"thought": true, "text": "First.", "thoughtSignature": "SIGA"},
+        {"thought": true, "text": "Second.", "thoughtSignature": "SIGB"},
+        {"text": "Here."},
+    ]);
+    let (events, outcome) = run_events(&[captured.frame(parts.clone(), Some("STOP"), json!({}))]);
+    outcome.expect("the frame decodes");
+    let mut accumulator = crate::MessageAccumulator::new();
+    for event in events {
+        accumulator.push(event);
+    }
+    let message = accumulator.finish().message;
+    assert_eq!(message.content, [
+        thought(
+            vec![ReasoningPart::summary("First.")],
+            signed_at("SIGA", Some(CLOUD_CODE_ORIGIN)),
+        ),
+        thought(
+            vec![ReasoningPart::summary("Second.")],
+            signed_at("SIGB", Some(CLOUD_CODE_ORIGIN)),
+        ),
+        text("Here."),
+    ]);
+    assert_eq!(contents_of(&[message])[0]["parts"], parts);
+}
+
+/// A signature that is the empty string is none: it makes no block of its own behind text or ahead
+/// of a call, and a thought it rides stays unsigned.
+#[test]
+fn an_empty_signature_signs_nothing() {
+    let captured = Captured {
+        model: "gemini-4-neon",
+        response_id: "r",
+        trace_id: "t",
+    };
+    let (events, outcome) = run_events(&[captured.frame(
+        json!([
+            {"thought": true, "text": "Considering.", "thoughtSignature": ""},
+            {"text": "Done.", "thoughtSignature": ""},
+            {"functionCall": {"name": "t", "args": {}, "id": "c"}, "thoughtSignature": ""},
+        ]),
+        Some("STOP"),
+        json!({}),
+    )]);
+    outcome.expect("the frame decodes");
+    let mut accumulator = crate::MessageAccumulator::new();
+    for event in events {
+        accumulator.push(event);
+    }
+    assert_eq!(accumulator.finish().message.content, [
+        thought(vec![ReasoningPart::summary("Considering.")], None),
+        text("Done."),
+        call("c", "t", json!({})),
+    ]);
+}
+
 /// The frame after the reply's end states the response's `metadata`, which the earlier frames state
 /// empty: the latest statement stands, and an empty one states nothing.
 #[test]
@@ -897,36 +962,134 @@ fn an_error_frame_is_classed_by_its_status() {
     ));
 }
 
-/// A part of a shape Meka reads nothing from is kept as it came, at its own place, and so is a call
-/// that names no id: neither is run, and neither is lost.
-#[test]
-fn a_part_meka_does_not_read_is_kept_as_it_came() {
+/// A part of a shape Meka reads nothing from is kept as it came, at its own place among the
+/// reply's blocks, and so is a call that names no function: neither is run, and neither is lost.
+#[tokio::test]
+async fn a_part_meka_does_not_read_is_kept_as_it_came() {
     let captured = Captured {
         model: "gemini-4-neon",
         response_id: "r",
         trace_id: "t",
     };
     let code = json!({"executableCode": {"language": "PYTHON", "code": "print(1)"}});
-    let nameless = json!({"functionCall": {"name": "t", "args": {}}});
-    let (events, outcome) = run_events(&[captured.frame(
-        json!([{"text": "Before."}, code, nameless]),
+    let nameless = json!({"functionCall": {"args": {}, "id": "c"}});
+    // The text before it ends where the part arrives, so nothing of it lands behind the part.
+    let reply = captured_reply(vec![captured.frame(
+        json!([{"text": "Before."}, code]),
         Some("STOP"),
         json!({}),
-    )]);
-    outcome.expect("the frame decodes");
-    let kept: Vec<&serde_json::Value> = events
+    )])
+    .await;
+    assert_eq!(reply.message.content, [
+        text("Before."),
+        ContentBlock::Unrecognized {
+            parts: vec![code.clone()],
+        },
+    ]);
+    let reply = captured_reply(vec![captured.frame(
+        json!([{"text": "Before."}, code, {"text": "After."}, nameless]),
+        Some("STOP"),
+        json!({}),
+    )])
+    .await;
+    assert_eq!(reply.message.content, [
+        text("Before."),
+        ContentBlock::Unrecognized { parts: vec![code] },
+        text("After."),
+        ContentBlock::Unrecognized {
+            parts: vec![nameless],
+        },
+    ]);
+    assert_eq!(reply.stop.reason, StopReason::EndTurn);
+}
+
+/// A call's `id` is optional on this wire, as the SDK's `FunctionCall` has it. A call that states
+/// none runs under an id made for it, and it and its response go back paired under that id, as a
+/// call another provider made does. Nothing is recorded that the call did not state: what it did
+/// state for an `id`, an empty string here, stays among its fields.
+#[tokio::test]
+async fn a_call_with_no_id_runs_and_goes_back_paired_under_one_id() {
+    let captured = Captured {
+        model: "gemini-4-neon",
+        response_id: "r",
+        trace_id: "t",
+    };
+    let reply = captured_reply(vec![captured.frame(
+        json!([
+            {"functionCall": {"name": "read_file", "args": {"path": "a"}},
+             "thoughtSignature": "SIGNED"},
+            {"functionCall": {"name": "read_file", "args": {"path": "b"}, "id": ""}},
+            {"functionCall": {"name": "read_file", "args": {"path": "c"}, "id": "call_3"}},
+        ]),
+        Some("STOP"),
+        json!({}),
+    )])
+    .await;
+    assert_eq!(reply.stop.reason, StopReason::ToolUse);
+    let calls: Vec<(&str, Option<serde_json::Value>)> = reply
+        .message
+        .content
         .iter()
-        .filter_map(|event| match event {
-            StreamEvent::Unrecognized(part) => Some(part),
+        .filter_map(|block| match block {
+            ContentBlock::ToolUse {
+                id,
+                name,
+                unparsed: None,
+                provider_fields,
+                ..
+            } if name == "read_file" => Some((
+                id.as_str(),
+                provider_fields.clone().map(serde_json::Value::Object),
+            )),
             _ => None,
         })
         .collect();
-    assert_eq!(kept, [&code, &nameless]);
+    let [
+        (first, first_fields),
+        (second, second_fields),
+        (third, third_fields),
+    ] = calls.as_slice()
+    else {
+        panic!("{:?}", reply.message.content);
+    };
     assert!(
-        !events
-            .iter()
-            .any(|event| matches!(event, StreamEvent::ToolUseStart { .. })),
-        "{events:?}"
+        !first.is_empty() && !second.is_empty() && first != second,
+        "{first:?} {second:?}"
+    );
+    assert_eq!(first_fields, &None);
+    assert_eq!(second_fields, &Some(json!({"functionCall": {"id": ""}})));
+    assert_eq!((*third, third_fields), ("call_3", &None));
+
+    let sent = contents_of(&[
+        reply.message.clone(),
+        user(vec![
+            result(first, result_text("alpha"), false),
+            result(second, result_text("beta"), true),
+            result(third, result_text("gamma"), false),
+        ]),
+    ]);
+    assert_eq!(
+        sent[0]["parts"],
+        json!([
+            {"functionCall": {"id": first, "name": "read_file", "args": {"path": "a"}},
+             "thoughtSignature": "SIGNED"},
+            {"functionCall": {"id": second, "name": "read_file", "args": {"path": "b"}}},
+            {"functionCall": {"id": "call_3", "name": "read_file", "args": {"path": "c"}}},
+        ])
+    );
+    assert_eq!(
+        sent[1]["parts"],
+        json!([
+            {"functionResponse": {
+                "id": first, "name": "read_file", "response": {"output": "alpha"},
+            }},
+            {"functionResponse": {
+                "id": second, "name": "read_file", "response": {"error": "beta"},
+            }},
+            {"functionResponse": {
+                "id": "call_3", "name": "read_file", "response": {"output": "gamma"},
+            }},
+        ])
     );
 }
 
@@ -1183,6 +1346,50 @@ fn a_result_s_images_follow_it_in_the_user_content() {
     );
 }
 
+/// An image whose bytes were never loaded goes as the sentence that says so, in the message's one
+/// text part: a prompt's where it stood among the words, and a tool result's where the image would
+/// follow its result. Either makes the message a content of its own, which is what counts as a
+/// step.
+#[test]
+fn an_image_that_was_never_loaded_goes_as_the_sentence_that_says_so() {
+    let unloaded = || ImageSource::Blob {
+        hash: "ab".repeat(32),
+        media_type: "image/png".to_string(),
+        size: 12,
+    };
+    let placeholder = meka_base::image::UNRESOLVED_IMAGE_PLACEHOLDER;
+    assert_eq!(
+        user_text(vec![text("Look."), ContentBlock::Image {
+            source: unloaded()
+        }]),
+        Some(format!(
+            "<USER_REQUEST>\nLook.\n\n{placeholder}\n</USER_REQUEST>"
+        ))
+    );
+
+    let round = [
+        assistant(vec![call("call_1", "read_file", json!({"path": "a.png"}))]),
+        user(vec![result(
+            "call_1",
+            vec![ToolResultContent::Image { source: unloaded() }],
+            false,
+        )]),
+    ];
+    let sent = contents_of(&round);
+    assert_eq!(
+        sent[1]["parts"][0]["functionResponse"]["response"],
+        json!({"output": "[Image]"})
+    );
+    assert_eq!(
+        sent[2],
+        json!({"role": "user", "parts": [
+            {"text": format!("<USER_REQUEST>\n{placeholder}\n</USER_REQUEST>")},
+        ]})
+    );
+    assert_eq!(sent.as_array().map(Vec::len), Some(3));
+    assert!(carries_words_or_images(&round[1]));
+}
+
 /// The one text part of a user message, or `None` when it sends none.
 fn user_text(content: Vec<ContentBlock>) -> Option<String> {
     let sent = contents(&[user(content)], Some(CLOUD_CODE_ORIGIN));
@@ -1244,6 +1451,46 @@ fn a_user_message_s_text_is_tagged_as_the_client_tags_it() {
         ])
         .as_deref(),
         Some("<USER_REQUEST>\nItems are open.\n\n[Message arrived]\nStop there.\n</USER_REQUEST>")
+    );
+    // A compaction's summary, a schedule's fire, a background report, an invocation and a resource
+    // are what the turn asks of the model too, each as it renders.
+    for block in [
+        ContentBlock::Summary {
+            text: "[Summary]\nSo far.".to_string(),
+        },
+        ContentBlock::Scheduled {
+            schedule_id: "s1".to_string(),
+            prompt: "Check the build.".to_string(),
+            text: "[Schedule fired]\nCheck the build.".to_string(),
+        },
+        ContentBlock::BackgroundReport {
+            task_ids: vec!["t1".to_string()],
+            text: "[Background task finished]\nexit 0".to_string(),
+        },
+        ContentBlock::Invocation {
+            kind: InvocationKind::Skill,
+            name: "review".to_string(),
+            directive: "the diff".to_string(),
+            text: "[Skill review]\nRead the diff.".to_string(),
+        },
+        ContentBlock::Resource {
+            uri: "file:///notes/alpha".to_string(),
+            name: "alpha".to_string(),
+            text: "[Resource alpha]\nfirst".to_string(),
+        },
+    ] {
+        let rendered = block.model_text().expect("renders text").into_owned();
+        assert_eq!(
+            user_text(vec![block.clone()]),
+            Some(format!("<USER_REQUEST>\n{rendered}\n</USER_REQUEST>")),
+            "{block:?}"
+        );
+    }
+    // A context block with nothing in it sends no element.
+    assert_eq!(user_text(vec![context("")]), None);
+    assert_eq!(
+        user_text(vec![text("Hello."), context("")]).as_deref(),
+        Some("<USER_REQUEST>\nHello.\n</USER_REQUEST>")
     );
     // Nothing: no text part, and no content.
     assert_eq!(user_text(Vec::new()), None);
@@ -1429,6 +1676,29 @@ fn a_call_without_a_signature_goes_behind_the_placeholder() {
         vec![Some(SKIP_THOUGHT_SIGNATURE), None],
         vec![Some("SIGNED"), None],
     ]);
+}
+
+/// A signature rides the part it came on, and the endpoint reads a call's off the call's own part.
+/// So a call whose part carried none goes behind the placeholder even when a signed thought part
+/// stands before it: that signature is the thought's, where the Interactions wire, whose thought is
+/// a step ahead of its calls, lets one signed thought lead them.
+#[test]
+fn a_call_behind_a_signed_summary_still_goes_behind_the_placeholder() {
+    let sent = contents_of(&[assistant(vec![
+        thought(
+            vec![ReasoningPart::summary("Considering.")],
+            signed_at("SIGNED", Some(CLOUD_CODE_ORIGIN)),
+        ),
+        call("call_1", "read_file", json!({"path": "a"})),
+    ])]);
+    assert_eq!(
+        sent[0]["parts"],
+        json!([
+            {"thought": true, "text": "Considering.", "thoughtSignature": "SIGNED"},
+            {"functionCall": {"id": "call_1", "name": "read_file", "args": {"path": "a"}},
+             "thoughtSignature": SKIP_THOUGHT_SIGNATURE},
+        ])
+    );
 }
 
 /// A signature goes back to the endpoint that issued it alone: one of another origin, or of none,

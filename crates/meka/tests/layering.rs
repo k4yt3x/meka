@@ -1691,8 +1691,7 @@ const HOST_LEDGER: &[(&str, &str, &str)] = &[
     (
         "crates/meka/src/cli/account.rs",
         "meka_provider",
-        "`default_base_url`, the endpoint `add` prompts with, and `chatgpt_base_url_shape`, which \
-         refuses an endpoint `add` could not reach ahead of the login: the account's edits stay \
+        "`default_base_url`, the endpoint `add` prompts with: the account's edits stay \
          `installation`'s, on the store `main` opens",
     ),
     (

@@ -636,7 +636,7 @@ fn refuse_a_credential_of_the_wrong_kind(
     backend: config::Backend,
     credential: Option<&AuthCredential>,
 ) -> meka_base::error::Result<()> {
-    let takes_key = matches!(credential_kind(backend), CredentialKind::ApiKey);
+    let takes_key = !backend.is_subscription();
     let key_given = matches!(credential, Some(AuthCredential::ApiKey(_)));
     let fits = match credential {
         Some(AuthCredential::ApiKey(_)) => takes_key,
@@ -674,11 +674,27 @@ pub async fn refuse_a_leftover_credential(
     Ok(())
 }
 
+/// Refuse a `base_url` the backend cannot build its requests on, which is the provider's to say
+/// ([`meka_provider::check_base_url`]). Asked where an account is added, which a
+/// `POST /v1/accounts` with no credential reaches through no login, and where a login begins
+/// ([`BrowserLogin::begin`]), which an account edited by hand reaches through no add: a
+/// `google-ai-subscription` login would otherwise find out on the request it ends with, its code
+/// spent.
+fn refuse_an_unusable_base_url(
+    backend: config::Backend,
+    base_url: Option<&str>,
+) -> meka_base::error::Result<()> {
+    let Some(url) = base_url else {
+        return Ok(());
+    };
+    meka_provider::check_base_url(backend, url).map_err(|error| super::refusal(error.to_string()))
+}
+
 /// Add `[accounts.<name>]` and store its credential: `meka account add` once it holds one, and
 /// `POST /v1/accounts`, which may add a browser backend's account ahead of its login. Refused for
 /// an unusable name or one in use, a credential a removed account left under the name, a setting
-/// the backend never reads, a `base_url` the
-/// `chatgpt-subscription` paths cannot be appended to, and a credential of the wrong kind. The
+/// the backend never reads, a `base_url` the backend's paths cannot be appended to
+/// ([`refuse_an_unusable_base_url`]), and a credential of the wrong kind. The
 /// account lands before the secret, so a credential no account names is never left, and is taken
 /// back out when the secret fails to store, so a failed add leaves the file as it was.
 pub async fn add_account(
@@ -690,12 +706,7 @@ pub async fn add_account(
     let name = account.name;
     super::refuse_an_unusable_name("account", name)?;
     refuse_inert_account_keys(account)?;
-    if account.backend == config::Backend::ChatGptSubscription
-        && let Some(url) = account.base_url
-    {
-        meka_provider::openai::subscription::chatgpt_base_url_shape(url)
-            .map_err(|error| super::refusal(error.to_string()))?;
-    }
+    refuse_an_unusable_base_url(account.backend, account.base_url)?;
     refuse_a_credential_of_the_wrong_kind(name, account.backend, credential)?;
     // Read ahead of the lock, which is never held across an await; acted on after the duplicate
     // check below, so the refusal names what is in the way.
@@ -777,30 +788,51 @@ pub(crate) async fn store_credential(
     token_store.save_account_credential(name, credential).await
 }
 
-/// What a login was begun against: the backend, and the client and token endpoint a grant is
-/// minted under, which every later refresh presents and posts to.
+/// What a login is begun against, each as the account states it or `None` for the backend's own:
+/// the backend, the client and token endpoint a grant is minted under, which every later refresh
+/// presents and posts to, and the endpoint a login that ends on a request to the account's own
+/// sends it to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LoginTerms {
-    backend: String,
+    backend: config::Backend,
     client_id: Option<String>,
     oauth_token_url: Option<String>,
+    base_url: Option<String>,
 }
 
 impl LoginTerms {
-    /// The terms `account` states now.
-    pub fn of(account: &config::AccountConfig) -> Self {
-        Self {
-            backend: account.backend.clone(),
+    /// The terms `account` states now, refused for a `backend` that names none.
+    pub fn of(account: &config::AccountConfig) -> meka_base::error::Result<Self> {
+        Ok(Self {
+            backend: validate_backend(&account.backend)?,
             client_id: account.client_id.clone(),
             oauth_token_url: account.oauth_token_url.clone(),
+            base_url: account.base_url.clone(),
+        })
+    }
+
+    /// The terms `account` will state once it is added: `meka account add` logs in ahead of the
+    /// write, against what it is about to record.
+    pub fn of_new(account: &NewAccount<'_>) -> Self {
+        Self {
+            backend: account.backend,
+            client_id: account.settings.client_id.clone(),
+            oauth_token_url: account.settings.oauth_token_url.clone(),
+            base_url: account.base_url.map(str::to_string),
         }
+    }
+
+    /// The backend the login is for.
+    pub const fn backend(&self) -> config::Backend {
+        self.backend
     }
 }
 
 /// Store the credential a login obtained for `name`, refused when the account no longer states
 /// the terms the login was begun under: renamed or removed while the person was in the browser,
 /// or moved to another backend, client or token endpoint, under which the grant would die at its
-/// first refresh. `meka account login` and both of `POST /v1/accounts/{name}/login`'s.
+/// first refresh, or to another `base_url`, which is not the endpoint the login asked.
+/// `meka account login` and both of `POST /v1/accounts/{name}/login`'s.
 pub async fn commit_login(
     config_file: &config::ConfigFile,
     name: &str,
@@ -811,7 +843,7 @@ pub async fn commit_login(
     if config_file
         .accounts
         .get(name)
-        .is_none_or(|account| LoginTerms::of(account) != *began)
+        .is_none_or(|account| LoginTerms::of(account).ok().as_ref() != Some(began))
     {
         return Err(super::refusal(format!(
             "account '{name}' changed while its login ran; log in again"
@@ -863,15 +895,21 @@ struct BrowserLogin {
 }
 
 impl BrowserLogin {
-    /// Begin a login for `backend`, minted under the account's `client_id` and against its
+    /// Begin a login on `terms`: minted under the account's `client_id` and against its
     /// `oauth_token_url` where it states them, for the reason `run_add` gives: a grant issued to
-    /// the default client and then claimed by a custom one dies at its first refresh.
-    fn begin(
-        backend: config::Backend,
-        client_id: Option<&str>,
-        oauth_token_url: Option<&str>,
-        base_url: Option<&str>,
-    ) -> anyhow::Result<Self> {
+    /// the default client and then claimed by a custom one dies at its first refresh. Refused,
+    /// ahead of the URL the person would open, for a `base_url` the backend cannot build its
+    /// requests on: every login begins here, whichever door wrote the account.
+    fn begin(terms: &LoginTerms) -> anyhow::Result<Self> {
+        let LoginTerms {
+            backend,
+            client_id,
+            oauth_token_url,
+            base_url,
+        } = terms;
+        let backend = *backend;
+        refuse_an_unusable_base_url(backend, base_url.as_deref())?;
+        let (client_id, oauth_token_url) = (client_id.as_deref(), oauth_token_url.as_deref());
         let kind = credential_kind(backend);
         let (code_verifier, code_challenge) = generate_pkce_pair()?;
         let state = generate_state()?;
@@ -914,7 +952,7 @@ impl BrowserLogin {
             client_id: client_id.to_string(),
             token_url: token_url.to_string(),
             redirect_uri,
-            base_url: base_url.map(str::to_string),
+            base_url: base_url.clone(),
         })
     }
 
@@ -1024,65 +1062,64 @@ async fn bind_codex_listener() -> std::io::Result<tokio::net::TcpListener> {
 /// connect alone, and a login left on a silent endpoint would outlive the lifetime that ends it.
 const LOGIN_REQUESTS_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
-/// A token exchange the authorization server rejected, or the read a login ends on that its
-/// endpoint rejected, told apart from every other way a login fails: what it says is the server's,
-/// which a surface decides whether to relay, where a timeout or a listener's failure is Meka's own
-/// sentence.
+/// A request of a login that the server it went to rejected: the code's exchange or the refresh
+/// after it at the authorization server, or the read a login ends on at the account's endpoint.
+/// Told apart from every other way a login fails: what it says is the server's, which a surface
+/// decides whether to relay, where a timeout or a listener's failure is Meka's own sentence.
 #[derive(Debug)]
-pub(crate) struct ExchangeRejected(anyhow::Error);
+pub(crate) struct LoginRejected(anyhow::Error);
 
-impl std::fmt::Display for ExchangeRejected {
+impl std::fmt::Display for LoginRejected {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         self.0.fmt(formatter)
     }
 }
 
-impl std::error::Error for ExchangeRejected {}
+impl std::error::Error for LoginRejected {}
 
 /// A request of a login that got no answer Meka can use, the exchange or one that follows it: the
 /// endpoint unreachable, silent past its bound, or replying with something that is not what the
 /// request asks for. Its sentence names the request wherever one request is known to be it. Told
-/// apart from [`ExchangeRejected`] because the remedy is the endpoint's, not the person's.
+/// apart from [`LoginRejected`] because the remedy is the endpoint's, not the person's.
 #[derive(Debug)]
-pub(crate) struct ExchangeFailed(anyhow::Error);
+pub(crate) struct LoginUnanswered(anyhow::Error);
 
-impl std::fmt::Display for ExchangeFailed {
+impl std::fmt::Display for LoginUnanswered {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         self.0.fmt(formatter)
     }
 }
 
-impl std::error::Error for ExchangeFailed {}
+impl std::error::Error for LoginUnanswered {}
 
 /// How a token call that was answered with something other than a token is said to have failed.
 const NO_TOKEN: &str = "answered with no token Meka can read";
 
 /// `what`, a request of a login, kept from an answer Meka can use by `error`, in a sentence that
-/// names it and says `how` it failed.
-fn unanswered(what: &str, how: &str, error: impl std::fmt::Display) -> ExchangeFailed {
-    ExchangeFailed(anyhow::anyhow!("{what} {how}: {error}"))
+/// names it and says `how` it failed. `error` is the cause as its source says it: a transport's
+/// through [`meka_base::error::format_reqwest_error`], whose outer sentence names no cause.
+fn unanswered(what: &str, how: &str, error: impl std::fmt::Display) -> LoginUnanswered {
+    LoginUnanswered(anyhow::anyhow!("{what} {how}: {error}"))
 }
 
 /// Log an account in through the browser, with `prompt` as the person's side of it: `meka account
 /// add` and `meka account login` at a terminal, and `POST /v1/accounts/{name}/login` on the API.
 ///
-/// The URL is minted under the account's `client_id` and against its `oauth_token_url` where it
-/// states them, for the reason [`BrowserLogin::begin`] gives. A `chatgpt-subscription` login holds
-/// the loopback listener the browser is sent back to for `callback_timeout`, raced against a pasted
-/// callback URL where the prompt reads one; when the port is taken, the paste is all there is. A
-/// `claude-subscription` login takes the code Anthropic's page shows, pasted, and a
-/// `google-ai-subscription` login the code Google's page shows, then refreshes the token and asks
-/// the account's `base_url`, or the backend's own, for the account's project. A paste that carries
-/// no code, or another login's state, is refused to the prompt and waited past.
+/// The URL is minted on `terms`, under the account's `client_id` and against its
+/// `oauth_token_url` where it states them, for the reason [`BrowserLogin::begin`] gives. A
+/// `chatgpt-subscription` login holds the loopback listener the browser is sent back to for
+/// `callback_timeout`, raced against a pasted callback URL where the prompt reads one; when the
+/// port is taken, the paste is all there is. A `claude-subscription` login takes the code
+/// Anthropic's page shows, pasted, and a `google-ai-subscription` login the code Google's page
+/// shows, then refreshes the token and asks the account's `base_url`, or the backend's own, for the
+/// account's project. A paste that carries no code, or another login's state, is refused to the
+/// prompt and waited past.
 pub async fn browser_login(
-    backend: config::Backend,
-    client_id: Option<&str>,
-    oauth_token_url: Option<&str>,
-    base_url: Option<&str>,
+    terms: &LoginTerms,
     callback_timeout: std::time::Duration,
     prompt: &dyn LoginPrompt,
 ) -> anyhow::Result<AuthCredential> {
-    let login = BrowserLogin::begin(backend, client_id, oauth_token_url, base_url)?;
+    let login = BrowserLogin::begin(terms)?;
     let listener = if login.listens_on_loopback() {
         match bind_codex_listener().await {
             Ok(listener) => Some(listener),
@@ -1146,7 +1183,7 @@ pub async fn browser_login(
     .await
     {
         Ok(exchanged) => exchanged,
-        Err(_elapsed) => Err(ExchangeFailed(anyhow::anyhow!(
+        Err(_elapsed) => Err(LoginUnanswered(anyhow::anyhow!(
             "the login's requests were not answered within {}s",
             LOGIN_REQUESTS_TIMEOUT.as_secs()
         ))
@@ -1270,20 +1307,33 @@ async fn token_call<T: serde::de::DeserializeOwned>(
 
 /// One request of a login, sent, and its reply's body. A status that rejects it is the server's
 /// rejection in its own words, whole, `what` naming the call: a suspended account's names the
-/// reason and where to appeal. A call that got no answer Meka can read is the endpoint's failure.
+/// reason and where to appeal. A redirect is one that names where it pointed: the client follows
+/// none, and the location is the fact that corrects the account's URL. A call that got no answer
+/// Meka can read is the endpoint's failure.
 async fn login_call(request: reqwest::RequestBuilder, what: &str) -> anyhow::Result<String> {
     let never = tokio_util::sync::CancellationToken::new();
-    let response = request
-        .send()
-        .await
-        .map_err(|error| unanswered(what, "was not answered", error))?;
+    let response = request.send().await.map_err(|error| {
+        unanswered(
+            what,
+            "was not answered",
+            meka_base::error::format_reqwest_error(&error),
+        )
+    })?;
 
+    if response.status().is_redirection() {
+        let status = response.status();
+        let location = meka_base::error::redirect_location(response.headers());
+        return Err(LoginRejected(anyhow::anyhow!(
+            "{what} failed ({status}): the endpoint redirected to '{location}'"
+        ))
+        .into());
+    }
     if !response.status().is_success() {
         let status = response.status();
         let body = meka_base::error::read_whole_reply(response, None, &never)
             .await
             .unwrap_or_default();
-        return Err(ExchangeRejected(anyhow::anyhow!(
+        return Err(LoginRejected(anyhow::anyhow!(
             "{what} failed ({status}): {}",
             meka_base::error::render_error_body(&body)
         ))
@@ -1372,7 +1422,7 @@ async fn exchange_google_ai_subscription_code(
     )
     .await?;
     let Some(refresh_token) = exchanged.refresh_token else {
-        return Err(ExchangeFailed(anyhow::anyhow!(
+        return Err(LoginUnanswered(anyhow::anyhow!(
             "the token exchange answered with no refresh token"
         ))
         .into());
@@ -1397,12 +1447,12 @@ async fn exchange_google_ai_subscription_code(
             base_url,
             &refreshed.access_token,
         )
-        .map_err(|error| ExchangeFailed(error.into()))?,
+        .map_err(|error| LoginUnanswered(error.into()))?,
         "Google AI subscription project read",
     )
     .await?;
     let project = meka_provider::google_ai_subscription_project_in(&project)
-        .map_err(|error| ExchangeFailed(error.into()))?;
+        .map_err(|error| LoginUnanswered(error.into()))?;
     if project.is_none() {
         anyhow::bail!(
             "the account has no Cloud Code project; sign in with the Antigravity CLI once to set \

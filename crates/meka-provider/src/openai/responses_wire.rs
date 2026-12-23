@@ -619,8 +619,8 @@ pub(super) struct SseState {
     /// The `output_index` of the item opened last, after which an event that names no item is
     /// kept.
     latest: u64,
-    /// The place the events returned so far are of; see [`StreamEvent::Place`].
-    place: u64,
+    /// The place the events returned so far are of.
+    place: crate::CurrentPlace,
     /// Whether this response emitted any `function_call` output item. The Responses API reports
     /// `status: "completed"` even for tool-call turns, so the stop reason has to be inferred from
     /// the presence of function calls rather than the status (mirrors the Chat Completions
@@ -643,71 +643,23 @@ pub(super) struct SseState {
     /// The name each item the stream sent gave itself, once per item. A name given to more than
     /// one item finds none of them in the terminal output; see [`Self::finish_from_output`].
     named: Vec<ItemIdentity>,
-    /// The response's own fields as last stated, which [`Self::response_events`] are told with.
-    fields: Option<meka_base::conversation::ProviderFields>,
-    /// Events of the response itself that Meka reads nothing from, ChatGPT's `response.metadata`
-    /// among them, each as it came under its type, several of one type as a list. They are the
-    /// response's, not its output's, so the reply's record keeps them beside its fields rather
-    /// than in its content.
-    response_events: meka_base::conversation::ProviderFields,
+    /// What the response has said of itself: its own fields, and its events Meka reads nothing
+    /// from, ChatGPT's `response.metadata` among them.
+    record: crate::ResponseRecord,
 }
 
 /// The fields of the response object that are the response's own: all but its output, which the
 /// reply holds, its model and how it ended, which the reply's record holds, and what restates the
-/// request. `service_tier` is the response's even when the request set it: the spec defines it
-/// there as the tier actually used, which may differ from the one asked for.
+/// request; see [`crate::response_fields`].
 fn response_fields(
     response: &serde_json::Value,
     restated: &[String],
 ) -> Option<meka_base::conversation::ProviderFields> {
-    let response = response.as_object()?;
-    let fields: meka_base::conversation::ProviderFields = response
-        .iter()
-        .filter(|(key, _)| {
-            !["output", "model", "status", "incomplete_details"].contains(&key.as_str())
-                && (*key == "service_tier" || !restated.contains(key))
-        })
-        .map(|(key, value)| (key.clone(), value.clone()))
-        .collect();
-    (!fields.is_empty()).then_some(fields)
-}
-
-/// An output item's fields beyond `held`, the ones its blocks hold, with each list of parts under
-/// a key of `parts` kept as the parts' own remainders, in place: each part's fields beyond those
-/// listed beside the key. A part left with nothing is an empty object, so the places hold; a list
-/// whose parts all are is left out, since its blocks restate it. An empty list stays, since no
-/// block tells it from a list never stated, and so does a value under the key that is no list.
-fn item_fields(
-    item: &serde_json::Value,
-    held: &[&str],
-    parts: &[(&str, &[&str])],
-) -> Option<meka_base::conversation::ProviderFields> {
-    let item = item.as_object()?;
-    let mut fields = crate::fields_beyond(item, held).unwrap_or_default();
-    for (key, part_held) in parts {
-        let Some(list) = item.get(*key).and_then(serde_json::Value::as_array) else {
-            continue;
-        };
-        fields.remove(*key);
-        let remainders: Vec<serde_json::Value> = list
-            .iter()
-            .map(|part| {
-                serde_json::Value::Object(
-                    part.as_object()
-                        .and_then(|part| crate::fields_beyond(part, part_held))
-                        .unwrap_or_default(),
-                )
-            })
-            .collect();
-        if remainders.is_empty()
-            || remainders
-                .iter()
-                .any(|part| part.as_object().is_some_and(|part| !part.is_empty()))
-        {
-            fields.insert((*key).to_string(), serde_json::Value::Array(remainders));
-        }
-    }
-    (!fields.is_empty()).then_some(fields)
+    crate::response_fields(
+        response,
+        &["output", "model", "status", "incomplete_details"],
+        restated,
+    )
 }
 
 /// An output item between its `output_item.added` and its `output_item.done`.
@@ -936,20 +888,14 @@ fn frame_name<'a>(data: &'a serde_json::Value, event_name: &'a str) -> &'a str {
         .unwrap_or(event_name)
 }
 
-impl SseState {
-    /// Add `events` of the item at `index` to `out`, saying first which item they are of when the
-    /// events before them were another's.
-    fn at(&mut self, index: u64, events: Vec<StreamEvent>, out: &mut Vec<StreamEvent>) {
-        if events.is_empty() {
-            return;
-        }
-        if index != self.place {
-            out.push(StreamEvent::Place(index));
-            self.place = index;
-        }
-        out.extend(events);
-    }
+/// The event that tells the model the `response` of `data` names, when it names one.
+fn model_told(data: &serde_json::Value) -> Option<StreamEvent> {
+    data.get("response")
+        .and_then(crate::response_model)
+        .map(StreamEvent::Model)
+}
 
+impl SseState {
     /// Keep `frame`, an item event in a shape the spec does not allow, as it came: after the item
     /// it names, or, naming none, inside the item opened last while it is open so the item is not
     /// split, else after it.
@@ -969,21 +915,8 @@ impl SseState {
                 None => self.latest,
             },
         };
-        self.at(index, vec![StreamEvent::Unrecognized(frame.clone())], out);
-    }
-
-    /// The response's fields to tell, `stated` by the response object when it states them, with
-    /// the response's own events beside them.
-    fn fields_with(
-        &mut self,
-        stated: Option<meka_base::conversation::ProviderFields>,
-    ) -> Option<StreamEvent> {
-        if let Some(stated) = stated {
-            self.fields = Some(stated);
-        }
-        let mut fields = self.fields.clone().unwrap_or_default();
-        fields.extend(self.response_events.clone());
-        (!fields.is_empty()).then_some(StreamEvent::ResponseFields(fields))
+        self.place
+            .at(index, vec![StreamEvent::Unrecognized(frame.clone())], out);
     }
 
     /// Keep `frame`, an event of a type Meka reads nothing from, as it came: inside the item it
@@ -998,18 +931,8 @@ impl SseState {
             let name = frame
                 .get("type")
                 .and_then(serde_json::Value::as_str)
-                .unwrap_or("event")
-                .to_string();
-            let kept = match self.response_events.remove(&name) {
-                None => frame.clone(),
-                Some(serde_json::Value::Array(mut frames)) => {
-                    frames.push(frame.clone());
-                    serde_json::Value::Array(frames)
-                }
-                Some(earlier) => serde_json::json!([earlier, frame]),
-            };
-            self.response_events.insert(name, kept);
-            out.extend(self.fields_with(None));
+                .unwrap_or("event");
+            out.extend(self.record.keep(name, frame));
             return;
         };
         match self.items.get_mut(&index) {
@@ -1044,7 +967,8 @@ impl SseState {
                 let opened = call_identity(item);
                 if let Some((id, name)) = opened.clone() {
                     self.emitted_tool_call = true;
-                    self.at(index, vec![StreamEvent::ToolUseStart { id, name }], out);
+                    self.place
+                        .at(index, vec![StreamEvent::ToolUseStart { id, name }], out);
                 }
                 ItemKind::Call {
                     opened,
@@ -1228,7 +1152,7 @@ impl SseState {
                 return;
             }
         };
-        self.at(index, events, out);
+        self.place.at(index, events, out);
     }
 
     /// Close the item `output_item.done` finishes, as its done item states it: what its parts still
@@ -1248,7 +1172,7 @@ impl SseState {
             OpenItem::default()
         });
         let events = self.finished(item, open);
-        self.at(index, events, out);
+        self.place.at(index, events, out);
     }
 
     /// The events that finish `open` as its done `item` states it.
@@ -1337,9 +1261,10 @@ impl SseState {
             // carries beside what its blocks hold, `phase` among it, and each content part's own
             // fields, `annotations` among them.
             events.push(StreamEvent::TextEnd {
-                provider_fields: item_fields(item, &["type", "role"], &[("content", &[
-                    "type", "text", "refusal",
-                ])]),
+                provider_fields: crate::fields_beyond_with_parts(item, &["type", "role"], &[(
+                    "content",
+                    &["type", "text", "refusal"],
+                )]),
             });
             events.extend(unread);
         } else if item_type == "reasoning" {
@@ -1386,7 +1311,7 @@ impl SseState {
                 } else {
                     &["type"]
                 };
-                let provider_fields = item_fields(item, held, &[
+                let provider_fields = crate::fields_beyond_with_parts(item, held, &[
                     ("summary", &["type", "text"]),
                     ("content", &["type", "text"]),
                 ]);
@@ -1436,7 +1361,7 @@ impl SseState {
             ItemKind::Call { opened: None, .. } | ItemKind::Other => {}
         }
         events.extend(item.unread.into_iter().map(StreamEvent::Unrecognized));
-        self.at(index, events, out);
+        self.place.at(index, events, out);
     }
 
     /// Finish the reply from the terminal response's output, whichever event ended it. What the
@@ -1458,7 +1383,7 @@ impl SseState {
         if !self.sent_an_item {
             for (index, item) in (0_u64..).zip(output) {
                 let events = self.finished(item, OpenItem::default());
-                self.at(index, events, out);
+                self.place.at(index, events, out);
             }
             return;
         }
@@ -1496,7 +1421,7 @@ impl SseState {
         for (index, mut item) in std::mem::take(&mut self.items) {
             let mut events = item.parts.finish();
             events.extend(item.unread.into_iter().map(StreamEvent::Unrecognized));
-            self.at(index, events, out);
+            self.place.at(index, events, out);
         }
     }
 }
@@ -1511,22 +1436,14 @@ pub(super) fn process_event(
 ) -> Result<Vec<StreamEvent>> {
     let mut out = Vec::new();
     match event_name {
-        // The model the response names, which the accumulator keeps the first of.
         "response.created" | "response.queued" | "response.in_progress" => {
-            if let Some(model) = data
-                .get("response")
-                .and_then(|response| response.get("model"))
-                .and_then(|model| model.as_str())
-                .filter(|model| !model.is_empty())
-            {
-                out.push(StreamEvent::Model(model.to_string()));
-            }
+            out.extend(model_told(data));
             // Told as soon as it is known, so a reply cut short keeps it; the terminal event's
             // response is the whole of it.
             let stated = data
                 .get("response")
                 .and_then(|response| response_fields(response, &state.restated));
-            out.extend(state.fields_with(stated));
+            out.extend(state.record.tell(stated));
         }
 
         "response.output_item.added" => state.open_item(data, &mut out),
@@ -1544,6 +1461,7 @@ pub(super) fn process_event(
 
         "response.completed" => {
             state.finished = true;
+            out.extend(model_told(data));
             state.finish_from_output(data, &mut out);
             state.release_open(&mut out);
             if let Some(response) = data.get("response") {
@@ -1558,7 +1476,7 @@ pub(super) fn process_event(
                     stop.reason = StopReason::ToolUse;
                 }
                 let stated = response_fields(response, &state.restated);
-                out.extend(state.fields_with(stated));
+                out.extend(state.record.tell(stated));
                 out.push(StreamEvent::MessageEnd { stop });
             } else if state.emitted_tool_call {
                 out.push(StreamEvent::MessageEnd {
@@ -1573,6 +1491,7 @@ pub(super) fn process_event(
 
         "response.failed" => {
             state.finished = true;
+            state.told_before_failing.extend(model_told(data));
             let response = data.get("response");
             if let Some(usage) = response
                 .and_then(|response| response.get("usage"))
@@ -1583,7 +1502,7 @@ pub(super) fn process_event(
                     .push(StreamEvent::Usage(usage_from(usage)));
             }
             let stated = response.and_then(|response| response_fields(response, &state.restated));
-            if let Some(fields) = state.fields_with(stated) {
+            if let Some(fields) = state.record.tell(stated) {
                 state.told_before_failing.push(fields);
             }
             let mut finished = Vec::new();
@@ -1626,6 +1545,7 @@ pub(super) fn process_event(
         // reason Meka has no class for each end the reply where it stopped, with what streamed.
         "response.incomplete" => {
             state.finished = true;
+            out.extend(model_told(data));
             state.finish_from_output(data, &mut out);
             state.release_open(&mut out);
             let response = data.get("response").unwrap_or(&serde_json::Value::Null);
@@ -1633,7 +1553,7 @@ pub(super) fn process_event(
                 out.push(StreamEvent::Usage(usage_from(usage)));
             }
             let stated = response_fields(response, &state.restated);
-            out.extend(state.fields_with(stated));
+            out.extend(state.record.tell(stated));
             out.push(StreamEvent::MessageEnd {
                 stop: responses_stop(response, "incomplete"),
             });
@@ -1759,13 +1679,10 @@ pub(super) async fn complete<B: ResponsesBackend>(
     request: CompletionRequest<'_>,
     cancellation: CancellationToken,
 ) -> Result<crate::Completion> {
-    let (event_sender, event_receiver) = mpsc::channel::<StreamEvent>(1024);
-    let (stream_result, aggregated) = tokio::join!(
-        stream(backend, request, event_sender, cancellation),
-        crate::aggregate_stream(event_receiver),
-    );
-    stream_result?;
-    Ok(aggregated)
+    crate::complete_by_streaming(|event_sender| {
+        stream(backend, request, event_sender, cancellation)
+    })
+    .await
 }
 
 /// One streaming Responses call: one send, one retry on a credential the backend could refresh,
@@ -1792,15 +1709,7 @@ pub(super) async fn stream<B: ResponsesBackend>(
         deferred_tools,
         &attribution,
     )?;
-    // A send error here means the consumer hung up already, which the SSE driver reports itself.
-    if let Some(notice) = redaction_notice
-        && event_sender
-            .send(StreamEvent::Notice(notice))
-            .await
-            .is_err()
-    {
-        tracing::trace!("stream event receiver dropped");
-    }
+    crate::forward_notice(redaction_notice, &event_sender).await;
 
     let response = crate::credential::send_with_one_refresh(
         backend,
@@ -1837,29 +1746,15 @@ pub(super) fn body_within_budget<B: ResponsesBackend + ?Sized>(
     deferred_tools: &[ToolDefinition],
     attribution: &crate::Attribution,
 ) -> Result<(String, Option<meka_base::ports::Notice>)> {
-    match backend.max_request_bytes() {
-        Some(max_request_bytes) => {
-            crate::budget::fit_body_to_budget(messages, max_request_bytes, None, |messages| {
-                crate::budget::serialize_body(&backend.request_body(
-                    system_prompt,
-                    messages,
-                    tools,
-                    deferred_tools,
-                    attribution,
-                ))
-            })
-        }
-        None => Ok((
-            crate::budget::serialize_body(&backend.request_body(
-                system_prompt,
-                messages,
-                tools,
-                deferred_tools,
-                attribution,
-            ))?,
-            None,
-        )),
-    }
+    crate::budget::fit_body_to_budget(messages, backend.max_request_bytes(), None, |messages| {
+        crate::budget::serialize_body(&backend.request_body(
+            system_prompt,
+            messages,
+            tools,
+            deferred_tools,
+            attribution,
+        ))
+    })
 }
 
 /// Drive the SSE stream for a Responses API call. Pulls events off the transport, runs them through
@@ -1904,12 +1799,7 @@ pub(super) async fn drive_responses_sse_stream(
     // attempt's partial reply and leaves the retry the failure allows.
     let mut held = std::mem::take(&mut protocol.state.finished_by_failure);
     protocol.state.release_open(&mut held);
-    for event in held {
-        if event_sender.send(event).await.is_err() {
-            tracing::trace!("stream event receiver dropped");
-            break;
-        }
-    }
+    crate::sse::send_all(held, &event_sender).await;
     ended
 }
 
@@ -1929,20 +1819,15 @@ impl crate::sse::Protocol for ResponsesStream {
         let events = match process_event(frame_name(&data, &event.event), &data, &mut self.state) {
             Ok(events) => events,
             Err(error) => {
-                for told in std::mem::take(&mut self.state.told_before_failing) {
-                    if event_sender.send(told).await.is_err() {
-                        tracing::trace!("stream event receiver dropped");
-                        break;
-                    }
-                }
+                // What the response stated of itself goes ahead of its failure, so the partial
+                // reply keeps it.
+                let told = std::mem::take(&mut self.state.told_before_failing);
+                crate::sse::send_all(told, event_sender).await;
                 return Err(error);
             }
         };
-        for emit in events {
-            if event_sender.send(emit).await.is_err() {
-                tracing::trace!("stream event receiver dropped");
-                return Ok(Step::ReceiverGone);
-            }
+        if !crate::sse::send_all(events, event_sender).await {
+            return Ok(Step::ReceiverGone);
         }
         Ok(if self.state.finished {
             Step::Finished

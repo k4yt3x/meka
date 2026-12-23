@@ -214,9 +214,9 @@ fn waited_end(relay: bool, subject: &LoginSubject, end: LoginEnd) -> ProblemDeta
 }
 
 /// What a login on `subject` that failed on `error` is answered with: an account's rejected
-/// exchange in the authorization server's words as `relay` allows, one whose request got no answer
-/// as the endpoint's failure, an MCP server's as its login words and logs it, every other as the
-/// door's refusal. Worded once a login: [`HttpLogins::failure`] keeps it.
+/// login in the words of the server that rejected it as `relay` allows, one whose request got no
+/// answer as the endpoint's failure, an MCP server's as its login words and logs it, every other as
+/// the door's refusal. Worded once a login: [`HttpLogins::failure`] keeps it.
 fn failed(relay: bool, subject: &LoginSubject, error: MekaError) -> ProblemDetail {
     match (subject, error) {
         (LoginSubject::Account(_), MekaError::AccountLoginRejected { message, .. }) => {
@@ -719,7 +719,7 @@ pub(crate) async fn account_login_status(
         (status = 403, description = "Insufficient scope", body = ProblemDetail),
         (status = 404, description = "No such login pending on the account, or one that lapsed", body = ProblemDetail),
         (status = 413, description = "Request body exceeds `[serve] max_body_bytes`", body = ProblemDetail),
-        (status = 422, description = "No code in what was pasted, another login's state, or an exchange the authorization server rejected; or `config.toml` holds something startup would refuse, which refuses every write until it is repaired", body = ProblemDetail),
+        (status = 422, description = "No code in what was pasted, another login's state, a login a server rejected (the code's exchange, or on `google-ai-subscription` the token refresh or the read of the account's project after it), or an account with no Cloud Code project; or `config.toml` holds something startup would refuse, which refuses every write until it is repaired", body = ProblemDetail),
         (status = 502, description = "A request of the login got no answer Meka can use, or the login lapsed; the reason is in the Meka log", body = ProblemDetail),
         (status = 503, description = "The server is shutting down", body = ProblemDetail),
         (status = 500, description = "Internal server error", body = ProblemDetail),
@@ -1638,8 +1638,7 @@ pub(crate) fn login_standing(outcome: Option<Result<(), ProblemDetail>>) -> Logi
     }
 }
 
-/// The sentence for an exchange the authorization server rejected in `message`, relayed as
-/// `relay` says.
+/// The sentence for a login a server rejected in `message`, relayed as `relay` says.
 pub(crate) fn rejection_sentence(relay: bool, message: &str) -> String {
     if relay {
         message.to_string()

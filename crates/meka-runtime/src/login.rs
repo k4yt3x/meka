@@ -21,7 +21,7 @@ use std::{
 
 use chrono::{DateTime, Utc};
 use meka_base::{
-    config::{Backend, McpOverlay, McpServerConfig},
+    config::{McpOverlay, McpServerConfig},
     error::{MekaError, Result},
     oauth::{Completion, LoginPrompt},
     paths::Directories,
@@ -38,7 +38,7 @@ use super::{
     process::{Runtime, WeakRuntime},
 };
 use crate::installation::{
-    account::{self, CredentialKind, LoginTerms},
+    account::{self, LoginTerms},
     mcp::{self, McpGrant},
 };
 
@@ -364,11 +364,9 @@ impl Logins {
 enum Flow {
     Account {
         name: String,
-        backend: Backend,
+        /// What the account stated as the login began, which the login is made on and the commit
+        /// holds the account to.
         began: LoginTerms,
-        client_id: Option<String>,
-        oauth_token_url: Option<String>,
-        base_url: Option<String>,
     },
     Server {
         name: String,
@@ -388,24 +386,11 @@ impl Flow {
     /// Run the flow to what its commit stores, `prompt` the person's side of it.
     async fn obtain(self, prompt: Arc<Watched>) -> Result<LoginCommit> {
         match self {
-            Self::Account {
-                name,
-                backend,
-                began,
-                client_id,
-                oauth_token_url,
-                base_url,
-            } => {
-                let credential = account::browser_login(
-                    backend,
-                    client_id.as_deref(),
-                    oauth_token_url.as_deref(),
-                    base_url.as_deref(),
-                    ACCOUNT_LOGIN_LIFETIME,
-                    prompt.as_ref(),
-                )
-                .await
-                .map_err(|error| account_failure(&name, &error))?;
+            Self::Account { name, began } => {
+                let credential =
+                    account::browser_login(&began, ACCOUNT_LOGIN_LIFETIME, prompt.as_ref())
+                        .await
+                        .map_err(|error| account_failure(&name, &error))?;
                 Ok(LoginCommit::Account {
                     name,
                     began,
@@ -445,16 +430,17 @@ impl Flow {
 }
 
 /// An account flow's failure as the error it ends the login with, logged once as HTTP logs it: a
-/// rejection in the authorization server's own words, a request of the login with no answer Meka
-/// can use as the endpoint's, every other as Meka's own sentence about what the person did.
+/// rejection in the words of the server that rejected, the authorization server or the account's
+/// own endpoint, a request of the login with no answer Meka can use as the endpoint's, every other
+/// as Meka's own sentence about what the person did.
 fn account_failure(account: &str, error: &anyhow::Error) -> MekaError {
-    if error.downcast_ref::<account::ExchangeRejected>().is_some() {
+    if error.downcast_ref::<account::LoginRejected>().is_some() {
         tracing::warn!("the browser login for '{account}' failed: {error}");
         MekaError::AccountLoginRejected {
             account: account.to_string(),
             message: error.to_string(),
         }
-    } else if error.downcast_ref::<account::ExchangeFailed>().is_some() {
+    } else if error.downcast_ref::<account::LoginUnanswered>().is_some() {
         tracing::warn!(
             "a request of the browser login for '{account}' got no answer Meka can use: {error}"
         );
@@ -480,22 +466,17 @@ impl Runtime {
         let assembly = self.assembly();
         let flow = match subject {
             LoginSubject::Account(name) => {
-                let configured = require_account(&file, name)?;
-                let backend = account::validate_backend(&configured.backend)?;
-                if matches!(account::credential_kind(backend), CredentialKind::ApiKey) {
+                let began = LoginTerms::of(require_account(&file, name)?)?;
+                if !began.backend().is_subscription() {
                     return Err(MekaError::AccountCredentialKind {
                         account: name.clone(),
-                        backend: backend.name().to_string(),
+                        backend: began.backend().name().to_string(),
                         key_given: false,
                     });
                 }
                 Flow::Account {
                     name: name.clone(),
-                    backend,
-                    began: LoginTerms::of(configured),
-                    client_id: configured.client_id.clone(),
-                    oauth_token_url: configured.oauth_token_url.clone(),
-                    base_url: configured.base_url.clone(),
+                    began,
                 }
             }
             LoginSubject::Server(name) => {

@@ -135,7 +135,7 @@ async fn run_add(
         // The same refusal `meka account login` makes: `acquire_credential` ignores this flag for
         // a backend that logs in through the browser, so a script piping a key would hang on a
         // flow it cannot see while the key it piped went unread.
-        if !matches!(credential_kind(backend), CredentialKind::ApiKey) {
+        if backend.is_subscription() {
             return Err(meka_base::error::MekaError::AccountCredentialKind {
                 account: name.to_string(),
                 backend: backend.name().to_string(),
@@ -187,46 +187,26 @@ async fn run_add(
         }
     };
 
-    // Ahead of the login, which is the expensive step, and ahead of the write: an endpoint the
-    // appended request paths cannot reach would otherwise fail on the first turn, with the account
-    // already recorded. Only this backend builds its paths by appending; the others post to
-    // whatever `base_url` names.
-    if backend == config::Backend::ChatGptSubscription
-        && let Some(url) = base_url.as_deref()
-    {
-        meka_provider::openai::subscription::chatgpt_base_url_shape(url)?;
-    }
-
     let settings = settings_flags;
 
     // Last, after every prompt: the Codex login races a pasted-callback reader against the loopback
     // callback, and a callback win can leave a stdin read parked, so nothing may read stdin after.
     //
-    // Minted under the `client_id` and at the `oauth_token_url` the account is about to record,
-    // because those are what every later refresh presents and posts to; a grant issued to the
-    // default client and then claimed by a custom one dies at its first refresh.
-    let credential = acquire_credential(
+    // Minted on the terms the account is about to record: under its `client_id` and at its
+    // `oauth_token_url`, because those are what every later refresh presents and posts to, and a
+    // grant issued to the default client and then claimed by a custom one dies at its first
+    // refresh; and asked of its `base_url`, where a login ends on a request to the account's own
+    // endpoint.
+    let account = NewAccount {
+        name,
         backend,
-        api_key_stdin,
-        settings.client_id.as_deref(),
-        settings.oauth_token_url.as_deref(),
-        base_url.as_deref(),
-    )
-    .await?;
+        base_url: base_url.as_deref(),
+        settings: &settings,
+        endpoint,
+    };
+    let credential = acquire_credential(api_key_stdin, &LoginTerms::of_new(&account)).await?;
 
-    add_account(
-        &NewAccount {
-            name,
-            backend,
-            base_url: base_url.as_deref(),
-            settings: &settings,
-            endpoint,
-        },
-        Some(&credential),
-        token_store,
-        directories,
-    )
-    .await?;
+    add_account(&account, Some(&credential), token_store, directories).await?;
 
     tracing::info!("added account '{name}'");
     Ok(())
@@ -240,15 +220,16 @@ async fn run_login(
 ) -> anyhow::Result<()> {
     let config_file = config::load_config_file_or_err(directories)?;
     let account = meka_runtime::installation::account::require_account(&config_file, name)?;
-    // Before the guard below, which asks `credential_kind` a question it answers `None` to for a
-    // backend it does not recognize. Otherwise a typo'd `backend` is diagnosed as a browser login
-    // and the user is sent to run the command again without the flag, only to meet the real error
-    // then. `run_add` validates first too.
-    let backend = validate_backend(&account.backend)?;
+    // The terms refuse a `backend` that names none, ahead of the guard below, which has no answer
+    // for one: a typo'd `backend` diagnosed as a browser login would send the user to run the
+    // command again without the flag, only to meet the real error then. `run_add` validates first
+    // too.
+    let began = LoginTerms::of(account)?;
+    let backend = began.backend();
     // `acquire_credential` ignores the flag for a backend that logs in through the browser, and a
     // script piping a key to one would hang on an OAuth flow it cannot see. The account names its
     // backend, so this is answerable before anything opens.
-    if api_key_stdin && !matches!(credential_kind(backend), CredentialKind::ApiKey) {
+    if api_key_stdin && backend.is_subscription() {
         return Err(meka_base::error::MekaError::AccountCredentialKind {
             account: name.to_string(),
             backend: backend.name().to_string(),
@@ -256,15 +237,7 @@ async fn run_login(
         }
         .into());
     }
-    let began = LoginTerms::of(account);
-    let credential = acquire_credential(
-        backend,
-        api_key_stdin,
-        account.client_id.as_deref(),
-        account.oauth_token_url.as_deref(),
-        account.base_url.as_deref(),
-    )
-    .await?;
+    let credential = acquire_credential(api_key_stdin, &began).await?;
     // Against the file as it stands once the person is done, which the browser step may have
     // given minutes to change.
     commit_login(
@@ -391,33 +364,19 @@ fn report_orphaned_accounts(orphans: &[String]) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Acquire a credential for `backend`: run the OAuth flow for OAuth backends, or read an API key
-/// (from stdin when `api_key_stdin`, else an interactive prompt) for key backends.
+/// Acquire a credential for the backend `terms` names: run the OAuth flow for OAuth backends, or
+/// read an API key (from stdin when `api_key_stdin`, else an interactive prompt) for key backends.
 async fn acquire_credential(
-    backend: config::Backend,
     api_key_stdin: bool,
-    client_id: Option<&str>,
-    // The account's `oauth_token_url`, or `None` for the backend's own. Threaded for the same
-    // reason `client_id` is: a value that overrides a constant has to override it everywhere the
-    // constant appears, the mint included.
-    oauth_token_url: Option<&str>,
-    // The account's `base_url`, or `None` for the backend's own: where a login that ends on a
-    // request to the account's endpoint sends it.
-    base_url: Option<&str>,
+    // What a browser login is made on: a value of the account's that overrides a constant has to
+    // override it everywhere the constant appears, the mint included.
+    terms: &LoginTerms,
 ) -> anyhow::Result<AuthCredential> {
-    match credential_kind(backend) {
+    match credential_kind(terms.backend()) {
         CredentialKind::ClaudeLogin
         | CredentialKind::ChatGptLogin
         | CredentialKind::GoogleAiLogin => {
-            browser_login(
-                backend,
-                client_id,
-                oauth_token_url,
-                base_url,
-                BROWSER_LOGIN_WAIT,
-                &crate::cli::TerminalLogin,
-            )
-            .await
+            browser_login(terms, BROWSER_LOGIN_WAIT, &crate::cli::TerminalLogin).await
         }
         CredentialKind::ApiKey => {
             let key = match crate::cli::read_secret_from_stdin(api_key_stdin, "API key")? {

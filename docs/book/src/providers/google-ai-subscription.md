@@ -37,11 +37,14 @@ on a local port, so the browser can be on another machine.
 Once the code is exchanged, Meka refreshes the token at once, as the client does, and asks Cloud
 Code for the account's project, which every later request names. An account that has never
 signed in with the Antigravity CLI has none, and Meka does not set one up: the login is refused
-and keeps no credential. Sign in with the Antigravity CLI once, then run
-`meka account login <name>`.
+and keeps no credential. A refused `meka account add` records no account either, so sign in with
+the Antigravity CLI once and run the same `meka account add` again. For an account that is
+already configured, the command is `meka account login <name>`.
 
 The access token lasts an hour. Meka refreshes it before it expires, and once more when Cloud
-Code rejects it; the refresh token is not rotated, so it stays the same across refreshes.
+Code rejects it; the refresh token is not rotated, so it stays the same across refreshes. When the
+account is signed in to again while a turn runs on it, the turn ends once its own token is due or
+rejected, and the next turn uses the new login.
 
 ```toml
 default_profile = "work"
@@ -63,8 +66,9 @@ the ids the account does have, so a mistyped id never reaches the endpoint. `mek
 suggests `gemini-4-neon-high`.
 
 The tier is chosen by choosing the model, so this backend reads no
-[`effort`](../configuration/config-file.md#effort): `meka profile add` does not ask for one, and
-the key is refused on a profile here.
+[`effort`](../configuration/config-file.md#effort): `meka profile add` does not ask for one and
+refuses `--effort`, `meka profile set` refuses the key, and an `effort` written into `config.toml`
+by hand is reported at startup and never sent.
 
 The roster also lists the Claude models the subscription includes. Meka sends such a request as
 the client labels its own, and nothing more about them has been tested.
@@ -92,7 +96,8 @@ A key the backend does not read is reported at startup and refused by `meka prof
 `meka account usage` and `/usage` show the account's quota summary: one window per limit of each
 model group, labeled by both (`Gemini Models: 5h`, `Gemini Models: weekly`), with the share used
 and when it resets.
-`meka account whoami` shows the Google address and the plan (`Google AI Pro`).
+`meka account whoami` shows the Google address and the plan (`Google AI Pro`). An account with a
+`base_url` shows the plan and no address, since its token is sent to no other host.
 
 A `429` whose error names `QUOTA_EXHAUSTED` or `INSUFFICIENT_G1_CREDITS_BALANCE` ends the turn as
 the account being out of quota, which a profile's
@@ -157,12 +162,23 @@ follows in the next user content, since a function response holds text alone.
 **Streaming:** SSE, always. A non-streaming completion folds the stream internally.
 
 Tools are declared as Gemini's `Schema`, not JSON Schema: types in upper case, size limits and
-`enum` values as strings, a list of types as alternatives (`anyOf`), a `$ref` inlined, and every key
-that message has no field for (`additionalProperties` among them) left out. The endpoint rejects a
-whole request over one declaration it faults, so what it would fault is left out as well: a value
-of another JSON type than its field's, `items` on anything but an array, `properties` and `required`
-on anything but an object, a required name no property declares. An array that says nothing of its
-items takes any. A reference that leads back to itself is declared as a plain object. So are the
+`enum` values as strings, a list of types as alternatives (`anyOf`), and every key that message has
+no field for (`additionalProperties` among them) left out. A `$ref` into the schema's own document
+is replaced by what it names, a definition or any other schema the document holds, and the keys
+beside it apply with the definition's: the properties of both are declared, one that both name
+with what each says of it, and what either requires is required. Of two `enum` lists the values in
+both stand, of two bounds the tighter, `null` is ruled out where either states a single type or an
+`enum` without it, and any other key beside the reference stands over the definition's. The members
+of an `allOf` are folded into one schema the same way. A reference to another document, or by an
+anchor's name (`#name`), is left out.
+
+The endpoint rejects a whole request over one declaration it faults, so what it would fault is left
+out as well: a value of another JSON type than its field's, `items` on anything but an array,
+`properties` and `required` on anything but an object, a required name no property declares. An
+array that says nothing of its items takes any.
+
+A reference that leads back to itself is not followed again: it is declared by the type its
+definition states and the keys beside it, with nothing of what the definition holds. So are the
 deepest references of a schema whose definitions, written in place of every reference, would pass a
 bound (64 KiB, or four times the schema's own size where that is more): the nearest are followed
 first, and the properties around a reference keep their own types.

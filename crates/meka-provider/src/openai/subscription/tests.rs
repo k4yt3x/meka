@@ -1143,7 +1143,7 @@ async fn a_rejection_forces_one_refresh_despite_a_valid_expiry() {
     assert_eq!(token, "stale");
     assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 0);
 
-    provider.note_credential_rejected(None).await;
+    provider.credential.note_rejected(None).await;
     let (token, account_id) = provider
         .ensure_valid_credential()
         .await
@@ -1167,6 +1167,69 @@ async fn a_rejection_forces_one_refresh_despite_a_valid_expiry() {
         1,
         "no second refresh: the new expiry is trusted again"
     );
+}
+
+/// A token the backend rejects again once it has been refreshed is past what a refresh mends: the
+/// request fails naming the login that does, in the backend's words, and is not sent a third time.
+#[tokio::test]
+async fn a_token_rejected_again_after_its_refresh_names_the_login() {
+    use crate::credential::testing::ScriptedEndpoint;
+
+    let endpoint = ScriptedEndpoint::answering(&[
+        ("401 Unauthorized", r#"{"detail":"Unauthorized"}"#),
+        (
+            "200 OK",
+            r#"{"access_token":"fresh","refresh_token":"refresh-next"}"#,
+        ),
+        ("401 Unauthorized", r#"{"detail":"Still unauthorized"}"#),
+    ])
+    .await;
+    let provider = ChatGptSubscriptionProvider::from_settings(
+        crate::ProviderBuilder::new(
+            meka_base::config::Backend::ChatGptSubscription,
+            credential_for_test(),
+            "gpt-5".to_string(),
+        )
+        .base_url(Some(endpoint.base_url.clone()))
+        .oauth_token_url(Some(endpoint.token_url()))
+        .token_store(None)
+        .credential_key(Some("work".to_string())),
+    )
+    .expect("provider");
+
+    let error = match provider.fetch_usage().await {
+        Ok(_) => panic!("a token rejected twice fails the request"),
+        Err(error) => error,
+    };
+
+    assert!(
+        matches!(&error, MekaError::AccountLoginSpent { account, message }
+            if account == "work" && message.contains("Still unauthorized")),
+        "{error:?}"
+    );
+    let sent: Vec<(String, Option<String>)> = endpoint
+        .requests()
+        .into_iter()
+        .map(|request| {
+            let bearer = request
+                .headers
+                .into_iter()
+                .find(|(name, _)| name.eq_ignore_ascii_case("authorization"))
+                .map(|(_, value)| value);
+            (request.line, bearer)
+        })
+        .collect();
+    let usage = |bearer: &str| {
+        (
+            "GET /backend-api/wham/usage".to_string(),
+            Some(format!("Bearer {bearer}")),
+        )
+    };
+    assert_eq!(sent, [
+        usage("access-test"),
+        ("POST /token".to_string(), None),
+        usage("fresh"),
+    ]);
 }
 
 /// Two requests rejected in the same window both get the replacement, for one refresh. With a
@@ -1204,8 +1267,8 @@ async fn two_rejections_of_one_token_cost_one_refresh_and_both_get_the_new_one()
     .expect("provider");
 
     // Two request sites, both rejected for "stale".
-    provider.note_credential_rejected(None).await;
-    provider.note_credential_rejected(None).await;
+    provider.credential.note_rejected(None).await;
+    provider.credential.note_rejected(None).await;
     let (first, second) = tokio::join!(
         provider.ensure_valid_credential(),
         provider.ensure_valid_credential()
@@ -1257,7 +1320,8 @@ async fn a_late_rejection_of_a_replaced_token_does_not_refresh_the_replacement()
 
     // Request A, rejected for "stale", refreshes.
     provider
-        .note_credential_rejected(Some("Bearer stale"))
+        .credential
+        .note_rejected(Some("Bearer stale"))
         .await;
     let (token, _) = provider
         .ensure_valid_credential()
@@ -1268,7 +1332,8 @@ async fn a_late_rejection_of_a_replaced_token_does_not_refresh_the_replacement()
 
     // Request B, sent on "stale" before the refresh, has its rejection land after it.
     provider
-        .note_credential_rejected(Some("Bearer stale"))
+        .credential
+        .note_rejected(Some("Bearer stale"))
         .await;
     let (token, _) = provider
         .ensure_valid_credential()
@@ -1319,7 +1384,8 @@ async fn a_late_rejection_of_an_old_token_keeps_a_live_rejection_of_the_current_
     .expect("provider");
 
     provider
-        .note_credential_rejected(Some("Bearer stale"))
+        .credential
+        .note_rejected(Some("Bearer stale"))
         .await;
     let (token, _) = provider
         .ensure_valid_credential()
@@ -1330,10 +1396,12 @@ async fn a_late_rejection_of_an_old_token_keeps_a_live_rejection_of_the_current_
 
     // The replacement is rejected by a request that carried it; then the old rejection lands.
     provider
-        .note_credential_rejected(Some("Bearer fresh-access"))
+        .credential
+        .note_rejected(Some("Bearer fresh-access"))
         .await;
     provider
-        .note_credential_rejected(Some("Bearer stale"))
+        .credential
+        .note_rejected(Some("Bearer stale"))
         .await;
     provider
         .ensure_valid_credential()

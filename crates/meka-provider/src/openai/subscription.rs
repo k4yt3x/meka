@@ -78,8 +78,8 @@ fn codex_user_agent(os: &os_info::Info) -> String {
 /// The `chatgpt-subscription` backend: one profile's model and the OAuth credential it bills.
 pub(crate) struct ChatGptSubscriptionProvider {
     client: reqwest::Client,
-    /// The token, its refresh gate, the rejected slot and the row, in the one machine both
-    /// subscription backends run.
+    /// The token, its refresh gate, the rejected slot and the row, in the one machine every
+    /// subscription backend runs.
     credential: crate::credential::SubscriptionCredential,
     base_url: String,
     /// What `base_url` names, settled once so every request path appends to it the same way.
@@ -259,15 +259,6 @@ impl ChatGptSubscriptionProvider {
         let response_text = self.fetch_json_endpoint(self.usage_url(), "usage").await?;
         serde_json::from_str(&response_text)
             .map_err(|error| MekaError::Provider(format!("invalid Codex usage JSON: {error}")))
-    }
-
-    /// Record that the backend rejected the bearer a request carried, so every credential read
-    /// until it is replaced refreshes it instead of trusting the stored expiry.
-    async fn note_credential_rejected(&self, sent_authorization: Option<&str>) {
-        tracing::warn!(
-            "chatgpt-subscription rejected the access token; refreshing it and retrying once"
-        );
-        self.credential.note_rejected(sent_authorization).await;
     }
 
     /// GET one of the account endpoints (usage, profile) as text, with the one retry after a 401
@@ -493,17 +484,9 @@ impl super::responses_wire::ResponsesBackend for ChatGptSubscriptionProvider {
     }
 }
 
-#[async_trait]
 impl crate::credential::RefreshesCredential for ChatGptSubscriptionProvider {
-    /// Sent once more after a 401, on a credential refreshed for the purpose. A second rejection
-    /// gets the login remedy instead.
-    async fn refresh_after_rejection(&self, sent_authorization: Option<&str>) -> bool {
-        self.note_credential_rejected(sent_authorization).await;
-        true
-    }
-
-    fn with_login_remedy(&self, error: MekaError) -> MekaError {
-        crate::credential::with_login_remedy(error, self.credential.account())
+    fn subscription_credential(&self) -> Option<&crate::credential::SubscriptionCredential> {
+        Some(&self.credential)
     }
 }
 
@@ -767,7 +750,7 @@ fn codex_window_label(limit_window_seconds: Option<i64>, fallback: &str) -> Stri
 /// What a `chatgpt-subscription` account's `base_url` names, which decides what this backend
 /// appends to it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ChatGptBaseUrlShape {
+pub(crate) enum ChatGptBaseUrlShape {
     /// A root whose path has neither a `backend-api` nor a `codex` segment (`https://chatgpt.com`,
     /// or a proxy forwarding from any other prefix): Meka appends `/backend-api/codex/responses`
     /// for turns and `/backend-api/wham/...` for the account endpoints.
@@ -779,10 +762,11 @@ pub enum ChatGptBaseUrlShape {
 
 /// Classify a `base_url`, refusing every shape the appended paths would not reach.
 ///
-/// One definition for `meka account add` and for building the provider, so a URL the first
-/// accepts is one the second can use. Judged on path segments rather than substrings, so a host
-/// named `codex.example.com` is not routed as if its path already ended in `/codex`.
-pub fn chatgpt_base_url_shape(base_url: &str) -> Result<ChatGptBaseUrlShape> {
+/// One definition for the doors that add an account or log one in ([`crate::check_base_url`])
+/// and for building the provider, so a URL those accept is one the provider can use. Judged on
+/// path segments rather than substrings, so a host named `codex.example.com` is not routed as if
+/// its path already ended in `/codex`.
+pub(crate) fn chatgpt_base_url_shape(base_url: &str) -> Result<ChatGptBaseUrlShape> {
     let normalized = crate::normalize_base_url(base_url);
     let segments: Vec<String> = reqwest::Url::parse(&normalized)
         .ok()
@@ -795,10 +779,7 @@ pub fn chatgpt_base_url_shape(base_url: &str) -> Result<ChatGptBaseUrlShape> {
             })
         })
         .ok_or_else(|| {
-            MekaError::Installation(format!(
-                "`base_url` '{base_url}' is not a URL the chatgpt-subscription backend can build \
-                 requests on"
-            ))
+            crate::no_url_to_build_on(meka_base::config::Backend::ChatGptSubscription, base_url)
         })?;
     let is_reserved = |segment: &String| segment == "backend-api" || segment == "codex";
     let reserved_count = segments

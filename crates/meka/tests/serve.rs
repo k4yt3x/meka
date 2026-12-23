@@ -25926,6 +25926,35 @@ fn spawn_token_endpoint(bundle: &'static str) -> (String, std::sync::mpsc::Recei
     (format!("http://127.0.0.1:{port}/token"), rx)
 }
 
+/// A login over HTTP is not begun on a `base_url` the account's backend cannot build requests on,
+/// which an account written by hand passed no add to be refused for: the begin is answered with
+/// the refusal and no URL to authorize at, where the code would be spent before the request the
+/// login ends on found the endpoint out.
+#[test]
+fn an_account_login_is_not_begun_on_an_unusable_base_url() {
+    let harness = ServeTestHarness::spawn_bare(
+        "[accounts.g]\nbackend = \"google-ai-subscription\"\nbase_url = \"127.0.0.1:1\"\n",
+        "",
+        mock_simple_turn(),
+        "sk_test_token",
+        &["config:r", "config:w"],
+    );
+    let response = harness
+        .request(reqwest::Method::POST, "/v1/accounts/g/login")
+        .json(&serde_json::json!({}))
+        .send()
+        .expect("send");
+    let status = response.status().as_u16();
+    let body = response.json::<serde_json::Value>().unwrap_or_default();
+    assert_eq!(status, 422, "{body}");
+    assert_eq!(
+        body["detail"],
+        "`base_url` '127.0.0.1:1' is not a URL the google-ai-subscription backend can build \
+         requests on"
+    );
+    assert!(body.get("authorization_url").is_none(), "{body}");
+}
+
 /// A browser login commits only while the file states the account as the login began on it:
 /// one whose client moved meanwhile, by hand, is refused at the completion and stores nothing,
 /// and one renamed meanwhile is ended with the rename, so no credential lands under a name no

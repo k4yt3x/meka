@@ -97,27 +97,14 @@ impl OpenAiChatCompletionsProvider {
         tools: &[ToolDefinition],
         stream: bool,
     ) -> Result<(String, Option<meka_base::ports::Notice>)> {
-        match self.max_request_bytes {
-            Some(max_request_bytes) => {
-                crate::budget::fit_body_to_budget(messages, max_request_bytes, None, |messages| {
-                    crate::budget::serialize_body(&self.build_request_body(
-                        system_prompt,
-                        messages,
-                        tools,
-                        stream,
-                    ))
-                })
-            }
-            None => Ok((
-                crate::budget::serialize_body(&self.build_request_body(
-                    system_prompt,
-                    messages,
-                    tools,
-                    stream,
-                ))?,
-                None,
-            )),
-        }
+        crate::budget::fit_body_to_budget(messages, self.max_request_bytes, None, |messages| {
+            crate::budget::serialize_body(&self.build_request_body(
+                system_prompt,
+                messages,
+                tools,
+                stream,
+            ))
+        })
     }
 
     /// The request body: the conversation as Chat Completions messages, the tools, and the
@@ -516,13 +503,10 @@ impl Provider for OpenAiChatCompletionsProvider {
     ) -> Result<crate::Completion> {
         // An endpoint may answer only a stream, so a session whose turns stream asks this way too.
         if request.streaming {
-            let (event_sender, event_receiver) = mpsc::channel::<StreamEvent>(1024);
-            let (streamed, folded) = tokio::join!(
-                self.stream(request, event_sender, cancellation),
-                crate::aggregate_stream(event_receiver),
-            );
-            streamed?;
-            return Ok(folded);
+            return crate::complete_by_streaming(|event_sender| {
+                self.stream(request, event_sender, cancellation)
+            })
+            .await;
         }
         let CompletionRequest {
             system_prompt,
@@ -569,7 +553,7 @@ impl Provider for OpenAiChatCompletionsProvider {
         Ok(crate::Completion {
             message,
             stop,
-            model: response_model(&response_json),
+            model: crate::response_model(&response_json),
             usage,
             response_fields: response_json
                 .as_object()
@@ -592,16 +576,7 @@ impl Provider for OpenAiChatCompletionsProvider {
         } = request;
         let (body_json, redaction_notice) =
             self.request_body_within_budget(system_prompt, messages, tools, true)?;
-        // A send error here means the consumer hung up already, which the SSE driver reports
-        // itself.
-        if let Some(notice) = redaction_notice
-            && event_sender
-                .send(StreamEvent::Notice(notice))
-                .await
-                .is_err()
-        {
-            tracing::trace!("stream event receiver dropped");
-        }
+        crate::forward_notice(redaction_notice, &event_sender).await;
 
         let response = crate::credential::send_with_one_refresh(
             self,
@@ -1023,7 +998,7 @@ async fn handle_stream_chunk(
     }
 
     if !stream.model_named
-        && let Some(model) = response_model(data)
+        && let Some(model) = crate::response_model(data)
     {
         stream.model_named = true;
         if event_sender.send(StreamEvent::Model(model)).await.is_err() {
@@ -1222,14 +1197,6 @@ async fn handle_stream_chunk(
     }
 
     ChunkOutcome::Continue
-}
-
-/// The model a reply or a chunk names, when it names one.
-fn response_model(data: &serde_json::Value) -> Option<String> {
-    data.get("model")
-        .and_then(|model| model.as_str())
-        .filter(|model| !model.is_empty())
-        .map(str::to_string)
 }
 
 fn parse_openai_stop_reason(reason: &str) -> StopReason {
