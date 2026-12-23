@@ -1249,6 +1249,86 @@ async fn a_turns_position_is_on_every_request_and_on_the_row() {
     assert_eq!(row.turn_position, first);
 }
 
+/// A sub-agent's requests say which run of its conversation they are of, numbered once as the run
+/// opens: one more than the turns its session has on record. Every request of a run says the one
+/// number, whatever the run has appended by then: a round's results, and a steer that lands as a
+/// reply ends, which reads as a turn's opening in the conversation and is none on record, so the
+/// run after is the next. A session of its own says none: its turns have a position.
+#[tokio::test]
+async fn a_worker_s_requests_say_which_run_of_its_conversation_they_are_of() {
+    use meka_provider::mock::MockStopReason;
+
+    let steered = CancellationToken::new();
+    let (mut agent, provider, store, session_id, _recorder) = agent_with_session(vec![
+        tool_round(vec![call("call-0", "no_such_tool", serde_json::json!({}))]),
+        text_round("looked into it"),
+        vec![
+            MockEvent::Hold {
+                gate: steered.clone(),
+            },
+            MockEvent::Text {
+                text: "the rest".to_string(),
+            },
+            MockEvent::MessageEnd {
+                stop_reason: MockStopReason::EndTurn,
+            },
+        ],
+        text_round("narrowed"),
+        text_round("and that"),
+    ])
+    .await;
+    agent.role = crate::AgentRole::Worker(crate::WorkerLineage {
+        prompt_id: None,
+        parent_agent_id: None,
+        root_session_id: None,
+    });
+    let mut messages = Conversation::new();
+    ask(&agent, &mut messages, "look into it", Vec::new())
+        .await
+        .expect("the first run");
+    // The second run's reply is held until a steer is written, so the steer lands as it ends.
+    let steer = async {
+        provider.streams_reach(3).await;
+        let steer = NewInboxItem::from_parts(
+            session_id,
+            InboxClass::Steer,
+            Some("test".to_string()),
+            "narrow it to 2026",
+        )
+        .expect("item");
+        store.inbox_store().enqueue(steer).await.expect("enqueue");
+        steered.cancel();
+    };
+    let (second, ()) = tokio::join!(
+        ask(&agent, &mut messages, "and the rest?", Vec::new()),
+        steer
+    );
+    second.expect("the second run");
+    ask(&agent, &mut messages, "and that one?", Vec::new())
+        .await
+        .expect("the third run");
+
+    let runs: Vec<_> = provider
+        .streams()
+        .iter()
+        .map(|request| request.worker_run)
+        .collect();
+    assert_eq!(runs.len(), 5, "{runs:?}");
+    assert_eq!(runs[..2], [Some(1), Some(1)], "the task and its tool round");
+    assert_eq!(
+        runs[2..4],
+        [Some(2), Some(2)],
+        "the follow-up, before the steer and after it"
+    );
+    assert_eq!(runs[4], Some(3), "the steer was no run: {runs:?}");
+
+    let (root, of_the_root, ..) = agent_with_session(vec![text_round("ok")]).await;
+    ask(&root, &mut Conversation::new(), "hello", Vec::new())
+        .await
+        .expect("a session's own turn");
+    assert_eq!(of_the_root.streams()[0].worker_run, None);
+}
+
 /// The session's tools as its next requests name them, with a registry that holds
 /// `memory_read` and the agent its session's row.
 async fn agent_with_a_tool(

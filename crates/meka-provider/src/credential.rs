@@ -981,6 +981,7 @@ pub(crate) mod testing {
         pub(crate) line: String,
         /// Every header but `host` and `content-length`, as sent and in the order sent.
         pub(crate) headers: Vec<(String, String)>,
+        /// The body as text, read out of its gzip where the request states one.
         pub(crate) body: String,
     }
 
@@ -1033,6 +1034,20 @@ pub(crate) mod testing {
                             let body_start = head_end + 4;
                             if request.len() >= body_start + length {
                                 let body = &request[body_start..body_start + length];
+                                let gzipped = all.iter().any(|(name, value)| {
+                                    name.eq_ignore_ascii_case("content-encoding") && value == "gzip"
+                                });
+                                let body = if gzipped {
+                                    let mut plain = Vec::new();
+                                    std::io::Read::read_to_end(
+                                        &mut flate2::read::GzDecoder::new(body),
+                                        &mut plain,
+                                    )
+                                    .expect("a gzipped body");
+                                    plain
+                                } else {
+                                    body.to_vec()
+                                };
                                 break Some(ReceivedRequest {
                                     line,
                                     headers: all
@@ -1042,7 +1057,7 @@ pub(crate) mod testing {
                                                 && !name.eq_ignore_ascii_case("content-length")
                                         })
                                         .collect(),
-                                    body: String::from_utf8_lossy(body).to_string(),
+                                    body: String::from_utf8_lossy(&body).to_string(),
                                 });
                             }
                         };

@@ -424,9 +424,8 @@ pub struct ProviderRegistry {
     /// process never uses is never seeded.
     pub(super) device_ids: std::sync::Mutex<std::collections::HashMap<String, String>>,
     /// What this process keeps of each `google-ai-subscription` account, begun on the first use
-    /// of the login the account is on: the session id its requests carry and the conversations it
-    /// has announced. Here and not on a provider, which is rebuilt each time its credential is
-    /// refreshed.
+    /// of the login the account is on: the conversations it has announced. Here and not on a
+    /// provider, which is rebuilt each time its credential is refreshed.
     pub(super) login_sessions: std::sync::Mutex<
         std::collections::HashMap<String, Arc<crate::google::subscription::LoginSession>>,
     >,

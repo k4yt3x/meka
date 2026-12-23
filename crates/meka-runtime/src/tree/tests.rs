@@ -9632,8 +9632,8 @@ async fn a_worker_is_nudged_on_its_own_list_and_its_parent_sees_none_of_it() {
 /// A spawn, a follow-up and a delete through the runtime: the spawn reports what the sub-agent
 /// said under its id, at the level it asked for below its root's; its spend is its root's and
 /// its turn is not one of its root's turns; its row records what its turn measured, and the
-/// follow-up's request is gauged at that, on the history of its first turn; the delete takes its
-/// row and leaves its root's.
+/// follow-up's request is gauged at that, on the history of its first turn and as the second of its
+/// runs; the delete takes its row and leaves its root's.
 #[tokio::test(start_paused = true)]
 async fn spawn_followup_and_delete_round_trip() {
     let install = Install::new();
@@ -9746,6 +9746,11 @@ async fn spawn_followup_and_delete_round_trip() {
         followed_up.contains("[Context budget]") && followed_up.contains("~12k"),
         "the follow-up is gauged at the row's 12,345 tokens: {followed_up}"
     );
+    // Each run is numbered by the turns its own session has on record when it opens.
+    assert_eq!([requests[0].worker_run, requests[1].worker_run], [
+        Some(1),
+        Some(2)
+    ]);
     // Its own history carried into the second turn rather than starting over: its log holds both
     // tasks and the first answer.
     let transcript = format!("{:?}", store.load_events(child).await.expect("its log"));

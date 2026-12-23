@@ -407,8 +407,7 @@ pub struct Attribution {
     /// The session of the conversation the request belongs to: the one above, or for a worker's
     /// request the session at the root of its family. A Claude subscription request names it as
     /// its session (`X-Claude-Code-Session-Id`, `metadata.user_id.session_id`), which Claude Code
-    /// keeps one of for a conversation and its sub-agents alike, and a Google AI subscription
-    /// request as its root cascade.
+    /// keeps one of for a conversation and its sub-agents alike.
     pub root_session_id: Option<Uuid>,
     /// Who opened the turn this request belongs to, which a Claude subscription reports as
     /// `cc_turn_origin`. A compaction has none.
@@ -418,6 +417,13 @@ pub struct Attribution {
     /// the one before it. A compaction has none, and neither does a turn of a session that numbers
     /// nothing.
     pub turn_position: Option<meka_base::stats::TurnPosition>,
+    /// On a worker's turn, which run of its conversation the turn is, from one: one more than the
+    /// turns its session had on record when this one began, which `[session].turn_retention`
+    /// thins, and the same on every request of the turn. A worker's turn has no position above,
+    /// and a Google AI subscription request past the first run names the execution before it by
+    /// this. A compaction's request has none, and neither has a turn whose session's record could
+    /// not be read.
+    pub worker_run: Option<u64>,
     /// Set on a compaction's own requests: what set it going, for the compaction headers.
     pub compaction: Option<CompactionKind>,
     /// Set on the first request of the conversation after a compaction: what set that compaction

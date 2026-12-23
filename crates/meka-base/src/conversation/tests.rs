@@ -1474,8 +1474,8 @@ fn rewind_drops_whole_turns_and_snaps_to_a_user_boundary() {
 }
 
 /// A nudge is a user-role message the loop writes inside the model's turn, so it must not be
-/// where a rewind cuts, a turn label starts, or a worker's turn count steps; a tool round's
-/// envelope never was. Both stay prompts to the model, which is what a compaction splits on.
+/// where a rewind cuts or a turn label starts; a tool round's envelope never was. Both stay
+/// prompts to the model, which is what a compaction splits on.
 #[test]
 fn a_nudge_continues_the_turn_it_answers() {
     let checklist_nudge = Message::nudge_message(

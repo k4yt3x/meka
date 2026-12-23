@@ -1,7 +1,7 @@
 //! The envelope is held to the generate requests of the Antigravity CLI 1.6.1's session captured on
 //! 2026-12-20: `007`, a conversation's first, `008`, the one after its tool round, and `009`, its
 //! second prompt's. What names that session is made up here, in the shapes the client's have: the
-//! conversation's ids, the process's session id and the call's id.
+//! conversation's ids and the call's id.
 
 use meka_base::conversation::{NudgeKind, ToolResultContent};
 use serde_json::json;
@@ -20,7 +20,6 @@ fn captured_ids() -> Ids {
     let cascade = CASCADE.parse().expect("a uuid");
     Ids {
         cascade,
-        root_cascade: cascade,
         trajectory: TRAJECTORY.parse().expect("a uuid"),
     }
 }
@@ -36,8 +35,7 @@ fn captured_envelope(ids: &Ids, now_millis: i64) -> Envelope<'_> {
         max_output_tokens: Some(262_144),
         thinking_level: Some(3),
         ids,
-        turn: Some(1),
-        process_session: "1151484632704902557",
+        execution: Some(1),
         now_millis,
         replays_signatures_from: Some("https://daily-cloudcode-pa.googleapis.com"),
     }
@@ -173,7 +171,7 @@ fn the_body_is_keyed_and_worded_as_the_client_s_first_request() {
     );
     assert!(
         serialized.ends_with(
-            r#","labels":{"cascade_id":"9467cf17-67d0-4867-8b41-a04852aa6405","last_step_index":"0","model_enum":"MODEL_PLACEHOLDER_M532","request_id":"6e2a661a-4ab2-4324-ac24-39130acd0614-0","root_cascade_id":"9467cf17-67d0-4867-8b41-a04852aa6405","trajectory_id":"6e2a661a-4ab2-4324-ac24-39130acd0614","trajectory_source":"CORTEX_TRAJECTORY_SOURCE_CLI","used_claude":"false","used_claude_conservative":"false","used_non_gemini_model":"false"},"generationConfig":{"maxOutputTokens":262144,"thinkingConfig":{"includeThoughts":true,"thinkingLevel":"HIGH"}},"sessionId":"1151484632704902557"},"model":"gemini-4-neon-high","userAgent":"antigravity","requestType":"agent"}"#
+            r#","labels":{"cascade_id":"9467cf17-67d0-4867-8b41-a04852aa6405","last_step_index":"0","model_enum":"MODEL_PLACEHOLDER_M532","request_id":"6e2a661a-4ab2-4324-ac24-39130acd0614-0","root_cascade_id":"9467cf17-67d0-4867-8b41-a04852aa6405","trajectory_id":"6e2a661a-4ab2-4324-ac24-39130acd0614","trajectory_source":"CORTEX_TRAJECTORY_SOURCE_CLI","used_claude":"false","used_claude_conservative":"false","used_non_gemini_model":"false"},"generationConfig":{"maxOutputTokens":262144,"thinkingConfig":{"includeThoughts":true,"thinkingLevel":"HIGH"}},"sessionId":"3006968959769326650"},"model":"gemini-4-neon-high","userAgent":"antigravity","requestType":"agent"}"#
         ),
         "{serialized}"
     );
@@ -267,18 +265,18 @@ fn the_step_and_the_request_number_count_the_conversation() {
     );
 }
 
-/// From a conversation's second turn on, the labels name the execution of the turn before, after
-/// `cascade_id` as `009` holds it: an id that follows from the session and the turn's number, so
-/// every request of one turn names the same, whatever a compaction left of the conversation. A
-/// request no turn makes, and a first turn's, name none.
+/// From a conversation's second execution on, the labels name the one before, after `cascade_id`
+/// as `009` holds it: an id that follows from the session and the execution's number, so every
+/// request of one execution names the same, whatever a compaction left of the conversation. A
+/// request of no execution, and one of the first, name none.
 #[test]
-fn the_labels_name_the_turn_before_from_the_second_on() {
+fn the_labels_name_the_execution_before_from_the_second_on() {
     let ids = captured_ids();
     let conversation = captured_conversation();
-    let labels_of = |turn: Option<u64>, messages: &[Message]| {
+    let labels_of = |execution: Option<u64>, messages: &[Message]| {
         body(
             &Envelope {
-                turn,
+                execution,
                 ..captured_envelope(&ids, 0)
             },
             "",
@@ -288,12 +286,12 @@ fn the_labels_name_the_turn_before_from_the_second_on() {
             .clone()
     };
 
-    for turn in [None, Some(0), Some(1)] {
+    for execution in [None, Some(0), Some(1)] {
         assert!(
-            labels_of(turn, &conversation)
+            labels_of(execution, &conversation)
                 .get("last_execution_id")
                 .is_none(),
-            "{turn:?}"
+            "{execution:?}"
         );
     }
 
@@ -306,7 +304,7 @@ fn the_labels_name_the_turn_before_from_the_second_on() {
         second["last_execution_id"],
         json!(ids.execution(1).to_string())
     );
-    // The turn numbers it, not what the request carries of the conversation.
+    // The execution's number names it, not what the request carries of the conversation.
     assert_eq!(
         labels_of(Some(2), &conversation[..1])["last_execution_id"],
         second["last_execution_id"]
@@ -460,21 +458,44 @@ fn the_labels_say_whose_model_the_conversation_runs_on() {
     );
 }
 
-/// A conversation's ids follow from its session: the cascade is the session, the root cascade the
-/// session at the root of its family, or the session itself, and the trajectory a random-looking
-/// UUID that is another for another session and for an execution.
+/// A conversation's ids follow from its session: the cascade is the session, which the labels name
+/// as its own root, and the trajectory a random-looking UUID that is another for another session
+/// and for an execution.
 #[test]
 fn a_conversation_s_ids_follow_from_its_session() {
     let session = Uuid::new_v4();
-    let root = Uuid::new_v4();
-    let ids = Ids::of(session, Some(root));
-    assert_eq!((ids.cascade, ids.root_cascade), (session, root));
+    let ids = Ids::of(session);
+    assert_eq!(ids.cascade, session);
     assert_eq!(ids.trajectory.get_version_num(), 4);
     assert_eq!(ids.trajectory.get_variant(), uuid::Variant::RFC4122);
     assert_ne!(ids.trajectory, session);
-    assert_ne!(ids.trajectory, Ids::of(root, None).trajectory);
+    assert_ne!(ids.trajectory, Ids::of(Uuid::new_v4()).trajectory);
     assert_ne!(ids.trajectory, ids.execution(1));
-    assert_eq!(Ids::of(session, None).root_cascade, session);
+
+    let labels =
+        &body(&captured_envelope(&ids, 0), "", &[user("Hello.")], None)["request"]["labels"];
+    assert_eq!(labels["cascade_id"], json!(session.to_string()));
+    assert_eq!(labels["root_cascade_id"], labels["cascade_id"]);
+}
+
+/// A conversation's `sessionId` is the 64-bit FNV-1a hash of its cascade id's text, the UUID in
+/// lowercase with its hyphens, read as a signed integer: the same in every process, another for
+/// another conversation, and negative where the hash's top bit is set. Pinned by what the
+/// algorithm's published parameters give for two made-up ids.
+#[test]
+fn a_session_id_is_the_hash_of_the_cascade_id_s_text() {
+    assert_eq!(
+        session_id(CASCADE.parse().expect("a uuid")),
+        "3006968959769326650"
+    );
+    assert_eq!(
+        session_id(
+            "11111111-2222-4333-8444-555555555555"
+                .parse()
+                .expect("a uuid")
+        ),
+        "-2179826075440019614"
+    );
 }
 
 /// The derivation is pinned by its value for one session: the first sixteen bytes of the SHA-256 of
@@ -482,7 +503,7 @@ fn a_conversation_s_ids_follow_from_its_session() {
 /// change to it would rename every conversation an installation has announced.
 #[test]
 fn a_derived_id_is_pinned_for_a_session() {
-    let ids = Ids::of(CASCADE.parse().expect("a uuid"), None);
+    let ids = Ids::of(CASCADE.parse().expect("a uuid"));
     assert_eq!(
         ids.trajectory.to_string(),
         "a12ea710-42e3-4fec-a639-50e5a53446b9"

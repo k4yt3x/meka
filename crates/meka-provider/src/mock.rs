@@ -313,6 +313,8 @@ pub(crate) struct RecordedStream {
     pub(crate) turn_origin: Option<meka_base::turn::TurnSource>,
     /// Where that prompt's turn stood, recorded for the same reason.
     pub(crate) turn_position: Option<meka_base::stats::TurnPosition>,
+    /// Which run of a worker's conversation the request belongs to, for the same reason.
+    pub(crate) worker_run: Option<u64>,
     /// The session the request named, for the same reason: a ChatGPT request sends it as its
     /// cache affinity, and a turn that reads it before the session exists sends none.
     pub(crate) session_id: Option<uuid::Uuid>,
@@ -335,6 +337,7 @@ pub struct StreamRequest {
     pub prompt_id: Option<uuid::Uuid>,
     pub turn_origin: Option<meka_base::turn::TurnSource>,
     pub turn_position: Option<meka_base::stats::TurnPosition>,
+    pub worker_run: Option<u64>,
     pub session_id: Option<uuid::Uuid>,
     pub root_session_id: Option<uuid::Uuid>,
     pub response_before_compaction: Option<crate::MainResponse>,
@@ -351,6 +354,7 @@ impl From<RecordedStream> for StreamRequest {
             prompt_id: recorded.prompt_id,
             turn_origin: recorded.turn_origin,
             turn_position: recorded.turn_position,
+            worker_run: recorded.worker_run,
             session_id: recorded.session_id,
             root_session_id: recorded.root_session_id,
             response_before_compaction: recorded.response_before_compaction,
@@ -728,6 +732,7 @@ impl Provider for MockProvider {
             prompt_id: attribution.prompt_id,
             turn_origin: attribution.turn_origin,
             turn_position: attribution.turn_position,
+            worker_run: attribution.worker_run,
             session_id: attribution.session_id,
             root_session_id: attribution.root_session_id,
             response_before_compaction: attribution.response_before_compaction(),

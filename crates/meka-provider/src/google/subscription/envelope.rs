@@ -1,8 +1,7 @@
 //! What Cloud Code wraps a `generateContent` request in, as the Antigravity CLI writes it: the ids
 //! that name the conversation and the request, the step count, the labels, the generation settings,
 //! the system instruction with the identity block it opens with, and the body in the client's key
-//! order. Pure: the clock, the session, the account's process session id and its roster entry are
-//! handed in.
+//! order. Pure: the clock, the session and the account's roster entry are handed in.
 
 use meka_base::conversation::{ContentBlock, Message, Role};
 use sha2::Digest;
@@ -32,30 +31,34 @@ const ANTHROPIC_MODEL_PROVIDER: &str = "MODEL_PROVIDER_ANTHROPIC";
 /// The ids a conversation's requests carry. The client mints a cascade id per conversation and a
 /// trajectory id beside it and stores both; Meka has the session's id and stores nothing more, so
 /// the cascade is the session and the trajectory is derived from it.
+///
+/// Every conversation is its own root, a sub-agent's included. The client's child conversation
+/// names its parent's as its root, and with that always carries `parent_cascade_id`,
+/// `subagent_type` and `inbound_edges`, the step of its sender that each message from another
+/// agent left at. Meka has no such steps: a sub-agent's task is its prompt and its answer a tool's
+/// result. A root other than the conversation without those labels is a request the client never
+/// sends (its session with a sub-agent captured on 2026-12-23), so a sub-agent's conversation goes
+/// as one the client would have begun for itself.
 pub(super) struct Ids {
-    /// The conversation: the session the request serves.
+    /// The conversation: the session the request serves, which the labels name as its own root.
     pub(super) cascade: Uuid,
-    /// The conversation at the root of the family: a sub-agent's requests name its root's.
-    pub(super) root_cascade: Uuid,
     /// The conversation's trajectory, which the request id, the labels and the announcement to
     /// Cloud Code name.
     pub(super) trajectory: Uuid,
 }
 
 impl Ids {
-    /// The ids of the conversation of `session`, whose family's root is `root_session` when it is
-    /// not the session itself.
-    pub(super) fn of(session: Uuid, root_session: Option<Uuid>) -> Self {
+    /// The ids of the conversation of `session`.
+    pub(super) fn of(session: Uuid) -> Self {
         Self {
             cascade: session,
-            root_cascade: root_session.unwrap_or(session),
             trajectory: derived_id(session, "trajectory", None),
         }
     }
 
-    /// The id of the conversation's `turn`th turn, counted from one: the client's execution.
-    fn execution(&self, turn: u64) -> Uuid {
-        derived_id(self.cascade, "execution", Some(turn))
+    /// The id of the conversation's `number`th execution, counted from one.
+    fn execution(&self, number: u64) -> Uuid {
+        derived_id(self.cascade, "execution", Some(number))
     }
 }
 
@@ -141,13 +144,12 @@ pub(super) struct Envelope<'a> {
     /// The roster's numeric thinking level for the model.
     pub(super) thinking_level: Option<u64>,
     pub(super) ids: &'a Ids,
-    /// The turn the request belongs to, counted from one; `None` where the session numbers no turn
-    /// for it: a compaction's request, every request of a worker's session, which stamps no turn
-    /// position, and every request of a session whose row numbers nothing. Such a request names
-    /// no execution before it: `last_execution_id` is left out.
-    pub(super) turn: Option<u64>,
-    /// The session id of the account's login in this process, a decimal integer.
-    pub(super) process_session: &'a str,
+    /// The execution the request belongs to, as the client counts one for each run of a
+    /// conversation, from one: a session's turn, or a sub-agent's run. `None` for a compaction's
+    /// request, for every request of a session whose row numbers nothing, and for a sub-agent's
+    /// run whose record could not be read. Such a request names no execution before it:
+    /// `last_execution_id` is left out.
+    pub(super) execution: Option<u64>,
     /// The request's time, in milliseconds since the Unix epoch.
     pub(super) now_millis: i64,
     /// The origin of the endpoint the request goes to, which alone gets its signatures back.
@@ -176,6 +178,22 @@ pub(super) fn opens_a_conversation(messages: &[Message]) -> bool {
     })
 }
 
+/// The `sessionId` of a conversation's requests, as the client computes it: the 64-bit FNV-1a
+/// hash of the cascade id's text, written as a signed decimal. Every request of the client's
+/// captured conversations that names a cascade carries the number of that cascade, a sub-agent's
+/// included (51 of 51, through 2026-12-23), so a conversation's is one number in every process.
+fn session_id(cascade: Uuid) -> String {
+    const OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
+    const PRIME: u64 = 0x0000_0100_0000_01b3;
+    let hash = cascade
+        .to_string()
+        .bytes()
+        .fold(OFFSET_BASIS, |hash, byte| {
+            (hash ^ u64::from(byte)).wrapping_mul(PRIME)
+        });
+    hash.cast_signed().to_string()
+}
+
 /// The `labels` of a request, keys in the client's order: what names the conversation, where the
 /// request stands in it by `tally`, and whose model it runs on.
 fn labels(envelope: &Envelope<'_>, tally: &Tally) -> serde_json::Map<String, serde_json::Value> {
@@ -197,11 +215,11 @@ fn labels(envelope: &Envelope<'_>, tally: &Tally) -> serde_json::Map<String, ser
         "cascade_id".into(),
         serde_json::json!(ids.cascade.to_string()),
     );
-    // From the conversation's second turn on, the execution of the turn before this one.
-    if let Some(turn) = envelope.turn.filter(|turn| *turn > 1) {
+    // From the conversation's second execution on, the one before this one.
+    if let Some(execution) = envelope.execution.filter(|execution| *execution > 1) {
         labels.insert(
             "last_execution_id".into(),
-            serde_json::json!(ids.execution(turn - 1).to_string()),
+            serde_json::json!(ids.execution(execution - 1).to_string()),
         );
     }
     labels.insert(
@@ -217,7 +235,7 @@ fn labels(envelope: &Envelope<'_>, tally: &Tally) -> serde_json::Map<String, ser
     );
     labels.insert(
         "root_cascade_id".into(),
-        serde_json::json!(ids.root_cascade.to_string()),
+        serde_json::json!(ids.cascade.to_string()),
     );
     labels.insert("trajectory_id".into(), serde_json::json!(trajectory));
     labels.insert(
@@ -299,7 +317,7 @@ pub(super) fn body(
     );
     request.insert(
         "sessionId".into(),
-        serde_json::json!(envelope.process_session),
+        serde_json::json!(session_id(ids.cascade)),
     );
 
     let mut body = serde_json::Map::new();

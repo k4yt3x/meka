@@ -50,26 +50,23 @@ const LOAD_CODE_ASSIST_BODY: &str = r#"{"metadata":{"ideType":"ANTIGRAVITY"}}"#;
 const NO_PROJECT: &str = "the account has no Cloud Code project; sign in with the Antigravity CLI \
                           once to set it up";
 
-/// One login's side of this process, as the client keeps one for its run. The registry keeps it
-/// for an account while the account stays on the login and hands it to each provider built for a
-/// profile on the account: a provider is rebuilt each time its credential is refreshed, and what
-/// is kept here outlasts one.
+/// What this process has announced to Cloud Code under one login. The registry keeps it for an
+/// account while the account stays on the login and hands it to each provider built for a profile
+/// on the account: a provider is rebuilt each time its credential is refreshed, and what is kept
+/// here outlasts one.
 pub(crate) struct LoginSession {
     /// The login the session is of. Another login under the account's name, another Google
-    /// identity perhaps, begins a session of its own: one id under both would tie them together.
+    /// identity perhaps, begins a session of its own: what one has announced, the other has not.
     login: LoginMark,
-    /// The session id every request of the login carries from this process.
-    id: String,
     /// The trajectories announced to Cloud Code under the login.
     announced: std::sync::Mutex<std::collections::HashSet<uuid::Uuid>>,
 }
 
 impl LoginSession {
-    /// A session of `login` that has announced nothing, under an id drawn for it.
+    /// A session of `login` that has announced nothing.
     pub(crate) fn new(login: LoginMark) -> Self {
         Self {
             login,
-            id: drawn_session_id(),
             announced: std::sync::Mutex::new(std::collections::HashSet::new()),
         }
     }
@@ -78,14 +75,6 @@ impl LoginSession {
     pub(crate) fn is_of(&self, login: &LoginMark) -> bool {
         self.login == *login
     }
-}
-
-/// A session id as the client draws one: 63 uniform bits, in decimal. Drawn from a random UUID,
-/// whose version sits in the low sixteen bits of its high half and whose variant in the top two of
-/// its low half: the 32 bits above the one and the 31 at the bottom of the other are uniform.
-fn drawn_session_id() -> String {
-    let (high, low) = uuid::Uuid::new_v4().as_u64_pair();
-    (((high >> 32) << 31) | (low & 0x7FFF_FFFF)).to_string()
 }
 
 /// What `loadCodeAssist` answers, as far as Meka reads it.
@@ -566,7 +555,7 @@ impl GoogleAiSubscriptionProvider {
     }
 
     /// What wraps a request made now: everything of it that is not the conversation, the prompt
-    /// or the tools, as the account, its roster and this process state it. Built once for a
+    /// or the tools, as the account, its roster and the clock state it. Built once for a
     /// request and handed to [`envelope::body`], the only body builder this backend has, so a
     /// test asserting what is on the wire is asserting the shipping path, and every fit the
     /// budget tries is the one request, under the one request id.
@@ -575,7 +564,7 @@ impl GoogleAiSubscriptionProvider {
         project: &'a str,
         roster_model: &'a RosterModel,
         ids: &'a envelope::Ids,
-        turn: Option<u64>,
+        execution: Option<u64>,
         replays_signatures_from: Option<&'a str>,
     ) -> envelope::Envelope<'a> {
         envelope::Envelope {
@@ -586,8 +575,7 @@ impl GoogleAiSubscriptionProvider {
             max_output_tokens: self.max_output_tokens.or(roster_model.max_output_tokens),
             thinking_level: roster_model.thinking_level,
             ids,
-            turn,
-            process_session: &self.session.id,
+            execution,
             now_millis: crate::credential::now_epoch_millis(),
             replays_signatures_from,
         }
@@ -749,21 +737,16 @@ impl Provider for GoogleAiSubscriptionProvider {
         let project = self.project(&cancellation).await?;
         let roster_model = self.roster_model(&cancellation).await?;
         // A request no session makes, which no turn sends, is a conversation of its own.
-        let ids = envelope::Ids::of(
-            attribution.session_id.unwrap_or_else(uuid::Uuid::new_v4),
-            attribution.root_session_id,
-        );
+        let ids = envelope::Ids::of(attribution.session_id.unwrap_or_else(uuid::Uuid::new_v4));
+        // A session's turn by its number, a sub-agent's by its run: either is one execution of
+        // the conversation it belongs to.
+        let execution = attribution
+            .turn_position
+            .map(|position| position.turn_index)
+            .or(attribution.worker_run);
 
         let origin = self.origin();
-        let envelope = self.envelope(
-            project,
-            roster_model,
-            &ids,
-            attribution
-                .turn_position
-                .map(|position| position.turn_index),
-            origin.as_deref(),
-        );
+        let envelope = self.envelope(project, roster_model, &ids, execution, origin.as_deref());
         // Converted once for the request, where the body is built once for each fit the budget
         // tries.
         let declared_tools = generate_content_wire::tools(tools);

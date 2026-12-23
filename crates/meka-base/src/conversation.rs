@@ -2886,8 +2886,7 @@ impl Message {
 
     /// Whether this message opens a turn: a prompt that is not a nudge. A nudge continues the turn
     /// it answers, so the one spelling of the rule is here: a rewind counts turns by it, a turn
-    /// label starts at it, a worker listing counts by it, and a history shows it as what was
-    /// asked.
+    /// label starts at it, and a history shows it as what was asked.
     pub fn opens_turn(&self) -> bool {
         self.is_prompt() && !self.is_nudge()
     }

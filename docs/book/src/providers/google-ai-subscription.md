@@ -118,7 +118,8 @@ what its own client asks. Copied:
 - **The envelope:** the body's keys in the client's order, the request and conversation ids, the
   step count, the `labels`, and `generationConfig` with the roster's thinking level for the model.
   The conversation id is the session's; the ids the client mints beside it are derived from it,
-  so they are the same in every process and Meka stores none.
+  so they are the same in every process and Meka stores none. `sessionId` is the number the
+  client computes from the conversation id.
 - **The identity block:** the system instruction opens with the client's own `<identity>`
   element, and Meka's system prompt follows it after a blank line.
 - **The two tags around a user message:** what a turn asks of the model goes inside
@@ -135,6 +136,10 @@ Not copied:
 - **The client's prompt and tools.** The system prompt after the identity block, the tools and the
   conversation are Meka's own.
 - **Its title request, its experiment reads and its telemetry.** Meka sends none of them.
+- **What marks a sub-agent's conversation.** The client labels a sub-agent's requests with its
+  parent, its kind and the messages other agents sent it. Meka sends none of these: a sub-agent's
+  conversation goes as a conversation of its own, with its own ids and announced for itself, and
+  nothing in it says whose sub-agent it is.
 - **Its TLS fingerprint.** The connection is Meka's HTTP library's, not Go's.
 - **One header.** Meka's HTTP library adds `Accept: */*` to every request, which the client does
   not send.

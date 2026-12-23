@@ -90,7 +90,6 @@ fn request_for<'a>(messages: &'a [Message], session: uuid::Uuid) -> CompletionRe
     let mut request = CompletionRequest::new("You are Meka.", messages, &[]);
     request.attribution = crate::Attribution {
         session_id: Some(session),
-        root_session_id: Some(session),
         ..Default::default()
     };
     request
@@ -162,7 +161,7 @@ async fn the_calls_around_a_request_are_made_once() {
     ]);
     // The control bodies are the client's, compact and under its gzip threshold.
     let bodies = endpoint.bodies();
-    let trajectory_of = |session| envelope::Ids::of(session, None).trajectory;
+    let trajectory_of = |session| envelope::Ids::of(session).trajectory;
     assert_eq!([&bodies[0], &bodies[1], &bodies[2], &bodies[5]], [
         r#"{"metadata":{"ideType":"ANTIGRAVITY"}}"#,
         r#"{"project":"test-project"}"#,
@@ -187,23 +186,20 @@ fn roster_model(model: &str) -> RosterModel {
 }
 
 /// The body a turn sends names the account's project, the roster's enum and output cap for the
-/// profile's model, its thinking level by name and the account's session id in this process; the
-/// profile's own cap stands over the roster's.
+/// profile's model and its thinking level by name; the profile's own cap stands over the roster's.
 #[test]
 fn the_body_carries_what_the_account_and_its_roster_state() {
     let roster_model = roster_model("gemini-4-neon-low");
-    let ids = envelope::Ids::of(uuid::Uuid::new_v4(), None);
+    let ids = envelope::Ids::of(uuid::Uuid::new_v4());
     let build = |max_output_tokens: Option<u64>| {
         let mut provider = provider_for_test("gemini-4-neon-low");
         provider.max_output_tokens = max_output_tokens;
-        let body = envelope::body(
+        envelope::body(
             &provider.envelope("test-project", &roster_model, &ids, Some(1), None),
             "You are Meka.",
             &[Message::user("Hello.")],
             None,
-        );
-        assert_eq!(body["request"]["sessionId"], provider.session.id.as_str());
-        body
+        )
     };
 
     let body = build(None);
@@ -227,23 +223,8 @@ fn the_body_carries_what_the_account_and_its_roster_state() {
     );
 }
 
-/// A session id is 63 uniform bits in decimal, as the client's is: every draw fits, and no bit of
-/// the 63 is the same in every draw, which a draw that kept a UUID's version would fail.
-#[test]
-fn a_session_id_is_sixty_three_uniform_bits() {
-    let draws: Vec<u64> = (0..2000)
-        .map(|_| drawn_session_id().parse().expect("a decimal integer"))
-        .collect();
-    assert!(draws.iter().all(|draw| *draw < 1 << 63));
-    let ever_set = draws.iter().fold(0, |set, draw| set | draw);
-    let always_set = draws.iter().fold(u64::MAX, |set, draw| set & draw);
-    assert_eq!(ever_set, (1 << 63) - 1, "a bit no draw set");
-    assert_eq!(always_set, 0, "a bit every draw set");
-}
-
 /// A provider carries the session it is handed, so every provider built for an account on one login
-/// sends the login's one id and knows what the others announced; a provider handed none keeps one
-/// of its own, which is another's for another provider.
+/// knows what the others announced; a provider handed none keeps a session of its own.
 #[test]
 fn a_provider_carries_the_login_session_it_is_handed() {
     let provider_with = |session: Option<std::sync::Arc<LoginSession>>| {
@@ -262,17 +243,117 @@ fn a_provider_carries_the_login_session_it_is_handed() {
     let session = std::sync::Arc::new(LoginSession::new(LoginMark::of(&credential_for_test())));
     let first = provider_with(Some(std::sync::Arc::clone(&session)));
     let rebuilt = provider_with(Some(std::sync::Arc::clone(&session)));
-    assert_eq!(first.session.id, session.id);
-    assert_eq!(rebuilt.session.id, session.id);
     let trajectory = uuid::Uuid::new_v4();
     meka_base::sync::lock(&first.session.announced).insert(trajectory);
     assert!(meka_base::sync::lock(&rebuilt.session.announced).contains(&trajectory));
+    assert!(!meka_base::sync::lock(&provider_with(None).session.announced).contains(&trajectory));
+}
 
-    assert_ne!(provider_with(None).session.id, session.id);
-    assert_ne!(
-        provider_with(None).session.id,
-        provider_with(None).session.id
+/// The body of each generate request `endpoint` was sent, in order.
+fn generate_bodies(endpoint: &ScriptedEndpoint) -> Vec<serde_json::Value> {
+    endpoint
+        .requests()
+        .into_iter()
+        .filter(|request| request.line.contains("streamGenerateContent"))
+        .map(|request| serde_json::from_str(&request.body).expect("a JSON body"))
+        .collect()
+}
+
+/// A sub-agent's conversation goes as one the client would have begun for itself: it names itself
+/// as its root, is announced for itself, carries the session id that follows from its own id, and
+/// from its second run on names the execution before, which a request that states no run, as its
+/// compaction's, does not. No label says whose sub-agent it is. The worker's id is the one the
+/// envelope's tests pin a session id and a first execution for.
+#[tokio::test]
+async fn a_sub_agent_s_conversation_goes_as_one_of_its_own() {
+    let endpoint = ScriptedEndpoint::answering(&[
+        ("200 OK", CODE_ASSIST),
+        ("200 OK", ROSTER),
+        ("200 OK", "{}"),
+        ("200 OK", DONE_REPLY),
+        ("200 OK", "{}"),
+        ("200 OK", DONE_REPLY),
+        ("200 OK", DONE_REPLY),
+        ("200 OK", DONE_REPLY),
+    ])
+    .await;
+    let provider = provider_at(&endpoint, "gemini-4-neon-high", credential_for_test());
+    let parent = uuid::Uuid::new_v4();
+    let worker: uuid::Uuid = "9467cf17-67d0-4867-8b41-a04852aa6405"
+        .parse()
+        .expect("a uuid");
+    let task = [Message::user("Look into it.")];
+    let followed_up = [
+        Message::user("Look into it."),
+        Message::assistant_text("Done."),
+        Message::user("And the other one?"),
+    ];
+    let of_the_worker = |messages, worker_run, compaction| {
+        let mut request = request_for(messages, worker);
+        request.attribution.root_session_id = Some(parent);
+        request.attribution.worker = Some(crate::WorkerIdentity {
+            agent_id: crate::WorkerIdentity::agent_id_for(worker),
+            parent_agent_id: None,
+        });
+        request.attribution.worker_run = worker_run;
+        request.attribution.compaction = compaction;
+        request
+    };
+
+    for request in [
+        request_for(&task, parent),
+        of_the_worker(&task, Some(1), None),
+        of_the_worker(&followed_up, Some(2), None),
+        of_the_worker(&followed_up, None, Some(crate::CompactionKind::Manual)),
+    ] {
+        provider
+            .complete(request, CancellationToken::new())
+            .await
+            .expect("the request completes");
+    }
+
+    assert_eq!(lines(&endpoint), [
+        "POST /v1internal:loadCodeAssist",
+        "POST /v1internal:fetchAvailableModels",
+        "POST /v1internal:writeTrajectoryAcls",
+        "POST /v1internal:streamGenerateContent?alt=sse",
+        "POST /v1internal:writeTrajectoryAcls",
+        "POST /v1internal:streamGenerateContent?alt=sse",
+        "POST /v1internal:streamGenerateContent?alt=sse",
+        "POST /v1internal:streamGenerateContent?alt=sse",
+    ]);
+    assert_eq!(
+        endpoint.bodies()[4],
+        format!(
+            r#"{{"trajectoryId":"{}"}}"#,
+            envelope::Ids::of(worker).trajectory
+        )
     );
+    let bodies = generate_bodies(&endpoint);
+    let [of_the_parent, first_run, second_run, compaction] = bodies.as_slice() else {
+        panic!("four generate requests: {bodies:?}");
+    };
+    let labels = |body: &serde_json::Value| body["request"]["labels"].clone();
+    assert_eq!(labels(of_the_parent)["cascade_id"], parent.to_string());
+    for body in [first_run, second_run, compaction] {
+        let labels = labels(body);
+        assert_eq!(labels["cascade_id"], worker.to_string());
+        assert_eq!(labels["root_cascade_id"], labels["cascade_id"]);
+        for of_a_child in ["parent_cascade_id", "subagent_type", "inbound_edges"] {
+            assert!(labels.get(of_a_child).is_none(), "{of_a_child}: {labels}");
+        }
+        assert_eq!(body["request"]["sessionId"], "3006968959769326650");
+    }
+    assert_ne!(
+        of_the_parent["request"]["sessionId"],
+        first_run["request"]["sessionId"]
+    );
+    assert!(labels(first_run).get("last_execution_id").is_none());
+    assert_eq!(
+        labels(second_run)["last_execution_id"],
+        "50dcf247-29ea-4e1a-879d-42e8b02cc12f"
+    );
+    assert!(labels(compaction).get("last_execution_id").is_none());
 }
 
 /// A request the profile's ceiling refuses tells Cloud Code nothing of its conversation: the
@@ -309,7 +390,7 @@ async fn a_request_past_the_ceiling_is_refused_before_anything_is_announced() {
 #[test]
 fn a_stated_ceiling_redacts_old_images() {
     let roster_model = roster_model("gemini-4-neon-high");
-    let ids = envelope::Ids::of(uuid::Uuid::new_v4(), None);
+    let ids = envelope::Ids::of(uuid::Uuid::new_v4());
     let image = "A".repeat(8_000);
     let messages = vec![
         Message {
@@ -1323,7 +1404,7 @@ async fn a_signature_goes_back_only_to_the_base_url_it_was_issued_under() {
     let history = [asked, reply.message, Message::user("Again.")];
 
     let roster_model = roster_model("gemini-4-neon-high");
-    let ids = envelope::Ids::of(uuid::Uuid::new_v4(), None);
+    let ids = envelope::Ids::of(uuid::Uuid::new_v4());
     let signed = |provider: &GoogleAiSubscriptionProvider| {
         let origin = provider.origin();
         let envelope = provider.envelope(

@@ -1514,6 +1514,7 @@ impl Agent {
         &self,
         origin: meka_base::turn::TurnSource,
         turn_position: Option<meka_base::stats::TurnPosition>,
+        worker_run: Option<u64>,
     ) -> meka_provider::Attribution {
         let worker = self.role.is_worker();
         meka_provider::Attribution {
@@ -1525,8 +1526,29 @@ impl Agent {
             root_session_id: self.root_session_id(),
             turn_origin: (!worker).then_some(origin),
             turn_position,
+            worker_run,
             main_thread: self.main_thread(),
             ..Default::default()
+        }
+    }
+
+    /// Which run of its conversation a worker's turn about to open is, counted from one: one more
+    /// than the turns its session has on record, the count a listing of sub-agents shows, which
+    /// `[session].turn_retention` thins. Read ahead of the turn's own row, once, so every request
+    /// of the turn carries the one number. The conversation cannot say it: a compaction leaves it
+    /// fewer turns, and an item that arrives as a reply ends reads as one more. `None` for the
+    /// root, whose turns its counters number, and where the record cannot be read: a request then
+    /// names no execution before it, as a first turn's does.
+    async fn open_worker_run(&self, session_id: Uuid) -> Option<u64> {
+        if !self.role.is_worker() {
+            return None;
+        }
+        match self.store.session_info(session_id).await {
+            Ok(session) => session.map(|session| session.turn_count.saturating_add(1)),
+            Err(error) => {
+                tracing::warn!("failed to count the turns of sub-agent {session_id}: {error}");
+                None
+            }
         }
     }
 
@@ -1625,7 +1647,8 @@ impl Agent {
         };
         // After the session exists, so the first turn's requests name it as the others do.
         let turn_position = self.open_turn_position(origin);
-        let attribution = self.turn_attribution(origin, turn_position);
+        let worker_run = self.open_worker_run(session_id).await;
+        let attribution = self.turn_attribution(origin, turn_position, worker_run);
 
         // A worker's turns are opened by its parent, through a spawn or a follow-up.
         let source = if self.role.is_worker() {
