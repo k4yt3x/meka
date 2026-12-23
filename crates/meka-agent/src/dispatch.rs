@@ -80,13 +80,12 @@ impl Agent {
         display.recorded()
     }
 
-    /// `loaded` is the turn's active-tool set, used only to tell a call made against a schema the
-    /// model has actually seen from one made blind; see [`Self::schema_advisory`]. The third value
-    /// names the calls whose result the `scratchpad` redirect leaves inline: a word about the call
-    /// rather than the tool's output, or a result its tool keeps there; see
-    /// [`meka_tools::ToolOutput::is_output`]. The fourth is what announcing each call's end takes
-    /// beside its result, in the order of the results, for [`Self::announce_completions`] once they
-    /// are settled.
+    /// `loaded` is the deferred tools the model has loaded, which the door holds each call to; see
+    /// [`meka_tools::ToolRegistry::call_runs_as`]. The third value names the calls whose result the
+    /// `scratchpad` redirect leaves inline: a word about the call rather than the tool's output, or
+    /// a result its tool keeps there; see [`meka_tools::ToolOutput::is_output`]. The fourth is what
+    /// announcing each call's end takes beside its result, in the order of the results, for
+    /// [`Self::announce_completions`] once they are settled.
     pub(super) async fn execute_tool_calls(
         &self,
         assistant_message: &Message,
@@ -257,6 +256,14 @@ impl Agent {
 
     /// Resolve a round's call by its name and run it through [`Self::run_admitted_call`], a panic
     /// anywhere in either answered as the call's failure ([`catch_tool_panic`]).
+    ///
+    /// A call that stands for another (`tool_call`) is that call from here on, under its own id:
+    /// replaced ahead of the catch and the lookup, so every door below, the level, the arguments,
+    /// the approval, the background hand-off and the advisory, is the named tool's and runs once,
+    /// and a panic is told as that tool's. A call the registry refuses for a step it skipped is
+    /// answered here, ahead of every door: the tool it reached is counted, as it is for a call
+    /// its level refuses, and nothing else of it happens. The record and every surface keep the
+    /// call as the model sent it: both are told of it ahead of this.
     pub(super) async fn resolve_and_execute_tool(
         &self,
         call: ResolvedCall<'_>,
@@ -264,62 +271,65 @@ impl Agent {
         attribution: &meka_provider::Attribution,
         cancellation: CancellationToken,
     ) -> meka_tools::ToolOutput {
-        let name = call.name;
+        let meka_tools::RunsAs { named, refusal } = self
+            .tool_registry
+            .call_runs_as(call.name, call.input, loaded);
+        let named = named.map(|named| (named.name, named.arguments()));
+        let call = match &named {
+            Some((name, input)) => ResolvedCall {
+                name,
+                input,
+                ..call
+            },
+            None => call,
+        };
+        if let Some(refusal) = refusal {
+            // A conversation read back cannot tell a call refused here from one that ran, so
+            // both count as the tool the call reached.
+            self.note_tool_called(call.name);
+            return meka_tools::ToolOutput::failed(refusal);
+        }
         catch_tool_panic(
-            name,
-            self.resolve_and_run(call, loaded, attribution, cancellation),
+            call.name,
+            self.resolve_and_run(call, attribution, cancellation),
         )
         .await
     }
 
-    /// [`Self::resolve_and_execute_tool`] without the catch.
+    /// [`Self::resolve_and_execute_tool`] without the replacement and the catch.
     async fn resolve_and_run(
         &self,
         call: ResolvedCall<'_>,
-        loaded: &[String],
         attribution: &meka_provider::Attribution,
         cancellation: CancellationToken,
     ) -> meka_tools::ToolOutput {
         let name = call.name;
-        let Some(tool) = self.tool_registry.get(name) else {
-            // A tool from a server that never connected was never registered, so it lands here.
-            // Saying "unknown" would be false (it exists and is unreachable) and would teach the
-            // agent to stop asking for a capability that may be seconds from returning.
-            //
-            // Asks the registry rather than `self.mcp_manager`: a sub-agent has no manager of its
-            // own (see `new_subagent`) but its registry does, and it deserves the same answer.
-            //
-            // Denied names are excluded: the explanation names the server and its state, so
-            // offering it to a worker whose denial is meant to make that server invisible would
-            // confirm the server exists and let the worker enumerate the rest by guessing.
-            if self.tool_registry.tool_scope().admits_tool(name)
-                && let Some(manager) = self.tool_registry.mcp_manager()
-                && let Some(reason) = manager.unavailable_tool_reason(name).await
-            {
-                return meka_tools::ToolOutput::failed(reason);
+        let tool = match self.tool_registry.find(name) {
+            meka_tools::Found::Active(tool) | meka_tools::Found::Deferred(tool) => tool,
+            // Registered but not on this wire: a model that saw the schema on an earlier profile
+            // may still ask for it after the session moved.
+            meka_tools::Found::Rejected => {
+                return meka_tools::ToolOutput::failed(meka_tools::rejected_name_refusal(name));
             }
-            // Namespaced MCP names are long and easy to mangle, and the commonest slip is dropping
-            // the `mcp__<server>__` prefix entirely, which no amount of re-reading the catalog
-            // fixes if the reply is a bare "unknown".
-            let registered = self.tool_registry.registered_tool_names();
-            let hint = meka_tools::did_you_mean_hint(name, registered.iter().map(String::as_str));
-            return meka_tools::ToolOutput::failed(format!("unknown tool '{name}'.{hint}"));
+            meka_tools::Found::Nothing => return self.unknown_tool(name).await,
         };
-        // Registered but not on this wire: a model that saw the schema on an earlier profile may
-        // still ask for it after the session moved.
-        if !self.tool_registry.is_carried(name) {
-            return meka_tools::ToolOutput::failed(meka_tools::not_carried_refusal(name));
-        }
+        self.run_admitted_call(&tool, call, attribution, cancellation, CallDoor::Dispatch)
+            .await
+    }
 
-        self.run_admitted_call(
-            &tool,
-            call,
-            loaded,
-            attribution,
-            cancellation,
-            CallDoor::Dispatch,
-        )
-        .await
+    /// The answer to a call of `name`, which no tool the model can reach has: that its server is
+    /// not connected, or that the tool is unknown, with the nearest names the model is offered.
+    async fn unknown_tool(&self, name: &str) -> meka_tools::ToolOutput {
+        if let Some(reason) = self.tool_registry.server_reason(name).await {
+            return meka_tools::ToolOutput::failed(reason);
+        }
+        // Namespaced MCP names are long and easy to mangle, and the commonest slip is dropping
+        // the `mcp__<server>__` prefix entirely, which no amount of re-reading the catalog
+        // fixes if the reply is a bare "unknown". Among the names a load's own hint may
+        // suggest, so neither points at a tool this door refuses for its delivery.
+        let offered = self.tool_registry.offered_tool_names();
+        let hint = meka_tools::did_you_mean_hint(name, offered.iter().map(String::as_str));
+        meka_tools::ToolOutput::failed(format!("unknown tool '{name}'.{hint}"))
     }
 
     /// Run one call the loop has resolved to `tool`, through every door in order: the level read
@@ -339,7 +349,6 @@ impl Agent {
         &self,
         tool: &Arc<dyn meka_tools::Tool>,
         call: ResolvedCall<'_>,
-        loaded: &[String],
         attribution: &meka_provider::Attribution,
         cancellation: CancellationToken,
         door: CallDoor,
@@ -359,15 +368,13 @@ impl Agent {
         }
         // Read at the enforcement site, so a level cycled or a switch toggled during dispatch
         // means the next call rather than a snapshot captured earlier in the loop.
-        let required = self.tool_registry.required_permission_of(name, &**tool);
         let permission = self.cells.permission.get();
         let admission = match door {
-            CallDoor::Dispatch | CallDoor::Checkpoint => meka_tools::admit_tool_call(
+            CallDoor::Dispatch | CallDoor::Checkpoint => self.tool_registry.admission_of(
                 name,
-                required,
+                &**tool,
                 permission,
                 self.cells.permission.approvals(),
-                tool.runs_outside_confinement(),
             ),
             CallDoor::CheckpointSubmission => meka_tools::Admission::Run,
         };
@@ -461,20 +468,14 @@ impl Agent {
             })
             .await
         };
-        if let Some(advisory) = self.schema_advisory(name, input, schema, loaded, !output.is_error)
-        {
+        if let Some(advisory) = self.schema_advisory(name, input, schema, !output.is_error) {
             output.push_note(advisory);
         }
         output
     }
 
-    /// The advisory to append to this call's result when the arguments and the tool's advertised
-    /// schema disagree, or `None`.
-    ///
-    /// Deferred tools are dispatchable whether or not the model loaded them (see
-    /// [`Self::resolve_and_execute_tool`]), and a model that never loaded one has only ever seen
-    /// the truncated one-line summary from `[Tool discovery]`, so a call that succeeds on a
-    /// silently wrong default has no error to read.
+    /// The advisory to append to this call's result when it carries arguments the tool's
+    /// advertised schema does not declare ([`meka_tools::schema_disagreement`]), or `None`.
     ///
     /// Emitted at most once per tool per process. The result stays in the conversation, so
     /// repeating it buys nothing and costs context on every subsequent call.
@@ -487,12 +488,9 @@ impl Agent {
         name: &str,
         input: &serde_json::Value,
         schema: &serde_json::Value,
-        loaded: &[String],
         ran: bool,
     ) -> Option<String> {
-        let blind =
-            self.tool_registry.is_deferred(name) && !loaded.iter().any(|entry| entry == name);
-        let advisory = meka_tools::schema_disagreement(name, input, schema, blind)?;
+        let advisory = meka_tools::schema_disagreement(input, schema)?;
         if !ran {
             return Some(advisory);
         }

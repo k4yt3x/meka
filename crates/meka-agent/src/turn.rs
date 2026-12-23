@@ -1208,6 +1208,26 @@ struct TurnRun {
     last_round_durations: Vec<meka_provider::ToolDuration>,
 }
 
+/// The tools one request carries, with the deferred tools the model has loaded, both read off the
+/// wire that serves the request, so the calls of its reply are held to those loads.
+#[derive(Debug)]
+pub(super) struct RequestTools {
+    pub(super) loaded: Vec<String>,
+    pub(super) active: meka_tools::ActiveTools,
+}
+
+impl RequestTools {
+    /// The loaded names, and the tools and the deferred tools as a streaming attempt takes them:
+    /// its task owns what it sends, so each attempt is handed a share.
+    fn shared(self) -> (Vec<String>, Arc<[ToolDefinition]>, Arc<[ToolDefinition]>) {
+        (
+            self.loaded,
+            Arc::from(self.active.definitions),
+            Arc::from(self.active.deferred_definitions),
+        )
+    }
+}
+
 /// What a streaming attempt reported about itself while it ran, read back by the retry policy and
 /// by the turn when the attempt fails.
 #[derive(Debug, Default)]
@@ -1297,6 +1317,7 @@ impl Agent {
         };
         let mut current = prompt::WorldSnapshot::new(
             &catalog,
+            self.tool_registry.deferred_tool_delivery(),
             &skills,
             &memories,
             &mcp_instructions,
@@ -1309,10 +1330,6 @@ impl Agent {
             &scheduled,
             permission,
             self.options.gate_tools.as_deref(),
-        )
-        .loading_by_search(
-            self.tool_registry.deferred_tool_delivery()
-                == meka_provider::DeferredToolDelivery::Searched,
         )
         .with_project(self.project());
         // A failed read is not evidence of deletion. Preserve what was known, including across a
@@ -2224,19 +2241,22 @@ impl Agent {
             // the two happened.
             let round = run.cancellation.token().child_token();
             let mut progress = StreamProgress::default();
-            let (call_result, loaded) = self
+            let call_result = self
                 .request_round(messages, run, &round, &mut progress)
                 .await;
             unrun = std::mem::take(&mut progress.announced);
 
-            let meka_provider::Completion {
-                message: assistant_message,
-                stop,
-                model,
-                usage,
-                response_fields,
-                ..
-            } = match call_result {
+            let (
+                meka_provider::Completion {
+                    message: assistant_message,
+                    stop,
+                    model,
+                    usage,
+                    response_fields,
+                    ..
+                },
+                loaded,
+            ) = match call_result {
                 Ok(value) => value,
                 Err(MekaError::ContextOverflow(message))
                     if self.auto_compact_ceiling().is_some()
@@ -2705,30 +2725,27 @@ impl Agent {
         BoundaryArrivals::new(items, outcomes)
     }
 
-    /// The tools the model has loaded in `events`, and the set a request carries for them, both
-    /// read off the wire serving now.
-    pub(super) fn request_tools(
-        &self,
-        events: &[meka_base::conversation::Event],
-    ) -> (Vec<String>, meka_tools::ActiveTools) {
-        let loaded = meka_tools::load_tool::extract_loaded_tool_names_from_events(
-            events,
+    /// The tools a request carries for `conversation`, with the deferred tools the model has
+    /// loaded in it, both read off the wire serving now.
+    pub(super) fn request_tools(&self, conversation: &Conversation) -> RequestTools {
+        let loaded = meka_tools::load_tool::loaded_tool_names(
+            conversation,
             self.tool_registry.deferred_tool_delivery(),
         );
         let active = self.tool_registry.active_tools(&loaded);
-        (loaded, active)
+        RequestTools { loaded, active }
     }
 
     /// One request: the active tool set, the overhead it costs the gauge, and the provider's
-    /// answer, streamed or whole. Returns the tools the model has loaded with it, which the tool
-    /// round reads too.
+    /// answer, streamed or whole, with the deferred tools the model has loaded as the wire that
+    /// served it counts them, which the tool round holds the reply's calls to.
     async fn request_round(
         &self,
         messages: &Conversation,
         run: &mut TurnRun,
         round: &CancellationToken,
         progress: &mut StreamProgress,
-    ) -> (Result<meka_provider::Completion>, Vec<String>) {
+    ) -> Result<(meka_provider::Completion, Vec<String>)> {
         // Whatever a request that never reached this point reported is not about the view this
         // request is built from.
         meka_base::sync::lock(&self.pending_redactions).clear();
@@ -2742,15 +2759,14 @@ impl Agent {
         // turn becomes visible to the model on the very next request, without mutating any
         // registry state.
         //
-        // Read from events (not the materialized slice) so the deferred-tool snapshot stored on
-        // `Event::CompactBoundary` survives across compaction; otherwise tools the model loaded
-        // pre-compaction would silently drop out of the active set on the next turn.
-        let (loaded, active) = self.request_tools(messages.events());
-        let tools: Arc<[ToolDefinition]> = Arc::from(active.definitions);
-        let deferred_tools: Arc<[ToolDefinition]> = Arc::from(active.deferred_definitions);
+        // Handed the conversation whole, since where a load is read turns on the wire: its log on
+        // one that appends, whose array keeps a tool a compaction summarized the load of, and
+        // its view on every other, where the schema is in the window.
+        let tools = self.request_tools(messages);
         // What a fallback onto another profile sends instead: which tools a wire carries, and how
-        // it carries the deferred ones, are the serving profile's.
-        let rebuild = || self.request_tools(messages.events()).1;
+        // it carries the deferred ones, are the serving profile's, and so is which of them count
+        // as loaded.
+        let rebuild = || self.request_tools(messages);
 
         // The part of the window that is not conversation, for `context_check` to report.
         // Re-stamped per round because the active tool set grows as `tool_load` pulls in deferred
@@ -2759,7 +2775,7 @@ impl Agent {
         // numbers.
         self.cells.context_overhead.store(
             meka_base::tokens::estimate_text(&run.system_prompt)
-                .saturating_add(active.schema_tokens),
+                .saturating_add(tools.active.schema_tokens),
             std::sync::atomic::Ordering::Relaxed,
         );
 
@@ -2781,7 +2797,7 @@ impl Agent {
             self.run_streaming(
                 Arc::clone(&run.system_prompt),
                 Arc::from(api_messages),
-                (tools, deferred_tools),
+                tools,
                 &rebuild,
                 request_attribution,
                 round.clone(),
@@ -2795,27 +2811,32 @@ impl Agent {
             match self
                 .complete_with_retry(
                     "the turn's provider call",
-                    CompletionRequest::new(&run.system_prompt, api_messages, &tools)
-                        .declaring(&deferred_tools)
-                        .attributed(request_attribution),
+                    CompletionRequest::new(
+                        &run.system_prompt,
+                        api_messages,
+                        &tools.active.definitions,
+                    )
+                    .with_deferred_tools(&tools.active.deferred_definitions)
+                    .attributed(request_attribution),
                     Some(&rebuild),
                     round,
                     round,
                 )
                 .await
             {
-                Ok(mut completion) => {
+                Ok((mut completion, rebuilt)) => {
                     for notice in std::mem::take(&mut completion.notices) {
                         self.forward_notice(notice).await;
                     }
-                    Ok(completion)
+                    let served = rebuilt.unwrap_or(tools);
+                    Ok((completion, served.loaded))
                 }
                 Err(error) => Err(error),
             }
         };
         // Before the tools run, or the poll would go on for the length of the round.
         drop(watcher);
-        (call_result, loaded)
+        call_result
     }
 
     /// The provider accepted the request: everything in it is known-good, its usage is the
@@ -3695,12 +3716,13 @@ impl Agent {
         &self,
         system_prompt: Arc<str>,
         messages: Arc<[Message]>,
-        (mut tools, mut deferred_tools): (Arc<[ToolDefinition]>, Arc<[ToolDefinition]>),
-        rebuild: &(dyn Fn() -> meka_tools::ActiveTools + Sync),
+        request_tools: RequestTools,
+        rebuild: &(dyn Fn() -> RequestTools + Sync),
         attribution: meka_provider::Attribution,
         cancellation: CancellationToken,
         progress: &mut StreamProgress,
-    ) -> Result<meka_provider::Completion> {
+    ) -> Result<(meka_provider::Completion, Vec<String>)> {
+        let (mut loaded, mut tools, mut deferred_tools) = request_tools.shared();
         let mut retries = 0u32;
         let mut started = tokio::time::Instant::now();
         loop {
@@ -3727,7 +3749,7 @@ impl Agent {
             {
                 Ok(value) => {
                     self.providers.mark_available(&self.profile());
-                    return Ok(value);
+                    return Ok((value, loaded));
                 }
                 Err(error) => match should_retry_provider_error(
                     &error,
@@ -3753,9 +3775,7 @@ impl Agent {
                         if self.fall_back(&error, progress.content_started).await {
                             retries = 0;
                             started = tokio::time::Instant::now();
-                            let active = rebuild();
-                            tools = Arc::from(active.definitions);
-                            deferred_tools = Arc::from(active.deferred_definitions);
+                            (loaded, tools, deferred_tools) = rebuild().shared();
                             continue;
                         }
                         return Err(self.attribute_overflow(error, &messages));
@@ -3796,7 +3816,7 @@ impl Agent {
             provider
                 .stream(
                     CompletionRequest::new(&system_prompt, &messages, &tools)
-                        .declaring(&deferred_tools)
+                        .with_deferred_tools(&deferred_tools)
                         .attributed(attribution),
                     event_sender,
                     cancellation_clone,

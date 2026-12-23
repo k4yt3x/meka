@@ -200,10 +200,7 @@ impl Provider for OpenAiResponsesProvider {
     }
 
     fn deferred_tool_delivery(&self) -> crate::DeferredToolDelivery {
-        match self.deferred_tools {
-            meka_base::config::DeferredTools::Native => crate::DeferredToolDelivery::Searched,
-            meka_base::config::DeferredTools::Append => crate::DeferredToolDelivery::Appended,
-        }
+        crate::DeferredToolDelivery::of(self.deferred_tools, crate::DeferredToolDelivery::Searched)
     }
 
     async fn complete(

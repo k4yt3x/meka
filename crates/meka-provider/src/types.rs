@@ -190,7 +190,7 @@ pub struct DailyUsage {
 }
 /// Name of the tool that loads a deferred tool's schema. Calls to it are scanned out of the
 /// conversation to compute the per-turn active tool set; see
-/// `meka_tools::load_tool::extract_loaded_tool_names_from_events`.
+/// `meka_tools::load_tool::loaded_tool_names`.
 pub const LOAD_TOOL_NAME: &str = "tool_load";
 /// Name of the tool that searches the registry by keyword, `tool_load`'s sibling. Also what a
 /// call of a wire's own search item is recorded as, so one dispatch door serves both.
@@ -198,9 +198,10 @@ pub const SEARCH_TOOL_NAME: &str = "tool_search";
 
 /// How a wire carries the tools a request defers.
 ///
-/// What the model sees of a deferred tool is the same under all three: a catalog entry until it
+/// What the model sees of a deferred tool is the same under all four: a catalog entry until it
 /// loads the tool, the schema afterwards. What differs is where the schema travels, which decides
-/// whether a load rewrites the cached prefix.
+/// whether a load rewrites the cached prefix. Each question a site asks of a delivery has one
+/// method below; only a wire building its own encoding names a variant.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DeferredToolDelivery {
     /// A loaded tool joins the `tools` array on the next request, which moves everything cached
@@ -210,19 +211,51 @@ pub enum DeferredToolDelivery {
     /// answers with `tool_reference` blocks the endpoint expands where they sit, so the array
     /// never changes. Anthropic's endpoints.
     Referenced,
-    /// The endpoint's own `tool_search` with client execution both finds and loads, answered with
-    /// the definitions of the tools it loads, so the array never changes; Meka's two discovery
-    /// tools are not declared beside it. OpenAI's Responses endpoints, which also take every
-    /// deferred tool declared with `defer_loading`, and Google's Interactions API, which takes
-    /// none declared.
+    /// The endpoint's own search item with client execution both finds and loads, answered with
+    /// the definitions of the tools it loads, so the array never changes; `tool_search` is
+    /// declared as that item, and `tool_load` has no use. OpenAI's Responses endpoints, which
+    /// also take every deferred tool declared with `defer_loading`, and Google's Interactions
+    /// API, which takes none declared.
     Searched,
+    /// No schema travels in the array or in a reference: a load answers with the schema as text,
+    /// and the model calls the tool through `tool_call`, an ordinary function on every wire, so
+    /// the array never changes on any endpoint.
+    Indirect,
 }
 
 impl DeferredToolDelivery {
-    /// Whether the wire is handed every deferred tool from the first request, to declare or to
-    /// answer a load from, rather than a loaded one appended to its tools.
-    pub const fn declares(self) -> bool {
-        !matches!(self, Self::Appended)
+    /// What a profile's `deferred_tools` asks of a wire whose own mechanism delivers as `native`:
+    /// the one mapping every backend makes.
+    pub(crate) const fn of(setting: meka_base::config::DeferredTools, native: Self) -> Self {
+        match setting {
+            meka_base::config::DeferredTools::Native => native,
+            meka_base::config::DeferredTools::Append => Self::Appended,
+            meka_base::config::DeferredTools::Indirect => Self::Indirect,
+        }
+    }
+
+    /// Whether a loaded tool joins the `tools` array on the next request.
+    pub const fn appends_loaded(self) -> bool {
+        matches!(self, Self::Appended)
+    }
+
+    /// Whether a load answers with references the wire turns into definitions, rather than with
+    /// the schema as text.
+    pub const fn loads_by_reference(self) -> bool {
+        matches!(self, Self::Referenced | Self::Searched)
+    }
+
+    /// Whether the wire is handed every deferred tool beside the active ones. A reference is
+    /// turned into a definition from them, so these are the wires a load answers by reference.
+    pub const fn takes_deferred_tools(self) -> bool {
+        self.loads_by_reference()
+    }
+
+    /// Whether a loaded tool's schema costs the window something the conversation's own text
+    /// does not count: its entry in the array, or the definition a reference stands for. A
+    /// schema loaded as text beside an unchanged array is counted where it sits.
+    pub const fn prices_loaded_schemas(self) -> bool {
+        self.appends_loaded() || self.loads_by_reference()
     }
 
     /// Whether the wire loads a deferred tool through its own search item, named by exact name,
@@ -230,57 +263,111 @@ impl DeferredToolDelivery {
     pub const fn loads_by_search(self) -> bool {
         matches!(self, Self::Searched)
     }
-}
 
-/// The tool the model is told to load a deferred tool with: `tool_search` by exact name on a wire
-/// whose own search item does both jobs, `tool_load` elsewhere.
-pub const fn load_door(loads_by_search: bool) -> &'static str {
-    if loads_by_search {
-        SEARCH_TOOL_NAME
-    } else {
-        LOAD_TOOL_NAME
+    /// Whether a wire with a search item of its own declares the tool `name` as that item, and
+    /// reads a call of it and its result as the item's: `tool_search`, where the item loads.
+    pub(crate) fn is_search_item(self, name: &str) -> bool {
+        self.loads_by_search() && name == SEARCH_TOOL_NAME
+    }
+
+    /// How a model whose tools are the ones `holds` names loads a deferred tool by its exact name,
+    /// or `None` where it has no tool that loads one. `tool_load` does wherever the wire's own
+    /// search item does not do its job. Where a load is answered by reference a `tool_search` loads
+    /// what it finds, so there it stands in for a `tool_load` the model does not have.
+    pub fn loads_with(self, holds: impl Fn(&str) -> bool) -> Option<Loader> {
+        let loaders: &[Loader] = match self {
+            Self::Appended | Self::Indirect => &[Loader::Load],
+            Self::Referenced => &[Loader::Load, Loader::SearchByQuery],
+            Self::Searched => &[Loader::SearchByNames],
+        };
+        loaders.iter().copied().find(|loader| holds(loader.tool()))
+    }
+
+    /// Whether the text a load answers with is the only place the model is shown the schema: no
+    /// request declares a loaded tool and no reference stands for it, so a load holds while that
+    /// text stands whole in the window.
+    pub const fn loads_as_text_alone(self) -> bool {
+        matches!(self, Self::Indirect)
+    }
+
+    /// The tools `content` loads by reference, `content` being what a call of `tool` was answered
+    /// with: those it references where the wire turns a reference into the tool's definition.
+    /// Anthropic's endpoints expand a result made of references alone, whichever tool answered, and
+    /// take one mixed with anything else as the names in text; a wire with a search item of its own
+    /// declares from a result of that item, whatever else the result holds; no other delivery reads
+    /// a reference. What counts as loaded is read from here, and so is what each of those encoders
+    /// sends, Anthropic's through [`holds_references_alone`].
+    pub fn references_expanded<'a>(
+        self,
+        tool: &str,
+        content: &'a [meka_base::conversation::ToolResultContent],
+    ) -> Vec<&'a str> {
+        use meka_base::conversation::ToolResultContent;
+        let reference = |item: &'a ToolResultContent| match item {
+            ToolResultContent::ToolReference { tool_name } => Some(tool_name.as_str()),
+            _ => None,
+        };
+        let expands = match self {
+            Self::Referenced => holds_references_alone(content),
+            Self::Searched => self.is_search_item(tool),
+            Self::Appended | Self::Indirect => false,
+        };
+        if expands {
+            content.iter().filter_map(reference).collect()
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// Whether a loaded tool is called through `tool_call` rather than by its own name.
+    pub const fn calls_indirectly(self) -> bool {
+        matches!(self, Self::Indirect)
     }
 }
 
-/// Whether `name` is one of the two tools that exist to find and load deferred tools, which the
-/// request and the context block carry only while something is deferred.
-pub fn is_discovery_tool(name: &str) -> bool {
-    name == LOAD_TOOL_NAME || name == SEARCH_TOOL_NAME
+/// How the model loads a deferred tool by its exact name; see
+/// [`DeferredToolDelivery::loads_with`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Loader {
+    /// `tool_load`, with the name in `name`.
+    Load,
+    /// `tool_search` as the wire's own search item, with the name in `names`.
+    SearchByNames,
+    /// `tool_search` where it loads what it finds, with the name in `query`.
+    SearchByQuery,
 }
 
-/// What a wire's own search item says of itself under [`DeferredToolDelivery::Searched`]: one
-/// wording on every wire that has the item, beside the parameters they share.
-pub(crate) const SEARCH_ITEM_DESCRIPTION: &str = "Find deferred tools by keyword, or load them by \
-                                                  exact name from the catalog. Every tool \
-                                                  returned becomes callable.";
-
-/// The parameters of the search tool, as the wire declares them. Where Meka declares the function,
-/// `query` alone and required: `tool_load` is what loads. Under
-/// [`DeferredToolDelivery::Searched`] the endpoint's own search item is the one door that
-/// registers a definition, so it takes `names` beside `query`, and the dispatch of its calls is
-/// held to that shape rather than the function's.
-pub fn search_tool_parameters(delivery: DeferredToolDelivery) -> serde_json::Value {
-    const QUERY: &str = "Words to look for in tool names and descriptions.";
-    match delivery {
-        DeferredToolDelivery::Searched => serde_json::json!({
-            "type": "object",
-            "properties": {
-                "query": {"type": "string", "description": QUERY},
-                "names": {
-                    "type": "array",
-                    "items": {"type": "string"},
-                    "description": "Exact tool names to load instead of searching.",
-                },
-            },
-        }),
-        DeferredToolDelivery::Appended | DeferredToolDelivery::Referenced => serde_json::json!({
-            "type": "object",
-            "properties": {
-                "query": {"type": "string", "description": QUERY},
-            },
-            "required": ["query"],
-        }),
+impl Loader {
+    /// The tool that loads.
+    pub const fn tool(self) -> &'static str {
+        match self {
+            Self::Load => LOAD_TOOL_NAME,
+            Self::SearchByNames | Self::SearchByQuery => SEARCH_TOOL_NAME,
+        }
     }
+
+    /// The argument of [`Self::tool`] the name goes in.
+    pub const fn argument(self) -> &'static str {
+        match self {
+            Self::Load => "name",
+            Self::SearchByNames => "names",
+            Self::SearchByQuery => "query",
+        }
+    }
+}
+
+/// Whether a result holds tool references and nothing else, the one form in which Anthropic's
+/// endpoints take a reference.
+pub(crate) fn holds_references_alone(
+    content: &[meka_base::conversation::ToolResultContent],
+) -> bool {
+    !content.is_empty()
+        && content.iter().all(|item| {
+            matches!(
+                item,
+                meka_base::conversation::ToolResultContent::ToolReference { .. }
+            )
+        })
 }
 
 /// A tool as every backend advertises it to the model: name, description and JSON schema.
@@ -437,9 +524,9 @@ pub struct CompletionRequest<'a> {
     pub system_prompt: &'a str,
     pub messages: &'a [Message],
     pub tools: &'a [ToolDefinition],
-    /// The deferred tools, for a wire that does not append: what it declares beside `tools` with
-    /// `defer_loading`, or answers a load from. Empty on a wire that appends, and on every request
-    /// that carries no deferred tool.
+    /// The deferred tools, for a wire a load answers by reference: what it declares beside `tools`
+    /// with `defer_loading`, or answers a load from. Empty under every other delivery, and on
+    /// every request that carries no deferred tool.
     pub deferred_tools: &'a [ToolDefinition],
     /// Who the request is for; see [`crate::Attribution`].
     pub attribution: crate::Attribution,
@@ -467,8 +554,8 @@ impl<'a> CompletionRequest<'a> {
         }
     }
 
-    /// Hand over `deferred_tools` beside the tools, for a wire that does not append.
-    pub fn declaring(mut self, deferred_tools: &'a [ToolDefinition]) -> Self {
+    /// Hand over `deferred_tools` beside the tools, for a wire a load answers by reference.
+    pub fn with_deferred_tools(mut self, deferred_tools: &'a [ToolDefinition]) -> Self {
         self.deferred_tools = deferred_tools;
         self
     }

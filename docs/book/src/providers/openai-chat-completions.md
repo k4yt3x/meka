@@ -92,6 +92,8 @@ model   = "llama3"
 
 **Tool results:** Sent back as messages with `role: "tool"` and the corresponding `tool_call_id`.
 
+**Deferred tools:** Chat Completions has no way to load a tool but the `tools` array, so a profile's [`deferred_tools`](../configuration/config-file.md#deferred_tools) takes `append`, the default, under which a loaded tool joins the array and the next request rewrites the endpoint's prompt cache, or `indirect`, under which the array never changes and the agent calls a loaded tool through `tool_call`. `native` is refused.
+
 **Body fields Meka writes:** `model`, `messages`, `tools`, `stream`, `stream_options` (see Usage below), `reasoning_effort` (when `effort` is set) and `max_completion_tokens` (when `max_output_tokens` is set). Any other field goes in the profile's [`parameters`](../configuration/config-file.md#parameters), as [OpenAI's API reference](https://platform.openai.com/docs/api-reference/chat/create) names it or as the server names its own (`top_k`, `min_p`, `repetition_penalty`, OpenRouter's `provider`), and one of the fields above is refused there. A server that reads `max_tokens` and not `max_completion_tokens` takes it there, with `max_output_tokens` left unset. With `n` above 1, Meka reads the first answer.
 
 **Streaming:** Uses Server-Sent Events (SSE) with `data: {...}` lines. The stream ends with `data: [DONE]`. A compaction asks the way the session's turns do: streamed, or whole under `--no-stream` or [`display.stream`](../configuration/config-file.md#displaystream) set to `false`.

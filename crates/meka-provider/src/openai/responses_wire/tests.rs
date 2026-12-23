@@ -1,6 +1,7 @@
 use meka_base::{conversation::ToolResultContent, error::MekaError};
 
 use super::*;
+use crate::LOAD_TOOL_NAME;
 
 /// The origin every sealed block these tests write records, as ChatGPT's would.
 const CHATGPT_ORIGIN: &str = "https://chatgpt.com";
@@ -3633,44 +3634,63 @@ fn definition(name: &str) -> ToolDefinition {
     )
 }
 
-/// On a searched wire the endpoint's own search item is declared with client execution in
-/// place of Meka's two discovery tools, and every deferred tool rides with `defer_loading`.
-/// A referenced wire declares the deferred tools and keeps the discovery tools; an appending
-/// wire sends the array as built.
-#[test]
-fn a_searched_wire_declares_the_endpoint_s_search_item_and_the_deferred_tools() {
-    let tools = [
-        definition(LOAD_TOOL_NAME),
-        definition(SEARCH_TOOL_NAME),
-        definition("file_read"),
-    ];
-    let deferred = [definition("mcp__kv__probe")];
-    let declared = |delivery: DeferredToolDelivery, deferred: &[ToolDefinition]| {
-        let body = build_request_body_for(
-            delivery,
-            deferred,
-            "gpt-5",
-            "",
-            &[Message::user("hi")],
-            &tools,
-            None,
-            None,
-            true,
-            Some(CHATGPT_ORIGIN),
-        );
-        body["tools"].as_array().cloned().unwrap_or_default()
-    };
+/// The `tool_search` a request is handed where the endpoint's own search item loads, as the
+/// registry declares it there.
+fn search_item() -> ToolDefinition {
+    ToolDefinition::new(
+        SEARCH_TOOL_NAME,
+        "Find deferred tools by keyword, or load them by exact name.",
+        serde_json::json!({
+            "type": "object",
+            "properties": {
+                "query": {"type": "string"},
+                "names": {"type": "array", "items": {"type": "string"}},
+            },
+        }),
+    )
+}
 
-    let searched = declared(DeferredToolDelivery::Searched, &deferred);
-    assert_eq!(searched[0]["type"], "tool_search", "{searched:?}");
-    assert_eq!(searched[0]["execution"], "client");
-    assert!(
-        searched[0]["parameters"]["properties"]
-            .get("names")
-            .is_some(),
-        "the item is the one door that loads here: {searched:?}"
+/// On a searched wire the `tool_search` the request was handed is declared as the endpoint's
+/// own search item with client execution, under the tool's own description and parameters and in
+/// its place in the array, and every deferred tool rides behind with `defer_loading`. An
+/// appending wire sends the array as built.
+#[test]
+fn a_searched_wire_declares_the_tool_search_it_is_handed_as_the_endpoint_s_search_item() {
+    let deferred = [definition("mcp__kv__probe")];
+    let declared =
+        |delivery: DeferredToolDelivery, tools: &[ToolDefinition], deferred: &[ToolDefinition]| {
+            let body = build_request_body_for(
+                delivery,
+                deferred,
+                "gpt-5",
+                "",
+                &[Message::user("hi")],
+                tools,
+                None,
+                None,
+                true,
+                Some(CHATGPT_ORIGIN),
+            );
+            body["tools"].as_array().cloned().unwrap_or_default()
+        };
+
+    let item = search_item();
+    let searched = declared(
+        DeferredToolDelivery::Searched,
+        &[definition("file_read"), item.clone()],
+        &deferred,
     );
-    let functions: Vec<(&str, bool)> = searched[1..]
+    assert_eq!(
+        searched[1],
+        serde_json::json!({
+            "type": "tool_search",
+            "execution": "client",
+            "description": item.description,
+            "parameters": item.parameters,
+        }),
+        "{searched:?}"
+    );
+    let functions: Vec<(&str, bool)> = [&searched[0], &searched[2]]
         .iter()
         .map(|tool| {
             (
@@ -3683,41 +3703,29 @@ fn a_searched_wire_declares_the_endpoint_s_search_item_and_the_deferred_tools() 
         ("file_read", false),
         ("mcp__kv__probe", true)
     ]);
+    assert_eq!(searched.len(), 3, "{searched:?}");
 
-    let referenced = declared(DeferredToolDelivery::Referenced, &deferred);
-    let names: Vec<&str> = referenced
-        .iter()
-        .map(|tool| tool["name"].as_str().unwrap_or(""))
-        .collect();
-    assert_eq!(names, vec![
-        LOAD_TOOL_NAME,
-        SEARCH_TOOL_NAME,
-        "file_read",
-        "mcp__kv__probe"
-    ]);
-    assert!(referenced.iter().all(|tool| tool["type"] == "function"));
-    assert_eq!(referenced[3]["defer_loading"], true);
-    assert!(referenced[2].get("defer_loading").is_none());
-
-    let appended = declared(DeferredToolDelivery::Appended, &[]);
+    let discovery = [
+        definition(LOAD_TOOL_NAME),
+        definition(SEARCH_TOOL_NAME),
+        definition("file_read"),
+    ];
+    let appended = declared(DeferredToolDelivery::Appended, &discovery, &[]);
     assert_eq!(appended.len(), 3);
     assert!(
         appended
             .iter()
             .all(|tool| tool.get("defer_loading").is_none())
     );
-
-    // Nothing deferred and no search in the history: the item leaves with the discovery
-    // functions, so a compaction's request or a session with every tool eager declares none.
-    let bare = declared(DeferredToolDelivery::Searched, &[]);
-    assert_eq!(bare.len(), 1, "{bare:?}");
-    assert_eq!(bare[0]["name"], "file_read");
 }
 
-/// A history that replays a search keeps the endpoint's item declared even when nothing is
-/// deferred any longer, since the replayed call names it.
+/// The search item is the `tool_search` the request was handed: with none among its tools, where
+/// a filter or a scope withholds it or nothing is deferred, the wire declares no item and no
+/// `defer_loading` entry, which only the item's output could load, and a search the conversation
+/// holds goes back as the function call and output it reads as, its references the names they
+/// are.
 #[test]
-fn a_replayed_search_keeps_the_search_item_with_nothing_deferred() {
+fn a_request_handed_no_tool_search_declares_no_search_item() {
     let history = [
         Message::user("hi"),
         assistant(vec![ContentBlock::ToolUse {
@@ -3740,23 +3748,46 @@ fn a_replayed_search_keeps_the_search_item_with_nothing_deferred() {
             provider_fields: None,
         },
     ];
-    let body = build_request_body_for(
-        DeferredToolDelivery::Searched,
-        &[],
-        "gpt-5",
-        "",
-        &history,
-        &[definition("file_read")],
-        None,
-        None,
-        true,
-        Some(CHATGPT_ORIGIN),
-    );
-    let tools = body["tools"].as_array().cloned().unwrap_or_default();
-    assert_eq!(tools[0]["type"], "tool_search", "{tools:?}");
-    assert_eq!(body["input"][2]["type"], "tool_search_output");
+    let body = |tools: &[ToolDefinition], deferred: &[ToolDefinition]| {
+        build_request_body_for(
+            DeferredToolDelivery::Searched,
+            deferred,
+            "gpt-5",
+            "",
+            &history,
+            tools,
+            None,
+            None,
+            true,
+            Some(CHATGPT_ORIGIN),
+        )
+    };
+    let deferred = [definition("mcp__kv__probe")];
+
+    let withheld = body(&[definition("file_read")], &deferred);
+    let tools = withheld["tools"].as_array().cloned().unwrap_or_default();
+    assert_eq!(tools.len(), 1, "{tools:?}");
+    assert_eq!(tools[0]["type"], "function", "{tools:?}");
+    assert_eq!(tools[0]["name"], "file_read", "{tools:?}");
+    assert_eq!(withheld["input"][1]["type"], "function_call", "{withheld}");
+    assert_eq!(withheld["input"][1]["name"], "tool_search", "{withheld}");
+    assert_eq!(withheld["input"][2]["type"], "function_call_output");
+    assert_eq!(withheld["input"][2]["output"], "mcp__kv__probe");
+
+    // A request that carries no tool at all, as a summary's does, replays the search the same
+    // way and declares nothing.
+    let summary = body(&[], &[]);
+    assert!(summary.get("tools").is_none(), "{summary}");
+    assert_eq!(summary["input"][1]["type"], "function_call", "{summary}");
+
+    // Handed the tool, the same history replays as the item's own, its output carrying what the
+    // request still declares.
+    let held = body(&[search_item(), definition("file_read")], &[]);
+    assert_eq!(held["tools"][0]["type"], "tool_search", "{held}");
+    assert_eq!(held["input"][1]["type"], "tool_search_call", "{held}");
+    assert_eq!(held["input"][2]["type"], "tool_search_output", "{held}");
     assert_eq!(
-        body["input"][2]["tools"].as_array().map(Vec::len),
+        held["input"][2]["tools"].as_array().map(Vec::len),
         Some(0),
         "nothing declared to deliver"
     );
@@ -3795,6 +3826,7 @@ fn a_recorded_search_replays_as_the_endpoint_s_items_on_a_searched_wire() {
         },
     ];
     let deferred = [definition("mcp__kv__probe")];
+    let tools = [search_item()];
     let input = |delivery: DeferredToolDelivery| {
         build_request_body_for(
             delivery,
@@ -3802,7 +3834,7 @@ fn a_recorded_search_replays_as_the_endpoint_s_items_on_a_searched_wire() {
             "gpt-5",
             "",
             &history,
-            &[],
+            &tools,
             None,
             None,
             true,

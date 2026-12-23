@@ -93,7 +93,10 @@ schedule_create(
 **A gate may only call a tool that resolves to `read`.** A gate asks a question; a tool that can act
 is not one. This is checked when the schedule is created *and* again every time it fires, so a tool that
 resolves higher after an operator retunes it stops being a gate rather than
-carrying on with authority nobody granted it.
+carrying on with authority nobody granted it. A gate names the tool itself, never `tool_call`.
+A gate the agent sets may only name a tool the agent can reach without asking you: one
+[withheld](../tools/overview.md#deferred-tools) from it, or one its level does not let it load, is
+refused as a name no tool has.
 
 ### When a gate fires
 

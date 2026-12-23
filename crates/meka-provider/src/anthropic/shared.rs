@@ -456,6 +456,11 @@ pub(super) fn convert_messages_to_claude_content(
                             is_error,
                             ..
                         } => {
+                            // A reference goes out as the block the API expands into the tool's
+                            // definition only where the result loads it: one made of references
+                            // alone, since the API rejects a reference beside anything else.
+                            // Elsewhere it goes as the tool's name.
+                            let expands = crate::holds_references_alone(content);
                             let content: Vec<serde_json::Value> = content
                                 .iter()
                                 .filter(|item| {
@@ -466,14 +471,14 @@ pub(super) fn convert_messages_to_claude_content(
                                         serde_json::json!({"type": "text", "text": text})
                                     }
                                     ResultPart::Image(source) => claude_image_block(source),
-                                    // The API expands the reference into the tool's definition
-                                    // where it sits, under the deferred-tools beta the declaring
-                                    // backends send.
-                                    ResultPart::ToolReference(tool_name) => {
+                                    ResultPart::ToolReference(tool_name) if expands => {
                                         serde_json::json!({
                                             "type": "tool_reference",
                                             "tool_name": tool_name,
                                         })
+                                    }
+                                    ResultPart::ToolReference(tool_name) => {
+                                        serde_json::json!({"type": "text", "text": tool_name})
                                     }
                                 })
                                 .collect();
@@ -605,12 +610,13 @@ pub(super) fn convert_deferred_tools_to_claude_tools(
 }
 
 /// Append `deferred` to the body's `tools`, creating the array for a request whose active tools
-/// are none, and keep a `tool_reference` block in the history only where this request can send it.
-/// The API rejects a reference to a tool its `tools` array lacks (a server withdrew or renamed it,
-/// or the session moved to a profile that appends), and a result mixing references with anything
-/// else. So a result of references keeps those this request declares and leaves the rest out (a
-/// tool now active is in the array whole); one with none declared, or with other content beside
-/// them, sends each as the text of its name, in place.
+/// are none, and keep a `tool_reference` block in the history only where this request declares
+/// its tool. The API rejects a reference to a tool its `tools` array lacks (a server withdrew or
+/// renamed it, or the session moved to a profile that appends). So a result of references keeps
+/// those this request declares and leaves the rest out (a tool now active is in the array whole),
+/// and one with none declared sends each as the text of its name, in place. A result that carries a
+/// reference block is made of them alone: [`convert_messages_to_claude_content`] writes none beside
+/// anything else.
 pub(super) fn declare_deferred_tools(body: &mut serde_json::Value, deferred: &[ToolDefinition]) {
     let declared: HashSet<&str> = deferred.iter().map(|tool| tool.name.as_str()).collect();
     let is_reference = |item: &serde_json::Value| item["type"] == "tool_reference";
@@ -630,7 +636,7 @@ pub(super) fn declare_deferred_tools(body: &mut serde_json::Value, deferred: &[T
         .filter(|block| block["type"] == "tool_result")
         .filter_map(|block| block.get_mut("content")?.as_array_mut());
     for items in results {
-        if items.iter().all(is_reference) && items.iter().any(is_declared_reference) {
+        if items.iter().any(is_declared_reference) {
             items.retain(is_declared_reference);
             continue;
         }

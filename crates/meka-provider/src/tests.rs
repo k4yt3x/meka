@@ -1248,6 +1248,135 @@ fn every_supported_backend_builds() {
     }
 }
 
+/// Every backend maps the profile's `deferred_tools` to how its wire carries a load: `append` and
+/// `indirect` the same everywhere, and `native` to the mechanism its protocol has, a reference on
+/// the Messages wire and the search item on the Responses and Interactions wires. The two
+/// protocols with none are never handed `native`, which the profile's read refuses.
+#[test]
+fn every_backend_maps_deferred_tools_to_its_wire_s_delivery() {
+    use meka_base::config::DeferredTools;
+    for backend in Backend::ALL {
+        let delivery = |setting: DeferredTools| {
+            let credential = if backend.name().ends_with("-subscription") {
+                AuthCredential::OAuthToken {
+                    access_token: "token".to_string(),
+                    refresh_token: None,
+                    expires_at: None,
+                    account_id: None,
+                    scopes: None,
+                }
+            } else {
+                AuthCredential::ApiKey("key".to_string())
+            };
+            ProviderBuilder::new(backend, credential, "some-model")
+                .credential_key(Some("work".to_string()))
+                .device_id("a".repeat(64))
+                .deferred_tools(setting)
+                .build()
+                .expect("builds")
+                .deferred_tool_delivery()
+        };
+        assert_eq!(
+            delivery(DeferredTools::Append),
+            DeferredToolDelivery::Appended,
+            "{backend}"
+        );
+        assert_eq!(
+            delivery(DeferredTools::Indirect),
+            DeferredToolDelivery::Indirect,
+            "{backend}"
+        );
+        let native = match backend {
+            Backend::AnthropicMessages | Backend::ClaudeSubscription => {
+                Some(DeferredToolDelivery::Referenced)
+            }
+            Backend::OpenAiResponses
+            | Backend::ChatGptSubscription
+            | Backend::GeminiInteractions => Some(DeferredToolDelivery::Searched),
+            Backend::OpenAiChatCompletions | Backend::GoogleAiSubscription => None,
+        };
+        assert_eq!(native.is_some(), backend.loads_deferred_tools_natively());
+        if let Some(native) = native {
+            assert_eq!(delivery(DeferredTools::Native), native, "{backend}");
+        }
+    }
+}
+
+/// A deferred tool is loaded with a tool the model holds: `tool_load` wherever it has a use, the
+/// endpoint's search item by name where that loads, and a keyword search where what it finds is
+/// answered by reference and there is no `tool_load`. A search loads nothing where a load answers
+/// with text, and nothing loads for a model with neither tool.
+#[test]
+fn a_deferred_tool_is_loaded_with_a_tool_the_model_holds() {
+    use DeferredToolDelivery::{Appended, Indirect, Referenced, Searched};
+    use Loader::{Load, SearchByNames, SearchByQuery};
+    // both held, `tool_load` alone, `tool_search` alone
+    for (delivery, expected) in [
+        (Appended, [Some(Load), Some(Load), None]),
+        (Referenced, [Some(Load), Some(Load), Some(SearchByQuery)]),
+        (Searched, [Some(SearchByNames), None, Some(SearchByNames)]),
+        (Indirect, [Some(Load), Some(Load), None]),
+    ] {
+        for (held, expected) in [
+            &[LOAD_TOOL_NAME, SEARCH_TOOL_NAME][..],
+            &[LOAD_TOOL_NAME][..],
+            &[SEARCH_TOOL_NAME][..],
+        ]
+        .into_iter()
+        .zip(expected)
+        {
+            assert_eq!(
+                delivery.loads_with(|name| held.contains(&name)),
+                expected,
+                "{delivery:?} {held:?}"
+            );
+        }
+        assert_eq!(delivery.loads_with(|_| false), None, "{delivery:?}");
+    }
+}
+
+/// A reference loads a tool only where the wire turns it into the definition: in a result made
+/// of references alone where the endpoint expands them where they sit, in a result of the
+/// search item where only that item's result declares, and under no other delivery.
+#[test]
+fn a_reference_is_expanded_only_where_the_wire_turns_it_into_a_definition() {
+    use DeferredToolDelivery::{Appended, Indirect, Referenced, Searched};
+    use meka_base::conversation::ToolResultContent;
+    let reference = |name: &str| ToolResultContent::ToolReference {
+        tool_name: name.to_string(),
+    };
+    let text = || ToolResultContent::Text {
+        text: "words".to_string(),
+    };
+    let alone = [reference("mcp__kv__a"), reference("mcp__kv__b")];
+    let mixed = [reference("mcp__kv__a"), text()];
+    let both = ["mcp__kv__a", "mcp__kv__b"];
+
+    for tool in [LOAD_TOOL_NAME, SEARCH_TOOL_NAME, "file_read"] {
+        assert_eq!(Referenced.references_expanded(tool, &alone), both, "{tool}");
+        assert!(
+            Referenced.references_expanded(tool, &mixed).is_empty(),
+            "{tool}"
+        );
+        for delivery in [Appended, Indirect] {
+            assert!(
+                delivery.references_expanded(tool, &alone).is_empty(),
+                "{delivery:?} {tool}"
+            );
+        }
+    }
+    assert_eq!(Searched.references_expanded(SEARCH_TOOL_NAME, &alone), both);
+    assert_eq!(Searched.references_expanded(SEARCH_TOOL_NAME, &mixed), [
+        "mcp__kv__a"
+    ]);
+    for tool in [LOAD_TOOL_NAME, "file_read"] {
+        assert!(
+            Searched.references_expanded(tool, &alone).is_empty(),
+            "{tool}"
+        );
+    }
+}
+
 /// Every backend refuses the credential kind it cannot serve, and names one that can.
 ///
 /// The inverse of [`every_supported_backend_builds`], and iterating the list for the same reason:

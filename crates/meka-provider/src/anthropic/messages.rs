@@ -243,10 +243,10 @@ impl Provider for AnthropicMessagesProvider {
     }
 
     fn deferred_tool_delivery(&self) -> crate::DeferredToolDelivery {
-        match self.deferred_tools {
-            meka_base::config::DeferredTools::Native => crate::DeferredToolDelivery::Referenced,
-            meka_base::config::DeferredTools::Append => crate::DeferredToolDelivery::Appended,
-        }
+        crate::DeferredToolDelivery::of(
+            self.deferred_tools,
+            crate::DeferredToolDelivery::Referenced,
+        )
     }
 
     async fn complete(

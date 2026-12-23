@@ -117,7 +117,7 @@ fn a_result_is_shown_without_the_directions_written_for_the_model() {
     );
     assert_eq!(
         result_text(&[text("done"), ToolResultContent::HarnessNote {
-            note: "Called without loading its schema.".into(),
+            note: "Sent but not declared in this tool's schema: verbose.".into(),
         },]),
         ("done".to_string(), 0),
         "a note is the model's"

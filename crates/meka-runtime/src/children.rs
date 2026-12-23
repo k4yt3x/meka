@@ -466,13 +466,14 @@ pub(super) async fn build_worker(
             // so a downgrade the parent made reaches the whole subtree.
             parent_permission: sub_shared_perm.clone(),
             tool_builder_params: child_params,
+            registry: sub_registry.handle(),
             inherited_scope: tool_scope,
             remaining_depth,
             absolute_depth: spec.absolute_depth,
         })?;
     }
 
-    let available = meka_agent::prompt::AvailableTools::new(sub_registry.registered_tool_names());
+    let available = meka_agent::prompt::AvailableTools::new(sub_registry.offered_tool_names());
     let sub_system_prompt = build_subagent_system_prompt(
         meka_agent::prompt::SystemPromptInputs {
             sandboxed_shell: parent_options.sandboxed_shell,

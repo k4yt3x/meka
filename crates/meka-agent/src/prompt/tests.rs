@@ -3,8 +3,11 @@ use meka_base::{
     memory::Memory,
     skills::Skill,
 };
-use meka_provider::testing::{
-    assert_prefix_stable, provider_for_test, strip_cache_control, strip_tool_cache_control,
+use meka_provider::{
+    LOAD_TOOL_NAME,
+    testing::{
+        assert_prefix_stable, provider_for_test, strip_cache_control, strip_tool_cache_control,
+    },
 };
 use meka_store::{SessionFilter, Store};
 
@@ -21,6 +24,19 @@ fn skill_index(skills: &[Skill]) -> meka_base::skills::SkillIndex {
 /// The store with nothing in it at all, readable or otherwise.
 fn no_skills() -> meka_base::skills::SkillIndex {
     meka_base::skills::SkillIndex::default()
+}
+
+/// The picture of a session with no tool, skill, memory, server or schedule.
+fn empty_snapshot() -> WorldSnapshot {
+    WorldSnapshot::new(
+        &[],
+        DeferredToolDelivery::Appended,
+        &no_skills(),
+        &[],
+        &[],
+        &[],
+        chrono::DateTime::default(),
+    )
 }
 
 /// An index holding exactly these skips and no loadable skills: a store that must still render
@@ -112,6 +128,7 @@ fn an_inline_tier_over_the_budget_lists_the_rest_by_description_in_the_band() {
     let without = render_world_state(
         &WorldSnapshot::new(
             &catalog_of(&[MEMORY_INDEX_TOOL]),
+            DeferredToolDelivery::Appended,
             &no_skills(),
             &standing,
             &[],
@@ -277,6 +294,7 @@ fn editing_a_standing_body_or_a_tag_is_announced() {
     let snapshot = |memory: Memory| {
         WorldSnapshot::new(
             &catalog_with(MEMORY_INDEX_TOOL),
+            DeferredToolDelivery::Appended,
             &no_skills(),
             std::slice::from_ref(&memory),
             &[],
@@ -381,6 +399,7 @@ fn memory_snapshot_equality_ignores_elapsed_time() {
     let catalog = catalog_with(MEMORY_INDEX_TOOL);
     let before = WorldSnapshot::new(
         &catalog,
+        DeferredToolDelivery::Appended,
         &no_skills(),
         std::slice::from_ref(&memory),
         &[],
@@ -389,6 +408,7 @@ fn memory_snapshot_equality_ignores_elapsed_time() {
     );
     let after = WorldSnapshot::new(
         &catalog,
+        DeferredToolDelivery::Appended,
         &no_skills(),
         std::slice::from_ref(&memory),
         &[],
@@ -409,6 +429,7 @@ fn memory_diff_reports_saves_and_deletions() {
     let catalog = catalog_with(MEMORY_INDEX_TOOL);
     let before = WorldSnapshot::new(
         &catalog,
+        DeferredToolDelivery::Appended,
         &no_skills(),
         &[sample_memory("kept", 5, "still true", 1)],
         &[],
@@ -417,6 +438,7 @@ fn memory_diff_reports_saves_and_deletions() {
     );
     let after = WorldSnapshot::new(
         &catalog,
+        DeferredToolDelivery::Appended,
         &no_skills(),
         &[
             sample_memory("kept", 5, "still true", 1),
@@ -451,6 +473,7 @@ fn full_render_restates_the_memory_index_after_compaction() {
     ];
     let snapshot = WorldSnapshot::new(
         &catalog_with(MEMORY_INDEX_TOOL),
+        DeferredToolDelivery::Appended,
         &no_skills(),
         &memories,
         &[],
@@ -482,6 +505,7 @@ fn index_is_dropped_when_its_opening_tool_is_unregistered() {
     let rendered = render_world_state(
         &WorldSnapshot::new(
             &catalog,
+            DeferredToolDelivery::Appended,
             &skill_index(&skills),
             &memories,
             &[],
@@ -499,6 +523,7 @@ fn index_is_dropped_when_its_opening_tool_is_unregistered() {
     let rendered = render_world_state(
         &WorldSnapshot::new(
             &catalog_with(SKILL_INDEX_TOOL),
+            DeferredToolDelivery::Appended,
             &skill_index(&skills),
             &memories,
             &[],
@@ -513,6 +538,7 @@ fn index_is_dropped_when_its_opening_tool_is_unregistered() {
     let rendered = render_world_state(
         &WorldSnapshot::new(
             &catalog_with(MEMORY_INDEX_TOOL),
+            DeferredToolDelivery::Appended,
             &skill_index(&skills),
             &memories,
             &[],
@@ -539,6 +565,7 @@ fn deferred_opening_tool_still_renders_the_index() {
     let rendered = render_world_state(
         &WorldSnapshot::new(
             &deferred,
+            DeferredToolDelivery::Appended,
             &no_skills(),
             &memories,
             &[],
@@ -558,6 +585,7 @@ fn losing_the_opening_tool_reports_the_index_as_gone() {
     let memories = [sample_memory("a-note", 5, "a durable fact", 0)];
     let before = WorldSnapshot::new(
         &catalog_with(MEMORY_INDEX_TOOL),
+        DeferredToolDelivery::Appended,
         &no_skills(),
         &memories,
         &[],
@@ -566,6 +594,7 @@ fn losing_the_opening_tool_reports_the_index_as_gone() {
     );
     let after = WorldSnapshot::new(
         &catalog_with("file_read"),
+        DeferredToolDelivery::Appended,
         &no_skills(),
         &memories,
         &[],
@@ -607,6 +636,7 @@ fn world_state_for_memories_with(memories: &[Memory], tools: &[&str]) -> String 
     render_world_state(
         &WorldSnapshot::new(
             &catalog_of(tools),
+            DeferredToolDelivery::Appended,
             &no_skills(),
             memories,
             &[],
@@ -622,6 +652,7 @@ fn world_state_for_memories_under(memories: &[Memory], max_bytes: usize) -> Stri
     render_world_state(
         &WorldSnapshot::new(
             &catalog_of(&[MEMORY_INDEX_TOOL, MEMORY_WRITE_TOOL, MEMORY_SEARCH_TOOL]),
+            DeferredToolDelivery::Appended,
             &no_skills(),
             memories,
             &[],
@@ -736,6 +767,7 @@ fn a_skill_that_will_not_load_is_named_in_the_index() {
     let rendered = render_world_state(
         &WorldSnapshot::new(
             &catalog_with(SKILL_INDEX_TOOL),
+            DeferredToolDelivery::Appended,
             &skills_skipping(&[("deploy", "invalid frontmatter: bad YAML")]),
             &[],
             &[],
@@ -758,6 +790,7 @@ fn a_skill_that_will_not_load_is_named_in_the_index() {
     // And it is announced when it appears mid-session, in both directions.
     let clean = WorldSnapshot::new(
         &catalog_with(SKILL_INDEX_TOOL),
+        DeferredToolDelivery::Appended,
         &no_skills(),
         &[],
         &[],
@@ -766,6 +799,7 @@ fn a_skill_that_will_not_load_is_named_in_the_index() {
     );
     let broken = WorldSnapshot::new(
         &catalog_with(SKILL_INDEX_TOOL),
+        DeferredToolDelivery::Appended,
         &skills_skipping(&[("deploy", "invalid frontmatter: bad YAML")]),
         &[],
         &[],
@@ -787,6 +821,7 @@ fn skips_are_gated_with_the_tool_they_belong_to() {
     let rendered = render_world_state(
         &WorldSnapshot::new(
             &catalog_with("file_read"),
+            DeferredToolDelivery::Appended,
             &skills_skipping(&[("deploy", "invalid frontmatter")]),
             &[],
             &[],
@@ -865,6 +900,7 @@ fn skill_index_preserves_priority_order_through_the_snapshot() {
 
     let snapshot = WorldSnapshot::new(
         &catalog_with(SKILL_INDEX_TOOL),
+        DeferredToolDelivery::Appended,
         &skill_index(&skills),
         &[],
         &[],
@@ -890,12 +926,13 @@ fn skill_index_preserves_priority_order_through_the_snapshot() {
 /// is not in the index the model reads.
 #[test]
 fn reordering_skills_is_not_reported_as_a_change() {
-    let catalog = catalog_with(SKILL_INDEX_TOOL);
+    let catalog = catalog_of(&[SKILL_INDEX_TOOL, "mcp_resource_list"]);
     let first = [sample_skill("alpha"), sample_skill("beta")];
     let second = [sample_skill("beta"), sample_skill("alpha")];
 
     let before = WorldSnapshot::new(
         &catalog,
+        DeferredToolDelivery::Appended,
         &skill_index(&first),
         &[],
         &[],
@@ -904,6 +941,7 @@ fn reordering_skills_is_not_reported_as_a_change() {
     );
     let after = WorldSnapshot::new(
         &catalog,
+        DeferredToolDelivery::Appended,
         &skill_index(&second),
         &[],
         &[],
@@ -919,6 +957,7 @@ fn reordering_skills_is_not_reported_as_a_change() {
     // correct rather than the differ returning nothing whatever it is given.
     let with_server = WorldSnapshot::new(
         &catalog,
+        DeferredToolDelivery::Appended,
         &skill_index(&second),
         &[],
         &[("new-server".to_string(), "just connected".to_string())],
@@ -1005,6 +1044,7 @@ fn world_state_for(
     render_world_state(
         &WorldSnapshot::new(
             catalog,
+            DeferredToolDelivery::Appended,
             &skill_index(skills),
             &[],
             mcp_server_instructions,
@@ -1057,6 +1097,7 @@ fn scheduled_section_marks_a_schedule_whose_gate_cannot_fire() {
     let rendered = render_world_state(
         &WorldSnapshot::new(
             &catalog_with(SCHEDULE_INDEX_TOOL),
+            DeferredToolDelivery::Appended,
             &no_skills(),
             &[],
             &[],
@@ -1087,6 +1128,7 @@ fn scheduled_section_marks_an_ungated_schedule_on_a_session_at_none() {
     let rendered = render_world_state(
         &WorldSnapshot::new(
             &catalog_with(SCHEDULE_INDEX_TOOL),
+            DeferredToolDelivery::Appended,
             &no_skills(),
             &[],
             &[],
@@ -1113,6 +1155,7 @@ fn scheduled_section_leaves_a_healthy_gate_unmarked() {
     let rendered = render_world_state(
         &WorldSnapshot::new(
             &catalog_with(SCHEDULE_INDEX_TOOL),
+            DeferredToolDelivery::Appended,
             &no_skills(),
             &[],
             &[],
@@ -1145,6 +1188,7 @@ fn the_scheduled_index_reports_how_many_schedules_it_truncated() {
         render_world_state(
             &WorldSnapshot::new(
                 &catalog_with(SCHEDULE_INDEX_TOOL),
+                DeferredToolDelivery::Appended,
                 &no_skills(),
                 &[],
                 &[],
@@ -1194,6 +1238,7 @@ fn the_scheduled_status_line_reports_how_many_changes_it_truncated() {
         let snapshot = |held: bool| {
             let mut snapshot = WorldSnapshot::new(
                 &catalog_with(SCHEDULE_INDEX_TOOL),
+                DeferredToolDelivery::Appended,
                 &no_skills(),
                 &[],
                 &[],
@@ -1238,6 +1283,7 @@ fn a_changed_withheld_reason_is_not_reported_as_newly_broken() {
     let snapshot = |reason: Option<&str>| {
         let mut snapshot = WorldSnapshot::new(
             &catalog_with(SCHEDULE_INDEX_TOOL),
+            DeferredToolDelivery::Appended,
             &no_skills(),
             &[],
             &[],
@@ -1282,6 +1328,7 @@ fn a_schedule_going_held_is_announced_as_a_gate_change_not_a_new_schedule() {
     let build = |level| {
         WorldSnapshot::new(
             &catalog_with(SCHEDULE_INDEX_TOOL),
+            DeferredToolDelivery::Appended,
             &no_skills(),
             &[],
             &[],
@@ -1323,6 +1370,7 @@ fn scheduled_section_lists_schedules_when_the_tool_is_registered() {
     let rendered = render_world_state(
         &WorldSnapshot::new(
             &catalog_with(SCHEDULE_INDEX_TOOL),
+            DeferredToolDelivery::Appended,
             &no_skills(),
             &[],
             &[],
@@ -1344,6 +1392,7 @@ fn scheduled_section_is_dropped_without_its_tool() {
     let rendered = render_world_state(
         &WorldSnapshot::new(
             &sample_catalog(),
+            DeferredToolDelivery::Appended,
             &no_skills(),
             &[],
             &[],
@@ -1369,6 +1418,7 @@ fn scheduled_snapshot_ignores_fire_times() {
     assert_eq!(
         WorldSnapshot::new(
             &catalog,
+            DeferredToolDelivery::Appended,
             &no_skills(),
             &[],
             &[],
@@ -1377,6 +1427,7 @@ fn scheduled_snapshot_ignores_fire_times() {
         ),
         WorldSnapshot::new(
             &catalog,
+            DeferredToolDelivery::Appended,
             &no_skills(),
             &[],
             &[],
@@ -1391,9 +1442,18 @@ fn scheduled_snapshot_ignores_fire_times() {
 fn scheduled_diff_announces_schedules_appearing_and_disappearing() {
     let catalog = catalog_with(SCHEDULE_INDEX_TOOL);
     let schedules = vec![sample_schedule("check the deploy")];
-    let empty = WorldSnapshot::new(&catalog, &no_skills(), &[], &[], &[], chrono::Utc::now());
+    let empty = WorldSnapshot::new(
+        &catalog,
+        DeferredToolDelivery::Appended,
+        &no_skills(),
+        &[],
+        &[],
+        &[],
+        chrono::Utc::now(),
+    );
     let populated = WorldSnapshot::new(
         &catalog,
+        DeferredToolDelivery::Appended,
         &no_skills(),
         &[],
         &[],
@@ -1417,6 +1477,7 @@ fn scheduled_summary_is_elided() {
     let rendered = render_world_state(
         &WorldSnapshot::new(
             &catalog_with(SCHEDULE_INDEX_TOOL),
+            DeferredToolDelivery::Appended,
             &no_skills(),
             &[],
             &[],
@@ -1496,7 +1557,7 @@ fn world_state_omits_active_tool_descriptions() {
 
 #[test]
 fn world_state_separates_deferred_tools() {
-    let catalog = sample_catalog();
+    let catalog = with_discovery_tools(sample_catalog(), &[LOAD_TOOL_NAME]);
     let prompt = world_state_for(&catalog, &[], &[]);
     assert!(prompt.contains("[Tool discovery]"));
     assert!(prompt.contains("Scratchpad operations"));
@@ -1514,12 +1575,15 @@ fn world_state_truncates_deferred_tool_descriptions() {
     // through the tool schema once `tool_load` exposes it, so the only loss is the prose repeat
     // in the system prompt.
     let big_desc = "x".repeat(2048);
-    let catalog: Vec<ToolCatalogEntry> = vec![(
-        "mcp__notion__search".to_string(),
-        big_desc,
-        Permission::Read,
-        true,
-    )];
+    let catalog = with_discovery_tools(
+        vec![(
+            "mcp__notion__search".to_string(),
+            big_desc,
+            Permission::Read,
+            true,
+        )],
+        &[LOAD_TOOL_NAME],
+    );
     let prompt = world_state_for(&catalog, &[], &[]);
     let deferred_header = prompt.find("[Tool discovery]").unwrap();
     let section_end = prompt[deferred_header..]
@@ -1603,6 +1667,7 @@ fn world_state_groups_mcp_servers() {
             true,
         ),
     ];
+    let catalog = with_discovery_tools(catalog, &[LOAD_TOOL_NAME]);
     let prompt = world_state_for(&catalog, &[], &[]);
     assert!(prompt.contains("Scratchpad operations"));
     assert!(prompt.contains("MCP resource tools"));
@@ -1621,6 +1686,24 @@ fn world_state_groups_mcp_servers() {
     assert!(!notion_section.contains("mcp__github__"));
 }
 
+/// The `[Tool discovery]` section over `catalog` as a wire with `delivery` has it said.
+fn discovery(catalog: &[ToolCatalogEntry], delivery: DeferredToolDelivery) -> String {
+    deferred_tool_usage(catalog, delivery)
+        .map(|usage| render_tool_discovery(catalog, &usage))
+        .unwrap_or_default()
+}
+
+/// The definitions a request carries on `registry`'s wire once `messages` have been said.
+fn definitions_active(
+    registry: &meka_tools::ToolRegistry,
+    messages: &[Message],
+) -> Vec<meka_provider::ToolDefinition> {
+    let conversation = meka_base::conversation::Conversation::from_vec(messages.to_vec());
+    let loaded =
+        meka_tools::load_tool::loaded_tool_names(&conversation, registry.deferred_tool_delivery());
+    registry.active_tools(&loaded).definitions
+}
+
 /// `count` deferred tools on MCP server `server`, each described by `description`.
 fn deferred_catalog(server: &str, count: usize, description: &str) -> Vec<ToolCatalogEntry> {
     (0..count)
@@ -1635,20 +1718,15 @@ fn deferred_catalog(server: &str, count: usize, description: &str) -> Vec<ToolCa
         .collect()
 }
 
-fn with_tool_search(mut catalog: Vec<ToolCatalogEntry>) -> Vec<ToolCatalogEntry> {
-    catalog.push((
-        TOOL_SEARCH_TOOL.to_string(),
-        "Search tools.".to_string(),
-        Permission::Read,
-        false,
-    ));
-    catalog
+/// `catalog` with `tool_search` in it, and the `tool_load` that leaves its deferred tools deferred.
+fn with_tool_search(catalog: Vec<ToolCatalogEntry>) -> Vec<ToolCatalogEntry> {
+    with_discovery_tools(catalog, &[LOAD_TOOL_NAME, TOOL_SEARCH_TOOL])
 }
 
 #[test]
 fn the_tool_index_keeps_summaries_while_they_fit() {
     let catalog = with_tool_search(deferred_catalog("notion", 3, "Search Notion pages."));
-    let section = render_tool_discovery(&catalog, false);
+    let section = discovery(&catalog, DeferredToolDelivery::Appended);
     assert!(
         section.contains("MCP server: notion (3 tools)"),
         "{section}"
@@ -1667,7 +1745,7 @@ fn the_tool_index_keeps_summaries_while_they_fit() {
 fn the_tool_index_falls_back_to_names_past_its_byte_budget() {
     let description = "x".repeat(240);
     let catalog = with_tool_search(deferred_catalog("notion", 40, &description));
-    let section = render_tool_discovery(&catalog, false);
+    let section = discovery(&catalog, DeferredToolDelivery::Appended);
     assert!(section.len() <= TOOL_INDEX_MAX_BYTES, "{}", section.len());
     for index in 0..40 {
         let line = format!("- **mcp__notion__tool_{index:03}** (level `read`)\n");
@@ -1683,7 +1761,7 @@ fn the_tool_index_falls_back_to_names_past_its_byte_budget() {
 fn the_tool_index_counts_what_it_cannot_name() {
     let mut catalog = deferred_catalog("aaa", 250, "One.");
     catalog.extend(deferred_catalog("zzz", 50, "Two."));
-    let section = render_tool_discovery(&with_tool_search(catalog), false);
+    let section = discovery(&with_tool_search(catalog), DeferredToolDelivery::Appended);
     let shown = section
         .lines()
         .filter(|line| line.starts_with("- **"))
@@ -1702,13 +1780,16 @@ fn the_tool_index_counts_what_it_cannot_name() {
 #[test]
 fn the_tool_index_names_tool_search_only_when_it_is_registered() {
     let catalog = deferred_catalog("aaa", 300, "One.");
-    let without = render_tool_discovery(&catalog, false);
+    let without = discovery(
+        &with_discovery_tools(catalog.clone(), &[LOAD_TOOL_NAME]),
+        DeferredToolDelivery::Appended,
+    );
     assert!(
         without.contains("more tools not shown here.\n"),
         "{without}"
     );
     assert!(!without.contains("tool_search"), "{without}");
-    let with = render_tool_discovery(&with_tool_search(catalog), false);
+    let with = discovery(&with_tool_search(catalog), DeferredToolDelivery::Appended);
     assert!(with.contains("use `tool_search` to find them"), "{with}");
     assert!(
         with.contains("`tool_search` finds a tool by keyword"),
@@ -1721,7 +1802,15 @@ fn the_tool_index_names_tool_search_only_when_it_is_registered() {
 #[test]
 fn a_late_server_s_tools_are_announced_within_the_same_budget() {
     let snapshot = |catalog: &[ToolCatalogEntry]| {
-        WorldSnapshot::new(catalog, &no_skills(), &[], &[], &[], chrono::Utc::now())
+        WorldSnapshot::new(
+            catalog,
+            DeferredToolDelivery::Appended,
+            &no_skills(),
+            &[],
+            &[],
+            &[],
+            chrono::Utc::now(),
+        )
     };
     let before = snapshot(&[]);
     let description = "y".repeat(240);
@@ -1752,7 +1841,15 @@ fn a_late_server_s_tools_are_announced_within_the_same_budget() {
 #[test]
 fn a_redescribed_server_is_announced_within_the_same_budget() {
     let snapshot = |catalog: &[ToolCatalogEntry]| {
-        WorldSnapshot::new(catalog, &no_skills(), &[], &[], &[], chrono::Utc::now())
+        WorldSnapshot::new(
+            catalog,
+            DeferredToolDelivery::Appended,
+            &no_skills(),
+            &[],
+            &[],
+            &[],
+            chrono::Utc::now(),
+        )
     };
     let before = snapshot(&with_tool_search(deferred_catalog("late", 300, "One.")));
     let reworded = "z".repeat(240);
@@ -1789,7 +1886,7 @@ fn the_tool_index_bounds_its_headings_too() {
             )
         })
         .collect();
-    let section = render_tool_discovery(&with_tool_search(catalog), false);
+    let section = discovery(&with_tool_search(catalog), DeferredToolDelivery::Appended);
     assert!(section.len() <= TOOL_INDEX_MAX_BYTES, "{}", section.len());
     assert!(section.contains("groups not listed above"), "{section}");
     assert!(
@@ -1798,27 +1895,100 @@ fn the_tool_index_bounds_its_headings_too() {
     );
 }
 
-/// The discovery text sends the model through the door its wire loads by: `tool_search` by
-/// exact name where the endpoint's own search item does both jobs, `tool_load` elsewhere, in
-/// the full rendering and in the diff's new-tools line alike.
-#[test]
-fn the_discovery_text_names_the_door_the_wire_loads_through() {
-    let catalog = with_tool_search(deferred_catalog("s", 1, "One."));
-    let by_load = render_tool_discovery(&catalog, false);
-    assert!(
-        by_load.contains("call `tool_load` with its exact name"),
-        "{by_load}"
-    );
-    let by_search = render_tool_discovery(&catalog, true);
-    assert!(
-        by_search.contains("call `tool_search` with the exact names in `names`"),
-        "{by_search}"
-    );
-    assert!(!by_search.contains("`tool_load`"), "{by_search}");
+/// `catalog` with the discovery tools `names` active in it, as a registry lists the ones a
+/// request carries.
+fn with_discovery_tools(
+    mut catalog: Vec<ToolCatalogEntry>,
+    names: &[&str],
+) -> Vec<ToolCatalogEntry> {
+    catalog.extend(names.iter().map(|name| {
+        (
+            (*name).to_string(),
+            "A discovery tool.".to_string(),
+            Permission::Read,
+            false,
+        )
+    }));
+    catalog
+}
 
-    let snapshot = |count: usize| {
+/// The discovery text says how a deferred tool is loaded and called under the delivery:
+/// `tool_load`, or `tool_search` with the exact names where the endpoint's own search item
+/// loads and with the name as its query where it stands in for a `tool_load` the catalog lacks,
+/// and `tool_call` where a loaded tool is called through it and the catalog holds it, so a scope
+/// without `tool_call` is not told to call it. With nothing deferred nothing is said.
+#[test]
+fn the_discovery_text_says_how_a_deferred_tool_is_used_under_the_delivery() {
+    use DeferredToolDelivery::{Appended, Indirect, Referenced, Searched};
+    let catalog = |names: &[&str]| with_discovery_tools(deferred_catalog("s", 1, "One."), names);
+    let (load, search, call) = (LOAD_TOOL_NAME, TOOL_SEARCH_TOOL, CALL_TOOL_NAME);
+
+    for (delivery, held, says, never) in [
+        (
+            Appended,
+            &[load, search][..],
+            "If a schema is absent from the API catalog, call `tool_load` with its exact name or \
+             a list of names before using it.",
+            "tool_call",
+        ),
+        (
+            Referenced,
+            &[load, search][..],
+            "call `tool_load` with its exact name",
+            "tool_call",
+        ),
+        (
+            Referenced,
+            &[search][..],
+            "If a schema is absent from the API catalog, call `tool_search` with its exact name in \
+             `query` before using it.",
+            "tool_load",
+        ),
+        (
+            Searched,
+            &[search][..],
+            "If a schema is absent from the API catalog, call `tool_search` with the exact names \
+             in `names` before using it.",
+            "tool_load",
+        ),
+        (
+            Indirect,
+            &[load, search, call][..],
+            "Call `tool_load` with a tool's exact name or a list of names for its schema, then \
+             call it through `tool_call`.",
+            "API catalog",
+        ),
+        (
+            Indirect,
+            &[load, search][..],
+            "Call `tool_load` with a tool's exact name or a list of names for its schema.",
+            "tool_call",
+        ),
+    ] {
+        let catalog = catalog(held);
+        let section = discovery(&catalog, delivery);
+        assert!(section.contains(says), "{delivery:?} {held:?}: {section}");
+        assert!(!section.contains(never), "{delivery:?} {held:?}: {section}");
+    }
+
+    for delivery in [Appended, Referenced, Searched, Indirect] {
+        let nothing_deferred = with_discovery_tools(Vec::new(), &[load, search, call]);
+        assert_eq!(deferred_tool_usage(&nothing_deferred, delivery), None);
+    }
+}
+
+/// How a deferred tool is loaded and called is said once, in the discovery text, so a change of
+/// it is stated in the diff, in the words the full rendering would use: a session moved onto
+/// another profile is told the tool to load with and to call through from now on, in place of
+/// the instruction that still stands in its context. Two deliveries that say the same to the
+/// model are no change, and neither is a new deferred tool.
+#[test]
+fn a_change_in_how_deferred_tools_are_used_is_stated() {
+    use DeferredToolDelivery::{Appended, Indirect, Referenced, Searched};
+    let snapshot = |count: usize, names: &[&str], delivery: DeferredToolDelivery| {
         WorldSnapshot::new(
-            &with_tool_search(deferred_catalog("s", count, "One.")),
+            &with_discovery_tools(deferred_catalog("s", count, "One."), names),
+            delivery,
             &no_skills(),
             &[],
             &[],
@@ -1826,49 +1996,117 @@ fn the_discovery_text_names_the_door_the_wire_loads_through() {
             chrono::Utc::now(),
         )
     };
-    let diff = render_world_state_diff(&snapshot(2).loading_by_search(true), &snapshot(1));
+    let (load, search, call) = (LOAD_TOOL_NAME, TOOL_SEARCH_TOOL, CALL_TOOL_NAME);
+    let native = snapshot(1, &[search], Searched);
+    let append = snapshot(1, &[load, search], Appended);
+    let indirect = snapshot(1, &[load, search, call], Indirect);
+
+    let to_append = render_world_state(&append, Some(&native));
     assert!(
-        diff.contains("New deferred tools (use `tool_search` for schemas)"),
-        "{diff}"
+        to_append.contains(
+            "- Deferred tools are now used this way: If a schema is absent from the API \
+             catalog, call `tool_load` with its exact name or a list of names before using it."
+        ),
+        "{to_append}"
     );
-    let diff = render_world_state_diff(&snapshot(2), &snapshot(1));
+    let to_indirect = render_world_state(&indirect, Some(&append));
     assert!(
-        diff.contains("New deferred tools (use `tool_load` for schemas)"),
-        "{diff}"
+        to_indirect.contains(
+            "- Deferred tools are now used this way: Call `tool_load` with a tool's exact name \
+             or a list of names for its schema, then call it through `tool_call`."
+        ),
+        "{to_indirect}"
+    );
+    let to_native = render_world_state(&native, Some(&indirect));
+    assert!(
+        to_native.contains("now used this way: If a schema is absent")
+            && to_native.contains("call `tool_search` with the exact names in `names`"),
+        "{to_native}"
+    );
+
+    // The first deferred tools of a session are told how they are used with their arrival.
+    let first = render_world_state(&append, Some(&snapshot(0, &[], Appended)));
+    assert!(
+        first.contains("- New deferred tools: ") && first.contains("now used this way"),
+        "{first}"
+    );
+
+    // One more deferred tool under the same delivery changes nothing of how one is used.
+    let another = render_world_state(&snapshot(2, &[load, search], Appended), Some(&append));
+    assert!(
+        another.contains("- New deferred tools: ") && !another.contains("used this way"),
+        "{another}"
+    );
+    // Appending and declaring by reference tell the model the same thing.
+    assert_eq!(
+        render_world_state(&snapshot(1, &[load, search], Referenced), Some(&append)),
+        ""
+    );
+    // With nothing deferred any longer the departures are the news, not the sentence.
+    let emptied = render_world_state(&snapshot(0, &[], Appended), Some(&append));
+    assert!(
+        emptied.contains("No longer available") && !emptied.contains("Deferred tools are now"),
+        "{emptied}"
     );
 }
 
-/// With nothing deferred the discovery tools leave the snapshot: the request drops them too
-/// (`ToolRegistry::active_tools`), and `[Available tools]` must not name a tool the array
-/// lacks.
+/// A move between deliveries restates no active tool. `tool_search` is described by the
+/// delivery, so its description differs across the move, but an active tool's description is in
+/// the request and its summary is shown nowhere: the diff says how deferred tools are used from
+/// here on and nothing about the tool being reworded.
 #[test]
-fn the_discovery_tools_leave_the_snapshot_with_the_last_deferred_tool() {
-    let snapshot = |catalog: &[ToolCatalogEntry]| {
-        WorldSnapshot::new(catalog, &no_skills(), &[], &[], &[], chrono::Utc::now())
+fn a_move_between_deliveries_restates_no_active_tool() {
+    use DeferredToolDelivery::{Appended, Indirect, Searched};
+    let world = |delivery: DeferredToolDelivery| {
+        let registry = meka_tools::ToolRegistry::for_test(Vec::new());
+        registry.register_search_tool_for_test();
+        registry.register_load_tool_for_test();
+        registry.register_call_tool_for_test();
+        registry.register_deferred_fixture("mcp__kv__fetch");
+        registry.publish_profile_for_test(&meka_tools::subagent::testing::binding_on(
+            std::sync::Arc::new(
+                meka_provider::mock::MockProvider::from_rounds(Vec::new()).delivering(delivery),
+            ),
+        ));
+        let catalog = registry.tool_catalog();
+        let described = catalog
+            .iter()
+            .find(|entry| entry.0 == TOOL_SEARCH_TOOL)
+            .map(|entry| entry.1.clone())
+            .expect("`tool_search` rides");
+        let snapshot = WorldSnapshot::new(
+            &catalog,
+            delivery,
+            &no_skills(),
+            &[],
+            &[],
+            &[],
+            chrono::Utc::now(),
+        );
+        (snapshot, described)
     };
-    let mut with_load = with_tool_search(deferred_catalog("s", 1, "One."));
-    with_load.push((
-        LOAD_TOOL_NAME.to_string(),
-        "Load schemas.".to_string(),
-        Permission::Read,
-        false,
-    ));
-    let something_deferred = snapshot(&with_load);
-    assert!(something_deferred.tools.contains_key(TOOL_SEARCH_TOOL));
-    assert!(something_deferred.tools.contains_key(LOAD_TOOL_NAME));
-    let mut nothing_deferred = with_tool_search(Vec::new());
-    nothing_deferred.push((
-        LOAD_TOOL_NAME.to_string(),
-        "Load schemas.".to_string(),
-        Permission::Read,
-        false,
-    ));
-    let nothing_deferred = snapshot(&nothing_deferred);
-    assert!(
-        nothing_deferred.tools.is_empty(),
-        "{:?}",
-        nothing_deferred.tools
+    let (native, as_the_item) = world(Searched);
+    let (append, as_a_function) = world(Appended);
+    let (indirect, where_text_is_the_schema) = world(Indirect);
+    assert_ne!(
+        as_the_item, as_a_function,
+        "the fixture has a difference to see"
     );
+    assert_ne!(as_a_function, where_text_is_the_schema);
+
+    for (to, from) in [
+        (&append, &native),
+        (&native, &append),
+        (&indirect, &append),
+        (&native, &indirect),
+    ] {
+        let diff = render_world_state(to, Some(from));
+        assert!(
+            diff.contains("Deferred tools are now used this way"),
+            "{diff}"
+        );
+        assert!(!diff.contains("Redescribed"), "{diff}");
+    }
 }
 
 /// A server withdrawing every tool it had is cut like one connecting with them: names up to
@@ -1876,7 +2114,15 @@ fn the_discovery_tools_leave_the_snapshot_with_the_last_deferred_tool() {
 #[test]
 fn a_departing_server_s_tools_are_counted_within_the_same_budget() {
     let snapshot = |catalog: &[ToolCatalogEntry]| {
-        WorldSnapshot::new(catalog, &no_skills(), &[], &[], &[], chrono::Utc::now())
+        WorldSnapshot::new(
+            catalog,
+            DeferredToolDelivery::Appended,
+            &no_skills(),
+            &[],
+            &[],
+            &[],
+            chrono::Utc::now(),
+        )
     };
     let before = snapshot(&with_tool_search(deferred_catalog("gone", 300, "One.")));
     // One deferred tool stays, so `tool_search` still has something to find and the
@@ -1913,7 +2159,8 @@ fn system_prompt_ignores_everything_that_changes_mid_session() {
     // The parameters are the whole story: there is nothing dynamic left to pass. Feeding a
     // catalog, a skill, and a server's instructions through the world-state path proves they
     // render somewhere, and that somewhere is not here.
-    let catalog = sample_catalog();
+    let mut catalog = sample_catalog();
+    catalog.extend(catalog_with("mcp_resource_list"));
     let skills = vec![Skill {
         name: "deploy-app".to_string(),
         source_dir: std::path::PathBuf::from("/tmp"),
@@ -1957,14 +2204,30 @@ fn world_state_across_a_session() {
     let mut last: Option<WorldSnapshot> = None;
 
     // Turn 1: nothing has been said yet, so the model gets the whole picture.
-    let current = WorldSnapshot::new(&catalog, &no_skills(), &[], &[], &[], chrono::Utc::now());
+    let current = WorldSnapshot::new(
+        &catalog,
+        DeferredToolDelivery::Appended,
+        &no_skills(),
+        &[],
+        &[],
+        &[],
+        chrono::Utc::now(),
+    );
     let turn1 = render_world_state(&current, last.as_ref());
     last = Some(current);
     assert!(turn1.contains("[Available tools]"), "got: {turn1}");
     assert!(turn1.contains("**file_read**"));
 
     // Turn 2: nothing changed. This is the steady state and must cost nothing.
-    let current = WorldSnapshot::new(&catalog, &no_skills(), &[], &[], &[], chrono::Utc::now());
+    let current = WorldSnapshot::new(
+        &catalog,
+        DeferredToolDelivery::Appended,
+        &no_skills(),
+        &[],
+        &[],
+        &[],
+        chrono::Utc::now(),
+    );
     let turn2 = render_world_state(&current, last.as_ref());
     last = Some(current);
     assert_eq!(turn2, "", "an unchanged turn must render nothing");
@@ -1980,6 +2243,7 @@ fn world_state_across_a_session() {
     let instructions = vec![("fs".to_string(), "Read before write.".to_string())];
     let current = WorldSnapshot::new(
         &grown,
+        DeferredToolDelivery::Appended,
         &no_skills(),
         &[],
         &instructions,
@@ -1999,6 +2263,7 @@ fn world_state_across_a_session() {
     // Turn 4: quiet again.
     let current = WorldSnapshot::new(
         &grown,
+        DeferredToolDelivery::Appended,
         &no_skills(),
         &[],
         &instructions,
@@ -2040,6 +2305,7 @@ fn world_state_is_silent_when_nothing_changed() {
     let instructions = [("fs".to_string(), "Read before write.".to_string())];
     let before = WorldSnapshot::new(
         &catalog,
+        DeferredToolDelivery::Appended,
         &skill_index(&skills),
         &[],
         &instructions,
@@ -2048,6 +2314,7 @@ fn world_state_is_silent_when_nothing_changed() {
     );
     let after = WorldSnapshot::new(
         &catalog,
+        DeferredToolDelivery::Appended,
         &skill_index(&skills),
         &[],
         &instructions,
@@ -2066,6 +2333,7 @@ fn world_state_diff_reports_added_and_removed_tools() {
             Permission::Read,
             true,
         )],
+        DeferredToolDelivery::Appended,
         &no_skills(),
         &[],
         &[],
@@ -2079,6 +2347,7 @@ fn world_state_diff_reports_added_and_removed_tools() {
             Permission::Unrestricted,
             false,
         )],
+        DeferredToolDelivery::Appended,
         &no_skills(),
         &[],
         &[],
@@ -2121,6 +2390,7 @@ fn a_diff_that_cuts_a_memory_names_it_rather_than_pointing_at_the_index() {
     );
     let before = WorldSnapshot::new(
         &catalog_with(MEMORY_INDEX_TOOL),
+        DeferredToolDelivery::Appended,
         &no_skills(),
         &[],
         &[],
@@ -2129,6 +2399,7 @@ fn a_diff_that_cuts_a_memory_names_it_rather_than_pointing_at_the_index() {
     );
     let after = WorldSnapshot::new(
         &catalog_with(MEMORY_INDEX_TOOL),
+        DeferredToolDelivery::Appended,
         &no_skills(),
         &written,
         &[],
@@ -2220,9 +2491,25 @@ fn a_thousand_demoted_inline_memories_are_counted_not_listed_entry_by_entry() {
     // Every one of them fits again (the budget back where it was): the recovered line is
     // bounded the way the saved line is, and names what it cut.
     let catalog = catalog_of(&[MEMORY_INDEX_TOOL, MEMORY_WRITE_TOOL]);
-    let before = WorldSnapshot::new(&catalog, &no_skills(), &many, &[], &[], chrono::Utc::now())
-        .with_inline_max_bytes(9 * 8);
-    let after = WorldSnapshot::new(&catalog, &no_skills(), &many, &[], &[], chrono::Utc::now());
+    let before = WorldSnapshot::new(
+        &catalog,
+        DeferredToolDelivery::Appended,
+        &no_skills(),
+        &many,
+        &[],
+        &[],
+        chrono::Utc::now(),
+    )
+    .with_inline_max_bytes(9 * 8);
+    let after = WorldSnapshot::new(
+        &catalog,
+        DeferredToolDelivery::Appended,
+        &no_skills(),
+        &many,
+        &[],
+        &[],
+        chrono::Utc::now(),
+    );
     let diff = render_world_state(&after, Some(&before));
     assert!(
         diff.contains("Every inline memory fits the budget again."),
@@ -2254,6 +2541,7 @@ fn a_demoted_memory_that_fits_again_is_restated_in_full() {
     let snapshot = |memories: &[Memory]| {
         WorldSnapshot::new(
             &catalog_of(&[MEMORY_INDEX_TOOL, MEMORY_WRITE_TOOL]),
+            DeferredToolDelivery::Appended,
             &no_skills(),
             memories,
             &[],
@@ -2333,6 +2621,7 @@ fn a_demotion_between_turns_is_announced_without_the_body() {
     let snapshot = |memories: &[Memory]| {
         WorldSnapshot::new(
             &catalog_of(&[MEMORY_INDEX_TOOL, MEMORY_WRITE_TOOL]),
+            DeferredToolDelivery::Appended,
             &no_skills(),
             memories,
             &[],
@@ -2409,6 +2698,7 @@ fn what_the_store_admits_the_band_shows_whole() {
         let snapshot = |max_bytes: usize| {
             WorldSnapshot::new(
                 &catalog_with(MEMORY_INDEX_TOOL),
+                DeferredToolDelivery::Appended,
                 &no_skills(),
                 &memories,
                 &[],
@@ -2445,8 +2735,24 @@ fn a_bulk_memory_change_is_counted_rather_than_listed_entry_by_entry() {
     let many: Vec<Memory> = (0..5_000)
         .map(|n| sample_memory(&format!("directive-{n:04}"), 3, "a standing rule", 1))
         .collect();
-    let empty = WorldSnapshot::new(&catalog, &no_skills(), &[], &[], &[], chrono::Utc::now());
-    let full = WorldSnapshot::new(&catalog, &no_skills(), &many, &[], &[], chrono::Utc::now());
+    let empty = WorldSnapshot::new(
+        &catalog,
+        DeferredToolDelivery::Appended,
+        &no_skills(),
+        &[],
+        &[],
+        &[],
+        chrono::Utc::now(),
+    );
+    let full = WorldSnapshot::new(
+        &catalog,
+        DeferredToolDelivery::Appended,
+        &no_skills(),
+        &many,
+        &[],
+        &[],
+        chrono::Utc::now(),
+    );
 
     for (before, after, expected) in [
         (&empty, &full, "Memories saved or updated"),
@@ -2474,7 +2780,15 @@ fn a_bulk_memory_change_is_counted_rather_than_listed_entry_by_entry() {
 #[test]
 fn world_state_renders_in_full_when_previous_is_forgotten() {
     let catalog = sample_catalog();
-    let snapshot = WorldSnapshot::new(&catalog, &no_skills(), &[], &[], &[], chrono::Utc::now());
+    let snapshot = WorldSnapshot::new(
+        &catalog,
+        DeferredToolDelivery::Appended,
+        &no_skills(),
+        &[],
+        &[],
+        &[],
+        chrono::Utc::now(),
+    );
     let full = render_world_state(&snapshot, None);
 
     assert!(full.contains("[Available tools]"));
@@ -2529,11 +2843,12 @@ fn world_state_diff_never_advances_silently() {
     };
 
     let snapshots = vec![
-        ("empty", WorldSnapshot::default()),
+        ("empty", empty_snapshot()),
         (
             "one tool",
             WorldSnapshot::new(
                 &[tool("a", "does a", false)],
+                DeferredToolDelivery::Appended,
                 &no_skills(),
                 &[],
                 &[],
@@ -2545,6 +2860,7 @@ fn world_state_diff_never_advances_silently() {
             "same tool, deferred",
             WorldSnapshot::new(
                 &[tool("a", "does a", true)],
+                DeferredToolDelivery::Appended,
                 &no_skills(),
                 &[],
                 &[],
@@ -2556,6 +2872,7 @@ fn world_state_diff_never_advances_silently() {
             "same tool, reworded",
             WorldSnapshot::new(
                 &[tool("a", "does a differently", false)],
+                DeferredToolDelivery::Appended,
                 &no_skills(),
                 &[],
                 &[],
@@ -2567,6 +2884,37 @@ fn world_state_diff_never_advances_silently() {
             "two tools",
             WorldSnapshot::new(
                 &[tool("a", "does a", false), tool("b", "does b", false)],
+                DeferredToolDelivery::Appended,
+                &no_skills(),
+                &[],
+                &[],
+                &[],
+                chrono::Utc::now(),
+            ),
+        ),
+        (
+            "a deferred tool loaded into the request",
+            WorldSnapshot::new(
+                &[
+                    tool("a", "does a", true),
+                    tool(LOAD_TOOL_NAME, "loads", false),
+                ],
+                DeferredToolDelivery::Appended,
+                &no_skills(),
+                &[],
+                &[],
+                &[],
+                chrono::Utc::now(),
+            ),
+        ),
+        (
+            "the same tools, a loaded schema read as text",
+            WorldSnapshot::new(
+                &[
+                    tool("a", "does a", true),
+                    tool(LOAD_TOOL_NAME, "loads", false),
+                ],
+                DeferredToolDelivery::Indirect,
                 &no_skills(),
                 &[],
                 &[],
@@ -2578,6 +2926,7 @@ fn world_state_diff_never_advances_silently() {
             "one tool and a skill",
             WorldSnapshot::new(
                 &[tool("a", "does a", false)],
+                DeferredToolDelivery::Appended,
                 &skill_index(&[skill("s", "ships")]),
                 &[],
                 &[],
@@ -2589,6 +2938,7 @@ fn world_state_diff_never_advances_silently() {
             "one tool and a reworded skill",
             WorldSnapshot::new(
                 &[tool("a", "does a", false)],
+                DeferredToolDelivery::Appended,
                 &skill_index(&[skill("s", "ships fast")]),
                 &[],
                 &[],
@@ -2600,6 +2950,7 @@ fn world_state_diff_never_advances_silently() {
             "one tool and a server",
             WorldSnapshot::new(
                 &[tool("a", "does a", false)],
+                DeferredToolDelivery::Appended,
                 &no_skills(),
                 &[],
                 &[("fs".to_string(), "guidance".to_string())],
@@ -2611,6 +2962,7 @@ fn world_state_diff_never_advances_silently() {
             "one tool and a rewritten server",
             WorldSnapshot::new(
                 &[tool("a", "does a", false)],
+                DeferredToolDelivery::Appended,
                 &no_skills(),
                 &[],
                 &[("fs".to_string(), "new guidance".to_string())],
@@ -2622,6 +2974,7 @@ fn world_state_diff_never_advances_silently() {
             "memory tool, empty store",
             WorldSnapshot::new(
                 &[tool(MEMORY_INDEX_TOOL, "loads a memory", false)],
+                DeferredToolDelivery::Appended,
                 &no_skills(),
                 &[],
                 &[],
@@ -2637,6 +2990,7 @@ fn world_state_diff_never_advances_silently() {
             "memory tool, one memory",
             WorldSnapshot::new(
                 &[tool(MEMORY_INDEX_TOOL, "loads a memory", false)],
+                DeferredToolDelivery::Appended,
                 &no_skills(),
                 &[sample_memory("note", 3, "a fact", 1)],
                 &[],
@@ -2648,6 +3002,7 @@ fn world_state_diff_never_advances_silently() {
             "memory tool, the same memory reworded",
             WorldSnapshot::new(
                 &[tool(MEMORY_INDEX_TOOL, "loads a memory", false)],
+                DeferredToolDelivery::Appended,
                 &no_skills(),
                 &[sample_memory("note", 3, "a different fact", 1)],
                 &[],
@@ -2659,6 +3014,7 @@ fn world_state_diff_never_advances_silently() {
             "memory tool, the same memory repriorit1sed",
             WorldSnapshot::new(
                 &[tool(MEMORY_INDEX_TOOL, "loads a memory", false)],
+                DeferredToolDelivery::Appended,
                 &no_skills(),
                 &[sample_memory("note", 7, "a fact", 1)],
                 &[],
@@ -2671,6 +3027,7 @@ fn world_state_diff_never_advances_silently() {
             memory.tags = vec!["infra".to_string()];
             WorldSnapshot::new(
                 &[tool(MEMORY_INDEX_TOOL, "loads a memory", false)],
+                DeferredToolDelivery::Appended,
                 &no_skills(),
                 std::slice::from_ref(&memory),
                 &[],
@@ -2683,6 +3040,7 @@ fn world_state_diff_never_advances_silently() {
             memory.project = "webdev".to_string();
             WorldSnapshot::new(
                 &[tool(MEMORY_INDEX_TOOL, "loads a memory", false)],
+                DeferredToolDelivery::Appended,
                 &no_skills(),
                 std::slice::from_ref(&memory),
                 &[],
@@ -2694,6 +3052,7 @@ fn world_state_diff_never_advances_silently() {
             "memory tool, one memory, the session on a project",
             WorldSnapshot::new(
                 &[tool(MEMORY_INDEX_TOOL, "loads a memory", false)],
+                DeferredToolDelivery::Appended,
                 &no_skills(),
                 &[sample_memory("note", 3, "a fact", 1)],
                 &[],
@@ -2706,6 +3065,7 @@ fn world_state_diff_never_advances_silently() {
             "memory tool, a standing directive",
             WorldSnapshot::new(
                 &[tool(MEMORY_INDEX_TOOL, "loads a memory", false)],
+                DeferredToolDelivery::Appended,
                 &no_skills(),
                 &[standing_memory("rule", "how to answer", "Be terse.")],
                 &[],
@@ -2717,6 +3077,7 @@ fn world_state_diff_never_advances_silently() {
             "memory tool, the standing directive rewritten",
             WorldSnapshot::new(
                 &[tool(MEMORY_INDEX_TOOL, "loads a memory", false)],
+                DeferredToolDelivery::Appended,
                 &no_skills(),
                 &[standing_memory("rule", "how to answer", "Be exhaustive.")],
                 &[],
@@ -2728,6 +3089,7 @@ fn world_state_diff_never_advances_silently() {
             "memory tool, the standing directive over the budget",
             WorldSnapshot::new(
                 &[tool(MEMORY_INDEX_TOOL, "loads a memory", false)],
+                DeferredToolDelivery::Appended,
                 &no_skills(),
                 &[standing_memory("rule", "how to answer", "Be terse.")],
                 &[],
@@ -2741,6 +3103,7 @@ fn world_state_diff_never_advances_silently() {
             memory.load = meka_base::memory::Load::Search;
             WorldSnapshot::new(
                 &[tool(MEMORY_INDEX_TOOL, "loads a memory", false)],
+                DeferredToolDelivery::Appended,
                 &no_skills(),
                 std::slice::from_ref(&memory),
                 &[],
@@ -2754,6 +3117,7 @@ fn world_state_diff_never_advances_silently() {
                 Some(std::time::SystemTime::now() + std::time::Duration::from_secs(3 * 86_400));
             WorldSnapshot::new(
                 &[tool(MEMORY_INDEX_TOOL, "loads a memory", false)],
+                DeferredToolDelivery::Appended,
                 &no_skills(),
                 std::slice::from_ref(&memory),
                 &[],
@@ -2767,6 +3131,7 @@ fn world_state_diff_never_advances_silently() {
                 Some(std::time::SystemTime::now() - std::time::Duration::from_secs(86_400));
             WorldSnapshot::new(
                 &[tool(MEMORY_INDEX_TOOL, "loads a memory", false)],
+                DeferredToolDelivery::Appended,
                 &no_skills(),
                 std::slice::from_ref(&memory),
                 &[],
@@ -2861,6 +3226,7 @@ fn the_diff_announces_an_expiry_passing_and_a_move_to_search_only() {
     let snapshot = |memories: &[Memory]| {
         WorldSnapshot::new(
             &catalog,
+            DeferredToolDelivery::Appended,
             &no_skills(),
             memories,
             &[],
@@ -2911,6 +3277,7 @@ fn a_rewritten_memory_with_nothing_new_to_say_is_not_announced() {
     let snapshot = |age_days: u64| {
         WorldSnapshot::new(
             &catalog,
+            DeferredToolDelivery::Appended,
             &no_skills(),
             &[sample_memory("note", 3, "a fact", age_days)],
             &[],
@@ -2941,11 +3308,12 @@ fn world_state_diff_reports_a_reworded_tool() {
             "mcp__fs__read".to_string(),
             summary.to_string(),
             Permission::Read,
-            false,
+            true,
         )]
     };
     let before = WorldSnapshot::new(
         &entry("Reads a file."),
+        DeferredToolDelivery::Appended,
         &no_skills(),
         &[],
         &[],
@@ -2954,6 +3322,7 @@ fn world_state_diff_reports_a_reworded_tool() {
     );
     let after = WorldSnapshot::new(
         &entry("Reads a file, following symlinks."),
+        DeferredToolDelivery::Appended,
         &no_skills(),
         &[],
         &[],
@@ -2986,6 +3355,7 @@ fn a_turn_that_could_not_read_the_store_says_nothing_about_memory() {
     let catalog = catalog_with(MEMORY_INDEX_TOOL);
     let told = WorldSnapshot::new(
         &catalog,
+        DeferredToolDelivery::Appended,
         &no_skills(),
         &memories,
         &[],
@@ -2995,7 +3365,15 @@ fn a_turn_that_could_not_read_the_store_says_nothing_about_memory() {
 
     // The turn the store was unreadable: an empty index, carried back to what the model was
     // last told.
-    let mut blind = WorldSnapshot::new(&catalog, &no_skills(), &[], &[], &[], chrono::Utc::now());
+    let mut blind = WorldSnapshot::new(
+        &catalog,
+        DeferredToolDelivery::Appended,
+        &no_skills(),
+        &[],
+        &[],
+        &[],
+        chrono::Utc::now(),
+    );
     blind.carry_memories_from(&told, meka_base::config::MEMORY_INLINE_MAX_BYTES_DEFAULT);
     let diff = render_world_state(&blind, Some(&told));
     assert!(
@@ -3006,6 +3384,7 @@ fn a_turn_that_could_not_read_the_store_says_nothing_about_memory() {
     // And the turn after, when it reads again, nothing was written so nothing is announced.
     let recovered = WorldSnapshot::new(
         &catalog,
+        DeferredToolDelivery::Appended,
         &no_skills(),
         &memories,
         &[],
@@ -3020,7 +3399,15 @@ fn a_turn_that_could_not_read_the_store_says_nothing_about_memory() {
 
     // The guard must not silence a real deletion: without the carry, an emptied store is still
     // announced.
-    let emptied = WorldSnapshot::new(&catalog, &no_skills(), &[], &[], &[], chrono::Utc::now());
+    let emptied = WorldSnapshot::new(
+        &catalog,
+        DeferredToolDelivery::Appended,
+        &no_skills(),
+        &[],
+        &[],
+        &[],
+        chrono::Utc::now(),
+    );
     assert!(
         render_world_state(&emptied, Some(&told)).contains("house-rules"),
         "a store that genuinely emptied must still be reported"
@@ -3038,16 +3425,32 @@ fn a_carried_memory_index_is_settled_at_the_time_of_the_turn_that_carries_it() {
     let mut freeze = standing_memory("freeze", "deploy freeze", &"f".repeat(100));
     freeze.expires_at = Some((told_at + chrono::Duration::hours(1)).into());
     let thaw = standing_memory("thaw", "the thaw", &"t".repeat(100));
-    let told = WorldSnapshot::new(&catalog, &no_skills(), &[freeze, thaw], &[], &[], told_at)
-        .with_inline_max_bytes(150);
+    let told = WorldSnapshot::new(
+        &catalog,
+        DeferredToolDelivery::Appended,
+        &no_skills(),
+        &[freeze, thaw],
+        &[],
+        &[],
+        told_at,
+    )
+    .with_inline_max_bytes(150);
     let shown = render_world_state(&told, None);
     assert!(
         shown.contains(&"f".repeat(100)) && !shown.contains(&"t".repeat(100)),
         "the premise: the rule in force fills the budget and the other is listed: {shown}"
     );
 
-    let mut blind = WorldSnapshot::new(&catalog, &no_skills(), &[], &[], &[], carried_at)
-        .with_inline_max_bytes(150);
+    let mut blind = WorldSnapshot::new(
+        &catalog,
+        DeferredToolDelivery::Appended,
+        &no_skills(),
+        &[],
+        &[],
+        &[],
+        carried_at,
+    )
+    .with_inline_max_bytes(150);
     blind.carry_memories_from(&told, 150);
 
     let section = render_world_state(&blind, None);
@@ -3075,8 +3478,24 @@ fn a_changed_memory_s_line_says_its_expiry_against_the_snapshot_s_time() {
     let mut window = sample_memory("window", 4, "the migration window", 1);
     window.expires_at =
         Some((read_at + chrono::Duration::days(5) + chrono::Duration::hours(1)).into());
-    let before = WorldSnapshot::new(&catalog, &no_skills(), &[], &[], &[], read_at);
-    let after = WorldSnapshot::new(&catalog, &no_skills(), &[window], &[], &[], read_at);
+    let before = WorldSnapshot::new(
+        &catalog,
+        DeferredToolDelivery::Appended,
+        &no_skills(),
+        &[],
+        &[],
+        &[],
+        read_at,
+    );
+    let after = WorldSnapshot::new(
+        &catalog,
+        DeferredToolDelivery::Appended,
+        &no_skills(),
+        &[window],
+        &[],
+        &[],
+        read_at,
+    );
 
     let diff = render_world_state(&after, Some(&before));
     assert!(
@@ -3091,8 +3510,10 @@ fn a_changed_memory_s_line_says_its_expiry_against_the_snapshot_s_time() {
 
 #[test]
 fn world_state_diff_reports_mcp_instruction_changes() {
+    let catalog = catalog_with("mcp_resource_list");
     let before = WorldSnapshot::new(
-        &[],
+        &catalog,
+        DeferredToolDelivery::Appended,
         &no_skills(),
         &[],
         &[
@@ -3103,7 +3524,8 @@ fn world_state_diff_reports_mcp_instruction_changes() {
         chrono::Utc::now(),
     );
     let after = WorldSnapshot::new(
-        &[],
+        &catalog,
+        DeferredToolDelivery::Appended,
         &no_skills(),
         &[],
         &[("fs".to_string(), "New guidance.".to_string())],
@@ -4075,12 +4497,67 @@ fn world_state_includes_mcp_server_instructions() {
             "All queries run in read-only mode.".to_string(),
         ),
     ];
-    let prompt = world_state_for(&[], &[], &instructions);
+    let prompt = world_state_for(&catalog_with("mcp_resource_list"), &[], &instructions);
     assert!(prompt.contains("[MCP server instructions]"));
     assert!(prompt.contains("\nfs\n"));
     assert!(prompt.contains("Call `fs__read` before `fs__write`."));
     assert!(prompt.contains("\ndb\n"));
     assert!(prompt.contains("All queries run in read-only mode."));
+}
+
+/// A server's instructions are kept where the model has something of the server's to follow them
+/// with: a tool of it, deferred or not, or a meta-tool, through which any server's resources and
+/// prompts are reached. A catalog with neither, as where every deferred tool is withheld, has no
+/// such section, and one that loses its tools is told the instructions no longer apply.
+#[test]
+fn a_server_s_instructions_are_told_only_where_the_model_has_something_of_the_server() {
+    let instructions =
+        ["fs", "db"].map(|server| (server.to_string(), format!("Guide of {server}.")));
+    let snapshot = |catalog: &[ToolCatalogEntry]| {
+        WorldSnapshot::new(
+            catalog,
+            DeferredToolDelivery::Appended,
+            &no_skills(),
+            &[],
+            &instructions,
+            &[],
+            chrono::Utc::now(),
+        )
+    };
+    let holding = |name: &str, deferred: bool| {
+        let mut catalog = catalog_of(&["file_read", LOAD_TOOL_NAME]);
+        catalog.push((
+            name.to_string(),
+            "Reads.".to_string(),
+            Permission::Read,
+            deferred,
+        ));
+        snapshot(&catalog)
+    };
+
+    let withheld = snapshot(&catalog_of(&["file_read"]));
+    let without = render_world_state(&withheld, None);
+    assert!(
+        !without.contains("[MCP server instructions]") && !without.contains("Guide of"),
+        "{without}"
+    );
+    for deferred in [true, false] {
+        let one = render_world_state(&holding("mcp__fs__read", deferred), None);
+        assert!(
+            one.contains("Guide of fs.") && !one.contains("Guide of db."),
+            "deferred {deferred}: {one}"
+        );
+        let both = render_world_state(&holding("mcp_resource_read", deferred), None);
+        assert!(
+            both.contains("Guide of fs.") && both.contains("Guide of db."),
+            "deferred {deferred}: {both}"
+        );
+    }
+    let lost = render_world_state(&withheld, Some(&holding("mcp__fs__read", true)));
+    assert!(
+        lost.contains("Instructions from these MCP servers no longer apply: `fs`"),
+        "{lost}"
+    );
 }
 
 #[test]
@@ -4091,8 +4568,8 @@ fn system_prompt_has_no_mcp_server_instructions() {
 
 #[test]
 fn a_bulk_skill_update_obeys_the_index_budget() {
-    let before = WorldSnapshot::default();
-    let mut after = WorldSnapshot::default();
+    let before = empty_snapshot();
+    let mut after = empty_snapshot();
     after.skill_tools.search = true;
     after.skills = (0..300)
         .map(|index| (format!("skill-{index:03}"), "Useful procedure. ".repeat(60)))
@@ -4205,6 +4682,7 @@ fn memory_in(project: &str, memory: Memory) -> Memory {
 fn snapshot_of(memories: &[Memory], project: Option<&str>) -> WorldSnapshot {
     WorldSnapshot::new(
         &catalog_of(&[MEMORY_INDEX_TOOL, MEMORY_WRITE_TOOL, MEMORY_SEARCH_TOOL]),
+        DeferredToolDelivery::Appended,
         &no_skills(),
         memories,
         &[],
@@ -4936,7 +5414,7 @@ async fn list_sessions_title_independent_per_session() {
 /// not invalidate the Claude prompt cache.
 ///
 /// Covers the full agent request-body assembly:
-///   - [`ToolRegistry::tool_catalog`] / [`ToolRegistry::definitions_active`]
+///   - [`ToolRegistry::tool_catalog`] / [`ToolRegistry::active_tools`]
 ///   - [`crate::prompt::build_system_prompt`]
 ///   - [`crate::prompt::build_turn_context`]
 ///   - [`ClaudeSubscriptionProvider::build_request_body`]
@@ -5002,7 +5480,7 @@ async fn permission_toggle_preserves_cache_prefix() {
     // The agent builds these once per turn. Neither takes the current permission; that's the
     // invariant we're testing.
     let system = build_system_prompt(crate::prompt::SystemPromptInputs::for_test(true, None));
-    let tools = registry.definitions_active(&[]);
+    let tools = registry.active_tools(&[]).definitions;
 
     let u1_text = {
         let block = build_turn_context(TurnContext {
@@ -5039,7 +5517,7 @@ async fn permission_toggle_preserves_cache_prefix() {
     // everything to prove the outputs don't depend on the live permission state.
 
     let system_t2 = build_system_prompt(crate::prompt::SystemPromptInputs::for_test(true, None));
-    let tools_t2 = registry.definitions_active(&[]);
+    let tools_t2 = registry.active_tools(&[]).definitions;
 
     let u2_text = {
         let block = build_turn_context(TurnContext {
@@ -5194,7 +5672,7 @@ async fn load_tool_preserves_system_prompt_cache() {
         format!("{}\n\n{}", block, "investigate scratchpad")
     };
     let messages_t1 = vec![Message::user(&u1_text)];
-    let tools_t1 = registry.definitions_active(&messages_t1);
+    let tools_t1 = definitions_active(&registry, &messages_t1);
     let body_t1 = provider.build_request_body_for_test(
         &system,
         &messages_t1,
@@ -5239,7 +5717,7 @@ async fn load_tool_preserves_system_prompt_cache() {
     // System prompt is rebuilt the same way every turn; its content is a function of the
     // catalog, not the messages, so it must not shift when tool_load is invoked.
     let system_t2 = build_system_prompt(crate::prompt::SystemPromptInputs::for_test(true, None));
-    let tools_t2 = registry.definitions_active(&messages_t2);
+    let tools_t2 = definitions_active(&registry, &messages_t2);
     let body_t2 = provider.build_request_body_for_test(
         &system_t2,
         &messages_t2,
@@ -5371,6 +5849,7 @@ async fn mcp_tool_swap_leaves_the_system_prompt_untouched() {
     let delta = crate::prompt::render_world_state(
         &crate::prompt::WorldSnapshot::new(
             &after_catalog,
+            DeferredToolDelivery::Appended,
             &meka_base::skills::SkillIndex::default(),
             &memories,
             &[],
@@ -5379,6 +5858,7 @@ async fn mcp_tool_swap_leaves_the_system_prompt_untouched() {
         ),
         Some(&crate::prompt::WorldSnapshot::new(
             &before_catalog,
+            DeferredToolDelivery::Appended,
             &meka_base::skills::SkillIndex::default(),
             &memories,
             &[],
@@ -5399,14 +5879,14 @@ async fn mcp_tool_swap_leaves_the_system_prompt_untouched() {
     let body_before = provider.build_request_body_for_test(
         &before_system,
         &[Message::user("hi")],
-        &registry.definitions_active(&[]),
+        &registry.active_tools(&[]).definitions,
         true,
         &meka_provider::Attribution::default(),
     );
     let body_after = provider.build_request_body_for_test(
         &after_system,
         &[Message::user("hi")],
-        &registry.definitions_active(&[]),
+        &registry.active_tools(&[]).definitions,
         true,
         &meka_provider::Attribution::default(),
     );
@@ -5487,7 +5967,7 @@ async fn permission_independence_all_levels() {
     for &level in &levels {
         shared_permission.set_unchecked(level);
         let system = build_system_prompt(crate::prompt::SystemPromptInputs::for_test(true, None));
-        let tools = registry.definitions_active(&[]);
+        let tools = registry.active_tools(&[]).definitions;
         let messages = vec![Message::user("hello")];
         assert!(
             !tools.is_empty(),

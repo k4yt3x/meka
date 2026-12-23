@@ -1945,6 +1945,22 @@ async fn a_child_of(install: &Install, runtime: &Runtime, parent: Uuid) -> Uuid 
     child
 }
 
+/// [`a_root_opened`] on a wire that delivers a deferred tool by `delivery`.
+async fn a_root_delivering(
+    install: &Install,
+    scripts: &Arc<Scripts>,
+    runtime: &Runtime,
+    options: OpenOptions,
+    delivery: meka_provider::DeferredToolDelivery,
+    rounds: Vec<Vec<MockEvent>>,
+) -> (SessionHandle, Uuid, Arc<MockProvider>) {
+    let id = stored(install, runtime).await;
+    let script = scripts.give_delivering(id, delivery, rounds);
+    let handle = runtime.session_with(id, options);
+    within(handle.status()).await.expect("resident");
+    (handle, id, script)
+}
+
 /// The children told among `seen`: each start and end, in order.
 fn children_told(seen: &[Arc<Event>]) -> Vec<ChildEvent> {
     seen.iter()
@@ -7844,6 +7860,751 @@ async fn a_followup_keeps_a_workers_allow_lists() {
         "context_replace",
         "file_read"
     ]);
+}
+
+/// The name the tests of what a spawn hands on give a sub-agent: a tool that is deferred on every
+/// registry of an installation with a server, connected or not.
+const DEFERRED: &str = "mcp_resource_list";
+
+/// What opens a root at `level`.
+fn at_level(level: Permission) -> OpenOptions {
+    OpenOptions {
+        level: Some(level),
+        ..OpenOptions::default()
+    }
+}
+
+/// The tool of the server `shop`, which no registry holds before the server has connected.
+const LATE: &str = "mcp__shop__search";
+
+/// An installation with an MCP server, so [`DEFERRED`] is deferred on every registry, adding
+/// `more`.
+fn an_install_deferring(more: &str) -> Install {
+    Install::with(&format!("{SHOP}{more}"))
+}
+
+/// The MCP server of [`an_install_deferring`], which nothing connects.
+const SHOP: &str = "\n[[mcp.servers]]\nname = \"shop\"\ntransport = \"stdio\"\ncommand = \
+                    \"true\"\ndisabled = true\n";
+
+/// `[tools]` or `[subagents]` without a tool that loads a deferred one.
+fn without_loaders(table: &str) -> String {
+    format!("\n[{table}]\ndisabled_tools = [\"tool_load\", \"tool_search\"]\n")
+}
+
+/// Spawn terms that name [`DEFERRED`] for a sub-agent, and nothing that loads it.
+fn naming_the_deferred_tool() -> serde_json::Value {
+    serde_json::json!({"prompt": "look", "allow_tools": ["file_read", DEFERRED]})
+}
+
+/// Rounds in which a sub-agent calls [`DEFERRED`] and reports.
+fn calling_the_deferred_tool() -> Vec<Vec<MockEvent>> {
+    vec![
+        tool_round(vec![call("c1", DEFERRED, serde_json::json!({}))]),
+        text_round("looked"),
+    ]
+}
+
+/// Whether the first request of the sub-agent on `script` named [`DEFERRED`] anywhere, and what the
+/// call it then made of it was answered.
+fn what_became_of_the_deferred_tool(script: &MockProvider) -> (bool, String) {
+    what_became_of(DEFERRED, script)
+}
+
+/// [`what_became_of_the_deferred_tool`], of the tool `name`, called as `c1`.
+fn what_became_of(name: &str, script: &MockProvider) -> (bool, String) {
+    let requests = script.streams();
+    let sent = |name: &str| {
+        let first = &requests[0];
+        first.tools.iter().any(|tool| tool.name == name)
+            || first
+                .messages
+                .iter()
+                .any(|message| message.wire_text().contains(name))
+            || first.system_prompt.contains(name)
+    };
+    (sent(name), answer_to(&requests[1].messages, "c1"))
+}
+
+/// What the call `id` was answered, among `messages`.
+fn answer_to(messages: &[meka_base::conversation::Message], id: &str) -> String {
+    messages
+        .iter()
+        .flat_map(|message| &message.content)
+        .rev()
+        .find_map(|block| match block {
+            ContentBlock::ToolResult {
+                tool_use_id,
+                content,
+                ..
+            } if tool_use_id == id => Some(ContentBlock::tool_result_text_content(content)),
+            _ => None,
+        })
+        .expect("the call's result")
+}
+
+/// An agent gives a sub-agent only what it can reach itself. A root whose `[tools]` leaves it
+/// nothing that loads a deferred tool has every such tool withheld, however its wire delivers one,
+/// and naming one in `allow_tools` gives the sub-agent nothing: no request of it holds the tool or
+/// names it, and a call is answered as a call of a name no tool has. The denials recorded with the
+/// terms are the tools that load and what the list named, not every tool there is.
+#[tokio::test(start_paused = true)]
+async fn a_spawn_hands_on_no_tool_its_own_registry_withholds() {
+    use meka_provider::DeferredToolDelivery::{Appended, Indirect, Referenced, Searched};
+    for delivery in [Appended, Referenced, Searched, Indirect] {
+        let install = an_install_deferring(&without_loaders("tools"));
+        let scripts = Scripts::new();
+        let runtime = install.runtime(&scripts).await;
+        let store = runtime.store_for_test();
+        let (root, id, root_script) = a_root_delivering(
+            &install,
+            &scripts,
+            &runtime,
+            OpenOptions::default(),
+            delivery,
+            vec![
+                spawn_round("s1", naming_the_deferred_tool()),
+                text_round("done"),
+            ],
+        )
+        .await;
+        let child_script = scripts.give_child_delivering(delivery, calling_the_deferred_tool());
+
+        let answers = answered_in_a_turn(&root).await;
+        let child = agent_named(the_one(&answers));
+
+        assert!(
+            !tools_asked(&root_script, 0).contains(&DEFERRED.to_string()),
+            "the premise: withheld from the root: {delivery:?}"
+        );
+        let unknown = format!("Tool error: unknown tool '{DEFERRED}'.");
+        assert_eq!(
+            what_became_of_the_deferred_tool(&child_script),
+            (false, unknown.clone()),
+            "{delivery:?}"
+        );
+        assert_eq!(
+            terms_of(&store, child).await.terms_for_test().denied_tools,
+            [DEFERRED, "tool_load", "tool_search"],
+            "{delivery:?}"
+        );
+
+        let (root, _) = opened_again(&scripts, &runtime, root, id, OpenOptions::default(), vec![
+            follow_up_round("f1", child),
+            text_round("followed up"),
+        ])
+        .await;
+        let resumed = scripts.give(child, calling_the_deferred_tool());
+        answered_in_a_turn(&root).await;
+        assert_eq!(
+            tools_asked(&resumed, 0),
+            ["context_replace", "file_read"],
+            "a follow-up keeps the denial: {delivery:?}"
+        );
+        assert_eq!(what_became_of_the_deferred_tool(&resumed).1, unknown);
+    }
+}
+
+/// What `[subagents]` leaves a sub-agent no tool to load is withheld from it, and it can hand none
+/// of it to a sub-agent of its own by naming it, though the root above them both reaches the tool.
+#[tokio::test(start_paused = true)]
+async fn a_sub_agent_hands_on_no_tool_its_own_registry_withholds() {
+    let install = an_install_deferring(&without_loaders("subagents"));
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let (root, _, root_script) =
+        a_root_opened(&install, &scripts, &runtime, OpenOptions::default(), vec![
+            spawn_round("s1", serde_json::json!({"prompt": "delegate"})),
+            text_round("done"),
+        ])
+        .await;
+    let child_script = scripts.give_child(vec![
+        spawn_round("s2", naming_the_deferred_tool()),
+        text_round("delegated"),
+    ]);
+    let grandchild_script = scripts.give_child(calling_the_deferred_tool());
+
+    answered_in_a_turn(&root).await;
+
+    let opening = |script: &MockProvider| {
+        script.streams()[0]
+            .messages
+            .iter()
+            .map(meka_base::conversation::Message::wire_text)
+            .collect::<String>()
+    };
+    assert!(
+        opening(&root_script).contains(DEFERRED) && !opening(&child_script).contains(DEFERRED),
+        "the premise: deferred to the root and withheld from its sub-agent"
+    );
+    assert_eq!(
+        what_became_of_the_deferred_tool(&grandchild_script),
+        (false, format!("Tool error: unknown tool '{DEFERRED}'."))
+    );
+}
+
+/// A tool withheld from the root stays out of the whole tree: a sub-agent that is handed
+/// `agent_spawn` and nothing of the tool cannot name it back for its own.
+#[tokio::test(start_paused = true)]
+async fn a_grandchild_is_given_no_tool_withheld_from_the_root() {
+    let install = an_install_deferring(&without_loaders("tools"));
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let (root, _) = a_root(&install, &scripts, &runtime, vec![
+        spawn_round(
+            "s1",
+            serde_json::json!({
+                "prompt": "delegate",
+                "allow_tools": ["agent_spawn", "file_read", DEFERRED],
+            }),
+        ),
+        text_round("done"),
+    ])
+    .await;
+    scripts.give_child(vec![
+        spawn_round("s2", naming_the_deferred_tool()),
+        text_round("delegated"),
+    ]);
+    let grandchild_script = scripts.give_child(calling_the_deferred_tool());
+
+    answered_in_a_turn(&root).await;
+
+    assert_eq!(
+        what_became_of_the_deferred_tool(&grandchild_script),
+        (false, format!("Tool error: unknown tool '{DEFERRED}'."))
+    );
+}
+
+/// A root that can load a deferred tool hands it to a sub-agent by naming it: with nothing in the
+/// list that loads it, the sub-agent is sent it declared, and its call reaches the tool. A
+/// sub-agent that holds one so can name it for its own.
+#[tokio::test(start_paused = true)]
+async fn a_spawn_hands_on_a_deferred_tool_its_own_registry_can_load() {
+    let install = an_install_deferring("");
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let (root, root_id) = a_root(&install, &scripts, &runtime, vec![
+        spawn_round(
+            "s1",
+            serde_json::json!({
+                "prompt": "delegate",
+                "allow_tools": ["agent_spawn", "file_read", DEFERRED, LATE],
+            }),
+        ),
+        text_round("done"),
+    ])
+    .await;
+    let child_script = scripts.give_child(vec![
+        spawn_round(
+            "s2",
+            serde_json::json!({"prompt": "look", "allow_tools": ["file_read", DEFERRED, LATE]}),
+        ),
+        text_round("delegated"),
+    ]);
+    let grandchild_script = scripts.give_child(calling_the_deferred_tool());
+
+    let answers = answered_in_a_turn(&root).await;
+    let child = agent_named(the_one(&answers));
+
+    assert_eq!(tools_asked(&child_script, 0), [
+        "agent_spawn",
+        "context_replace",
+        "file_read",
+        DEFERRED
+    ]);
+    assert_eq!(tools_asked(&grandchild_script, 0), [
+        "context_replace",
+        "file_read",
+        DEFERRED
+    ]);
+    let (_, answered) = what_became_of_the_deferred_tool(&grandchild_script);
+    assert!(!answered.contains("unknown tool"), "{answered}");
+    let store = runtime.store_for_test();
+    let grandchild = the_one_child_of(&store, root_id, child).await;
+    let denied = |terms: SubagentSpec| terms.terms_for_test().denied_tools;
+    assert!(
+        denied(terms_of(&store, child).await).is_empty(),
+        "a root that can load narrows nothing"
+    );
+    assert_eq!(
+        denied(terms_of(&store, grandchild).await),
+        [LATE, "tool_load", "tool_search"],
+        "and a sub-agent that cannot hands on what it holds and no other"
+    );
+}
+
+/// A root that has lost what loads since it spawned a sub-agent reaches a deferred tool no longer,
+/// and neither does the sub-agent, whose terms name the tool and were narrowed by nothing: a
+/// follow-up runs it narrowed and leaves its terms as they are.
+#[tokio::test(start_paused = true)]
+async fn a_followup_gives_no_tool_its_root_has_lost_the_loader_of() {
+    use meka_provider::DeferredToolDelivery::Referenced;
+    let install = an_install_deferring("\n[tools]\ndisabled_tools = [\"tool_load\"]\n");
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let store = runtime.store_for_test();
+    let (root, id, _) = a_root_delivering(
+        &install,
+        &scripts,
+        &runtime,
+        OpenOptions::default(),
+        Referenced,
+        vec![
+            spawn_round("s1", naming_the_deferred_tool()),
+            text_round("spawned"),
+        ],
+    )
+    .await;
+    let child_script = scripts.give_child(vec![text_round("looked")]);
+    let answers = answered_in_a_turn(&root).await;
+    let child = agent_named(the_one(&answers));
+    assert_eq!(
+        tools_asked(&child_script, 0),
+        ["context_replace", "file_read", DEFERRED],
+        "the premise: a search loads where a load is answered by reference"
+    );
+    let recorded = terms_of(&store, child).await;
+
+    // Opened again on a wire that appends, where a search finds and loads nothing.
+    let (root, _) = opened_again(&scripts, &runtime, root, id, OpenOptions::default(), vec![
+        follow_up_round("f1", child),
+        text_round("followed up"),
+    ])
+    .await;
+    let resumed = scripts.give(child, calling_the_deferred_tool());
+    answered_in_a_turn(&root).await;
+
+    assert_eq!(tools_asked(&resumed, 0), ["context_replace", "file_read"]);
+    assert_eq!(
+        what_became_of_the_deferred_tool(&resumed).1,
+        format!("Tool error: unknown tool '{DEFERRED}'.")
+    );
+    assert_eq!(terms_of(&store, child).await, recorded);
+}
+
+/// An installation whose server has no tool to list until [`Late::connect`], adding `more`.
+#[cfg(unix)]
+struct Late {
+    install: Install,
+    stub: tempfile::TempDir,
+}
+
+#[cfg(unix)]
+impl Late {
+    fn new(more: &str) -> Self {
+        let stub = tempfile::tempdir().expect("a directory");
+        std::fs::write(stub.path().join("state.json"), r#"{"tools": ["search"]}"#)
+            .expect("the stub's state");
+        let install = Install::with(&format!(
+            "\n[[mcp.servers]]\nname = \"shop\"\ntransport = \"stdio\"\ncommand = \
+             \"false\"\npermission = \"read\"\n{more}"
+        ));
+        Self { install, stub }
+    }
+
+    /// Connect the server, on the real clock, as a server that has come up does.
+    async fn connect(&self, runtime: &Runtime) {
+        let manager = runtime.assembly().mcp_manager.clone().expect("a client");
+        let entry = manager.server_entry("shop").expect("its entry");
+        let mut config = (*entry.config_for_test()).clone();
+        config.command = Some("python3".to_string());
+        config.args = Some(vec![
+            format!(
+                "{}/../meka-mcp/tests/fixtures/mcp_stub_server.py",
+                env!("CARGO_MANIFEST_DIR")
+            ),
+            self.stub.path().join("state.json").display().to_string(),
+        ]);
+        entry.set_config_for_test(config);
+        meka_mcp::testing::connect_one(entry, Arc::clone(&manager), Duration::from_secs(20)).await;
+        assert!(
+            manager
+                .connected_server_tools()
+                .await
+                .iter()
+                .any(|(server, tools)| server == "shop" && tools.deferred == [LATE]),
+            "the premise: the server lists its tool, deferred"
+        );
+    }
+}
+
+/// A follow-up and a spawn ask the root's level and its approvals switch as they are then. With the
+/// level lowered below the tool that loads and the tool the terms name, and nobody to ask, a
+/// follow-up runs the sub-agent without that tool and leaves its terms as they are, and a new spawn
+/// does not give it.
+#[tokio::test(start_paused = true)]
+async fn a_root_gives_no_tool_its_level_has_put_out_of_reach() {
+    let install = an_install_deferring(&format!(
+        "\n[tools.tool_permissions]\ntool_load = \"unrestricted\"\n{DEFERRED} = \"unrestricted\"\n"
+    ));
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let store = runtime.store_for_test();
+    let above = at_level(Permission::Workspace);
+    let (root, id, _) = a_root_opened(&install, &scripts, &runtime, above, vec![
+        spawn_round("s1", naming_the_deferred_tool()),
+        text_round("spawned"),
+    ])
+    .await;
+    let child_script = scripts.give_child(vec![text_round("looked")]);
+    let answers = answered_in_a_turn(&root).await;
+    let child = agent_named(the_one(&answers));
+    assert_eq!(
+        tools_asked(&child_script, 0),
+        ["context_replace", "file_read", DEFERRED],
+        "the premise: the root could load it"
+    );
+    let recorded = terms_of(&store, child).await;
+
+    let below = at_level(Permission::Read);
+    let (root, _) = opened_again(&scripts, &runtime, root, id, below, vec![
+        follow_up_round("f1", child),
+        spawn_round("s2", naming_the_deferred_tool()),
+        text_round("done"),
+    ])
+    .await;
+    let resumed = scripts.give(child, vec![text_round("resumed")]);
+    let spawned = scripts.give_child(vec![text_round("looked")]);
+    answered_in_a_turn(&root).await;
+
+    for sub_agent in [&resumed, &spawned] {
+        assert_eq!(tools_asked(sub_agent, 0), ["context_replace", "file_read"]);
+    }
+    assert_eq!(terms_of(&store, child).await, recorded);
+}
+
+/// Run one turn of `root` to its end, as a person who allows each thing it or a sub-agent of it
+/// asks does: the sub-agents it started, in order.
+async fn allowed_in_a_turn(root: &SessionHandle) -> Vec<Uuid> {
+    asked_in_a_turn(root, |_| crate::event::ApprovalAnswer::Allow)
+        .await
+        .0
+}
+
+/// Run one turn of `root` to its end, as a person who answers each thing it or a sub-agent of it
+/// asks as `answer` says: the sub-agents it started, in order, and each question, as who asked
+/// and the tool it asked to call.
+async fn asked_in_a_turn(
+    root: &SessionHandle,
+    answer: impl Fn(Uuid) -> crate::event::ApprovalAnswer,
+) -> (Vec<Uuid>, Vec<(Uuid, String)>) {
+    let mut events = within(root.attach(attending())).await.expect("attached");
+    within(root.start(says("go"))).await.expect("admitted");
+    let mut seen = Vec::new();
+    loop {
+        let event = next(&mut events).await.event;
+        seen.push(Arc::clone(&event));
+        match &*event {
+            Event::Prompt(PromptEvent::Opened(prompt)) => within(root.answer(
+                events.id(),
+                prompt.id,
+                crate::event::Answer::Approval(answer(prompt.asked_by)),
+            ))
+            .await
+            .expect("answered"),
+            Event::Turn(TurnEvent::Ended(_)) => {
+                let asked = opened(&seen).into_iter().map(|prompt| match prompt.kind {
+                    crate::event::PromptKind::Approval { tool_name, .. } => {
+                        (prompt.asked_by, tool_name)
+                    }
+                    other => panic!("an approval: {other:?}"),
+                });
+                return (each_started(&seen), asked.collect());
+            }
+            _ => {}
+        }
+    }
+}
+
+/// With approvals on, a call the level does not admit is one the agent makes by asking. So a root
+/// at `none`, where every call is put to the person, reaches what it loads, and so does a sub-agent
+/// of it, whose own loads and calls are put to the same person: with no list it keeps the tools
+/// that load, and a deferred tool named for it is declared to it. Nothing is recorded as denied,
+/// and a follow-up under the same root gives the same.
+#[tokio::test(start_paused = true)]
+async fn a_root_that_loads_by_asking_hands_on_what_it_reaches() {
+    let install = Install::configured(&format!(
+        "{}{SHOP}",
+        permissions_enabling("\"none\", \"read\"", "")
+    ));
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let store = runtime.store_for_test();
+    let at_none = || at_level(Permission::None);
+    let (root, id, _) = a_root_opened(&install, &scripts, &runtime, at_none(), vec![
+        spawn_round("s1", serde_json::json!({"prompt": "look"})),
+        spawn_round("s2", naming_the_deferred_tool()),
+        text_round("done"),
+    ])
+    .await;
+    within(root.set(crate::handle::SettingChange::Approvals(true)))
+        .await
+        .expect("approvals on");
+    let unlisted = scripts.give_child(vec![
+        tool_round(vec![call(
+            "c1",
+            "tool_load",
+            serde_json::json!({"name": DEFERRED}),
+        )]),
+        text_round("loaded"),
+    ]);
+    let listed = scripts.give_child(calling_the_deferred_tool());
+
+    let children = allowed_in_a_turn(&root).await;
+
+    let held = tools_asked(&unlisted, 0);
+    assert!(
+        ["tool_load", "tool_search"]
+            .iter()
+            .all(|loader| held.contains(&loader.to_string())),
+        "{held:?}"
+    );
+    let loaded = answer_to(&unlisted.streams()[1].messages, "c1");
+    assert!(
+        loaded.contains(DEFERRED) && !loaded.contains("not registered"),
+        "{loaded}"
+    );
+    let declared = ["context_replace", "file_read", DEFERRED];
+    assert_eq!(tools_asked(&listed, 0), declared);
+    let (_, answered) = what_became_of_the_deferred_tool(&listed);
+    assert!(!answered.contains("unknown tool"), "{answered}");
+    let [_, child] = children[..] else {
+        panic!("two sub-agents: {children:?}");
+    };
+    for child in children {
+        let denied = terms_of(&store, child).await.terms_for_test().denied_tools;
+        assert!(denied.is_empty(), "{denied:?}");
+    }
+
+    let (root, _) = opened_again(&scripts, &runtime, root, id, at_none(), vec![
+        follow_up_round("f1", child),
+        text_round("followed up"),
+    ])
+    .await;
+    let resumed = scripts.give(child, vec![text_round("resumed")]);
+    allowed_in_a_turn(&root).await;
+    assert_eq!(tools_asked(&resumed, 0), declared);
+}
+
+/// A root whose load the person is asked about hands on no tool that would run with nobody asked:
+/// denied the load, it names the tool for a sub-agent, which would have it declared and within its
+/// level, and gives it nothing. The tool that loads and asks is not denied with it, so a sub-agent
+/// given no list loads the tool by asking, as the root does.
+#[tokio::test(start_paused = true)]
+async fn a_root_that_loads_by_asking_hands_on_no_tool_that_runs_unasked() {
+    use crate::event::ApprovalAnswer::{Allow, Deny};
+    let install =
+        an_install_deferring("\n[tools.tool_permissions]\ntool_load = \"unrestricted\"\n");
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let store = runtime.store_for_test();
+    let loading = || {
+        tool_round(vec![call(
+            "c1",
+            "tool_load",
+            serde_json::json!({"name": DEFERRED}),
+        )])
+    };
+    let (root, id, root_script) = a_root_opened(
+        &install,
+        &scripts,
+        &runtime,
+        at_level(Permission::Read),
+        vec![
+            loading(),
+            spawn_round("s1", naming_the_deferred_tool()),
+            spawn_round("s2", serde_json::json!({"prompt": "look"})),
+            text_round("done"),
+        ],
+    )
+    .await;
+    within(root.set(crate::handle::SettingChange::Approvals(true)))
+        .await
+        .expect("approvals on");
+    let listed = scripts.give_child(calling_the_deferred_tool());
+    let unlisted = scripts.give_child(vec![loading(), text_round("loaded")]);
+
+    let (children, asked) = asked_in_a_turn(&root, |by| if by == id { Deny } else { Allow }).await;
+
+    let [named, bare] = children[..] else {
+        panic!("two sub-agents: {children:?}");
+    };
+    let load = "tool_load".to_string();
+    assert_eq!(
+        asked,
+        [(id, load.clone()), (bare, load)],
+        "the root's load and the second sub-agent's, and nothing the first one did"
+    );
+    let schema = "Loading does not grant permission to execute.";
+    let refused = answer_to(&root_script.streams()[1].messages, "c1");
+    assert!(!refused.contains(schema), "the premise: {refused}");
+    assert_eq!(tools_asked(&listed, 0), ["context_replace", "file_read"]);
+    assert_eq!(
+        what_became_of_the_deferred_tool(&listed).1,
+        format!("Tool error: unknown tool '{DEFERRED}'.")
+    );
+    let denied = |terms: SubagentSpec| terms.terms_for_test().denied_tools;
+    assert_eq!(denied(terms_of(&store, named).await), [
+        DEFERRED,
+        "tool_search"
+    ]);
+    assert!(tools_asked(&unlisted, 0).contains(&"tool_load".to_string()));
+    let loaded = answer_to(&unlisted.streams()[1].messages, "c1");
+    assert!(loaded.contains(schema), "{loaded}");
+    assert_eq!(denied(terms_of(&store, bare).await), ["tool_search"]);
+}
+
+/// The process runs a gate's tool, whatever the session that sets the gate is shown. So a root
+/// that loads nothing, answered that a connected server's tool is unknown, is refused a gate on it
+/// as it is refused one on a name no tool has, and has no schedule; a root that could load the tool
+/// sets the gate without loading it.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_root_sets_no_gate_on_a_server_s_tool_it_cannot_load() {
+    let absent = "mcp__shop__no_such_tool";
+    let gated = |id: &str, name: &str| {
+        call(
+            id,
+            "schedule_create",
+            serde_json::json!({
+                "prompt": "look",
+                "every": "1h",
+                "gate": {"check": {"tool": name}},
+            }),
+        )
+    };
+    for (more, can_load) in [(without_loaders("tools"), false), (String::new(), true)] {
+        let late = Late::new(&more);
+        let scripts = Scripts::new();
+        let runtime = late.install.runtime(&scripts).await;
+        late.connect(&runtime).await;
+        let (root, id, script) = a_root_opened(
+            &late.install,
+            &scripts,
+            &runtime,
+            OpenOptions::default(),
+            vec![
+                tool_round(vec![gated("g1", LATE), gated("g2", absent)]),
+                text_round("done"),
+            ],
+        )
+        .await;
+
+        answered_in_a_turn(&root).await;
+
+        let answers = script.streams()[1].messages.clone();
+        let [on_the_tool, on_no_tool] = ["g1", "g2"].map(|id| answer_to(&answers, id));
+        assert!(
+            on_no_tool.contains(&format!("no gate tool named '{absent}'")),
+            "{on_no_tool}"
+        );
+        if can_load {
+            assert!(on_the_tool.starts_with("Created schedule"), "{on_the_tool}");
+        } else {
+            assert_eq!(on_the_tool.replace(LATE, absent), on_no_tool);
+        }
+        let planted = runtime
+            .store_for_test()
+            .schedule_store()
+            .list_schedules(id)
+            .await
+            .expect("listed");
+        assert_eq!(planted.len(), usize::from(can_load));
+    }
+}
+
+/// Rounds in which a sub-agent calls [`LATE`] and reports.
+#[cfg(unix)]
+fn calling_the_late_tool() -> Vec<Vec<MockEvent>> {
+    vec![
+        tool_round(vec![call("c1", LATE, serde_json::json!({}))]),
+        text_round("looked"),
+    ]
+}
+
+/// The tools a sub-agent spawned with [`LATE`] in its `allow_tools`, before the server connected,
+/// holds once it is followed up on after, under an installation adding `more`, and what its call of
+/// it is then answered. Its stored terms are left as the spawn wrote them.
+#[cfg(unix)]
+async fn a_followup_after_the_server_connected(more: &str) -> (Vec<String>, String) {
+    let late = Late::new(more);
+    let scripts = Scripts::new();
+    let runtime = late.install.runtime(&scripts).await;
+    let store = runtime.store_for_test();
+    let spawned = a_root_after_a_spawn(
+        &late.install,
+        &scripts,
+        &runtime,
+        OpenOptions::default(),
+        serde_json::json!({"prompt": "wait", "allow_tools": ["file_read", LATE]}),
+        vec![text_round("spawned")],
+        |child| vec![follow_up_round("f1", child), text_round("followed up")],
+    )
+    .await;
+    let recorded = terms_of(&store, spawned.child).await;
+    late.connect(&runtime).await;
+    let resumed = scripts.give(spawned.child, calling_the_late_tool());
+
+    answered_in_a_turn(&spawned.root).await;
+
+    assert_eq!(terms_of(&store, spawned.child).await, recorded);
+    (tools_asked(&resumed, 0), what_became_of(LATE, &resumed).1)
+}
+
+/// A tool that registers after the spawn is no more the sub-agent's than one that was there: under
+/// a root that loads nothing, the server connecting ahead of a follow-up gives it none of its
+/// tools, though its terms name one.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_followup_gives_no_tool_of_a_server_that_connected_since_to_what_its_root_cannot_load() {
+    let (tools, answered) = a_followup_after_the_server_connected(&without_loaders("tools")).await;
+    assert_eq!(tools, ["context_replace", "file_read"]);
+    assert_eq!(answered, format!("Tool error: unknown tool '{LATE}'."));
+}
+
+/// A root that can load reaches whatever its servers bring, so what it names for a sub-agent that
+/// loads nothing is declared to it whenever the server connects: ahead of the spawn, or after it
+/// and ahead of a follow-up. The sub-agent loads nothing for want of naming a loader, or by
+/// `[subagents]`.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_sub_agent_is_given_the_tool_its_root_can_load_whenever_its_server_connects() {
+    for more in [String::new(), without_loaders("subagents")] {
+        let held = |(tools, answered): (Vec<String>, String), when: &str| {
+            assert_eq!(
+                tools,
+                ["context_replace", "file_read", LATE],
+                "{when}: {more:?}"
+            );
+            assert_eq!(answered, "search ran", "{when}: {more:?}");
+        };
+        held(
+            a_followup_after_the_server_connected(&more).await,
+            "connected after the spawn",
+        );
+
+        let late = Late::new(&more);
+        let scripts = Scripts::new();
+        let runtime = late.install.runtime(&scripts).await;
+        late.connect(&runtime).await;
+        let (root, _) = a_root(&late.install, &scripts, &runtime, vec![
+            spawn_round(
+                "s1",
+                serde_json::json!({"prompt": "look", "allow_tools": ["file_read", LATE]}),
+            ),
+            text_round("done"),
+        ])
+        .await;
+        let child_script = scripts.give_child(calling_the_late_tool());
+        answered_in_a_turn(&root).await;
+        held(
+            (
+                tools_asked(&child_script, 0),
+                what_became_of(LATE, &child_script).1,
+            ),
+            "connected ahead of it",
+        );
+    }
 }
 
 /// A bare spawn has its root's whole scope: its working directory, its additional workspace and

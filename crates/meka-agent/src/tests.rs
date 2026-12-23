@@ -372,6 +372,53 @@ pub(super) fn send_file_registry() -> meka_tools::ToolRegistry {
     registry
 }
 
+/// A tool that is not deferred and answers with nothing to say.
+struct ActiveFixture;
+
+#[async_trait::async_trait]
+impl meka_tools::Tool for ActiveFixture {
+    fn definition(&self) -> meka_provider::ToolDefinition {
+        meka_provider::ToolDefinition {
+            name: "ping".to_string(),
+            description: "fixture".to_string(),
+            parameters: serde_json::json!({"type": "object", "properties": {}}),
+            ..Default::default()
+        }
+    }
+
+    fn required_permission(&self) -> meka_base::permission::Permission {
+        meka_base::permission::Permission::Read
+    }
+
+    async fn execute(
+        &self,
+        _input: serde_json::Value,
+        _context: meka_tools::ToolContext,
+    ) -> meka_base::error::Result<meka_tools::ToolOutput> {
+        Ok(meka_tools::ToolOutput::text("pong".to_string(), false))
+    }
+}
+
+/// The deferred tool of [`send_file_registry`] beside an active one and a `tool_call`, with nothing
+/// that loads it: under a worker's allow-list that names it, or, not `named`, as a `[tools]` list
+/// leaves it.
+pub(super) fn send_file_registry_without_a_loader(named: bool) -> meka_tools::ToolRegistry {
+    let tools: Vec<Arc<dyn meka_tools::Tool>> =
+        vec![Arc::new(SendFileFixture), Arc::new(ActiveFixture)];
+    let registry = if named {
+        meka_tools::ToolRegistry::for_test_allowing(tools, &[
+            "mcp__bridge__send_file",
+            "ping",
+            "tool_call",
+        ])
+    } else {
+        meka_tools::ToolRegistry::for_test(tools)
+    };
+    registry.register_call_tool_for_test();
+    registry.mark_deferred_for_test("mcp__bridge__send_file");
+    registry
+}
+
 /// `count` user turns with an answer each, long enough that a cap on the message count would
 /// cut it, so a test built on it can fail if one comes back.
 pub(super) fn alternating_turns(count: usize) -> Conversation {

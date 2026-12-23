@@ -201,6 +201,13 @@ async fn the_write_boundary_follows_the_session_permission_cell() {
     let _ = std::fs::remove_file(&outside);
 }
 
+/// The definitions a request carries on `registry`'s wire once `messages` have been said.
+fn definitions_active(registry: &ToolRegistry, messages: &[Message]) -> Vec<ToolDefinition> {
+    let conversation = meka_base::conversation::Conversation::from_vec(messages.to_vec());
+    let loaded = load_tool::loaded_tool_names(&conversation, registry.deferred_tool_delivery());
+    registry.active_tools(&loaded).definitions
+}
+
 fn load_tool_use(id: &str, target: &str) -> Message {
     Message {
         role: Role::Assistant,
@@ -231,62 +238,6 @@ fn tool_result(use_id: &str, body: &str, is_error: bool) -> Message {
 }
 
 #[test]
-fn extract_loaded_tool_names_empty() {
-    assert!(extract_loaded_tool_names(&[]).is_empty());
-}
-
-/// The scanner has one name. A call under any other name, however close, loads nothing: a
-/// store's history carries the meta-tool under the one name the ledger gives it, so nothing
-/// here tolerates a second spelling.
-#[test]
-fn a_call_under_any_other_name_loads_nothing() {
-    let loaded = vec![
-        load_tool_use("u1", "scratchpad_read"),
-        tool_result("u1", "loaded", false),
-    ];
-    assert!(extract_loaded_tool_names(&loaded).contains("scratchpad_read"));
-
-    let mut other = loaded.clone();
-    let ContentBlock::ToolUse { name, .. } = &mut other[0].content[0] else {
-        panic!("the first block is the call");
-    };
-    *name = "not_the_loader".to_string();
-    assert!(extract_loaded_tool_names(&other).is_empty());
-}
-
-#[test]
-fn extract_loaded_tool_names_single_success() {
-    let messages = vec![
-        load_tool_use("u1", "scratchpad_read"),
-        tool_result("u1", "loaded", false),
-    ];
-    let loaded = extract_loaded_tool_names(&messages);
-    assert_eq!(loaded.len(), 1);
-    assert!(loaded.contains("scratchpad_read"));
-}
-
-#[test]
-fn extract_loaded_tool_names_from_a_batch() {
-    let messages = vec![
-        Message {
-            role: Role::Assistant,
-            content: vec![ContentBlock::ToolUse {
-                id: "u1".to_string(),
-                name: LOAD_TOOL_NAME.to_string(),
-                input: serde_json::json!({"name": ["alpha", "beta"]}),
-                unparsed: None,
-                provider_fields: None,
-            }],
-            provider_fields: None,
-        },
-        tool_result("u1", "loaded", false),
-    ];
-    let loaded = extract_loaded_tool_names(&messages);
-    assert_eq!(loaded.len(), 2);
-    assert!(loaded.contains("alpha") && loaded.contains("beta"));
-}
-
-#[test]
 fn load_tool_names_dedups_and_caps() {
     let input = serde_json::json!({"name": ["a", "a", "b"]});
     assert_eq!(load_tool_names(&input), vec![
@@ -311,6 +262,7 @@ fn load_tool_names_rejects_a_non_string_name() {
 #[tokio::test]
 async fn background_is_absent_until_enabled_and_present_after() {
     let registry = ToolRegistry::new();
+    registry.register_load_tool_for_test();
     registry.register_deferred_fixture("fixture_alpha");
     let has_background = |registry: &ToolRegistry| {
         registry
@@ -331,193 +283,6 @@ async fn background_is_absent_until_enabled_and_present_after() {
     );
     registry.enable_background();
     assert!(has_background(&registry));
-}
-
-#[test]
-fn extract_loaded_tool_names_error_excluded() {
-    let messages = vec![
-        load_tool_use("u1", "missing_tool"),
-        tool_result("u1", "Error: not registered", true),
-    ];
-    assert!(extract_loaded_tool_names(&messages).is_empty());
-}
-
-#[test]
-fn extract_loaded_tool_names_orphan_use() {
-    // tool_load was issued but the tool_result hasn't arrived yet.
-    let messages = vec![load_tool_use("u1", "scratchpad_read")];
-    assert!(extract_loaded_tool_names(&messages).is_empty());
-}
-
-#[test]
-fn extract_loaded_tool_names_ignores_other_tools() {
-    let messages = vec![
-        Message {
-            role: Role::Assistant,
-            content: vec![ContentBlock::ToolUse {
-                id: "u1".to_string(),
-                name: "file_read".to_string(),
-                input: serde_json::json!({ "name": "anything" }),
-                unparsed: None,
-                provider_fields: None,
-            }],
-            provider_fields: None,
-        },
-        tool_result("u1", "ok", false),
-    ];
-    assert!(extract_loaded_tool_names(&messages).is_empty());
-}
-
-#[test]
-fn extract_loaded_tool_names_malformed_input() {
-    // tool_load called with no `name` field: must not panic, must not pollute the active set.
-    let messages = vec![
-        Message {
-            role: Role::Assistant,
-            content: vec![ContentBlock::ToolUse {
-                id: "u1".to_string(),
-                name: LOAD_TOOL_NAME.to_string(),
-                input: serde_json::json!({}),
-                unparsed: None,
-                provider_fields: None,
-            }],
-            provider_fields: None,
-        },
-        tool_result("u1", "Error", true),
-    ];
-    assert!(extract_loaded_tool_names(&messages).is_empty());
-}
-
-#[test]
-fn extract_loaded_tool_names_multiple_loads_dedup() {
-    let messages = vec![
-        load_tool_use("u1", "scratchpad_read"),
-        tool_result("u1", "ok", false),
-        load_tool_use("u2", "scratchpad_edit"),
-        tool_result("u2", "ok", false),
-        load_tool_use("u3", "scratchpad_read"),
-        tool_result("u3", "already available", false),
-    ];
-    let loaded = extract_loaded_tool_names(&messages);
-    assert_eq!(loaded.len(), 2);
-    assert!(loaded.contains("scratchpad_read"));
-    assert!(loaded.contains("scratchpad_edit"));
-}
-
-#[test]
-fn extract_loaded_tool_names_multi_block_message() {
-    // The model can emit several `tool_use` blocks in one assistant message; the matching
-    // `tool_result`s come back as separate blocks of one user message. Both must be processed.
-    let assistant = Message {
-        role: Role::Assistant,
-        content: vec![
-            ContentBlock::ToolUse {
-                id: "u1".to_string(),
-                name: LOAD_TOOL_NAME.to_string(),
-                input: serde_json::json!({"name": "scratchpad_read"}),
-                unparsed: None,
-                provider_fields: None,
-            },
-            ContentBlock::ToolUse {
-                id: "u2".to_string(),
-                name: LOAD_TOOL_NAME.to_string(),
-                input: serde_json::json!({"name": "scratchpad_edit"}),
-                unparsed: None,
-                provider_fields: None,
-            },
-        ],
-        provider_fields: None,
-    };
-    let user_results = Message {
-        role: Role::User,
-        content: vec![
-            ContentBlock::ToolResult {
-                tool_use_id: "u1".to_string(),
-                content: vec![ToolResultContent::Text {
-                    text: "ok".to_string(),
-                }],
-                is_error: false,
-                display: None,
-            },
-            ContentBlock::ToolResult {
-                tool_use_id: "u2".to_string(),
-                content: vec![ToolResultContent::Text {
-                    text: "ok".to_string(),
-                }],
-                is_error: false,
-                display: None,
-            },
-        ],
-        provider_fields: None,
-    };
-    let loaded = extract_loaded_tool_names(&[assistant, user_results]);
-    assert_eq!(loaded.len(), 2);
-    assert!(loaded.contains("scratchpad_read"));
-    assert!(loaded.contains("scratchpad_edit"));
-}
-
-#[test]
-fn extract_loaded_tool_names_mismatched_id() {
-    // tool_result references an id that no `tool_load` use claimed. The result is dropped; the
-    // orphan use stays unmatched and is not added to the active set.
-    let messages = vec![
-        load_tool_use("u1", "scratchpad_read"),
-        tool_result("u_other", "ok", false),
-    ];
-    assert!(extract_loaded_tool_names(&messages).is_empty());
-}
-
-#[test]
-fn extract_loaded_tool_names_interleaved_with_other_tool_calls() {
-    // tool_load calls share the message stream with regular tool calls; the scanner must pair
-    // on tool_use_id, not on positional adjacency.
-    let messages = vec![
-        Message {
-            role: Role::Assistant,
-            content: vec![
-                ContentBlock::ToolUse {
-                    id: "u1".to_string(),
-                    name: "file_read".to_string(),
-                    input: serde_json::json!({"path": "/tmp/x"}),
-                    unparsed: None,
-                    provider_fields: None,
-                },
-                ContentBlock::ToolUse {
-                    id: "u2".to_string(),
-                    name: LOAD_TOOL_NAME.to_string(),
-                    input: serde_json::json!({"name": "scratchpad_read"}),
-                    unparsed: None,
-                    provider_fields: None,
-                },
-            ],
-            provider_fields: None,
-        },
-        Message {
-            role: Role::User,
-            content: vec![
-                ContentBlock::ToolResult {
-                    tool_use_id: "u1".to_string(),
-                    content: vec![ToolResultContent::Text {
-                        text: "x contents".to_string(),
-                    }],
-                    is_error: false,
-                    display: None,
-                },
-                ContentBlock::ToolResult {
-                    tool_use_id: "u2".to_string(),
-                    content: vec![ToolResultContent::Text {
-                        text: "loaded".to_string(),
-                    }],
-                    is_error: false,
-                    display: None,
-                },
-            ],
-            provider_fields: None,
-        },
-    ];
-    let loaded = extract_loaded_tool_names(&messages);
-    assert_eq!(loaded.len(), 1);
-    assert!(loaded.contains("scratchpad_read"));
 }
 
 /// The other half of the rename hazard: a `[tools]` block naming the old tool silently stops
@@ -612,7 +377,7 @@ async fn disabled_stores_register_no_tools() {
 #[tokio::test]
 async fn definitions_active_includes_write_tools() {
     let registry = tool_registry_for_test().await;
-    let active = registry.definitions_active(&[]);
+    let active = definitions_active(&registry, &[]);
     assert!(active.iter().any(|t| t.name == "file_read"));
     assert!(active.iter().any(|t| t.name == "file_write"));
     assert!(active.iter().any(|t| t.name == "file_edit"));
@@ -666,10 +431,12 @@ async fn definitions_active_grows_only_at_the_tail() {
     ]);
 }
 
-/// A registry holding only compaction's plumbing, on a wire that declares its deferred tools,
-/// so a request carries every eager tool in its tools array and every deferred one beside it.
+/// A registry holding compaction's plumbing and `tool_load`, on a wire that declares its
+/// deferred tools, so a request carries every eager tool in its tools array and every deferred
+/// one beside it.
 fn declaring_registry() -> ToolRegistry {
     let registry = ToolRegistry::new();
+    registry.register_load_tool_for_test();
     registry.publish_profile(&meka_provider::PublishedProfile::detached(
         &meka_provider::ResolvedProfile {
             provider: Arc::new(
@@ -701,13 +468,15 @@ fn list_server(registry: &ToolRegistry, server: &str, eager: &[&str], deferred: 
     registry.replace_server_tools(server, tools, &deferred);
 }
 
-/// The names a request carries, in its order: the tools array, then the deferred declarations.
+/// The names a request carries, in its order: the tools array but for the loader the fixture
+/// holds, then the deferred declarations.
 fn carried_names(registry: &ToolRegistry) -> (Vec<String>, Vec<String>) {
     let carried = registry.active_tools(&[]);
     let names = |definitions: Vec<ToolDefinition>| {
         definitions
             .into_iter()
             .map(|definition| definition.name)
+            .filter(|name| name != LOAD_TOOL_NAME)
             .collect()
     };
     (
@@ -975,7 +744,7 @@ async fn the_tools_array_is_byte_identical_at_every_permission_level() {
     .expect("registry builds");
 
     let render = |registry: &ToolRegistry| {
-        serde_json::to_string(&registry.definitions_active(&[])).expect("definitions serialize")
+        serde_json::to_string(&definitions_active(registry, &[])).expect("definitions serialize")
     };
 
     let mut baseline: Option<(meka_base::permission::Permission, String)> = None;
@@ -1010,7 +779,7 @@ async fn definitions_active_exposes_loaded_deferred_tool() {
     registry.register_deferred_fixture("fixture_alpha");
     registry.register_deferred_fixture("fixture_beta");
 
-    let baseline = registry.definitions_active(&[]);
+    let baseline = definitions_active(&registry, &[]);
     assert!(!baseline.iter().any(|t| t.name == "fixture_alpha"));
     assert!(!baseline.iter().any(|t| t.name == "fixture_beta"));
 
@@ -1018,7 +787,7 @@ async fn definitions_active_exposes_loaded_deferred_tool() {
         load_tool_use("u1", "fixture_alpha"),
         tool_result("u1", "ok", false),
     ];
-    let after_load = registry.definitions_active(&messages);
+    let after_load = definitions_active(&registry, &messages);
     assert!(after_load.iter().any(|t| t.name == "fixture_alpha"));
     // Append-only: the tools array gains exactly one entry.
     assert_eq!(after_load.len(), baseline.len() + 1);
@@ -1037,14 +806,14 @@ async fn definitions_active_errored_load_stays_hidden() {
         load_tool_use("u1", "fixture_alpha"),
         tool_result("u1", "Error", true),
     ];
-    let active = registry.definitions_active(&messages);
+    let active = definitions_active(&registry, &messages);
     assert!(!active.iter().any(|t| t.name == "fixture_alpha"));
 }
 
 /// What a request carries follows the wire. Appending: a loaded deferred tool joins the array.
 /// Declaring by reference: every deferred tool rides as a deferred definition whatever was
-/// loaded, and the discovery tools stay. Declaring by search: the same, minus the discovery
-/// tools, whose job the endpoint's own search item does.
+/// loaded, and the discovery tools stay. Where the endpoint's own search item loads: the same,
+/// with `tool_search` alone of the discovery tools, declared as that item takes its arguments.
 #[tokio::test]
 async fn the_active_set_follows_the_wire_s_delivery() {
     use meka_provider::DeferredToolDelivery;
@@ -1098,8 +867,12 @@ async fn the_active_set_follows_the_wire_s_delivery() {
     let searched = registry.active_tools(&[]);
     assert_eq!(names(&searched.deferred_definitions), vec!["fixture_alpha"]);
     let active = names(&searched.definitions);
-    assert!(
-        !active.iter().any(|name| is_discovery_tool(name)),
+    assert_eq!(
+        active
+            .iter()
+            .filter(|name| is_discovery_tool(name))
+            .collect::<Vec<_>>(),
+        [SEARCH_TOOL_NAME],
         "{active:?}"
     );
     // The catalog names what the request carries: the endpoint's item answers to
@@ -1117,95 +890,6 @@ async fn the_active_set_follows_the_wire_s_delivery() {
         !catalog.iter().any(|name| name == LOAD_TOOL_NAME),
         "{catalog:?}"
     );
-}
-
-/// With nothing but compaction's plumbing active the deferred tools are declared outright on a
-/// declaring wire, since nothing could load them; the moment something active is there they go
-/// back to riding as deferred declarations.
-#[tokio::test]
-async fn a_set_with_nothing_but_the_plumbing_active_is_declared_outright() {
-    use meka_provider::DeferredToolDelivery;
-    let registry = ToolRegistry::new();
-    registry.register_deferred_fixture("mcp__probe__fetch");
-    let published = meka_provider::PublishedProfile::detached(&meka_provider::ResolvedProfile {
-        provider: std::sync::Arc::new(
-            meka_provider::mock::MockProvider::from_rounds(Vec::new())
-                .delivering(DeferredToolDelivery::Referenced),
-        ),
-        profile: "test".to_string(),
-        context_window: 1_000,
-        vision: true,
-        max_output_tokens: None,
-    });
-    registry.publish_profile(&published);
-    let alone = registry.active_tools(&[]);
-    assert_eq!(
-        alone
-            .definitions
-            .iter()
-            .map(|d| d.name.as_str())
-            .collect::<Vec<_>>(),
-        vec!["context_replace", "mcp__probe__fetch"]
-    );
-    assert!(alone.deferred_definitions.is_empty());
-    assert!(alone.schema_tokens > 0, "declared outright, it is priced");
-    let loaded_too = registry.active_tools(&["mcp__probe__fetch".to_string()]);
-    assert_eq!(
-        loaded_too.schema_tokens, alone.schema_tokens,
-        "a load of a tool declared outright prices it once"
-    );
-    // The catalog says what the array does: a tool declared with its schema is not deferred
-    // to the model, so the context block lists it as available and asks for no load.
-    let catalog = registry.tool_catalog();
-    let probe = catalog
-        .iter()
-        .find(|row| row.0 == "mcp__probe__fetch")
-        .expect("the probe is in the catalog");
-    assert!(!probe.3, "declared outright, so not deferred: {catalog:?}");
-
-    // An appending wire declares such a set outright too: with no `tool_load` in the scope,
-    // nothing else could ever make the tool callable.
-    published.store(&meka_provider::ResolvedProfile {
-        provider: std::sync::Arc::new(
-            meka_provider::mock::MockProvider::from_rounds(Vec::new())
-                .delivering(DeferredToolDelivery::Appended),
-        ),
-        profile: "test".to_string(),
-        context_window: 1_000,
-        vision: true,
-        max_output_tokens: None,
-    });
-    let appended = registry.active_tools(&[]);
-    assert_eq!(
-        appended
-            .definitions
-            .iter()
-            .map(|d| d.name.as_str())
-            .collect::<Vec<_>>(),
-        vec!["context_replace", "mcp__probe__fetch"]
-    );
-    published.store(&meka_provider::ResolvedProfile {
-        provider: std::sync::Arc::new(
-            meka_provider::mock::MockProvider::from_rounds(Vec::new())
-                .delivering(DeferredToolDelivery::Referenced),
-        ),
-        profile: "test".to_string(),
-        context_window: 1_000,
-        vision: true,
-        max_output_tokens: None,
-    });
-
-    registry.register_load_tool_for_test();
-    let with_discovery = registry.active_tools(&[]);
-    assert_eq!(
-        with_discovery
-            .deferred_definitions
-            .iter()
-            .map(|d| d.name.as_str())
-            .collect::<Vec<_>>(),
-        vec!["mcp__probe__fetch"]
-    );
-    assert!(!with_discovery.definitions.is_empty());
 }
 
 /// A name the wire rejects leaves the request, whether the tool is active, deferred, or
@@ -1272,8 +956,7 @@ async fn a_name_the_wire_rejects_leaves_the_request_and_the_catalog() {
         "{catalog:?}"
     );
     assert!(registry.get("mcp_probe").is_some(), "still registered");
-    assert!(!registry.is_carried("mcp_probe"));
-    assert!(registry.is_carried("fixture_alpha"));
+    assert!(matches!(registry.find("mcp_probe"), crate::Found::Rejected));
 }
 
 /// The two discovery tools exist to find deferred tools: with none deferred they are two
@@ -1282,8 +965,7 @@ async fn a_name_the_wire_rejects_leaves_the_request_and_the_catalog() {
 async fn the_discovery_tools_ride_only_while_something_is_deferred() {
     let registry = tool_registry_for_test().await;
     let names = |registry: &ToolRegistry| -> Vec<String> {
-        registry
-            .definitions_active(&[])
+        definitions_active(registry, &[])
             .into_iter()
             .map(|definition| definition.name)
             .collect()
@@ -1317,7 +999,7 @@ async fn the_discovery_tools_do_not_ride_for_a_deferred_tool_the_wire_rejects() 
             vision: true,
             max_output_tokens: None,
         });
-    let active = registry.definitions_active(&[]);
+    let active = definitions_active(&registry, &[]);
     assert!(
         !active.iter().any(|tool| is_discovery_tool(&tool.name)),
         "{:?}",
@@ -1327,8 +1009,8 @@ async fn the_discovery_tools_do_not_ride_for_a_deferred_tool_the_wire_rejects() 
 
 /// The gauge prices what the window holds. A deferred declaration carries the background
 /// property so the expanded schema offers it, but until the model loads the tool neither the
-/// schema nor the property is in the window, so a declaring wire prices the same as an
-/// appending one with the same loads.
+/// schema nor the property is in the window, so a load adds to the price of a wire that
+/// declares its deferred tools what it adds to an appending one's, and nothing before it.
 #[tokio::test]
 async fn a_declaring_wire_prices_a_deferred_tool_only_once_loaded() {
     use meka_provider::DeferredToolDelivery;
@@ -1363,12 +1045,26 @@ async fn a_declaring_wire_prices_a_deferred_tool_only_once_loaded() {
             .is_some(),
         "the declaration offers the property"
     );
+    // The two deliveries describe `tool_search` in their own words, so their totals differ by
+    // that much and no more: what is compared is what the deferred tool costs.
+    let described = |active: &ActiveTools| {
+        let search = active
+            .definitions
+            .iter()
+            .find(|definition| definition.name == SEARCH_TOOL_NAME)
+            .expect("`tool_search` rides");
+        meka_base::tokens::estimate_text(&search.description)
+    };
+    publish(DeferredToolDelivery::Appended);
+    let appended_search = described(&registry.active_tools(&[]));
     assert_eq!(
-        referenced_bare.schema_tokens, appended_bare,
+        referenced_bare.schema_tokens - described(&referenced_bare),
+        appended_bare - appended_search,
         "nothing loaded"
     );
     assert_eq!(
-        referenced_loaded.schema_tokens, appended_loaded,
+        referenced_loaded.schema_tokens - referenced_bare.schema_tokens,
+        appended_loaded - appended_bare,
         "one loaded"
     );
     assert!(appended_loaded > appended_bare);
@@ -1384,7 +1080,7 @@ async fn definitions_active_unknown_load_silently_dropped() {
         load_tool_use("u1", "no_such_tool"),
         tool_result("u1", "Error: not registered", true),
     ];
-    let active = registry.definitions_active(&messages);
+    let active = definitions_active(&registry, &messages);
     assert!(!active.iter().any(|t| t.name == "no_such_tool"));
 }
 
@@ -2348,4 +2044,1290 @@ async fn the_store_backed_ports_reach_their_tools_over_the_session_s_own_cells()
         .expect("answered");
 
     assert!(token.is_cancelled(), "the session's own handle is signaled");
+}
+
+/// Publish a wire that delivers as `delivery`, rejecting the tool names in `rejected`, on a
+/// registry built by `tool_registry_for_test`.
+fn deliver(
+    registry: &ToolRegistry,
+    delivery: meka_provider::DeferredToolDelivery,
+    rejected: &[&str],
+) {
+    let mut provider =
+        meka_provider::mock::MockProvider::from_rounds(Vec::new()).delivering(delivery);
+    for name in rejected {
+        provider = provider.rejecting(name);
+    }
+    registry
+        .profile
+        .get()
+        .expect("the test registry published its cells' profile")
+        .store(&crate::subagent::testing::binding_on(Arc::new(provider)).current());
+}
+
+/// Where a loaded tool is called through `tool_call`, the request carries the three discovery
+/// tools while something is deferred and none with nothing deferred, a loaded tool neither joins
+/// the array nor is handed over nor priced, since its schema is text in the conversation, and
+/// `tool_call` rides under no other delivery. The catalog the model reads lists it where it
+/// rides, and the listing of what is registered under every delivery, as the registry holds it.
+#[tokio::test]
+async fn an_indirect_wire_carries_tool_call_and_no_loaded_tool() {
+    use meka_provider::DeferredToolDelivery;
+    let names = |active: &ActiveTools| -> Vec<String> {
+        active
+            .definitions
+            .iter()
+            .map(|definition| definition.name.clone())
+            .collect()
+    };
+    let registry = tool_registry_for_test().await;
+    registry.enable_background();
+    registry.register_deferred_fixture("mcp__kv__fetch");
+    let loaded = vec!["mcp__kv__fetch".to_string()];
+
+    deliver(&registry, DeferredToolDelivery::Indirect, &[]);
+    let bare = registry.active_tools(&[]);
+    let with_a_load = registry.active_tools(&loaded);
+    for name in [SEARCH_TOOL_NAME, LOAD_TOOL_NAME, CALL_TOOL_NAME] {
+        assert!(names(&bare).iter().any(|riding| riding == name), "{name}");
+    }
+    assert_eq!(names(&with_a_load), names(&bare));
+    assert!(with_a_load.deferred_definitions.is_empty());
+    assert_eq!(with_a_load.schema_tokens, bare.schema_tokens);
+
+    for delivery in [
+        DeferredToolDelivery::Appended,
+        DeferredToolDelivery::Referenced,
+        DeferredToolDelivery::Searched,
+    ] {
+        deliver(&registry, delivery, &[]);
+        let riding = names(&registry.active_tools(&loaded));
+        assert!(
+            !riding.iter().any(|name| name == CALL_TOOL_NAME),
+            "{delivery:?}: {riding:?}"
+        );
+    }
+    // What it costs where it rides is its own schema's, on top of what an appending wire carries
+    // with nothing loaded.
+    deliver(&registry, DeferredToolDelivery::Appended, &[]);
+    assert!(bare.schema_tokens > registry.active_tools(&[]).schema_tokens);
+
+    for delivery in [
+        DeferredToolDelivery::Appended,
+        DeferredToolDelivery::Indirect,
+        DeferredToolDelivery::Referenced,
+        DeferredToolDelivery::Searched,
+    ] {
+        deliver(&registry, delivery, &[]);
+        let registered = registry.registered_catalog();
+        let shown = registry.tool_catalog();
+        let listed = |catalog: &[(String, String, Permission, bool)], name: &str| {
+            catalog.iter().find(|entry| entry.0 == name).cloned()
+        };
+        assert!(
+            matches!(listed(&registered, CALL_TOOL_NAME), Some((_, _, _, false))),
+            "{delivery:?}"
+        );
+        assert_eq!(
+            listed(&shown, CALL_TOOL_NAME).is_some(),
+            delivery == DeferredToolDelivery::Indirect,
+            "{delivery:?}"
+        );
+        for catalog in [&registered, &shown] {
+            assert!(
+                matches!(listed(catalog, "mcp__kv__fetch"), Some((_, _, _, true))),
+                "{delivery:?}"
+            );
+        }
+    }
+
+    let nothing_deferred = tool_registry_for_test().await;
+    deliver(&nothing_deferred, DeferredToolDelivery::Indirect, &[]);
+    let riding = names(&nothing_deferred.active_tools(&[]));
+    assert!(
+        !riding.iter().any(|name| is_discovery_tool(name)),
+        "{riding:?}"
+    );
+}
+
+/// A registry on a wire with `delivery`, holding the built-in tools `filter` leaves it and two
+/// deferred tools, `mcp__kv__fetch` and `mcp__kv__store`.
+async fn registry_deferring(
+    delivery: meka_provider::DeferredToolDelivery,
+    filter: BuiltinToolFilter,
+) -> ToolRegistry {
+    let registry = tool_registry_for_test_with_filter(filter).await;
+    registry.register_deferred_fixture("mcp__kv__fetch");
+    registry.register_deferred_fixture("mcp__kv__store");
+    deliver(&registry, delivery, &[]);
+    registry
+}
+
+/// A filter that withholds the built-in `name`.
+fn withholding(name: &str) -> BuiltinToolFilter {
+    BuiltinToolFilter {
+        disabled: std::collections::HashSet::from([name.to_string()]),
+        ..Default::default()
+    }
+}
+
+/// What the door refuses a call of `name` with, `mcp__kv__fetch` loaded or not.
+fn refusal_of(
+    registry: &ToolRegistry,
+    name: &str,
+    input: serde_json::Value,
+    fetch_is_loaded: bool,
+) -> Option<String> {
+    let loaded: Vec<String> = fetch_is_loaded
+        .then(|| "mcp__kv__fetch".to_string())
+        .into_iter()
+        .collect();
+    registry.call_runs_as(name, &input, &loaded).refusal
+}
+
+/// A `tool_call` where the delivery does not show it is in no request, so it is refused whatever
+/// it carries, with how the tool it names is called there: by its own name, after the load the
+/// delivery gives where the tool is not loaded, in one sentence. The name is read whether or not
+/// `arguments` arrived as an object, since a provider passes an undeclared call's arguments
+/// untyped. With no name to read the answer is the one a load of `tool_call` gets, one that names
+/// no tool the model can reach is answered as a call of that name, and a registry that holds no
+/// `tool_call` leaves the call to the door.
+#[tokio::test]
+async fn a_tool_call_the_delivery_does_not_show_is_refused_with_how_to_call_the_tool() {
+    use meka_provider::DeferredToolDelivery::{Appended, Indirect, Referenced, Searched};
+    let naming = |tool: &str, arguments: serde_json::Value| serde_json::json!({"name": tool, "arguments": arguments});
+    for delivery in [Appended, Referenced, Searched] {
+        let registry = registry_deferring(delivery, BuiltinToolFilter::default()).await;
+        let loads_with = if delivery == Searched {
+            "`tool_search`"
+        } else {
+            "`tool_load`"
+        };
+        for arguments in [
+            serde_json::json!({"key": "a"}),
+            serde_json::json!("{\"key\": \"a\"}"),
+        ] {
+            let call = naming("mcp__kv__fetch", arguments);
+            let loaded = refusal_of(&registry, CALL_TOOL_NAME, call.clone(), true)
+                .unwrap_or_else(|| panic!("{delivery:?} {call}: refused"));
+            assert!(
+                loaded.contains("'mcp__kv__fetch'")
+                    && loaded.contains("by its own name")
+                    && !loaded.contains("first"),
+                "{delivery:?} {call}: {loaded}"
+            );
+            let unloaded = refusal_of(&registry, CALL_TOOL_NAME, call.clone(), false)
+                .unwrap_or_else(|| panic!("{delivery:?} {call}: refused"));
+            assert!(
+                unloaded.contains(loads_with)
+                    && unloaded.contains("'mcp__kv__fetch' by its own name"),
+                "{delivery:?} {call}: {unloaded}"
+            );
+            assert_eq!(
+                unloaded.matches("is a deferred tool").count(),
+                1,
+                "{unloaded}"
+            );
+        }
+        for nameless in [
+            serde_json::json!({}),
+            serde_json::json!({"arguments": {"key": "a"}}),
+            serde_json::json!({"name": " ", "arguments": "{}"}),
+            naming(CALL_TOOL_NAME, serde_json::json!({})),
+        ] {
+            assert_eq!(
+                refusal_of(&registry, CALL_TOOL_NAME, nameless.clone(), false),
+                Some(load_tool::not_shown_refusal(
+                    CALL_TOOL_NAME,
+                    load_tool::Instead::CallByName(None)
+                )),
+                "{delivery:?} {nameless}"
+            );
+        }
+        assert_eq!(
+            refusal_of(
+                &registry,
+                CALL_TOOL_NAME,
+                naming("file_read", serde_json::json!({})),
+                false,
+            ),
+            Some(load_tool::not_shown_refusal(
+                CALL_TOOL_NAME,
+                load_tool::Instead::CallByName(Some("file_read"))
+            )),
+            "{delivery:?}"
+        );
+        for arguments in [serde_json::json!({}), serde_json::json!("{}")] {
+            let input = naming("no_such_tool", arguments);
+            let unknown = registry.call_runs_as(CALL_TOOL_NAME, &input, &[]);
+            assert_eq!(
+                (unknown.named.map(|named| named.name), unknown.refusal),
+                (Some("no_such_tool"), None),
+                "{delivery:?}: {input}: the lookup answers for the name, in one step"
+            );
+        }
+
+        let withheld = registry_deferring(delivery, withholding(CALL_TOOL_NAME)).await;
+        assert_eq!(
+            refusal_of(
+                &withheld,
+                CALL_TOOL_NAME,
+                naming("mcp__kv__fetch", serde_json::json!({})),
+                true
+            ),
+            None,
+            "{delivery:?}: the door says it holds no such tool"
+        );
+    }
+
+    let shown = registry_deferring(Indirect, BuiltinToolFilter::default()).await;
+    assert_eq!(
+        refusal_of(
+            &shown,
+            CALL_TOOL_NAME,
+            naming("mcp__kv__fetch", serde_json::json!({})),
+            true
+        ),
+        None,
+        "where the delivery shows it, the call runs"
+    );
+}
+
+/// A step is asked only where the model has the tool that takes it: where `tool_call` is withheld
+/// or rejected on a wire that calls through it, a tool runs by its own name once loaded. A
+/// tool the wire rejects by name is the dispatch door's to answer.
+#[tokio::test]
+async fn a_step_whose_tool_the_model_lacks_is_not_asked() {
+    use meka_provider::DeferredToolDelivery::{Appended, Indirect};
+    let fetch = |registry: &ToolRegistry, loaded: bool| {
+        refusal_of(registry, "mcp__kv__fetch", serde_json::json!({}), loaded)
+    };
+
+    let no_call = registry_deferring(Indirect, withholding(CALL_TOOL_NAME)).await;
+    let load_alone = fetch(&no_call, false).expect("not loaded");
+    assert!(
+        load_alone.contains("`tool_load` first") && !load_alone.contains("tool_call"),
+        "{load_alone}"
+    );
+    assert_eq!(
+        fetch(&no_call, true),
+        None,
+        "loaded, and nothing else calls it"
+    );
+    let rejected_call = registry_deferring(Indirect, BuiltinToolFilter::default()).await;
+    deliver(&rejected_call, Indirect, &[CALL_TOOL_NAME]);
+    assert_eq!(
+        fetch(&rejected_call, true),
+        None,
+        "the wire rejects `tool_call`"
+    );
+
+    let rejected = registry_deferring(Appended, BuiltinToolFilter::default()).await;
+    deliver(&rejected, Appended, &["mcp__kv__fetch"]);
+    assert_eq!(
+        fetch(&rejected, false),
+        None,
+        "the door says the wire rejects it"
+    );
+    assert!(
+        refusal_of(&rejected, "mcp__kv__store", serde_json::json!({}), false).is_some(),
+        "the tool beside it is still loaded first"
+    );
+}
+
+/// The search item is the registry's `tool_search`: where the wire's own item loads, a request
+/// is handed the tool while the registry holds it and something is deferred, described and
+/// shaped as that item, and is handed none where a filter withholds it or nothing is deferred,
+/// so a wire declares no item the registry does not hold.
+#[tokio::test]
+async fn a_request_is_handed_the_search_item_only_where_the_registry_holds_tool_search() {
+    use meka_provider::DeferredToolDelivery::Searched;
+    let search = |registry: &ToolRegistry| {
+        registry
+            .active_tools(&[])
+            .definitions
+            .into_iter()
+            .find(|definition| definition.name == SEARCH_TOOL_NAME)
+    };
+    let held = registry_deferring(Searched, BuiltinToolFilter::default()).await;
+    let item = search(&held).expect("the item rides");
+    assert!(
+        item.parameters["properties"].get("names").is_some()
+            && item.parameters.get("required").is_none(),
+        "{}",
+        item.parameters
+    );
+    assert!(item.description.contains("load them by exact name"));
+    assert!(
+        !held
+            .active_tools(&[])
+            .definitions
+            .iter()
+            .any(|definition| definition.name == LOAD_TOOL_NAME),
+        "`tool_load` has no use there"
+    );
+
+    let withheld = registry_deferring(Searched, withholding(SEARCH_TOOL_NAME)).await;
+    assert!(search(&withheld).is_none(), "a filter withholds it");
+    assert!(
+        !withheld
+            .tool_catalog()
+            .iter()
+            .any(|entry| entry.0 == SEARCH_TOOL_NAME),
+        "and the model is not shown it"
+    );
+
+    let nothing_deferred = tool_registry_for_test().await;
+    deliver(&nothing_deferred, Searched, &[]);
+    assert!(search(&nothing_deferred).is_none(), "nothing to find");
+
+    // The gauge prices the item as the request declares it.
+    let bare = withheld.active_tools(&[]).schema_tokens;
+    assert!(held.active_tools(&[]).schema_tokens > bare);
+}
+
+/// The catalog the model reads is what a request carries: each discovery tool where the
+/// delivery shows it and something is deferred, and none with nothing deferred. The listing of
+/// what is registered names every one whatever the delivery.
+#[tokio::test]
+async fn the_catalog_the_model_reads_lists_the_discovery_tools_a_request_carries() {
+    use meka_provider::DeferredToolDelivery::{Appended, Indirect, Referenced, Searched};
+    let discovery = |catalog: Vec<(String, String, Permission, bool)>| -> Vec<String> {
+        catalog
+            .into_iter()
+            .map(|entry| entry.0)
+            .filter(|name| is_discovery_tool(name))
+            .collect()
+    };
+    for (delivery, shown) in [
+        (Appended, vec![LOAD_TOOL_NAME, SEARCH_TOOL_NAME]),
+        (Referenced, vec![LOAD_TOOL_NAME, SEARCH_TOOL_NAME]),
+        (Searched, vec![SEARCH_TOOL_NAME]),
+        (Indirect, vec![
+            CALL_TOOL_NAME,
+            LOAD_TOOL_NAME,
+            SEARCH_TOOL_NAME,
+        ]),
+    ] {
+        let registry = registry_deferring(delivery, BuiltinToolFilter::default()).await;
+        assert_eq!(discovery(registry.tool_catalog()), shown, "{delivery:?}");
+        let carried: Vec<String> = registry
+            .active_tools(&[])
+            .definitions
+            .into_iter()
+            .map(|definition| definition.name)
+            .filter(|name| is_discovery_tool(name))
+            .collect();
+        let mut carried_sorted = carried.clone();
+        carried_sorted.sort();
+        assert_eq!(carried_sorted, shown, "{delivery:?}: the request agrees");
+        assert_eq!(
+            discovery(registry.registered_catalog()),
+            [CALL_TOOL_NAME, LOAD_TOOL_NAME, SEARCH_TOOL_NAME],
+            "{delivery:?}"
+        );
+
+        let nothing_deferred = tool_registry_for_test().await;
+        deliver(&nothing_deferred, delivery, &[]);
+        assert!(
+            discovery(nothing_deferred.tool_catalog()).is_empty(),
+            "{delivery:?}: nothing to find"
+        );
+    }
+}
+
+/// One exchange in a conversation: a call of `tool` with `input`, and a result that did not fail
+/// holding `content`.
+fn exchange(
+    log: &mut meka_base::conversation::Conversation,
+    id: &str,
+    tool: &str,
+    input: serde_json::Value,
+    content: Vec<meka_base::conversation::ToolResultContent>,
+) {
+    use meka_base::conversation::{ContentBlock, Message};
+    log.append(Message {
+        role: Role::Assistant,
+        content: vec![ContentBlock::ToolUse {
+            id: id.to_string(),
+            name: tool.to_string(),
+            input,
+            unparsed: None,
+            provider_fields: None,
+        }],
+        provider_fields: None,
+    });
+    log.append(Message {
+        role: Role::User,
+        content: vec![ContentBlock::ToolResult {
+            tool_use_id: id.to_string(),
+            content,
+            is_error: false,
+            display: None,
+        }],
+        provider_fields: None,
+    });
+}
+
+/// What the door refuses the next call of `mcp__kv__fetch` with, as `delivery` has the model
+/// make it, the loaded tools read off `log`.
+fn refusal_after(
+    registry: &ToolRegistry,
+    log: &meka_base::conversation::Conversation,
+    delivery: meka_provider::DeferredToolDelivery,
+) -> Option<String> {
+    let loaded = load_tool::loaded_tool_names(log, delivery);
+    let (name, input) = if delivery.calls_indirectly() {
+        (
+            CALL_TOOL_NAME,
+            serde_json::json!({"name": "mcp__kv__fetch", "arguments": {}}),
+        )
+    } else {
+        ("mcp__kv__fetch", serde_json::json!({}))
+    };
+    registry.call_runs_as(name, &input, &loaded).refusal
+}
+
+/// A load counts while the view shows the model the schema in the form the serving delivery
+/// reads, so a call after anything less is refused with the load it needs: a reference a
+/// degrade stripped, a reference where the schema is read as text or the wire expands only its
+/// search item's, a reference beside other content, schema text where the wire declares by
+/// reference, and a schema a large-output preview stands in for. The same exchange in the form
+/// the delivery reads leaves the call to run.
+#[tokio::test]
+async fn a_load_whose_schema_the_view_does_not_show_is_asked_for_again() {
+    use meka_base::conversation::{Conversation, ToolResultContent};
+    use meka_provider::DeferredToolDelivery::{Indirect, Referenced, Searched};
+    let reference = || ToolResultContent::ToolReference {
+        tool_name: "mcp__kv__fetch".to_string(),
+    };
+    let note = || ToolResultContent::HarnessNote {
+        note: "its non-text content was removed".to_string(),
+    };
+    let text = || ToolResultContent::Text {
+        text: "# mcp__kv__fetch\n\n## Schema".to_string(),
+    };
+    let preview = || ToolResultContent::LargeOutput {
+        scratchpad_entry: "tool_load_1".to_string(),
+        size_bytes: 40_000,
+        preview: "# mcp__kv__fetch".to_string(),
+    };
+    let load = || serde_json::json!({"name": "mcp__kv__fetch"});
+    let search = || serde_json::json!({"names": ["mcp__kv__fetch"]});
+
+    for (what, delivery, tool, input, content, loads_with) in [
+        (
+            "a reference a degrade stripped",
+            Referenced,
+            LOAD_TOOL_NAME,
+            load(),
+            vec![note()],
+            "`tool_load` first",
+        ),
+        (
+            "a reference beside other content, which goes as its name",
+            Referenced,
+            LOAD_TOOL_NAME,
+            load(),
+            vec![reference(), note()],
+            "`tool_load` first",
+        ),
+        (
+            "schema text where the endpoint expands references",
+            Referenced,
+            LOAD_TOOL_NAME,
+            load(),
+            vec![text()],
+            "`tool_load` first",
+        ),
+        (
+            "a reference where the schema is read as text",
+            Indirect,
+            LOAD_TOOL_NAME,
+            load(),
+            vec![reference()],
+            "`tool_load` first",
+        ),
+        (
+            "a preview standing in for the schema",
+            Indirect,
+            LOAD_TOOL_NAME,
+            load(),
+            vec![preview()],
+            "`tool_load` first",
+        ),
+        (
+            "a `tool_load` reference, which the search item's wire does not expand",
+            Searched,
+            LOAD_TOOL_NAME,
+            load(),
+            vec![reference()],
+            "`tool_search`",
+        ),
+        (
+            "schema text where the search item declares",
+            Searched,
+            SEARCH_TOOL_NAME,
+            search(),
+            vec![text()],
+            "`tool_search`",
+        ),
+    ] {
+        let registry = registry_deferring(delivery, BuiltinToolFilter::default()).await;
+        let mut log = Conversation::new();
+        exchange(&mut log, "l1", tool, input, content);
+        let refusal = refusal_after(&registry, &log, delivery)
+            .unwrap_or_else(|| panic!("{what} under {delivery:?} is no load"));
+        assert!(refusal.contains(loads_with), "{what}: {refusal}");
+    }
+
+    for (delivery, tool, input, content) in [
+        (Referenced, LOAD_TOOL_NAME, load(), vec![reference()]),
+        (Referenced, SEARCH_TOOL_NAME, search(), vec![reference()]),
+        (Searched, SEARCH_TOOL_NAME, search(), vec![reference()]),
+        (Searched, SEARCH_TOOL_NAME, search(), vec![
+            reference(),
+            text(),
+        ]),
+        (Indirect, LOAD_TOOL_NAME, load(), vec![text()]),
+        (Indirect, LOAD_TOOL_NAME, load(), vec![text(), note()]),
+    ] {
+        let registry = registry_deferring(delivery, BuiltinToolFilter::default()).await;
+        let mut log = Conversation::new();
+        exchange(&mut log, "l1", tool, input, content.clone());
+        assert_eq!(
+            refusal_after(&registry, &log, delivery),
+            None,
+            "{delivery:?}: {tool} answered with {content:?} is a load"
+        );
+    }
+}
+
+/// A load in the rounds a compaction kept verbatim still counts: the view the model is sent
+/// holds the exchange, so the call after the boundary runs under every delivery.
+#[tokio::test]
+async fn a_load_in_the_rounds_a_compaction_kept_still_counts() {
+    use meka_base::conversation::{CompactionRecord, Conversation, Message, ToolResultContent};
+    use meka_provider::DeferredToolDelivery::{Appended, Indirect, Referenced, Searched};
+    let reference = || ToolResultContent::ToolReference {
+        tool_name: "mcp__kv__fetch".to_string(),
+    };
+    let text = || ToolResultContent::Text {
+        text: "# mcp__kv__fetch\n\n## Schema".to_string(),
+    };
+    for (delivery, tool, input, content) in [
+        (
+            Appended,
+            LOAD_TOOL_NAME,
+            serde_json::json!({"name": "mcp__kv__fetch"}),
+            vec![text()],
+        ),
+        (
+            Referenced,
+            LOAD_TOOL_NAME,
+            serde_json::json!({"name": "mcp__kv__fetch"}),
+            vec![reference()],
+        ),
+        (
+            Searched,
+            SEARCH_TOOL_NAME,
+            serde_json::json!({"names": ["mcp__kv__fetch"]}),
+            vec![reference()],
+        ),
+        (
+            Indirect,
+            LOAD_TOOL_NAME,
+            serde_json::json!({"name": "mcp__kv__fetch"}),
+            vec![text()],
+        ),
+    ] {
+        let registry = registry_deferring(delivery, BuiltinToolFilter::default()).await;
+        let mut log = Conversation::new();
+        log.append(Message::user("go"));
+        exchange(&mut log, "l1", tool, input, content);
+        let kept: Vec<Message> = log.as_slice()[1..].to_vec();
+        // Nothing in the snapshot, so the tail alone is what keeps the load.
+        log.replace_for_compaction(
+            Message::user("[summary]"),
+            kept,
+            Default::default(),
+            Default::default(),
+            CompactionRecord::for_test(),
+        );
+        assert_eq!(
+            refusal_after(&registry, &log, delivery),
+            None,
+            "{delivery:?}: the kept rounds hold the load"
+        );
+    }
+}
+
+/// A discovery tool the delivery does not show is in no request, so a call of it is refused at
+/// the door with what the profile uses in its place, and never runs: a `tool_load` where the
+/// wire's own search item loads would answer with a reference that wire sends as a bare name.
+/// The tool that loads is named only where the registry holds it, and a registry that holds no
+/// such tool leaves the call to the door.
+#[tokio::test]
+async fn a_discovery_tool_the_delivery_does_not_show_is_refused_at_the_door() {
+    use meka_provider::DeferredToolDelivery::{Appended, Searched};
+    let load = || serde_json::json!({"name": "mcp__kv__fetch"});
+    let searched = registry_deferring(Searched, BuiltinToolFilter::default()).await;
+    let refusal = refusal_of(&searched, LOAD_TOOL_NAME, load(), false).expect("not shown");
+    assert!(
+        refusal.contains("'tool_load' is not used on this profile")
+            && refusal.contains("`tool_search`"),
+        "{refusal}"
+    );
+
+    let no_search = registry_deferring(Searched, withholding(SEARCH_TOOL_NAME)).await;
+    let refusal = refusal_of(&no_search, LOAD_TOOL_NAME, load(), false).expect("not shown");
+    assert!(
+        refusal.contains("'tool_load' is not used on this profile")
+            && !refusal.contains("tool_search"),
+        "{refusal}"
+    );
+
+    let withheld = registry_deferring(Searched, withholding(LOAD_TOOL_NAME)).await;
+    assert_eq!(
+        refusal_of(&withheld, LOAD_TOOL_NAME, load(), false),
+        None,
+        "the door says it holds no such tool"
+    );
+    let shown = registry_deferring(Appended, BuiltinToolFilter::default()).await;
+    assert_eq!(refusal_of(&shown, LOAD_TOOL_NAME, load(), false), None);
+    assert_eq!(
+        refusal_of(
+            &searched,
+            SEARCH_TOOL_NAME,
+            serde_json::json!({"query": "kv"}),
+            false
+        ),
+        None,
+        "the search item is shown under every delivery"
+    );
+}
+
+/// A filter that withholds every tool that loads a deferred one, whatever the delivery.
+fn withholding_the_loaders() -> BuiltinToolFilter {
+    BuiltinToolFilter {
+        disabled: [LOAD_TOOL_NAME, SEARCH_TOOL_NAME]
+            .map(str::to_string)
+            .into(),
+        ..Default::default()
+    }
+}
+
+/// A worker's registry under the allow-list `allowed`, with a server's two deferred tools and the
+/// discovery tools put through it as a spawn puts them, on a wire with `delivery`.
+fn registry_allowing(
+    delivery: meka_provider::DeferredToolDelivery,
+    allowed: &[&str],
+) -> ToolRegistry {
+    let registry = ToolRegistry::for_test_allowing(Vec::new(), allowed);
+    registry.publish_profile_for_test(&crate::subagent::testing::binding_on(Arc::new(
+        meka_provider::mock::MockProvider::from_rounds(Vec::new()).delivering(delivery),
+    )));
+    registry.register_search_tool_for_test();
+    registry.register_load_tool_for_test();
+    registry.register_call_tool_for_test();
+    let served = ["mcp__kv__fetch", "mcp__kv__store"];
+    registry.replace_server_tools(
+        "kv",
+        served
+            .iter()
+            .map(|name| {
+                Arc::new(crate::FixtureDeferredTool {
+                    name: name.to_string(),
+                }) as Arc<dyn Tool>
+            })
+            .collect(),
+        &served.map(str::to_string),
+    );
+    registry
+}
+
+/// Every name a request carries, declared or deferred, with `loaded` loaded.
+fn names_carried(registry: &ToolRegistry, loaded: &[String]) -> Vec<String> {
+    let active = registry.active_tools(loaded);
+    active
+        .definitions
+        .into_iter()
+        .chain(active.deferred_definitions)
+        .map(|definition| definition.name)
+        .collect()
+}
+
+/// Where nothing loads a deferred tool and no allow-list names it, it is withheld with the tool
+/// that would have loaded it, under every delivery and however the loader was taken away: no
+/// request carries it, the catalog, a search and the hints do not offer it, an earlier load does
+/// not bring it back, it costs nothing, and a call that reaches it, by its own name or through
+/// `tool_call`, finds what a call of a name the registry does not hold finds.
+#[tokio::test]
+async fn a_deferred_tool_nothing_loads_is_withheld() {
+    use meka_base::conversation::{Conversation, ToolResultContent};
+    use meka_provider::DeferredToolDelivery::{Appended, Indirect, Referenced, Searched};
+    let fetch = "mcp__kv__fetch";
+    let narrow = || BuiltinToolFilter {
+        allowed: Some(std::collections::HashSet::from(["file_read".to_string()])),
+        ..Default::default()
+    };
+    // Loaded while the loader was held, as text and by reference: every form a delivery counts.
+    let mut log = Conversation::new();
+    for (id, content) in [
+        ("l1", ToolResultContent::Text {
+            text: "## Schema".to_string(),
+        }),
+        ("l2", ToolResultContent::ToolReference {
+            tool_name: fetch.to_string(),
+        }),
+    ] {
+        exchange(
+            &mut log,
+            id,
+            LOAD_TOOL_NAME,
+            serde_json::json!({"name": fetch}),
+            vec![content],
+        );
+    }
+    exchange(
+        &mut log,
+        "l3",
+        SEARCH_TOOL_NAME,
+        serde_json::json!({"names": [fetch]}),
+        vec![ToolResultContent::ToolReference {
+            tool_name: fetch.to_string(),
+        }],
+    );
+
+    for delivery in [Appended, Referenced, Searched, Indirect] {
+        let rejected = registry_deferring(delivery, BuiltinToolFilter::default()).await;
+        deliver(&rejected, delivery, &[LOAD_TOOL_NAME, SEARCH_TOOL_NAME]);
+        for (what, registry) in [
+            (
+                "a filter disables the loaders",
+                registry_deferring(delivery, withholding_the_loaders()).await,
+            ),
+            (
+                "a filter's allow-list leaves them out",
+                registry_deferring(delivery, narrow()).await,
+            ),
+            ("the wire rejects both", rejected),
+        ] {
+            let what = format!("{delivery:?}, {what}");
+            assert!(registry.get(fetch).is_some(), "{what}: registered");
+            let loaded = load_tool::loaded_tool_names(&log, delivery);
+            assert_eq!(loaded, vec![fetch], "{what}: loaded once");
+
+            let carried = names_carried(&registry, &loaded);
+            assert!(carried.contains(&"file_read".to_string()), "{carried:?}");
+            assert!(
+                !carried
+                    .iter()
+                    .any(|name| name.starts_with("mcp__") || is_discovery_tool(name)),
+                "{what}: {carried:?}"
+            );
+            assert_eq!(
+                registry.active_tools(&loaded).schema_tokens,
+                registry.active_tools(&[]).schema_tokens,
+                "{what}: the load prices nothing"
+            );
+            let catalog = registry.tool_catalog();
+            assert!(
+                !catalog
+                    .iter()
+                    .any(|entry| entry.0.starts_with("mcp__") || is_discovery_tool(&entry.0)),
+                "{what}: {catalog:?}"
+            );
+            let offered = registry.offered_tool_names();
+            assert!(
+                !offered.iter().any(|name| name.starts_with("mcp__")),
+                "{what}: {offered:?}"
+            );
+
+            // The name and one the registry never held are told apart nowhere.
+            for name in [fetch, "mcp__kv__no_such_tool"] {
+                assert!(
+                    matches!(registry.find(name), Found::Nothing),
+                    "{what}: {name}"
+                );
+                let nothing_said = serde_json::json!({});
+                let by_name = registry.call_runs_as(name, &nothing_said, &loaded);
+                assert!(
+                    by_name.named.is_none() && by_name.refusal.is_none(),
+                    "{what}: {name}: the lookup answers"
+                );
+                if registry.get(CALL_TOOL_NAME).is_none() {
+                    continue;
+                }
+                for arguments in [serde_json::json!({"key": "a"}), serde_json::json!("{}")] {
+                    let input = serde_json::json!({"name": name, "arguments": arguments});
+                    let through = registry.call_runs_as(CALL_TOOL_NAME, &input, &loaded);
+                    assert_eq!(
+                        (through.named.map(|named| named.name), through.refusal),
+                        (Some(name), None),
+                        "{what}: {input}: answered for the name it names"
+                    );
+                }
+            }
+        }
+    }
+
+    // A search that is held where it loads nothing finds only what the model has.
+    for delivery in [Appended, Indirect] {
+        let registry = registry_deferring(delivery, withholding(LOAD_TOOL_NAME)).await;
+        let found = registry
+            .get(SEARCH_TOOL_NAME)
+            .expect("held")
+            .execute(
+                serde_json::json!({"query": fetch}),
+                crate::ToolContext::for_test(tokio_util::sync::CancellationToken::new()),
+            )
+            .await
+            .expect("answers");
+        assert!(
+            !found.text_content().contains("**mcp__kv__"),
+            "{delivery:?}: {}",
+            found.text_content()
+        );
+    }
+}
+
+/// Where nothing loads a deferred tool, one the scope's allow-list names is declared outright under
+/// every delivery: the spawner named it. It is in the array with its schema, not deferred in the
+/// catalog the model reads, with no discovery tool beside it, and a call of it by its own name runs
+/// with nothing asked first. A `tool_call` of it, which no request carries, is refused with that
+/// name, its `arguments` an object or a string. A tool the list does not name is not there.
+#[tokio::test]
+async fn a_deferred_tool_the_scope_names_is_declared_outright_where_nothing_loads_it() {
+    use meka_provider::DeferredToolDelivery::{Appended, Indirect, Referenced, Searched};
+    let fetch = "mcp__kv__fetch";
+    for delivery in [Appended, Referenced, Searched, Indirect] {
+        let registry = registry_allowing(delivery, &[fetch, CALL_TOOL_NAME]);
+        assert!(registry.is_deferred(fetch), "{delivery:?}: the premise");
+        let active = registry.active_tools(&[]);
+        assert_eq!(
+            names_carried(&registry, &[]),
+            ["context_replace", fetch],
+            "{delivery:?}"
+        );
+        assert!(active.deferred_definitions.is_empty(), "{delivery:?}");
+        let declared = active.definitions.last().expect("declared");
+        assert_eq!(
+            declared.parameters,
+            registry
+                .get(fetch)
+                .expect("registered")
+                .definition()
+                .parameters,
+            "{delivery:?}: with its schema"
+        );
+        assert_eq!(
+            registry.active_tools(&[fetch.to_string()]).schema_tokens,
+            active.schema_tokens,
+            "{delivery:?}: a load of it prices it once"
+        );
+        let catalog = registry.tool_catalog();
+        assert_eq!(
+            catalog
+                .iter()
+                .map(|entry| (entry.0.as_str(), entry.3))
+                .collect::<Vec<_>>(),
+            [("context_replace", false), (fetch, false)],
+            "{delivery:?}: not deferred to the model"
+        );
+        assert!(
+            matches!(registry.find(fetch), Found::Active(_)),
+            "{delivery:?}"
+        );
+        assert_eq!(
+            refusal_of(&registry, fetch, serde_json::json!({}), false),
+            None,
+            "{delivery:?}: nothing to load first"
+        );
+        for arguments in [serde_json::json!({}), serde_json::json!("{}")] {
+            let input = serde_json::json!({"name": fetch, "arguments": arguments});
+            assert_eq!(
+                refusal_of(&registry, CALL_TOOL_NAME, input.clone(), false),
+                Some(load_tool::not_shown_refusal(
+                    CALL_TOOL_NAME,
+                    load_tool::Instead::CallByName(Some(fetch))
+                )),
+                "{delivery:?}: {input}"
+            );
+        }
+    }
+}
+
+/// While the model holds a tool that loads, a deferred tool stays deferred to it, an allow-list
+/// naming the tool or not: listed as deferred, loaded first, and declared in the array of no
+/// request before it is.
+#[tokio::test]
+async fn a_deferred_tool_stays_deferred_while_its_loader_is_held() {
+    use meka_provider::DeferredToolDelivery::{Appended, Indirect, Referenced, Searched};
+    let fetch = "mcp__kv__fetch";
+    for delivery in [Appended, Referenced, Searched, Indirect] {
+        let loader = delivery.loads_with(|_| true).expect("every delivery loads");
+        for (what, registry) in [
+            (
+                "no list",
+                registry_deferring(delivery, BuiltinToolFilter::default()).await,
+            ),
+            (
+                "an allow-list naming both",
+                registry_allowing(delivery, &[fetch, loader.tool()]),
+            ),
+        ] {
+            let what = format!("{delivery:?}, {what}");
+            assert!(
+                !registry
+                    .active_tools(&[])
+                    .definitions
+                    .iter()
+                    .any(|definition| definition.name == fetch),
+                "{what}"
+            );
+            let catalog = registry.tool_catalog();
+            assert!(
+                catalog.iter().any(|entry| entry.0 == fetch && entry.3)
+                    && catalog
+                        .iter()
+                        .any(|entry| entry.0 == loader.tool() && !entry.3),
+                "{what}: {catalog:?}"
+            );
+            assert!(matches!(registry.find(fetch), Found::Deferred(_)), "{what}");
+            let refusal =
+                refusal_of(&registry, fetch, serde_json::json!({}), false).expect("not loaded");
+            assert!(
+                refusal.contains(&format!("load it with `{}`", loader.tool())),
+                "{what}: {refusal}"
+            );
+        }
+    }
+}
+
+/// Where a load is answered by reference a `tool_search` loads what it finds, so a registry that
+/// holds it and not `tool_load` defers its tools still: they ride with `defer_loading`, the model
+/// is told to load with the tool it has, a search by a tool's exact name loads it, and the call
+/// then runs. A search that names tools in `names`, as the search item takes them, is told where
+/// the name goes.
+#[tokio::test]
+async fn a_search_that_loads_what_it_finds_stands_in_for_a_withheld_tool_load() {
+    use meka_base::conversation::Conversation;
+    use meka_provider::DeferredToolDelivery::Referenced;
+    let fetch = "mcp__kv__fetch";
+    let registry = registry_deferring(Referenced, withholding(LOAD_TOOL_NAME)).await;
+    let active = registry.active_tools(&[]);
+    assert!(
+        active
+            .deferred_definitions
+            .iter()
+            .any(|definition| definition.name == fetch)
+            && active
+                .definitions
+                .iter()
+                .any(|definition| definition.name == SEARCH_TOOL_NAME),
+        "deferred beside the tool that loads it"
+    );
+    assert!(
+        registry
+            .tool_catalog()
+            .iter()
+            .any(|entry| entry.0 == fetch && entry.3)
+    );
+
+    let refusal = refusal_of(&registry, fetch, serde_json::json!({}), false).expect("not loaded");
+    assert!(
+        refusal.contains("`tool_search` and its name in `query` first")
+            && !refusal.contains("tool_load"),
+        "{refusal}"
+    );
+    let by_names = refusal_of(
+        &registry,
+        SEARCH_TOOL_NAME,
+        serde_json::json!({"names": [fetch]}),
+        false,
+    )
+    .expect("`names` is not read here");
+    assert!(
+        by_names.contains("in `query`") && !by_names.contains("tool_load"),
+        "{by_names}"
+    );
+
+    let input = serde_json::json!({"query": fetch});
+    let found = registry
+        .get(SEARCH_TOOL_NAME)
+        .expect("held")
+        .execute(
+            input.clone(),
+            crate::ToolContext::for_test(tokio_util::sync::CancellationToken::new()),
+        )
+        .await
+        .expect("answers");
+    let mut log = Conversation::new();
+    exchange(&mut log, "s1", SEARCH_TOOL_NAME, input, found.content);
+    assert_eq!(refusal_after(&registry, &log, Referenced), None, "loaded");
+}
+
+/// The call a `tool_call` reaches a tool as is the one it names when that names a deferred tool
+/// or a tool the registry does not hold, which the door then answers; an active tool is called
+/// by its own name, and so is everything on a registry whose filter withholds `tool_call` or
+/// whose wire rejects the name, so withholding the tool withholds what it would call. A key
+/// beside `arguments` changes nothing of the tool the call reaches.
+#[tokio::test]
+async fn a_tool_call_stands_for_the_deferred_tool_it_names() {
+    use meka_provider::DeferredToolDelivery;
+    let stood_for = |registry: &ToolRegistry, input: serde_json::Value| {
+        registry
+            .call_stood_for(CALL_TOOL_NAME, &input)
+            .map(|named| (named.name.to_string(), named.arguments()))
+    };
+    let call = || serde_json::json!({"name": "mcp__kv__fetch", "arguments": {"key": "a"}});
+    let fetch = || {
+        Some((
+            "mcp__kv__fetch".to_string(),
+            serde_json::json!({"key": "a"}),
+        ))
+    };
+    let registry = tool_registry_for_test().await;
+    registry.register_deferred_fixture("mcp__kv__fetch");
+
+    assert_eq!(stood_for(&registry, call()), fetch());
+    let mut beside = call();
+    beside["background"] = serde_json::json!(true);
+    assert_eq!(stood_for(&registry, beside), fetch());
+    assert_eq!(
+        stood_for(&registry, serde_json::json!({"name": "no_such_tool"})),
+        Some(("no_such_tool".to_string(), serde_json::json!({})))
+    );
+    assert_eq!(
+        stood_for(
+            &registry,
+            serde_json::json!({"name": "file_read", "arguments": {}})
+        ),
+        None,
+        "an active tool is called by its own name"
+    );
+    assert!(
+        registry.call_stood_for("file_read", &call()).is_none(),
+        "any other tool's call is its own"
+    );
+
+    deliver(&registry, DeferredToolDelivery::Indirect, &[CALL_TOOL_NAME]);
+    assert_eq!(stood_for(&registry, call()), None, "rejected");
+
+    let withheld = tool_registry_for_test_with_filter(withholding(CALL_TOOL_NAME)).await;
+    withheld.register_deferred_fixture("mcp__kv__fetch");
+    assert!(withheld.get(CALL_TOOL_NAME).is_none());
+    assert_eq!(stood_for(&withheld, call()), None, "not registered");
+}
+
+/// A `tool_call` the door would run as the call it names is refused for any key beside `name` and
+/// `arguments`, naming the key and where it goes: a flattened argument or a misspelling of
+/// `arguments` would leave the named tool running without what the model sent, and no door reads
+/// `background` or `scratchpad` there, a value of the wrong type included. One of those two that
+/// asks for nothing leaves the call to run. The refusal is one with the load the call skipped,
+/// and a call the registry leaves as itself is not its to answer.
+#[tokio::test]
+async fn a_key_beside_a_tool_call_s_arguments_is_refused_with_where_it_goes() {
+    use meka_provider::DeferredToolDelivery::Indirect;
+    let beside = |name: &str, key: &str, value: serde_json::Value| {
+        let mut input = serde_json::json!({"name": name, "arguments": {"key": "a"}});
+        input[key] = value;
+        input
+    };
+    let registry = registry_deferring(Indirect, BuiltinToolFilter::default()).await;
+    for (key, input) in [
+        (
+            "limit",
+            serde_json::json!({"name": "mcp__kv__fetch", "limit": 5}),
+        ),
+        (
+            "args",
+            serde_json::json!({"name": "mcp__kv__fetch", "args": {"limit": 5}}),
+        ),
+        (
+            "limit",
+            beside("mcp__kv__fetch", "limit", serde_json::Value::Null),
+        ),
+        (
+            "background",
+            beside("mcp__kv__fetch", "background", serde_json::json!(true)),
+        ),
+        (
+            "background",
+            beside("mcp__kv__fetch", "background", serde_json::json!("true")),
+        ),
+        (
+            "scratchpad",
+            beside("mcp__kv__fetch", "scratchpad", serde_json::json!("out")),
+        ),
+        (
+            "scratchpad",
+            beside("mcp__kv__fetch", "scratchpad", serde_json::json!(7)),
+        ),
+    ] {
+        let refusal = refusal_of(&registry, CALL_TOOL_NAME, input.clone(), true)
+            .unwrap_or_else(|| panic!("{input} is refused"));
+        assert_eq!(
+            refusal,
+            format!(
+                "`{key}` is not read: a `tool_call` takes `name` and `arguments`, and the tool's \
+                 own arguments go inside `arguments`."
+            ),
+            "{input}"
+        );
+        let unloaded = refusal_of(&registry, CALL_TOOL_NAME, input, false).expect("refused");
+        assert!(
+            unloaded.contains("`tool_load` first") && unloaded.ends_with(&refusal),
+            "one refusal says both: {unloaded}"
+        );
+    }
+    assert_eq!(
+        refusal_of(
+            &registry,
+            CALL_TOOL_NAME,
+            serde_json::json!({"name": "mcp__kv__fetch", "arguments": {"background": true}}),
+            true
+        ),
+        None,
+        "inside `arguments` the key is the named tool's"
+    );
+    for (key, asks_nothing) in [
+        ("background", serde_json::json!(false)),
+        ("background", serde_json::Value::Null),
+        ("scratchpad", serde_json::json!(" ")),
+        ("scratchpad", serde_json::Value::Null),
+    ] {
+        assert_eq!(
+            refusal_of(
+                &registry,
+                CALL_TOOL_NAME,
+                beside("mcp__kv__fetch", key, asks_nothing.clone()),
+                true
+            ),
+            None,
+            "{key}: {asks_nothing}"
+        );
+    }
+    assert_eq!(
+        refusal_of(
+            &registry,
+            CALL_TOOL_NAME,
+            beside("file_read", "background", serde_json::json!(true)),
+            true
+        ),
+        None,
+        "an active tool's call is `tool_call`'s to refuse"
+    );
+    let withheld = registry_deferring(Indirect, withholding(CALL_TOOL_NAME)).await;
+    assert_eq!(
+        refusal_of(
+            &withheld,
+            CALL_TOOL_NAME,
+            beside("mcp__kv__fetch", "background", serde_json::json!(true)),
+            true
+        ),
+        None,
+        "a registry without `tool_call` leaves the call to the door"
+    );
+}
+
+/// A server's tool of this name that needs this level and runs in its server's process.
+struct ServerTool(&'static str, Permission);
+
+#[async_trait::async_trait]
+impl Tool for ServerTool {
+    fn definition(&self) -> ToolDefinition {
+        ToolDefinition::new(self.0, "fixture", serde_json::json!({"type": "object"}))
+    }
+
+    fn required_permission(&self) -> Permission {
+        self.1
+    }
+
+    fn runs_outside_confinement(&self) -> bool {
+        true
+    }
+
+    async fn execute(
+        &self,
+        _input: serde_json::Value,
+        _context: crate::ToolContext,
+    ) -> meka_base::error::Result<ToolOutput> {
+        Ok(ToolOutput::failed("no test calls it"))
+    }
+}
+
+/// What an agent denies a sub-agent it gives an allow-list, by how it comes by a deferred tool
+/// itself ([`Loading`]), the names in the list being the same for each:
+///
+/// - `file_read`, a built-in, and `ACTIVE`, a server's tool that is not deferred: never denied;
+/// - `READ` and `WIDE`, a server's deferred tools that need `read` and `workspace` of their own;
+/// - `LATE`, which no server has registered yet, and `META`, a meta-tool no server has brought.
+///
+/// A row is the discovery tools `[tools]` disables, the tools an override puts at `unrestricted`,
+/// the agent's wire, level and approvals switch, and the tools denied, in name order.
+#[test]
+fn an_agent_gives_a_sub_agent_only_what_it_reaches() {
+    use meka_provider::DeferredToolDelivery::{self, Appended, Referenced};
+    const ACTIVE: &str = "mcp__kv__active";
+    const READ: &str = "mcp__kv__read";
+    const WIDE: &str = "mcp__kv__wide";
+    const LATE: &str = "mcp__kv__late";
+    const META: &str = "mcp_resource_list";
+    const LOAD: &str = LOAD_TOOL_NAME;
+    const SEARCH: &str = SEARCH_TOOL_NAME;
+    const EVERY: Names = &[LATE, READ, WIDE, META, LOAD, SEARCH];
+    type Names = &'static [&'static str];
+    let (none, read, workspace) = (Permission::None, Permission::Read, Permission::Workspace);
+    // One agent a line, which rustfmt would spread over nine.
+    #[rustfmt::skip]
+    let rows: [(&str, Names, Names, DeferredToolDelivery, Permission, bool, Names); 9] = [
+        ("loads unasked", &[], &[], Appended, read, false, &[]),
+        ("loads unasked by a search", &[LOAD], &[], Referenced, read, false, &[]),
+        ("loads what is raised within its level", &[], &[LOAD], Appended, workspace, false, &[]),
+        ("holds nothing that loads", &[LOAD, SEARCH], &[], Appended, read, true, EVERY),
+        ("holds a search that only finds", &[LOAD], &[], Appended, read, false, EVERY),
+        ("asks nobody and may not load", &[], &[LOAD, SEARCH], Referenced, read, false, EVERY),
+        // `WIDE`, and each tool raised, would itself be asked about.
+        ("loads by asking", &[], &[LOAD], Appended, read, true, &[LATE, READ, META, SEARCH]),
+        ("asks for the late one", &[], &[LOAD, LATE], Appended, read, true, &[READ, META, SEARCH]),
+        ("is asked about every call", &[], &[], Appended, none, true, &[]),
+    ];
+    for (agent, disabled, raised, wire, level, approvals, denied) in rows {
+        let registry = ToolRegistry::new_with_filter(BuiltinToolFilter::from_config(
+            None,
+            disabled.iter().map(|name| (*name).to_string()).collect(),
+            raised
+                .iter()
+                .map(|name| ((*name).to_string(), Permission::Unrestricted))
+                .collect(),
+        ));
+        registry.register_search_tool_for_test();
+        registry.register_load_tool_for_test();
+        registry.replace_server_tools(
+            "kv",
+            vec![
+                Arc::new(ServerTool(ACTIVE, Permission::Read)),
+                Arc::new(ServerTool(READ, Permission::Read)),
+                Arc::new(ServerTool(WIDE, Permission::Workspace)),
+            ],
+            &[READ.to_string(), WIDE.to_string()],
+        );
+        registry.publish_profile(&crate::subagent::testing::binding_on(Arc::new(
+            meka_provider::mock::MockProvider::from_rounds(Vec::new()).delivering(wire),
+        )));
+        let listed = ToolScope::default().allowing(
+            None::<Vec<String>>,
+            Some(["file_read", ACTIVE, READ, WIDE, LATE, META].map(str::to_string)),
+        );
+
+        let given = registry
+            .handle()
+            .scope_to_give(&listed, level, approvals)
+            .expect("the registry is there");
+
+        assert_eq!(given.denied_tool_list(), denied, "an agent that {agent}");
+        assert_eq!(given.allowed_tool_list(), listed.allowed_tool_list());
+    }
 }

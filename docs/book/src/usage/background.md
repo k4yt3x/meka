@@ -29,7 +29,9 @@ Once enabled, the tools whose call can outlast a round gain an optional `backgro
 and the MCP resource and prompt tools that ask the server. The rest never offer it and refuse it:
 a call that takes milliseconds gains nothing from detaching, and some tools (the checklist tools,
 `tool_load`, `tool_search`) record their effect in the result the call is answered with, which a
-background call answers with its start instead.
+background call answers with its start instead. A deferred tool called through
+[`tool_call`](../tools/overview.md#deferred-tools) takes `background` inside `arguments`, where
+its own call would carry it.
 
 ```text
 shell_execute({"command": "cargo test --all", "timeout_ms": 900000, "background": true})

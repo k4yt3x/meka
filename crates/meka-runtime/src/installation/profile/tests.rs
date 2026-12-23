@@ -1346,10 +1346,33 @@ fn a_bad_chain_is_refused_at_the_write_door() {
             file("fallbacks = [\"backup\"]\n", "context_window = 200000\n"),
             "200000",
         ),
+        (
+            file(
+                "fallbacks = [\"backup\"]\n",
+                "deferred_tools = \"indirect\"\n",
+            ),
+            "'backup' has `deferred_tools = \"indirect\"`",
+        ),
+        (
+            file(
+                "fallbacks = [\"backup\"]\ndeferred_tools = \"indirect\"\n",
+                "",
+            ),
+            "'backup' does not have `deferred_tools = \"indirect\"`",
+        ),
     ] {
         let error = refuse_a_profile_that_cannot_run(&before, &after, "main").expect_err(word);
         assert!(error.to_string().contains(word), "{error}");
     }
+    refuse_a_profile_that_cannot_run(
+        &before,
+        &file(
+            "fallbacks = [\"backup\"]\ndeferred_tools = \"indirect\"\n",
+            "deferred_tools = \"indirect\"\n",
+        ),
+        "main",
+    )
+    .expect("indirect on both");
 
     let broken = file("fallbacks = [\"backup\"]\n", "vision = false\n");
     let unrelated = file(
@@ -1505,4 +1528,80 @@ fn remove_profile_document_clears_dangling_default() {
     assert!(config.profiles.contains_key("personal"));
     // `work` was the default; removing it must drop the dangling pointer rather than leave it.
     assert!(config.default_profile.is_none());
+}
+
+/// `native` on a backend whose protocol has no mechanism of its own is refused by both write
+/// doors, the add and the edit, naming the key and the backend, with nothing written; `indirect`
+/// is written by both on that backend, as on every other, and `native` where there is a
+/// mechanism.
+#[test]
+fn both_write_doors_refuse_native_deferred_tools_where_there_is_no_mechanism() {
+    use meka_base::config::{Backend, DeferredTools};
+    for backend in Backend::ALL {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let config = dir.path().join("config.toml");
+        std::fs::write(
+            &config,
+            format!(
+                "[accounts.work]\nbackend = \"{backend}\"\n\n[profiles.kept]\naccount = \
+                 \"work\"\nmodel = \"m\"\n"
+            ),
+        )
+        .expect("write config");
+        let directories = meka_base::paths::Directories::new(Some(dir.path().to_path_buf()), None);
+        let add = |name: &str, setting: DeferredTools| {
+            write_profile(
+                name,
+                "work",
+                "m",
+                &ProfileTuning {
+                    deferred_tools: Some(setting),
+                    ..ProfileTuning::default()
+                },
+                false,
+                &directories,
+            )
+        };
+        let set = |setting: DeferredTools| {
+            edit_profile(
+                "kept",
+                &ProfileChanges {
+                    deferred_tools: Patch::Set(setting),
+                    ..ProfileChanges::default()
+                },
+                false,
+                &directories,
+            )
+        };
+
+        add("indirect", DeferredTools::Indirect).expect("taken on every backend");
+        set(DeferredTools::Indirect).expect("taken on every backend");
+        let before = std::fs::read_to_string(&config).expect("read back");
+        assert_eq!(before.matches("deferred_tools = \"indirect\"").count(), 2);
+
+        let (added, edited) = (
+            add("native", DeferredTools::Native),
+            set(DeferredTools::Native),
+        );
+        let after = std::fs::read_to_string(&config).expect("read back");
+        if backend.loads_deferred_tools_natively() {
+            added.expect("the backend has a mechanism");
+            edited.expect("the backend has a mechanism");
+            assert_eq!(after.matches("deferred_tools = \"native\"").count(), 2);
+        } else {
+            for refused in [added, edited] {
+                let message = refused.expect_err("no mechanism to ask for").to_string();
+                assert!(
+                    ["`deferred_tools`", "'native'", backend.name()]
+                        .iter()
+                        .all(|said| message.contains(said)),
+                    "{backend}: {message}"
+                );
+            }
+            assert_eq!(
+                after, before,
+                "{backend}: a refused write leaves the file as it was"
+            );
+        }
+    }
 }

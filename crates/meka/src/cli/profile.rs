@@ -661,9 +661,16 @@ fn resolve_tuning(
         );
     }
     // A field the backend writes itself, or a value no request can carry, refused before the
-    // prompts too, in the words the write would use.
+    // prompts too, in the words the write would use; a `native` the backend has no mechanism for
+    // the same way.
     refuse_unsendable_parameters(backend, &flags.parameters)
         .map_err(|error| anyhow::anyhow!("profile '{profile_name}': {error}"))?;
+    if let Some(refusal) = flags
+        .deferred_tools
+        .and_then(|setting| setting.refusal_on(backend))
+    {
+        anyhow::bail!("profile '{profile_name}': {refusal}");
+    }
     let complete = flags.context_window.is_some()
         && (!takes_effort || flags.effort.is_some())
         && (!takes_thinking || flags.thinking.is_some());

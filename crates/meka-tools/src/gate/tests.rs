@@ -291,3 +291,94 @@ fn a_gate_may_admit_execute_command_only_where_it_will_be_sandboxed() {
              boundary on a timer"
     );
 }
+
+/// A gate that names `tool_call` is refused by the gate door every creation and every sweep
+/// asks, whatever the tool it would call, with what to name instead, and `schedule_create` says
+/// so to the model; a tool named directly is judged by its level.
+#[tokio::test]
+async fn a_gate_naming_tool_call_is_refused_with_the_tool_to_name() {
+    use meka_base::schedule::{GateProbe, GateRefusal, GateTools, gate_probe_is_authorized};
+    let toolset = std::sync::Arc::new(GateToolset {
+        mcp: None,
+        core: crate::session::CoreMaterials {
+            sandbox_enabled: false,
+            sandbox_capability: meka_base::sandbox::SandboxCapability::Unavailable,
+            builtin_filter: BuiltinToolFilter::from_config(None, Vec::new(), HashMap::new()),
+            ..crate::session::CoreMaterials::for_test()
+        },
+        read_boundary: meka_base::workspace::ReadBoundary::unconfined(
+            &meka_base::paths::Directories::new(None, None),
+        ),
+        network: meka_base::config::Network::Host,
+        resolution: std::sync::OnceLock::new(),
+    });
+    let probe = |name: &str, arguments: serde_json::Value| GateProbe::Tool {
+        name: name.to_string(),
+        arguments,
+    };
+    let indirect = probe(
+        CALL_TOOL_NAME,
+        serde_json::json!({"name": "file_read", "arguments": {"path": "x"}}),
+    );
+    assert!(toolset.stands_for_another(CALL_TOOL_NAME));
+    assert!(!toolset.stands_for_another("file_read"));
+    assert_eq!(
+        gate_probe_is_authorized(&indirect, Permission::Unrestricted, Some(&*toolset)),
+        Err(GateRefusal::ToolStandsForAnother)
+    );
+    assert!(
+        gate_probe_is_authorized(
+            &probe("file_read", serde_json::json!({"path": "x"})),
+            Permission::Unrestricted,
+            Some(&*toolset)
+        )
+        .is_ok()
+    );
+
+    let store = meka_store::Store::for_test().await;
+    let session = store
+        .create_session(None, "test-profile".to_string())
+        .await
+        .expect("create session");
+    let registry = ToolRegistry::new();
+    registry.register_call_tool_for_test();
+    let create = schedule::ScheduleCreateTool {
+        registry: registry.handle(),
+        store: store.clone(),
+        config: meka_base::config::ResolvedScheduleConfig::default(),
+        gate_tools: Some(toolset),
+        site: crate::session::ToolSite::for_test()
+            .with_permission(meka_base::permission::SharedPermission::new(
+                Permission::Unrestricted,
+                meka_base::permission::EnabledPermissions::ALL,
+            ))
+            .with_session_id(crate::session::SharedSessionId::new(Some(session))),
+    };
+    let refused = create
+        .execute(
+            serde_json::json!({
+                "prompt": "x",
+                "every": "1h",
+                "gate": {"check": {
+                    "tool": CALL_TOOL_NAME,
+                    "arguments": {"name": "file_read", "arguments": {"path": "x"}},
+                }},
+            }),
+            crate::ToolContext::for_test(tokio_util::sync::CancellationToken::new()),
+        )
+        .await
+        .expect_err("no schedule is planted");
+    let said = ToolOutput::from_error(&refused).text_content();
+    assert!(
+        said.contains("'tool_call'") && said.contains("names that tool"),
+        "{said}"
+    );
+    assert!(
+        store
+            .schedule_store()
+            .list_schedules(session)
+            .await
+            .expect("listed")
+            .is_empty()
+    );
+}

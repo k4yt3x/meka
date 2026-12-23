@@ -244,12 +244,9 @@ async fn every_tool_with_arguments_can_show_a_primary_param() {
     const UNIVERSAL: &[&str] = &[SCRATCHPAD_PARAMETER, BACKGROUND_PARAMETER];
 
     let registry = registry_with_every_builtin().await;
-    // The MCP meta-tools are registered deferred, which is what keeps them out of an ordinary
-    // turn's tool list; naming them as loaded is how the sweep sees them.
-    let loaded: Vec<String> = MCP_META_TOOL_NAMES.iter().map(|n| n.to_string()).collect();
 
     let mut swept: HashSet<String> = HashSet::new();
-    for definition in registry.definitions_active_with_loaded(&loaded) {
+    for definition in every_builtin_definition(&registry) {
         swept.insert(definition.name.clone());
         let own_properties = definition
             .parameters
@@ -416,10 +413,9 @@ async fn every_builtin_schema_converts_to_a_gemini_schema() {
     }
 
     let registry = registry_with_every_builtin().await;
-    let loaded: Vec<String> = MCP_META_TOOL_NAMES.iter().map(|n| n.to_string()).collect();
 
     let mut swept: HashSet<String> = HashSet::new();
-    for definition in registry.definitions_active_with_loaded(&loaded) {
+    for definition in every_builtin_definition(&registry) {
         swept.insert(definition.name.clone());
         let converted = meka_provider::gemini_schema_for_test(&definition.parameters);
         assert_eq!(
@@ -469,8 +465,9 @@ async fn every_builtin_schema_converts_to_a_gemini_schema() {
 async fn only_the_shell_reports_a_failure_as_its_output() {
     let registry = registry_with_every_builtin().await;
     let reporting: Vec<String> = registry
-        .registered_tool_names()
+        .registered_catalog()
         .into_iter()
+        .map(|(name, ..)| name)
         .filter(|name| {
             registry
                 .get(name)
@@ -481,13 +478,14 @@ async fn only_the_shell_reports_a_failure_as_its_output() {
 }
 
 /// Which built-ins keep their result inline, so the `scratchpad` redirect leaves it there:
-/// the scratchpad's own tools, the checklist's and `context_replace`.
+/// the scratchpad's own tools, the checklist's, `context_replace`, and the two that load.
 #[tokio::test]
-async fn the_scratchpad_the_checklist_and_context_replace_keep_their_result_inline() {
+async fn only_these_built_ins_keep_their_result_inline() {
     let registry = registry_with_every_builtin().await;
     let mut inline: Vec<String> = registry
-        .registered_tool_names()
+        .registered_catalog()
         .into_iter()
+        .map(|(name, ..)| name)
         .filter(|name| {
             registry
                 .get(name)
@@ -509,7 +507,20 @@ async fn the_scratchpad_the_checklist_and_context_replace_keep_their_result_inli
         "scratchpad_rename",
         "scratchpad_save_file",
         "scratchpad_write",
+        "tool_load",
+        "tool_search",
     ]);
+}
+
+/// Every built-in `registry` holds, as a request declares it. The MCP meta-tools are registered
+/// deferred, which keeps them out of an ordinary turn's tool list, so they are named as loaded;
+/// `tool_call` rides only where a loaded tool is called through it, where nothing loaded joins
+/// the array, so it is taken as the registry holds it.
+fn every_builtin_definition(registry: &ToolRegistry) -> Vec<ToolDefinition> {
+    let loaded: Vec<String> = MCP_META_TOOL_NAMES.iter().map(|n| n.to_string()).collect();
+    let mut definitions = registry.definitions_active_with_loaded(&loaded);
+    definitions.extend(registry.get(CALL_TOOL_NAME).map(|tool| tool.definition()));
+    definitions
 }
 
 async fn registry_with_every_builtin() -> ToolRegistry {
@@ -683,43 +694,12 @@ fn send_file_schema() -> serde_json::Value {
     })
 }
 
-/// A call that succeeds, takes a silently wrong default, and has to be told about the flag
-/// that would have fixed it.
+/// A documented parameter the call left out is not worth a word: every call that runs is of a
+/// tool whose schema the model was shown.
 #[test]
-fn schema_disagreement_names_the_unused_parameter() {
+fn schema_disagreement_is_silent_for_a_parameter_the_call_left_out() {
     let input = serde_json::json!({"conversation": "telegram:1", "path": "/tmp/a.png"});
-    let advisory = schema_disagreement(
-        "mcp__mekabridge__send_file",
-        &input,
-        &send_file_schema(),
-        true,
-    )
-    .expect("blind call omitting as_photo must be advised");
-
-    assert!(
-        advisory.contains("as_photo (boolean, default false)"),
-        "{advisory}"
-    );
-    assert!(advisory.contains("viewable photo"), "{advisory}");
-    assert!(advisory.contains("caption"), "{advisory}");
-    assert!(advisory.contains("tool_load"), "{advisory}");
-    // Parameters the call did supply are not worth repeating back.
-    assert!(!advisory.contains("\n  path ("), "{advisory}");
-}
-
-/// The same call, once the model has actually seen the schema, is not worth a word.
-#[test]
-fn schema_disagreement_is_silent_for_a_loaded_tool() {
-    let input = serde_json::json!({"conversation": "telegram:1", "path": "/tmp/a.png"});
-    assert!(
-        schema_disagreement(
-            "mcp__mekabridge__send_file",
-            &input,
-            &send_file_schema(),
-            false
-        )
-        .is_none()
-    );
+    assert!(schema_disagreement(&input, &send_file_schema()).is_none());
 }
 
 /// What a server binary older than its own source looks like from the caller's side.
@@ -730,7 +710,7 @@ fn schema_disagreement_flags_an_undeclared_argument() {
         "properties": {"path": {"type": "string", "description": "Path"}},
     });
     let input = serde_json::json!({"path": "/tmp/a.png", "as_photo": true});
-    let advisory = schema_disagreement("send_file", &input, &schema, false).expect("advised");
+    let advisory = schema_disagreement(&input, &schema).expect("advised");
 
     assert!(
         advisory.contains("not declared in this tool's schema"),
@@ -750,7 +730,7 @@ fn schema_disagreement_ignores_the_scratchpad_parameter() {
         "properties": {"path": {"type": "string", "description": "Path"}},
     });
     let input = serde_json::json!({"path": "/tmp/a.png", "scratchpad": "out"});
-    assert!(schema_disagreement("mcp__x__read", &input, &schema, false).is_none());
+    assert!(schema_disagreement(&input, &schema).is_none());
 }
 
 #[test]
@@ -761,50 +741,20 @@ fn schema_disagreement_respects_additional_properties() {
         "additionalProperties": true,
     });
     let input = serde_json::json!({"path": "/tmp/a.png", "extra": 1});
-    assert!(schema_disagreement("open", &input, &schema, false).is_none());
+    assert!(schema_disagreement(&input, &schema).is_none());
 }
 
 #[test]
 fn schema_disagreement_ignores_schemas_with_nothing_to_say() {
     let input = serde_json::json!({"anything": 1});
-    assert!(schema_disagreement("x", &input, &serde_json::json!({}), true).is_none());
+    assert!(schema_disagreement(&input, &serde_json::json!({})).is_none());
     assert!(
         schema_disagreement(
-            "x",
             &input,
-            &serde_json::json!({"type": "object", "properties": {}}),
-            true
+            &serde_json::json!({"type": "object", "properties": {}})
         )
         .is_none()
     );
-}
-
-#[test]
-fn schema_disagreement_caps_the_list() {
-    let mut properties = serde_json::Map::new();
-    for index in 0..MAX_ADVISED_PARAMETERS + 3 {
-        properties.insert(
-            format!("option_{index}"),
-            serde_json::json!({"type": "string", "description": "An option"}),
-        );
-    }
-    let schema = serde_json::json!({"type": "object", "properties": properties});
-    let advisory = schema_disagreement("x", &serde_json::json!({}), &schema, true).expect("some");
-    assert!(advisory.contains("(+3 more)"), "{advisory}");
-}
-
-/// Undocumented parameters are skipped: naming a knob without saying what it does is not enough
-/// to act on, and the schema is one `tool_load` away.
-#[test]
-fn schema_disagreement_skips_undocumented_parameters() {
-    let schema = serde_json::json!({
-        "type": "object",
-        "properties": {
-            "path": {"type": "string", "description": "Path"},
-            "mystery": {"type": "string"},
-        },
-    });
-    assert!(schema_disagreement("x", &serde_json::json!({"path": "/a"}), &schema, true).is_none());
 }
 
 /// A server that already advertises `background` owns the name. Silently redefining it would be
@@ -1006,7 +956,7 @@ fn schema_disagreement_ignores_the_background_parameter() {
         "properties": {"command": {"type": "string", "description": "Shell command"}},
     });
     let input = serde_json::json!({"command": "make", "background": true});
-    assert!(schema_disagreement("shell_execute", &input, &schema, false).is_none());
+    assert!(schema_disagreement(&input, &schema).is_none());
 }
 
 /// The commonest slip: naming the tool without its `mcp__<server>__` prefix. Edit distance
@@ -1333,8 +1283,8 @@ async fn skill_authoring_is_off_by_default_and_on_with_agent_managed() {
 #[tokio::test]
 async fn a_bare_skill_call_is_pointed_at_the_family_s_tools() {
     let registry = tool_registry_for_test().await;
-    let registered = registry.registered_tool_names();
-    let hint = did_you_mean_hint("skill", registered.iter().map(String::as_str));
+    let registered = registry.registered_catalog();
+    let hint = did_you_mean_hint("skill", registered.iter().map(|(name, ..)| name.as_str()));
     assert!(
         hint.contains("`skill_read`"),
         "the bare name must lead somewhere, got: {hint:?}"
@@ -1907,4 +1857,37 @@ async fn tool_call_started_carries_resolved_display_summary() {
         }
         other => panic!("expected ToolCallStarted; got {other:?}"),
     }
+}
+
+/// What a gate judges of a result is its words as every reader of one string reads them: each
+/// tool reference on a line of its own, and neither a note Meka added nor an image.
+#[test]
+fn a_gate_judges_a_result_s_words_with_each_reference_on_its_own_line() {
+    let output = ToolOutput {
+        content: vec![
+            ToolResultContent::ToolReference {
+                tool_name: "mcp__ops__a".to_string(),
+            },
+            ToolResultContent::ToolReference {
+                tool_name: "mcp__ops__b".to_string(),
+            },
+            ToolResultContent::HarnessNote {
+                note: "a note".to_string(),
+            },
+            ToolResultContent::Image {
+                source: meka_base::image::ImageSource::Base64 {
+                    media_type: "image/png".to_string(),
+                    data: "iVBORw0KGgo=".to_string(),
+                },
+            },
+            ToolResultContent::Text {
+                text: "words".to_string(),
+            },
+        ],
+        ..ToolOutput::text(String::new(), false)
+    };
+    assert_eq!(
+        flatten_tool_text(&output),
+        "mcp__ops__a\nmcp__ops__b\nwords"
+    );
 }

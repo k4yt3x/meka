@@ -40,6 +40,10 @@ pub(crate) struct OpenAiChatCompletionsProvider {
     max_output_tokens: Option<u64>,
     /// See [`meka_base::config::ProfileConfig::max_request_bytes`]; unset means no ceiling here.
     max_request_bytes: Option<usize>,
+    /// See `ProfileConfig::deferred_tools`: whether a loaded tool joins the array or is called
+    /// through `tool_call`. The protocol has no mechanism of its own, so `native` is refused when
+    /// the profile is read.
+    deferred_tools: meka_base::config::DeferredTools,
     /// See `AccountConfig::stream_usage`.
     stream_usage: bool,
     /// See [`meka_base::config::ProfileConfig::parameters`].
@@ -55,6 +59,7 @@ impl OpenAiChatCompletionsProvider {
             effort: reasoning_effort,
             max_output_tokens,
             max_request_bytes,
+            deferred_tools,
             stream_usage,
             parameters,
             ..
@@ -72,6 +77,7 @@ impl OpenAiChatCompletionsProvider {
             resolved_effort,
             max_output_tokens,
             max_request_bytes,
+            deferred_tools,
             stream_usage,
             parameters,
         })
@@ -497,6 +503,10 @@ impl crate::credential::RefreshesCredential for OpenAiChatCompletionsProvider {}
 impl Provider for OpenAiChatCompletionsProvider {
     fn model(&self) -> Option<&str> {
         Some(&self.model)
+    }
+
+    fn deferred_tool_delivery(&self) -> crate::DeferredToolDelivery {
+        crate::DeferredToolDelivery::of(self.deferred_tools, crate::DeferredToolDelivery::Appended)
     }
 
     async fn complete(

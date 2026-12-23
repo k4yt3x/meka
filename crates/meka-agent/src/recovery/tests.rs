@@ -928,9 +928,15 @@ fn no_tier_rewrites_the_prompt_that_opened_the_turn() {
 /// events that would have corrected it. `DegradeTier::ToolExchanges` is the second way into
 /// the same hole, since it empties a `tool_load` call in place. The live process would lose the
 /// tool while a resume, reading the full log off disk, got it back.
+///
+/// It holds whatever wire serves: one that reads its loads off the view never asks for the
+/// snapshot, and a session it hands to a wire that appends needs every load the log knows.
 #[tokio::test]
 async fn a_second_compaction_keeps_the_tools_the_first_one_carried() {
-    use meka_provider::mock::{MockEvent, MockProvider, MockStopReason};
+    use meka_provider::{
+        DeferredToolDelivery::{Appended, Indirect, Referenced, Searched},
+        mock::{MockEvent, MockProvider, MockStopReason},
+    };
 
     let round = || {
         vec![
@@ -942,60 +948,68 @@ async fn a_second_compaction_keeps_the_tools_the_first_one_carried() {
             },
         ]
     };
-    let provider = Arc::new(MockProvider::from_rounds(vec![round(), round()]));
-    let (agent, store) = agent_that_compacts_for_test(provider as Arc<dyn Provider>).await;
-    let created = store
-        .create_session(None, "test-profile".to_string())
-        .await
-        .expect("create session");
-    agent.cells().session_id.set(created);
-
-    // Long enough that `compute_compaction_split` keeps a tail rather than summarizing
-    // everything, so the second compaction has a real conversation to work on.
-    let body = "x".repeat(4_000);
-    let mut messages = Conversation::new();
-    messages.append(Message::user(format!("load the fetcher {body}")));
-    messages.append(tool_call(
-        "call_1",
-        meka_provider::LOAD_TOOL_NAME,
-        serde_json::json!({"name": ["web_fetch"]}),
-    ));
-    messages.append(tool_result_text("call_1", "loaded"));
-    for index in 0..5 {
-        messages.append(Message::user(format!("user {index} {body}")));
-        messages.append(Message::assistant_text(format!("assistant {index} {body}")));
-    }
-
-    for pass in 1..=2 {
+    for delivery in [Appended, Referenced, Searched, Indirect] {
+        let provider =
+            Arc::new(MockProvider::from_rounds(vec![round(), round()]).delivering(delivery));
+        let (agent, store) = agent_that_compacts_for_test(provider as Arc<dyn Provider>).await;
         agent
-            .compact_session(
-                &mut messages,
-                CompactRequest::new(CompactionTrigger::Manual),
-                CancellationToken::new(),
-            )
+            .tool_registry()
+            .publish_profile_for_test(&agent.cells().profile);
+        assert_eq!(agent.tool_registry().deferred_tool_delivery(), delivery);
+        let created = store
+            .create_session(None, "test-profile".to_string())
             .await
-            .unwrap_or_else(|error| panic!("compaction {pass}: {error}"));
-    }
+            .expect("create session");
+        agent.cells().session_id.set(created);
 
-    assert!(
-        meka_tools::load_tool::extract_loaded_tool_names_from_events(
-            messages.events(),
-            meka_provider::DeferredToolDelivery::Appended
-        )
-        .iter()
-        .any(|name| name == "web_fetch"),
-        "a tool loaded before the first boundary must survive the second: {:?}",
-        messages.events()
-    );
+        // Long enough that `compute_compaction_split` keeps a tail rather than summarizing
+        // everything, so the second compaction has a real conversation to work on.
+        let body = "x".repeat(4_000);
+        let mut messages = Conversation::new();
+        messages.append(Message::user(format!("load the fetcher {body}")));
+        messages.append(tool_call(
+            "call_1",
+            meka_provider::LOAD_TOOL_NAME,
+            serde_json::json!({"name": ["web_fetch"]}),
+        ));
+        messages.append(tool_result_text("call_1", "loaded"));
+        for index in 0..5 {
+            messages.append(Message::user(format!("user {index} {body}")));
+            messages.append(Message::assistant_text(format!("assistant {index} {body}")));
+        }
+
+        for pass in 1..=2 {
+            agent
+                .compact_session(
+                    &mut messages,
+                    CompactRequest::new(CompactionTrigger::Manual),
+                    CancellationToken::new(),
+                )
+                .await
+                .unwrap_or_else(|error| panic!("compaction {pass}: {error}"));
+        }
+
+        assert!(
+            meka_tools::load_tool::loaded_tool_names(
+                &messages,
+                meka_provider::DeferredToolDelivery::Appended
+            )
+            .iter()
+            .any(|name| name == "web_fetch"),
+            "{delivery:?}: a tool loaded before the first boundary must survive the second: {:?}",
+            messages.events()
+        );
+    }
 }
 
-/// Emptying a `tool_load` exchange must not un-load the tool it loaded.
+/// Emptying a `tool_load` exchange must not un-load the tool it loaded on a wire that appends,
+/// whose array still declares it; where the loaded schema sat in the exchange, it went with it,
+/// and the tool is loaded again.
 ///
-/// Both scanners are pinned, because they disagree: the slice scan sees a call whose `input`
-/// names nothing and a result marked `is_error`, so it reports the tool was never loaded; the
-/// event scan still has the `Append` rows that recorded the load and keeps it. Building
-/// `Event::CompactBoundary::loaded_tools_snapshot` from the slice scan would drop a deferred
-/// tool from the model's array mid-session.
+/// The log is what keeps the load: the view after the repair holds a call whose `input` names
+/// nothing and a result marked `is_error`, while the events still have the `Append` rows that
+/// recorded it. Building `Event::CompactBoundary::loaded_tools_snapshot` from the view would
+/// drop a deferred tool from the model's array mid-session.
 #[test]
 fn a_degraded_load_tool_stays_loaded_in_the_events() {
     let messages = [
@@ -1007,7 +1021,11 @@ fn a_degraded_load_tool_stays_loaded_in_the_events() {
         tool_result_text("call_1", "loaded"),
     ];
     assert!(
-        meka_tools::extract_loaded_tool_names(&messages).contains("web_fetch"),
+        meka_tools::load_tool::loaded_in_the_log(&meka_base::conversation::Conversation::from_vec(
+            messages.to_vec()
+        ))
+        .iter()
+        .any(|name| name == "web_fetch"),
         "precondition: the undegraded exchange records the load"
     );
 
@@ -1018,11 +1036,6 @@ fn a_degraded_load_tool_stays_loaded_in_the_events() {
         Refuser::Provider,
     )
     .expect("there is an exchange to empty");
-    assert!(
-        !meka_tools::extract_loaded_tool_names(&degraded).contains("web_fetch"),
-        "the slice scan cannot see through the emptied call, which is why nothing production \
-             may use it"
-    );
 
     let events = vec![
         meka_base::conversation::Event::Append(messages[0].clone()),
@@ -1033,13 +1046,112 @@ fn a_degraded_load_tool_stays_loaded_in_the_events() {
         },
     ];
     assert!(
-        meka_tools::load_tool::extract_loaded_tool_names_from_events(
-            &events,
+        meka_tools::load_tool::loaded_tool_names(
+            &meka_base::conversation::Conversation::from_events(events.clone()),
             meka_provider::DeferredToolDelivery::Appended
         )
         .iter()
         .any(|name| name == "web_fetch"),
         "the log still holds the rows that recorded the load, and a repair only ever adds"
+    );
+    for delivery in [
+        meka_provider::DeferredToolDelivery::Referenced,
+        meka_provider::DeferredToolDelivery::Searched,
+        meka_provider::DeferredToolDelivery::Indirect,
+    ] {
+        assert!(
+            meka_tools::load_tool::loaded_tool_names(
+                &meka_base::conversation::Conversation::from_events(events.clone()),
+                delivery
+            )
+            .is_empty(),
+            "{delivery:?}: what showed the model the schema left the view with the exchange"
+        );
+    }
+}
+
+/// The first tier takes a tool reference out of a result as it takes an image, leaving the
+/// result standing with the outcome its call reported and a note in place of what went. The
+/// reference was what showed the model the schema, so where a load is read off the view the tool
+/// is no longer loaded, and the next call of it is asked to load it again; on a wire that
+/// appends the array still declares it.
+#[test]
+fn a_reference_the_first_tier_strips_is_a_load_the_view_no_longer_shows() {
+    use meka_base::conversation::{Conversation, Event};
+    let messages = [
+        tool_call(
+            "call_1",
+            meka_provider::LOAD_TOOL_NAME,
+            serde_json::json!({"name": "mcp__kv__fetch"}),
+        ),
+        Message {
+            role: Role::User,
+            content: vec![ContentBlock::ToolResult {
+                tool_use_id: "call_1".to_string(),
+                content: vec![ToolResultContent::ToolReference {
+                    tool_name: "mcp__kv__fetch".to_string(),
+                }],
+                is_error: false,
+                display: None,
+            }],
+            provider_fields: None,
+        },
+    ];
+    let loaded = |events: Vec<Event>, delivery| {
+        meka_tools::load_tool::loaded_tool_names(&Conversation::from_events(events), delivery)
+    };
+    let recorded = || {
+        messages
+            .iter()
+            .cloned()
+            .map(Event::Append)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        loaded(recorded(), meka_provider::DeferredToolDelivery::Referenced),
+        ["mcp__kv__fetch"],
+        "precondition: the reference is a load"
+    );
+
+    let degraded = degrade_rejected_content(
+        &messages,
+        "refused",
+        DegradeTier::Attachments,
+        Refuser::Provider,
+    )
+    .expect("there is a reference to take out");
+    let ContentBlock::ToolResult {
+        content, is_error, ..
+    } = &degraded[1].content[0]
+    else {
+        panic!("the result stands: {degraded:?}");
+    };
+    assert!(
+        !is_error,
+        "the call's own outcome stands: a load that answered did not fail"
+    );
+    assert!(
+        matches!(content.as_slice(), [ToolResultContent::HarnessNote { .. }]),
+        "{content:?}"
+    );
+
+    let mut events = recorded();
+    events.push(Event::Repair {
+        replaced_count: 2,
+        messages: degraded,
+    });
+    assert!(
+        loaded(
+            events.clone(),
+            meka_provider::DeferredToolDelivery::Referenced
+        )
+        .is_empty(),
+        "nothing in the view shows the schema any more"
+    );
+    assert_eq!(
+        loaded(events, meka_provider::DeferredToolDelivery::Appended),
+        ["mcp__kv__fetch"],
+        "the array still declares it"
     );
 }
 

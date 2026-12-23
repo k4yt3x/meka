@@ -1449,8 +1449,10 @@ impl Backend {
     ///
     /// Every other key is read by every backend that has it, so the fallback is `true` rather than
     /// an enumeration that would need editing whenever a field is added; `max_request_bytes` is
-    /// among those, with a default on the Anthropic backends and none on the others. The two CLI
-    /// write doors and the load-time check all ask this one function.
+    /// among those, with a default on the Anthropic backends and none on the others, and so is
+    /// `deferred_tools`, whose `native` alone turns on the backend
+    /// ([`Self::loads_deferred_tools_natively`]). The two CLI write doors and the load-time check
+    /// all ask this one function.
     pub fn reads_profile_key(self, key: &str) -> bool {
         match key {
             "thinking_display" => matches!(self, Self::ClaudeSubscription),
@@ -1465,12 +1467,6 @@ impl Backend {
             }
             // Codex's own setting; an API-key profile sends the field among its `parameters`.
             "cyber_access_program" => matches!(self, Self::ChatGptSubscription),
-            // Neither Chat Completions nor Cloud Code's `generateContent` has a way to load a tool
-            // but the array.
-            "deferred_tools" => !matches!(
-                self,
-                Self::OpenAiChatCompletions | Self::GoogleAiSubscription
-            ),
             // A `google-ai-subscription` model id carries its tier (`gemini-4-neon-high`), so that
             // backend has no field for one.
             "effort" => !matches!(self, Self::GoogleAiSubscription),
@@ -1481,6 +1477,21 @@ impl Backend {
                 Self::ClaudeSubscription | Self::ChatGptSubscription | Self::GoogleAiSubscription
             ),
             _ => true,
+        }
+    }
+
+    /// Whether the backend's protocol has a way of its own to load a deferred tool without the
+    /// `tools` array changing, which is what a profile's `deferred_tools = "native"` asks for:
+    /// Anthropic's `tool_reference`, and the `tool_search` item of the Responses and Interactions
+    /// APIs. Chat Completions and Cloud Code's `generateContent` have none.
+    pub const fn loads_deferred_tools_natively(self) -> bool {
+        match self {
+            Self::AnthropicMessages
+            | Self::ClaudeSubscription
+            | Self::OpenAiResponses
+            | Self::ChatGptSubscription
+            | Self::GeminiInteractions => true,
+            Self::OpenAiChatCompletions | Self::GoogleAiSubscription => false,
         }
     }
 
@@ -1701,21 +1712,26 @@ enum RequestCap {
 
 /// What a fallback must carry for the sessions of the profile it backs, resolved the way a session
 /// resolves them: `vision` as [`resolve_profile`] reads it, the window through
-/// `[session].context_window` and [`DEFAULT_CONTEXT_WINDOW`], the request cap through the
-/// backend's own default.
+/// `[session].context_window` and [`DEFAULT_CONTEXT_WINDOW`], the request cap through the backend's
+/// own default, and whether a loaded tool is called through `tool_call` through what an unset
+/// `deferred_tools` means on the backend. The last is unknown, and compared to nothing, where the
+/// profile states no value and its account is missing or unrecognized, which is reported on its
+/// own.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct FallbackFit {
     vision: bool,
     context_window: u64,
     max_request_bytes: RequestCap,
+    calls_indirectly: Option<bool>,
 }
 
 impl FallbackFit {
     /// `profile`'s fit, with `backend` the one its account names when that account is configured
-    /// and recognized.
+    /// and recognized, and `has_base_url` whether that account names a `base_url`.
     fn of(
         profile: &ProfileConfig,
         backend: Option<Backend>,
+        has_base_url: bool,
         session_context_window: Option<u64>,
     ) -> Self {
         let stated = profile
@@ -1734,21 +1750,49 @@ impl FallbackFit {
                     .map_or(RequestCap::Unlimited, RequestCap::Bytes),
                 (None, None) => RequestCap::Unknown,
             },
+            calls_indirectly: profile
+                .deferred_tools
+                .or_else(|| {
+                    backend.map(|backend| DeferredTools::default_for(backend, has_base_url))
+                })
+                .map(DeferredTools::calls_indirectly),
         }
     }
 
     /// Why `fallback` cannot carry what a session of `name` may hold, or `None` when it can: the
     /// same `vision`, since a difference either way leaves the session with images one of the two
-    /// cannot read, and a window and a request cap no smaller, since a smaller one would compact
-    /// or redact the session for good during a turn its own profile only lent out. Larger is
-    /// never drawn on: the session keeps gauging against its own profile's window.
+    /// cannot read, the same way of calling a loaded tool, since a fallback serves a turn nobody
+    /// chose it for and a model that has been calling through `tool_call` finds none declared,
+    /// or the reverse, and a window and a request cap no smaller, since a smaller one would
+    /// compact or redact the session for good during a turn its own profile only lent out.
+    /// Larger is never drawn on: the session keeps gauging against its own profile's window.
+    /// Where a loaded schema travels is not compared: the model loads a tool and calls it by
+    /// name under `native` and `append` alike.
+    ///
+    /// A setting the two must share is changed for both in `config.toml`, which the refusal
+    /// says: a door that writes one profile is held to this rule on each write, so it can move
+    /// neither end of a chain first.
     fn refuses(self, name: &str, fallback_name: &str, fallback: Self) -> Option<String> {
         let setting = |on: bool| if on { "true" } else { "false" };
         if fallback.vision != self.vision {
             return Some(format!(
-                "'{fallback_name}' has `vision = {}` and '{name}' has `vision = {}`; set them alike",
+                "'{fallback_name}' has `vision = {}` and '{name}' has `vision = {}`; set them alike \
+                 in `config.toml`",
                 setting(fallback.vision),
                 setting(self.vision)
+            ));
+        }
+        if let (Some(own), Some(theirs)) = (self.calls_indirectly, fallback.calls_indirectly)
+            && own != theirs
+        {
+            let (has, does) = if theirs {
+                ("has", "does not")
+            } else {
+                ("does not have", "does")
+            };
+            return Some(format!(
+                "'{fallback_name}' {has} `deferred_tools = \"indirect\"` and '{name}' {does}; set \
+                 it on both or on neither in `config.toml`"
             ));
         }
         if fallback.context_window < self.context_window {
@@ -1785,10 +1829,10 @@ pub fn validate_fallback_chains(
     session_context_window: Option<u64>,
 ) -> std::result::Result<(), String> {
     let fit = |profile: &ProfileConfig| {
-        let backend = accounts
-            .get(&profile.account)
-            .and_then(|account| account.backend.parse::<Backend>().ok());
-        FallbackFit::of(profile, backend, session_context_window)
+        let account = accounts.get(&profile.account);
+        let backend = account.and_then(|account| account.backend.parse::<Backend>().ok());
+        let has_base_url = account.is_some_and(|account| account.base_url.is_some());
+        FallbackFit::of(profile, backend, has_base_url, session_context_window)
     };
     for (name, profile) in profiles {
         validate_fallback_names(name, &profile.fallbacks, profiles.keys())?;
@@ -3921,14 +3965,17 @@ impl From<ThinkingMode> for String {
 }
 
 /// How a profile's wire carries the tools a request defers: the endpoint's own way of loading
-/// one, or the array growth every endpoint takes.
+/// one, the array growth every endpoint takes, or a call through `tool_call` that leaves the array
+/// alone on any endpoint.
 ///
-/// Unset, a profile takes `native` where the endpoint is known to honor it, the Claude and ChatGPT
-/// subscriptions and an API-key backend with no `base_url`, and `append` everywhere else. A gateway
-/// that ignores `defer_loading` accepts it silently and then shows every deferred schema from the
-/// first request, and the Interactions API's stable version, reached only through a `base_url`,
-/// refuses the search item. So the default errs toward append and the key is the way to say
-/// otherwise, per profile because one gateway answers differently per model behind it.
+/// Unset, a profile takes `native` where the endpoint has a mechanism and is known to honor it,
+/// the Claude and ChatGPT subscriptions and `anthropic-messages`, `openai-responses` and
+/// `gemini-interactions` with no `base_url`, and `append` everywhere else. A gateway that ignores
+/// `defer_loading` accepts it silently and then shows every deferred schema from the first
+/// request, and the Interactions API's stable version, reached only through a `base_url`, rejects
+/// the search item. So the default errs toward append and the key is the way to say otherwise,
+/// per profile because one gateway answers differently per model behind it. `indirect` is never
+/// a default: its schema is text the model reads, which binds a call less than a declared one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub enum DeferredTools {
@@ -3937,15 +3984,19 @@ pub enum DeferredTools {
     Native,
     /// A loaded tool joins the `tools` array on the next request.
     Append,
+    /// A loaded tool's schema is the text its load answered with, and the model calls it through
+    /// `tool_call`, so the `tools` array never changes.
+    Indirect,
 }
 
 impl DeferredTools {
-    pub const ALL: [DeferredTools; 2] = [Self::Append, Self::Native];
+    pub const ALL: [DeferredTools; 3] = [Self::Append, Self::Indirect, Self::Native];
 
     pub const fn name(self) -> &'static str {
         match self {
             Self::Native => "native",
             Self::Append => "append",
+            Self::Indirect => "indirect",
         }
     }
 
@@ -3955,6 +4006,35 @@ impl DeferredTools {
             .map(|setting| setting.name())
             .collect::<Vec<_>>()
             .join(", ")
+    }
+
+    /// Whether a loaded tool is called through `tool_call` rather than by its own name: what the
+    /// model does differs, where under the other two only the schema's route does.
+    pub(crate) const fn calls_indirectly(self) -> bool {
+        matches!(self, Self::Indirect)
+    }
+
+    /// Why a profile on `backend` cannot state this setting, or `None` when it can: `native` asks
+    /// for a mechanism the backend's protocol has to have. The one check, through
+    /// [`Self::resolve`], which load, a session's resolution and every write door's reparse
+    /// reach, and which `profile add` asks of its flag before it prompts.
+    pub fn refusal_on(self, backend: Backend) -> Option<String> {
+        (self == Self::Native && !backend.loads_deferred_tools_natively())
+            .then(|| format!("`deferred_tools` cannot be 'native' on '{backend}'"))
+    }
+
+    /// The setting a profile on `backend` runs with: the one it states, refused where the
+    /// backend cannot take it ([`Self::refusal_on`]), else what an unset key means there
+    /// ([`Self::default_for`]).
+    pub(crate) fn resolve(
+        stated: Option<Self>,
+        backend: Backend,
+        has_base_url: bool,
+    ) -> std::result::Result<Self, String> {
+        match stated {
+            Some(stated) => stated.refusal_on(backend).map_or(Ok(stated), Err),
+            None => Ok(Self::default_for(backend, has_base_url)),
+        }
     }
 
     /// What an unset key means for `backend`, given whether the account names a `base_url`.

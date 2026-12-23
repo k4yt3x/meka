@@ -386,11 +386,12 @@ pub enum Event {
     Append(Message),
     /// Marks a compaction boundary: when materializing, drop the last `replaced_count` materialized
     /// messages and push `summary` instead. Subsequent `Append` events extend the new tail. Carries
-    /// the set of deferred tools that were active at compaction time so `extract_loaded_tool_names`
-    /// can recover them after the boundary (otherwise compaction would silently un-load them), and
-    /// the checklist as it stood, for the same reason: the calls that built it are among the rows
-    /// the boundary replaces, and the replay that recovers the list reads the view. The record is
-    /// what a replay says about the compaction, in the words the live row used.
+    /// every deferred tool the log had loaded by then, which a wire that appends still declares
+    /// after the boundary (`meka_tools::load_tool::loaded_in_the_log` reads it there; a wire
+    /// whose loaded schema sat in the window reads its loads off the view and forgets these), and
+    /// the checklist as it stood: the calls that built it are among the rows the boundary
+    /// replaces, and the replay that recovers the list reads the view. The record is what a
+    /// replay says about the compaction, in the words the live row used.
     CompactBoundary {
         summary: Message,
         replaced_count: usize,
@@ -949,10 +950,10 @@ impl Conversation {
     /// events log itself is *only ever appended to*; pre-compaction events stay untouched in the
     /// log and on disk.
     ///
-    /// `loaded_tools_snapshot` is the active deferred-tool set captured from the conversation
-    /// *before* the boundary is appended. Carried so `extract_loaded_tool_names_from_events` can
-    /// recover deferred tools after the boundary; otherwise a session that loaded a tool, then
-    /// compacted, would fall back to the deferred state.
+    /// `loaded_tools_snapshot` is every deferred tool the log has loaded, captured from the
+    /// conversation *before* the boundary is appended. Carried so a wire that appends still
+    /// declares them after the boundary; otherwise a session that loaded a tool there, then
+    /// compacted, would lose it from its array.
     pub fn replace_for_compaction(
         &mut self,
         summary: Message,
@@ -1112,7 +1113,7 @@ impl Conversation {
     ///
     /// Those events are fully superseded: a `CompactBoundary` truncates all materialized messages
     /// before it and replaces them with its summary, and
-    /// `meka_tools::load_tool::extract_loaded_tool_names_from_events` reads the boundary's
+    /// `meka_tools::load_tool::loaded_in_the_log` reads the boundary's
     /// `loaded_tools_snapshot` rather than the events preceding it. So the materialized view
     /// and the recovered tool set are byte-identical before and after this call; it only stops
     /// the in-memory log from growing unbounded across a long-lived, repeatedly-compacted
@@ -1771,16 +1772,16 @@ pub enum ToolResultContent {
         source: ImageSource,
     },
     /// A deferred tool `tool_load` or `tool_search` made callable, by name. Written only when the
-    /// wire loads its deferred tools in place: Anthropic expands the reference where it sits, the
-    /// Responses and Interactions wires answer with the tool's definition, and a wire that appends
-    /// never records one. Everywhere a reader wants text, it reads as the name.
+    /// wire answers a load by reference: Anthropic expands the reference where it sits, the
+    /// Responses and Interactions wires answer with the tool's definition, and no other delivery
+    /// records one. Everywhere a reader wants text, it reads as the name.
     ToolReference {
         tool_name: String,
     },
-    /// Words Meka wrote into a result for the model: a call made without loading its tool's
-    /// schema, or what a refused request took out of the result. `note` is the sentence alone;
-    /// each wire renders it behind Meka's label, so a reader tells Meka's words from the tool's by
-    /// the item rather than by the label.
+    /// Words Meka wrote into a result for the model: the arguments a call sent that its tool's
+    /// schema does not declare, or what a refused request took out of the result. `note` is the
+    /// sentence alone; each wire renders it behind Meka's label, so a reader tells Meka's words
+    /// from the tool's by the item rather than by the label.
     HarnessNote {
         note: String,
     },
@@ -2612,18 +2613,28 @@ impl ContentBlock {
 
     /// A tool result as one string, for a wire that takes a result as text and for a reader that
     /// wants its words: each item as [`ToolResultContent::wire_part`] renders it, an image as
-    /// `[Image]`, a note set apart from what comes before it by a blank line.
+    /// `[Image]`, a note set apart from what comes before it by a blank line, and a tool reference
+    /// on a line of its own, since a name run into its neighbor names no tool.
     pub fn tool_result_text_content(content: &[ToolResultContent]) -> String {
         let mut joined = String::new();
+        let mut after_a_reference = false;
         for item in content {
+            let part = item.wire_part();
+            let is_a_reference = matches!(part, ResultPart::ToolReference(_));
             if matches!(item, ToolResultContent::HarnessNote { .. }) && !joined.is_empty() {
                 joined.push_str("\n\n");
+            } else if (is_a_reference || after_a_reference)
+                && !joined.is_empty()
+                && !joined.ends_with('\n')
+            {
+                joined.push('\n');
             }
-            match item.wire_part() {
+            match part {
                 ResultPart::Text(text) => joined.push_str(&text),
                 ResultPart::Image(_) => joined.push_str("[Image]"),
                 ResultPart::ToolReference(tool_name) => joined.push_str(tool_name),
             }
+            after_a_reference = is_a_reference;
         }
         joined
     }

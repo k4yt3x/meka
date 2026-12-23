@@ -30,7 +30,8 @@ use super::{
 const PREVIEW_BYTES: usize = 2_000;
 
 /// Build a map from tool_use_id to (tool_name, input) for the ToolUse blocks in an assistant
-/// message.
+/// message. A call that stands for another is that call here ([`crate::load_tool::named_call`]):
+/// the entry its output goes to and the name a spill takes are the named tool's.
 fn build_tool_use_map(assistant_message: &Message) -> HashMap<String, (String, serde_json::Value)> {
     let mut map = HashMap::new();
     for block in &assistant_message.content {
@@ -38,7 +39,11 @@ fn build_tool_use_map(assistant_message: &Message) -> HashMap<String, (String, s
             id, name, input, ..
         } = block
         {
-            map.insert(id.clone(), (name.clone(), input.clone()));
+            let call = match crate::load_tool::named_call(name, input) {
+                Some(named) => (named.name.to_string(), named.arguments()),
+                None => (name.clone(), input.clone()),
+            };
+            map.insert(id.clone(), call);
         }
     }
     map
@@ -275,8 +280,9 @@ pub fn requested_entry(input: &serde_json::Value) -> Option<&str> {
 /// handle. Names are derived from the tool call's [`SpillHint`] (MCP adapters) or the tool name
 /// otherwise, with a numeric suffix on collision. A result its tool sized to the context stays
 /// inline whatever its size: it is already in the scratchpad, or was cut to fit, and spilling it
-/// again would hand the model a preview of what it just asked for. `hints` is typically the
-/// per-turn map owned by the agent; empty is fine.
+/// again would hand the model a preview of what it just asked for. So does one whose text the
+/// model has to be shown whole, a load's schemas where no request declares the tool. `hints` is
+/// typically the per-turn map owned by the agent; empty is fine.
 pub async fn persist_oversized_results(
     store: &Store,
     session_id: Uuid,
@@ -295,7 +301,7 @@ pub async fn persist_oversized_results(
         } = block
         {
             let hint = hints.get(tool_use_id.as_str());
-            if hint.is_some_and(|hint| hint.sized_to_context) {
+            if hint.is_some_and(|hint| hint.stays_inline) {
                 continue;
             }
             let base_name = hint.and_then(|hint| hint.name.clone()).unwrap_or_else(|| {

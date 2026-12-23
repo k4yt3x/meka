@@ -86,7 +86,7 @@ order the fields are documented:
 | `max_request_bytes` | A whole number of bytes |
 | `effort` | Any string |
 | `vision` | `true` or `false` |
-| `deferred_tools` | `native` or `append` |
+| `deferred_tools` | `native`, `append` or `indirect` |
 | `thinking` | `adaptive`, `budgeted`, or `off` |
 | `thinking_budget` | A whole number of tokens |
 | `cache_control` | `true` or `false` |
@@ -106,7 +106,7 @@ leaving it silently off the list: moving a profile to another account moves ever
 onto another credential and possibly another backend. Add a profile on the other account instead.
 An account key (`base_url`, `client_id`, ...) is refused with a pointer to the account table.
 
-Four more rules are enforced on `meka profile add` and `meka profile set` alike, so neither door
+Five more rules are enforced on `meka profile add` and `meka profile set` alike, so neither door
 can leave behind a profile the other would have declined:
 
 - **A profile without a model.** A session on such a profile is refused by name at its first turn,
@@ -135,6 +135,10 @@ can leave behind a profile the other would have declined:
   `thinking = "budgeted"` on one of those two backends. The budget is drawn from the output cap, so
   such a profile cannot produce a valid request; both commands check the file they are about to
   write and refuse before writing it.
+- **[`deferred_tools = "native"`](../configuration/config-file.md#deferred_tools) on a backend
+  with no mechanism of its own to load a tool**, `openai-chat-completions` and
+  `google-ai-subscription`, which take `append` and `indirect`; the config is refused at load
+  the same way.
 
 ### Leftover credentials
 

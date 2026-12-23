@@ -464,6 +464,9 @@ pub enum GateRefusal {
     ToolNotReadOnly(crate::permission::Permission),
     /// The tool is read-only, but the session is not even at `read`.
     SessionBelowTool,
+    /// The tool is one that stands for a call of another. A gate's probe is the call itself,
+    /// dispatched by its name, so it names the tool it means.
+    ToolStandsForAnother,
 }
 impl GateRefusal {
     /// The user- and model-facing reason, naming the level actually held.
@@ -492,6 +495,11 @@ impl GateRefusal {
                 probe.summary(),
                 level
             ),
+            Self::ToolStandsForAnother => format!(
+                "gate tool '{}' stands for a call of another tool; a gate names that tool \
+                 itself, with its arguments",
+                probe.summary()
+            ),
         }
     }
 }
@@ -516,6 +524,9 @@ pub fn gate_probe_is_authorized(
             }
         }
         GateProbe::Tool { name, .. } => {
+            if tools.is_some_and(|tools| tools.stands_for_another(name)) {
+                return Err(GateRefusal::ToolStandsForAnother);
+            }
             // No dispatcher means this process cannot resolve the name, which is the same answer as
             // a disconnected server: not right now.
             let Some(required) = tools.and_then(|tools| tools.resolve(name)) else {
@@ -581,6 +592,13 @@ pub trait GateTools: Send + Sync + std::fmt::Debug {
     /// Defaulted to `false` so a dispatcher with no notion of connecting (every test stub, and any
     /// future non-MCP one) keeps the plain behavior.
     fn is_still_connecting(&self, _name: &str) -> bool {
+        false
+    }
+
+    /// Whether `name` is a tool that stands for a call of another, which a gate cannot run: its
+    /// probe is dispatched by name, with nothing to run the named call in its place. Defaulted to
+    /// `false` for a dispatcher that holds no such tool.
+    fn stands_for_another(&self, _name: &str) -> bool {
         false
     }
 

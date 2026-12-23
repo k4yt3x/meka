@@ -459,6 +459,93 @@ async fn a_fallback_sends_the_tools_the_serving_wire_carries() {
     );
 }
 
+/// The round a fallback starts serving holds its calls to the loads the fallback's own delivery
+/// counts, since its request is what the model answered. After a compaction a wire that appends
+/// still declares the tool the conversation loaded, and a wire whose loaded schema sat in the
+/// window has forgotten it: a fallback that appends runs the call its array declared though the
+/// profile it stands in for would ask for a load, and one that forgot refuses the call though
+/// the profile it stands in for counts the tool loaded. A session that streams and one that asks
+/// for whole replies are held the same way.
+#[tokio::test]
+async fn the_round_a_fallback_serves_is_held_to_the_loads_its_own_delivery_counts() {
+    use meka_base::conversation::{CompactionRecord, ContentBlock, Message};
+    use meka_provider::DeferredToolDelivery::{self, Appended, Referenced};
+
+    let served = |main: DeferredToolDelivery, backup: DeferredToolDelivery, streaming: bool| async move {
+        let call = vec![
+            MockEvent::ToolUseStart {
+                id: "call-1".to_string(),
+                name: "mcp__kv__fetch".to_string(),
+            },
+            MockEvent::ToolUseEnd {
+                input: serde_json::json!({}),
+            },
+            MockEvent::MessageEnd {
+                stop_reason: MockStopReason::ToolUse,
+            },
+        ];
+        let mut family = family_over(
+            MockProvider::from_rounds(vec![exhausted()]).delivering(main),
+            MockProvider::from_rounds(vec![call, answer("done")]).delivering(backup),
+        )
+        .await;
+        family.agent.options.streaming = streaming;
+        let registry = &family.agent.tool_registry;
+        registry.register_load_tool_for_test();
+        registry.register_deferred_fixture("mcp__kv__fetch");
+        registry.publish_profile_for_test(&family.agent.cells().profile);
+
+        let mut messages = Conversation::new();
+        messages.append(Message::user("earlier"));
+        messages.replace_for_compaction(
+            Message::user("[summary]"),
+            Vec::new(),
+            std::iter::once("mcp__kv__fetch".to_string()).collect(),
+            Default::default(),
+            CompactionRecord::for_test(),
+        );
+        family
+            .agent
+            .run_turn(
+                &mut messages,
+                TurnInput::from_parts("fetch it".to_string(), Vec::new()).expect("a prompt"),
+                TurnCancellation::new(),
+            )
+            .await
+            .expect("the fallback answers");
+        assert_eq!(
+            family.backup.streams().len() + family.backup.completions().len(),
+            2,
+            "the fallback served"
+        );
+        messages
+            .as_slice()
+            .iter()
+            .flat_map(|message| message.content.iter())
+            .find_map(|block| match block {
+                ContentBlock::ToolResult {
+                    content, is_error, ..
+                } => Some((ContentBlock::tool_result_text_content(content), *is_error)),
+                _ => None,
+            })
+            .expect("the call's result")
+    };
+
+    for streaming in [true, false] {
+        let (ran, failed) = served(Referenced, Appended, streaming).await;
+        assert!(
+            !failed,
+            "streaming {streaming}: the fallback's array declared the tool: {ran}"
+        );
+        let (refused, failed) = served(Appended, Referenced, streaming).await;
+        assert!(failed, "streaming {streaming}: {refused}");
+        assert!(
+            refused.contains("'mcp__kv__fetch'") && refused.contains("`tool_load` first"),
+            "streaming {streaming}: {refused}"
+        );
+    }
+}
+
 /// While the named profile's breaker is open the next turn starts on the fallback without
 /// asking it; once the breaker closes the named profile is back.
 #[tokio::test]

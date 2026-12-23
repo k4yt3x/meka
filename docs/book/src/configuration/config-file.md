@@ -280,7 +280,7 @@ Change it with `meka profile set <name> model <value>`.
 
 ### `fallbacks`
 
-Profiles to serve a turn from when this one cannot, in order of preference: list the profile you would rather run on first, since every turn starts on the first profile, this one included, whose upstream is not known to be down, and a switch rebuilds the prompt cache at the new profile once. A turn falls back when the profile's upstream is still failing once the retry budget is spent (an outage, a rate limit, a dropped stream), or when it rejects the request for quota or billing by a signal it documents (a 402, a quota code on a 429, the Claude subscription's exhausted window). It does not fall back on a context overflow, an invalid request, a tool refusal or an authentication failure, which another profile would not fix. The whole profile is swapped, so no setting of this one is ever mixed with another's. Each fallback must be able to carry the sessions of the profile it backs: the same `vision`, and a `context_window` and `max_request_bytes` no smaller, each resolved as a session resolves it. A larger window or cap on a fallback is never drawn on: while a fallback serves, the session keeps gauging against its own profile's window, so when it compacts does not depend on who answered.
+Profiles to serve a turn from when this one cannot, in order of preference: list the profile you would rather run on first, since every turn starts on the first profile, this one included, whose upstream is not known to be down, and a switch rebuilds the prompt cache at the new profile once. A turn falls back when the profile's upstream is still failing once the retry budget is spent (an outage, a rate limit, a dropped stream), or when it rejects the request for quota or billing by a signal it documents (a 402, a quota code on a 429, the Claude subscription's exhausted window). It does not fall back on a context overflow, an invalid request, a tool refusal or an authentication failure, which another profile would not fix. The whole profile is swapped, so no setting of this one is ever mixed with another's. Each fallback must be able to carry the sessions of the profile it backs: the same `vision`, a `context_window` and `max_request_bytes` no smaller, each resolved as a session resolves it, and [`deferred_tools = "indirect"`](#deferred_tools) on both or on neither, since a fallback serves a turn nobody chose it for and a model that has been calling tools through `tool_call` would find none declared, or the reverse. `native` and `append` mix freely: the model loads a tool and calls it by name under both. A setting a chain has to share is changed for the whole chain in `config.toml`: `meka profile set` writes one profile and holds each write to this rule, so it can move neither end first. A larger window or cap on a fallback is never drawn on: while a fallback serves, the session keeps gauging against its own profile's window, so when it compacts does not depend on who answered.
 
 The session keeps naming this profile. A fallback serves one turn, the rest of that turn stays on it, and the next turn starts here again, or on the first fallback whose upstream is not known to be down: a profile that failed over is skipped for five minutes, or until the upstream's stated reset when that is sooner, never longer. Once a turn is running, a failure moves it to the next profile in the list it has not tried, so it fails only when every one has failed it. What served a turn is on its record (`profile` on [`GET /v1/sessions/{id}/turns`](../usage/http-api.md#turns) and on `turn.finished`) and in a notice on the feed and the screen. See [Fallback profiles](../usage/sessions.md#fallback-profiles).
 
@@ -393,33 +393,61 @@ vision  = false
 
 ### `deferred_tools`
 
-How a request carries the tools the agent has not loaded: `native` or `append`. Every backend but
-`openai-chat-completions` and `google-ai-subscription` reads it; those two always append. Under `append` a deferred tool is absent from the request until
-`tool_load` adds its schema to the `tools` array; the array heads the cached prefix, so the request
-after a load rewrites the whole cache once. Under `native` the array never changes and a load
-happens in place. On the Anthropic and OpenAI backends every deferred tool is declared from the
-first request with `defer_loading`, and `tool_load` and `tool_search`
-answer with a reference the endpoint expands in place: Anthropic's `tool_reference` block on
-`anthropic-messages` and `claude-subscription`; on `openai-responses` and `chatgpt-subscription`
-the endpoint's own `tool_search` item, which replaces the two discovery tools there and takes a
-`query` to find or a list of `names` to load. On `gemini-interactions` the endpoint's own
-`tool_search` item, executed by the client, replaces the two discovery tools in the same way, no
-deferred tool is declared, and a load is answered with the tools' declarations. Unset is `native` on `claude-subscription` and
-`chatgpt-subscription` and on `anthropic-messages`, `openai-responses` and `gemini-interactions` without a `base_url`, and `append` elsewhere: a
-gateway that ignores `defer_loading` accepts it silently and shows the model every deferred schema
-from the first request, which costs more than `append` and is invisible, and the Interactions
-API's stable version, which is a `base_url`, refuses the item. Whether a gateway honors
-it varies by model and by the upstream it routes a request to, so check a profile before setting
-`native` on it: a deferred tool called with the right arguments and no load means the schema was
-shown. See
-[Deferred tools](../tools/overview.md#deferred-tools) for the cost model and for `deferral`, the
-registry setting that decides which tools are deferred at all.
+How a request carries the tools the agent has not loaded: `native`, `append` or `indirect`. Every
+backend reads it.
+
+- **`append`**: a deferred tool is absent from the request until `tool_load` adds its schema to
+  the `tools` array. The array heads the cached prefix, so the request after a load rewrites the
+  whole cache once. Every backend takes it.
+- **`native`**: the array never changes and a load happens in place, by the endpoint's own
+  mechanism. On the Anthropic and OpenAI backends every deferred tool is declared from the
+  first request with `defer_loading`, and `tool_load` and `tool_search` answer with a reference
+  the endpoint expands in place: Anthropic's `tool_reference` block on `anthropic-messages` and
+  `claude-subscription`; on `openai-responses` and `chatgpt-subscription` the endpoint's own
+  search item, which `tool_search` is declared as there: it takes a `query` to find or a list of
+  `names` to load, and `tool_load` is not used. On `gemini-interactions` `tool_search` is declared
+  as the endpoint's own search item in the same way, executed by the client, no deferred tool is
+  declared, and a load is answered with the tools' declarations. `openai-chat-completions` and
+  `google-ai-subscription` have no such mechanism: `native` on a profile of theirs is refused
+  when the config is read and when it is written.
+- **`indirect`**: the array never changes on any backend, because a loaded tool is never declared.
+  `tool_load` answers with the tool's description and JSON Schema as text, and the agent calls the
+  tool through [`tool_call`](../tools/overview.md#deferred-tools), naming it and passing its
+  arguments; a deferred tool called by its own name is refused, since no request declares a schema
+  to type its arguments by. The schema is then something the model read rather than a declaration
+  the endpoint holds it to: a provider that validates a call against a declared schema, or
+  constrains the model to one, does neither here, so a call may carry arguments the schema does not
+  allow. A load the summary of a compaction replaced is forgotten, and the agent loads the tool
+  again; one in the rounds kept verbatim still counts. A profile and its
+  [`fallbacks`](#fallbacks) are `indirect` together or not at all, so the key is set or removed
+  for the whole chain in `config.toml`.
+
+Whichever value is set, a deferred tool the agent has no tool to load is
+[withheld](../tools/overview.md#deferred-tools), as where a [`[tools]`](#tools-built-in-tool-filters)
+list leaves none that loads on your profile (`tool_load`; `tool_search` where the endpoint's own
+search item loads; either one on a Claude profile under `native`).
+
+Unset is `native` on `claude-subscription` and `chatgpt-subscription` and on `anthropic-messages`,
+`openai-responses` and `gemini-interactions` without a `base_url`, and `append` elsewhere;
+`indirect` is never a default. A gateway that ignores `defer_loading` accepts it silently and shows
+the model every deferred schema from the first request, which costs more than `append` and is
+invisible, and the Interactions API's stable version, which is a `base_url`, rejects the item.
+Whether a gateway honors `native` varies by model and by the upstream it routes a request to, so
+check a profile before setting it: a call of a deferred tool the agent has not loaded is refused,
+and one that arrives with the right arguments all the same means the schema was shown. See [Deferred
+tools](../tools/overview.md#deferred-tools) for the cost model and for `deferral`, the registry
+setting that decides which tools are deferred at all.
 
 ```toml
 [profiles.claude-via-openrouter]
 account        = "openrouter"
 model          = "anthropic/claude-opus-5-5"
 deferred_tools = "native"
+
+[profiles.local]
+account        = "ollama"
+model          = "llama-3-8b"
+deferred_tools = "indirect"
 ```
 
 ### `thinking`
@@ -1016,12 +1044,12 @@ additional_readable_directories = ["/opt", "/snap"]
 
 ## `[tools]`: built-in tool filters
 
-The three knobs `[[mcp.servers]]` exposes for MCP tools also apply to Meka's built-in tools (`file_read`, `file_write`, `shell_execute`, etc.) via a top-level `[tools]` table. MCP per-server filtering is separate from this and keeps its own namespaces; this block only affects the built-ins.
+The three knobs `[[mcp.servers]]` exposes for MCP tools also apply to Meka's built-in tools (`file_read`, `file_write`, `shell_execute`, etc.) via a top-level `[tools]` table. MCP per-server filtering is separate from this and keeps its own namespaces; this block names built-ins alone, though withholding the tool that loads withholds deferred MCP tools too.
 
 | Key | Purpose |
 |---|---|
-| `allowed_tools` | Optional allow-list of built-in tool names. When set and non-empty, only these built-ins register, with two exceptions: the seven [MCP meta-tools](../usage/mcp.md#resources-and-prompts) register regardless, because they are how the agent reaches a configured server's resources and prompts at all, and so does `context_replace`, compaction's own plumbing, which no list reaches and which is refused outside a checkpoint. Naming a meta-tool here is inert and warns at startup; use `disabled_tools` to remove one. Use `meka tool list` to see the canonical names. |
-| `disabled_tools` | Block-list of built-in tool names. Applied **after** `allowed_tools`; a tool here is never registered even if it also appears in the allow-list. |
+| `allowed_tools` | Optional allow-list of built-in tool names. When set and non-empty, only these built-ins register, with two exceptions: the seven [MCP meta-tools](../usage/mcp.md#resources-and-prompts) register regardless, because they are how the agent reaches a configured server's resources and prompts at all, and so does `context_replace`, compaction's own plumbing, which no list reaches and which is refused outside a checkpoint. Naming a meta-tool here is inert and warns at startup; use `disabled_tools` to remove one. A list without one that loads on your profile (`tool_load`; `tool_search` where the endpoint's own search item loads; either one on a Claude profile under `native`) withholds every [deferred tool](../tools/overview.md#deferred-tools), which is most MCP tools and the meta-tools; name both to keep them on every profile. Use `meka tool list` to see the canonical names. |
+| `disabled_tools` | Block-list of built-in tool names. Applied **after** `allowed_tools`; a tool here is never registered even if it also appears in the allow-list. A list that leaves none that loads on your profile (`tool_load`; `tool_search` where the endpoint's own search item loads; either one on a Claude profile under `native`) withholds every deferred tool too. |
 | `tool_permissions` | Per-tool required-permission override keyed by built-in name. Beats the hardcoded required level from the tool's impl. Levels: `none`, `read`, `workspace`, `unrestricted`; any other value is refused at startup, naming the line. |
 
 Stale entries (a name that matches no built-in) emit a `warn!` at startup. Meka still starts; the warning just flags a likely typo or a tool the binary renamed.
@@ -1031,6 +1059,9 @@ Restrict a session to read-only inspection:
 [tools]
 allowed_tools = ["file_read", "file_find", "file_search", "web_fetch"]
 ```
+
+No deferred MCP tool is offered with it, since nothing in the list loads one; add `tool_load` and
+`tool_search` to keep them.
 
 Force `shell_execute` to need `unrestricted`, so a session below that with approvals on prompts for every shell call:
 ```toml

@@ -156,9 +156,10 @@ pub struct ProfileConfig {
     /// Whether this profile's model accepts image input. Defaults to `true`; set `false` to stop
     /// ACP from advertising / accepting images for a text-only model.
     pub vision: Option<bool>,
-    /// How the wire carries deferred tools, `native` or `append`; see
+    /// How the wire carries deferred tools, `native`, `append` or `indirect`; see
     /// [`crate::config::DeferredTools`]. Unset takes the endpoint's answer: `native` on the Claude
-    /// and ChatGPT subscriptions and on an API-key backend with no `base_url`, `append` otherwise.
+    /// and ChatGPT subscriptions and on `anthropic-messages`, `openai-responses` and
+    /// `gemini-interactions` with no `base_url`, `append` otherwise.
     pub deferred_tools: Option<crate::config::DeferredTools>,
     /// Claude-only: how this profile encodes extended thinking, `adaptive`, `budgeted`, or `off`.
     /// Defaults to `adaptive`. The right value depends on the model *and* on what the endpoint
@@ -509,9 +510,11 @@ pub fn resolve_profile(
         // the provider applies its own default. An invalid value is the user's to own.
         effort: profile.effort.clone(),
         vision: profile.vision.unwrap_or(true),
-        deferred_tools: profile.deferred_tools.unwrap_or(
-            crate::config::DeferredTools::default_for(backend, account.base_url.is_some()),
-        ),
+        deferred_tools: crate::config::DeferredTools::resolve(
+            profile.deferred_tools,
+            backend,
+            account.base_url.is_some(),
+        )?,
         thinking: profile.thinking.unwrap_or_default(),
         thinking_budget: profile
             .thinking_budget

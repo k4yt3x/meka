@@ -28,8 +28,8 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    CompletionRequest, DeferredToolDelivery, LOAD_TOOL_NAME, SEARCH_ITEM_DESCRIPTION,
-    SEARCH_TOOL_NAME, Stop, StopReason, StreamEvent, ToolDefinition, search_tool_parameters,
+    CompletionRequest, DeferredToolDelivery, SEARCH_TOOL_NAME, Stop, StopReason, StreamEvent,
+    ToolDefinition,
     sse::{End, Step},
 };
 
@@ -42,12 +42,12 @@ use crate::{
 /// this one cannot open. A backend that knows more about its own endpoint adds OpenAI's own fields
 /// afterwards; see [`include_encrypted_reasoning`].
 ///
-/// Under [`DeferredToolDelivery::Searched`] the endpoint's own `tool_search` is declared with
-/// client execution in place of Meka's two discovery tools, `deferred_tools` ride with
-/// `defer_loading`, a recorded `tool_search` call replays as the endpoint's `tool_search_call`
-/// item, and its result as a `tool_search_output` carrying the definitions the result referenced,
-/// since only that item registers a definition on this wire. Under the other deliveries nothing
-/// changes but the deferred entries, which the agent hands over empty when the wire appends.
+/// Under [`DeferredToolDelivery::Searched`] the `tool_search` among `tools` is declared as the
+/// endpoint's own search item with client execution, `deferred_tools` ride with `defer_loading`,
+/// a recorded `tool_search` call replays as the endpoint's `tool_search_call` item, and its
+/// result as a `tool_search_output` carrying the definitions the result referenced, since only
+/// that item registers a definition on this wire. With no `tool_search` among `tools`, and under
+/// the other deliveries, the request is the one a wire that appends sends.
 #[allow(
     clippy::too_many_arguments,
     reason = "one argument per request field, as the wrapper has"
@@ -64,14 +64,19 @@ pub(super) fn build_request_body_for(
     stream: bool,
     replays_reasoning_from: Option<&str>,
 ) -> serde_json::Value {
-    let searched = searched_call_ids(delivery, messages);
+    let searched = searched_call_ids(delivery, tools, messages);
     let mut input = Vec::with_capacity(messages.len());
 
     for message in messages {
         match message.role {
-            Role::User => {
-                encode_user_message(message, &mut input, &searched, tools, deferred_tools)
-            }
+            Role::User => encode_user_message(
+                message,
+                &mut input,
+                &searched,
+                delivery,
+                tools,
+                deferred_tools,
+            ),
             Role::Assistant => {
                 encode_assistant_message(message, &mut input, &searched, replays_reasoning_from)
             }
@@ -93,7 +98,7 @@ pub(super) fn build_request_body_for(
         );
     }
 
-    let declared = encode_tools(tools, deferred_tools, delivery, !searched.is_empty());
+    let declared = encode_tools(tools, deferred_tools, delivery);
     if !declared.is_empty() {
         body.insert("tools".into(), serde_json::Value::Array(declared));
     }
@@ -198,13 +203,14 @@ fn input_image_part(source: &meka_base::image::ImageSource) -> serde_json::Value
 }
 
 /// The ids of the `tool_search` calls a conversation recorded, which replay as the endpoint's own
-/// search item under [`DeferredToolDelivery::Searched`]; empty under every other delivery, where
-/// the same name is Meka's function tool.
+/// search item where the request declares it; empty on every other request, where a call under
+/// that name is a function's and needs no item.
 fn searched_call_ids(
     delivery: DeferredToolDelivery,
+    tools: &[ToolDefinition],
     messages: &[Message],
 ) -> std::collections::HashSet<String> {
-    if delivery != DeferredToolDelivery::Searched {
+    if !tools.iter().any(|tool| delivery.is_search_item(&tool.name)) {
         return std::collections::HashSet::new();
     }
     messages
@@ -234,15 +240,14 @@ fn function_declaration(tool: &ToolDefinition, deferred: bool) -> serde_json::Va
     serde_json::Value::Object(declaration)
 }
 
-/// The endpoint's own search item, declared with client execution so Meka answers it. One door
-/// for finding by keyword and loading by name, because only its output registers a definition on
-/// this wire.
-fn tool_search_declaration() -> serde_json::Value {
+/// `tool`, the `tool_search` the request was handed, as the endpoint's own search item, declared
+/// with client execution so Meka answers it: only its output registers a definition on this wire.
+fn tool_search_declaration(tool: &ToolDefinition) -> serde_json::Value {
     serde_json::json!({
         "type": "tool_search",
         "execution": "client",
-        "description": SEARCH_ITEM_DESCRIPTION,
-        "parameters": search_tool_parameters(DeferredToolDelivery::Searched),
+        "description": tool.description,
+        "parameters": tool.parameters,
     })
 }
 
@@ -250,6 +255,7 @@ fn encode_user_message(
     message: &Message,
     input: &mut Vec<serde_json::Value>,
     searched: &std::collections::HashSet<String>,
+    delivery: DeferredToolDelivery,
     tools: &[ToolDefinition],
     deferred_tools: &[ToolDefinition],
 ) {
@@ -279,17 +285,19 @@ fn encode_user_message(
                 ..
             } => {
                 if searched.contains(tool_use_id) {
-                    // The definitions the result referenced, looked up in what this request
-                    // declares; a name no longer registered (a server withdrew it) is left out.
-                    let definitions: Vec<serde_json::Value> = content
-                        .iter()
-                        .filter_map(|item| match item {
-                            ToolResultContent::ToolReference { tool_name } => tools
+                    // The definitions of the tools the result loads
+                    // (`DeferredToolDelivery::references_expanded`), looked up in what this
+                    // request declares; a name no longer registered (a server withdrew it) is
+                    // left out.
+                    let definitions: Vec<serde_json::Value> = delivery
+                        .references_expanded(SEARCH_TOOL_NAME, content)
+                        .into_iter()
+                        .filter_map(|name| {
+                            tools
                                 .iter()
                                 .chain(deferred_tools)
-                                .find(|tool| &tool.name == tool_name)
-                                .map(|tool| function_declaration(tool, false)),
-                            _ => None,
+                                .find(|tool| tool.name == name)
+                                .map(|tool| function_declaration(tool, false))
                         })
                         .collect();
                     input.push(serde_json::json!({
@@ -570,35 +578,31 @@ fn reasoning_input_item(
     serde_json::Value::Object(item)
 }
 
+/// The `tools` array: each tool the request was handed, in its order, the `tool_search` as the
+/// endpoint's search item where that item loads, then the deferred tools with `defer_loading`.
+/// A deferred entry rides only beside the item: its schema is withheld until a
+/// `tool_search_output` carries it, which only a call of the item brings.
 fn encode_tools(
     tools: &[ToolDefinition],
     deferred_tools: &[ToolDefinition],
     delivery: DeferredToolDelivery,
-    replays_a_search: bool,
 ) -> Vec<serde_json::Value> {
-    let searched = delivery == DeferredToolDelivery::Searched;
-    let mut declared = Vec::with_capacity(tools.len() + deferred_tools.len() + 1);
-    // The endpoint's search item rides while there is something for it to find, or while the
-    // history replays a search it answered; with neither it is a tool the model can only call
-    // for nothing, as Meka's own discovery tools would be.
-    if searched && (!deferred_tools.is_empty() || replays_a_search) {
-        declared.push(tool_search_declaration());
+    let declares_item = tools.iter().any(|tool| delivery.is_search_item(&tool.name));
+    let mut declared = Vec::with_capacity(tools.len() + deferred_tools.len());
+    declared.extend(tools.iter().map(|tool| {
+        if delivery.is_search_item(&tool.name) {
+            tool_search_declaration(tool)
+        } else {
+            function_declaration(tool, false)
+        }
+    }));
+    if declares_item {
+        declared.extend(
+            deferred_tools
+                .iter()
+                .map(|tool| function_declaration(tool, true)),
+        );
     }
-    declared.extend(
-        tools
-            .iter()
-            // The endpoint's search item does both jobs here; Meka's two function tools would
-            // be a second door whose results register nothing.
-            .filter(|tool| {
-                !(searched && (tool.name == LOAD_TOOL_NAME || tool.name == SEARCH_TOOL_NAME))
-            })
-            .map(|tool| function_declaration(tool, false)),
-    );
-    declared.extend(
-        deferred_tools
-            .iter()
-            .map(|tool| function_declaration(tool, true)),
-    );
     declared
 }
 

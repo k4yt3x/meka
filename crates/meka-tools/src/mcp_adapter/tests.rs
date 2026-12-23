@@ -535,15 +535,62 @@ async fn subagent_registry_also_explains_an_unconnected_server() {
     assert!(text.contains("ida"), "{text}");
     assert!(!text.contains("not registered"), "{text}");
 
-    // The same back-reference is what `Agent::resolve_and_execute_tool` reads when the model
-    // calls the tool outright instead of loading it: a sub-agent has no `mcp_manager` of its
-    // own, so the registry is the only route to the reason.
-    let from_registry = registry
-        .mcp_manager()
-        .expect("install_tools_on must record the manager")
-        .unavailable_tool_reason("mcp__ida__decompile")
-        .await;
+    // The same reason is what the dispatch door asks the registry for when the model calls the
+    // tool outright instead of loading it: a sub-agent has no manager of its own.
+    let from_registry = registry.server_reason("mcp__ida__decompile").await;
     assert!(from_registry.is_some_and(|reason| reason.contains("ida")));
+}
+
+/// A server's state is told of a name that found nothing only where it is the reason. A worker
+/// denied the server is not told the server exists, by `tool_load` as by the dispatch door, which
+/// ask one function.
+#[tokio::test]
+async fn a_server_s_state_is_told_of_no_name_the_scope_denies() {
+    use crate::{ToolRegistry, ToolScope};
+
+    let manager = McpClientManager::prepare(
+        &[McpServerConfig::for_test("dead")],
+        None,
+        None,
+        McpClientContext::new(),
+        meka_base::config::DEFAULT_MCP_TOOL_TIMEOUT,
+    )
+    .await
+    .expect("prepare");
+    let load = |registry: &ToolRegistry| {
+        let tool_load = registry.get("tool_load").expect("tool_load registered");
+        async move {
+            tool_load
+                .execute(
+                    serde_json::json!({"name": "mcp__dead__x"}),
+                    crate::ToolContext::for_test(tokio_util::sync::CancellationToken::new()),
+                )
+                .await
+                .expect("tool_load answers")
+                .text_content()
+        }
+    };
+
+    let admitted = ToolRegistry::new();
+    admitted.register_load_tool_for_test();
+    crate::mcp_adapter::install_on_worker_registry(&manager, &admitted).await;
+    assert!(
+        load(&admitted).await.contains("MCP server 'dead'"),
+        "the premise: a scope that admits the server is told"
+    );
+
+    let denied = ToolRegistry::new_with_filter_and_scope(
+        meka_base::config::BuiltinToolFilter::default(),
+        ToolScope::new(vec!["dead".to_string()], Vec::new()),
+    );
+    denied.register_load_tool_for_test();
+    crate::mcp_adapter::install_on_worker_registry(&manager, &denied).await;
+    assert_eq!(denied.server_reason("mcp__dead__x").await, None);
+    let said = load(&denied).await;
+    assert!(
+        said.contains("'mcp__dead__x' is not registered") && !said.contains("MCP server"),
+        "{said}"
+    );
 }
 
 /// `tool_load` is the path a model actually takes: the tool is absent from its catalog, so

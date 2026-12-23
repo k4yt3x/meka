@@ -2679,3 +2679,46 @@ fn every_key_an_event_row_writes_is_required() {
         Vec::<String>::new()
     );
 }
+
+/// A result read as one string keeps each tool reference on a line of its own: two loaded tools
+/// are two names, not one run together, a name beside words is set apart from them on either
+/// side, and nothing leads or trails the text. A note keeps its blank line whatever precedes it.
+#[test]
+fn a_tool_reference_reads_on_a_line_of_its_own() {
+    let reference = |tool_name: &str| ToolResultContent::ToolReference {
+        tool_name: tool_name.to_string(),
+    };
+    let text = |text: &str| ToolResultContent::Text {
+        text: text.to_string(),
+    };
+    let read = |content: &[ToolResultContent]| ContentBlock::tool_result_text_content(content);
+
+    assert_eq!(
+        read(&[
+            reference("mcp__ops__convert_currency"),
+            reference("mcp__ops__lookup_order"),
+        ]),
+        "mcp__ops__convert_currency\nmcp__ops__lookup_order"
+    );
+    assert_eq!(
+        read(&[text("loaded"), reference("mcp__ops__a"), text("and more")]),
+        "loaded\nmcp__ops__a\nand more"
+    );
+    assert_eq!(
+        read(&[text("ends in a line\n"), reference("mcp__ops__a")]),
+        "ends in a line\nmcp__ops__a"
+    );
+    assert_eq!(read(&[reference("mcp__ops__a")]), "mcp__ops__a");
+    let noted = read(&[reference("mcp__ops__a"), ToolResultContent::HarnessNote {
+        note: "a note".to_string(),
+    }]);
+    assert!(
+        noted.starts_with("mcp__ops__a\n\n") && !noted.starts_with("mcp__ops__a\n\n\n"),
+        "{noted:?}"
+    );
+    assert_eq!(
+        read(&[text("a"), text("b")]),
+        "ab",
+        "words stay as they are"
+    );
+}

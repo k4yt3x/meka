@@ -1130,7 +1130,7 @@ impl BuiltinTools {
 
     /// Every built-in with its standing, sorted by name.
     pub fn list(&self) -> Vec<crate::view::ConfiguredToolView> {
-        let mut catalog = self.registry.tool_catalog();
+        let mut catalog = self.registry.registered_catalog();
         catalog.sort_by(|left, right| left.0.cmp(&right.0));
         catalog
             .into_iter()
@@ -1173,7 +1173,7 @@ impl BuiltinTools {
     pub fn show(&self, name: &str) -> Option<crate::view::ToolDefinitionView> {
         let entry = self
             .registry
-            .tool_catalog()
+            .registered_catalog()
             .into_iter()
             .find(|entry| entry.0 == name)?;
         let definition = self.registry.get(name)?.definition();
@@ -1185,7 +1185,7 @@ impl BuiltinTools {
 
     /// The built-ins nearest `name`, as the hint a refusal of it carries: empty when none is near.
     pub fn nearest(&self, name: &str) -> String {
-        let catalog = self.registry.tool_catalog();
+        let catalog = self.registry.registered_catalog();
         meka_tools::did_you_mean_hint(name, catalog.iter().map(|entry| entry.0.as_str()))
     }
 }

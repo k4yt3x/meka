@@ -616,7 +616,7 @@ async fn explicit_scratchpad_save() {
     )]);
 
     let note = ToolResultContent::HarnessNote {
-        note: "Called without loading its schema.".to_string(),
+        note: "Sent but not declared in this tool's schema: verbose.".to_string(),
     };
     let mut results = vec![ContentBlock::ToolResult {
         tool_use_id: "call-1".to_string(),
@@ -3374,5 +3374,104 @@ async fn scratchpad_merge_missing_source_aborts_without_writing() {
             .unwrap(),
         None,
         "target row must not exist after a failed merge",
+    );
+}
+
+/// A round's `tool_call` settles as the call it names: the entry named inside its `arguments`
+/// takes the output, and a spill is named for the tool that ran, not for `tool_call`. One the
+/// door refused for a `scratchpad` beside `arguments` keeps its refusal inline, as the round
+/// names it, and saves nothing under either entry it named.
+#[tokio::test]
+async fn a_tool_call_s_result_settles_as_the_named_tool_s() {
+    let store = Store::for_test().await;
+    let session_id = store
+        .create_session(None, "test-profile".to_string())
+        .await
+        .expect("create");
+    let large = "x".repeat(MAX_INLINE_RESULT_BYTES + 1);
+    let calls = make_assistant_message(vec![
+        (
+            "call-1",
+            "tool_call",
+            serde_json::json!({
+                "name": "mcp__kv__fetch",
+                "arguments": {"key": "a", "scratchpad": "fetched"},
+            }),
+        ),
+        (
+            "call-2",
+            "tool_call",
+            serde_json::json!({
+                "name": "mcp__kv__fetch",
+                "arguments": {"key": "b", "scratchpad": "inside"},
+                "scratchpad": "beside",
+            }),
+        ),
+        (
+            "call-3",
+            "tool_call",
+            serde_json::json!({"name": "mcp__kv__dump", "arguments": {}}),
+        ),
+    ]);
+    let result = |id: &str, text: &str| ContentBlock::ToolResult {
+        tool_use_id: id.to_string(),
+        content: vec![ToolResultContent::Text {
+            text: text.to_string(),
+        }],
+        is_error: false,
+        display: None,
+    };
+    let refusal = "Tool error: `scratchpad` beside `arguments` is not read.";
+    let mut results = vec![
+        result("call-1", "value a"),
+        result("call-2", refusal),
+        result("call-3", &large),
+    ];
+
+    let inline = ["call-2".to_string()];
+    save_explicit_scratchpad_results(&store, session_id, &[], &inline, &calls, &mut results)
+        .await
+        .expect("save");
+    persist_oversized_results(
+        &store,
+        session_id,
+        &calls,
+        &mut results,
+        &std::collections::HashMap::new(),
+    )
+    .await
+    .expect("persist");
+
+    let text = |index: usize| match &results[index] {
+        ContentBlock::ToolResult { content, .. } => ContentBlock::tool_result_text_content(content),
+        other => panic!("a result: {other:?}"),
+    };
+    assert!(
+        text(0).contains("scratchpad entry 'fetched'"),
+        "{}",
+        text(0)
+    );
+    assert_eq!(
+        store
+            .load_scratchpad_entry(session_id, "fetched")
+            .await
+            .expect("load"),
+        Some("value a".to_string())
+    );
+    assert_eq!(text(1), refusal);
+    for entry in ["inside", "beside"] {
+        assert_eq!(
+            store
+                .load_scratchpad_entry(session_id, entry)
+                .await
+                .expect("load"),
+            None,
+            "{entry}"
+        );
+    }
+    assert!(
+        text(2).contains("name=\"mcp__kv__dump_"),
+        "{}",
+        &text(2)[..200.min(text(2).len())]
     );
 }

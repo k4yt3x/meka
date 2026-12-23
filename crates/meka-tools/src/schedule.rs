@@ -32,6 +32,7 @@ use uuid::Uuid;
 
 use super::{
     Tool, ToolOutput,
+    registry::RegistryHandle,
     util::{optional_object, optional_str, require_str, resolve_session_id},
 };
 
@@ -99,15 +100,18 @@ pub struct NewSchedule {
 /// by `schedule_create` and by the runtime's door for every host. Refused before anything is
 /// written as [`refusal_at`] refuses it, then as [`MekaError::Usage`] for a timing with no next
 /// occurrence, the one `Usage` it answers, and as [`MekaError::ScheduleLimitReached`] for a session
-/// that already holds `max_schedules`. `tools` is what a tool gate resolves against.
+/// that already holds `max_schedules`. `tools` is what a tool gate resolves against, and `asker`
+/// the registry of the agent that asks, `None` where a client does.
 pub async fn plant(
     store: &Store,
     level: Permission,
     tools: Option<&dyn GateTools>,
+    asker: Option<&RegistryHandle>,
     max_schedules: usize,
     new: NewSchedule,
 ) -> Result<Schedule> {
-    if let Some(refusal) = refusal_at(level, new.gate.as_ref().map(|(probe, _)| probe), tools) {
+    let probe = new.gate.as_ref().map(|(probe, _)| probe);
+    if let Some(refusal) = refusal_at(level, probe, tools, asker) {
         return Err(refusal);
     }
     let now = store.clock().now();
@@ -151,11 +155,13 @@ pub async fn plant(
 /// anything about it is written: [`MekaError::UnattendedWorkRefused`] at a level where no tool
 /// runs, so that nothing a fire opens could act or cancel the schedule, gated or not; then
 /// [`MekaError::GateNotAuthorized`] for a gate the level or `tools` do not let run, since a gate
-/// outlives the turn that creates it and runs with nobody watching.
+/// outlives the turn that creates it and runs with nobody watching, or for one on a tool the agent
+/// of `asker` does not reach at `level`.
 fn refusal_at(
     level: Permission,
     gate: Option<&GateProbe>,
     tools: Option<&dyn GateTools>,
+    asker: Option<&RegistryHandle>,
 ) -> Option<MekaError> {
     if !level.allows_unattended_work() {
         return Some(MekaError::UnattendedWorkRefused {
@@ -163,7 +169,17 @@ fn refusal_at(
         });
     }
     let probe = gate?;
-    let refusal = meka_base::schedule::gate_probe_is_authorized(probe, level, tools).err()?;
+    // The process runs a gate's tool, by its name, whatever the session that set the gate is shown.
+    // So one the asking agent does not reach resolves to nothing here, which is refused in the
+    // words a name no tool has is refused in: told apart, the refusal would say the tool exists.
+    let is_reached = match (probe, asker) {
+        // Whatever the session's approvals switch says: the gate runs with nobody to ask, so what
+        // its agent reaches only by asking is out of the gate's reach.
+        (GateProbe::Tool { name, .. }, Some(registry)) => registry.reaches_unasked(name, level),
+        _ => true,
+    };
+    let reached = tools.filter(|_| is_reached);
+    let refusal = meka_base::schedule::gate_probe_is_authorized(probe, level, reached).err()?;
     let still_connecting = matches!(refusal, GateRefusal::ToolUnavailable)
         && tools.is_some_and(|tools| tools.is_still_connecting(&probe.summary()));
     Some(MekaError::GateNotAuthorized {
@@ -202,6 +218,9 @@ fn describe_fire_time(at: chrono::DateTime<Utc>) -> String {
 }
 
 pub(super) struct ScheduleCreateTool {
+    /// The registry this tool is in, which says what the session's agent reaches and so what a
+    /// gate it sets may name.
+    pub(crate) registry: RegistryHandle,
     /// The dispatcher a tool gate resolves against, for the `[Scheduled]` reporting; `None` where
     /// the host has none.
     pub(crate) gate_tools: Option<Arc<dyn meka_base::schedule::GateTools>>,
@@ -296,9 +315,9 @@ impl Tool for ScheduleCreateTool {
     }
 
     /// What [`refusal_at`] answers for the schedule `input` asks for, as `execute` words it: the
-    /// level, then a gate, which the level, the arguments and this process's tools decide and no
-    /// approval lifts. Arguments that do not read are `execute`'s to refuse, as they are at any
-    /// level.
+    /// level, then a gate, which the level, the arguments and the tools of this process and of this
+    /// session decide and no approval lifts. Arguments that do not read are `execute`'s to refuse,
+    /// as they are at any level.
     async fn refusal_at_level(
         &self,
         level: Permission,
@@ -306,8 +325,13 @@ impl Tool for ScheduleCreateTool {
     ) -> Option<ToolOutput> {
         let new = self.arguments(input).ok()?;
         let probe = new.gate.as_ref().map(|(probe, _)| probe);
-        refusal_at(level, probe, self.gate_tools.as_deref())
-            .map(|refusal| ToolOutput::from_error(&worded(refusal)))
+        refusal_at(
+            level,
+            probe,
+            self.gate_tools.as_deref(),
+            Some(&self.registry),
+        )
+        .map(|refusal| ToolOutput::from_error(&worded(refusal)))
     }
 
     async fn execute(
@@ -320,6 +344,7 @@ impl Tool for ScheduleCreateTool {
             &self.store,
             self.site.permission.get(),
             self.gate_tools.as_deref(),
+            Some(&self.registry),
             self.config.max_schedules,
             new,
         )
@@ -608,17 +633,19 @@ impl Tool for ScheduleCancelTool {
     }
 }
 
-/// Build the three tools, `schedule_cancel` canceling through `schedules`. Kept here so the crate's
-/// root does not need to know their field shapes.
+/// Build the three tools for `registry`, `schedule_cancel` canceling through `schedules`. Kept here
+/// so the crate's root does not need to know their field shapes.
 pub(super) fn build(
     store: Store,
     site: crate::session::ToolSite,
     config: ResolvedScheduleConfig,
+    registry: RegistryHandle,
     gate_tools: Option<Arc<dyn meka_base::schedule::GateTools>>,
     schedules: Arc<dyn Schedules>,
 ) -> Vec<Arc<dyn Tool>> {
     vec![
         Arc::new(ScheduleCreateTool {
+            registry,
             gate_tools: gate_tools.clone(),
             store: store.clone(),
             config,

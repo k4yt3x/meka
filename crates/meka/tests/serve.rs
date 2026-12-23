@@ -28022,9 +28022,10 @@ fn an_mcp_elicitation_parks_on_the_feed_and_takes_the_answer() {
         r#"{"tools": ["search"], "elicit": {"message": "Name?", "schema": {"type": "object", "properties": {"name": {"type": "string"}}}}}"#,
     )
     .expect("write state");
+    // The script calls the tool with no load, so the server's one tool is not deferred.
     let prelude = format!(
         "[[mcp.servers]]\nname = \"stub\"\ntransport = \"stdio\"\ncommand = \"python3\"\nargs = \
-         [{fixture:?}, {:?}]\n",
+         [{fixture:?}, {:?}]\neager_load_tools = [\"search\"]\n",
         state_path.to_string_lossy()
     );
     // Two sessions share the script: the first declares the capability, the second does not.
@@ -28256,9 +28257,10 @@ fn a_url_elicitation_is_accepted_without_content() {
         r#"{"tools": ["search"], "elicit": {"message": "Sign in", "url": "https://example.test/login"}}"#,
     )
     .expect("write state");
+    // The script calls the tool with no load, so the server's one tool is not deferred.
     let prelude = format!(
         "[[mcp.servers]]\nname = \"stub\"\ntransport = \"stdio\"\ncommand = \"python3\"\nargs = \
-         [{fixture:?}, {:?}]\n",
+         [{fixture:?}, {:?}]\neager_load_tools = [\"search\"]\n",
         state_path.to_string_lossy()
     );
     let script = serde_json::json!([
@@ -28347,9 +28349,10 @@ fn a_server_s_own_elicitation_ends_with_the_call_that_asked() {
         r#"{"tools": ["search"], "legacy_only": true, "elicit_request": {"message": "Name?", "schema": {"type": "object", "properties": {"name": {"type": "string"}}}}}"#,
     )
     .expect("write state");
+    // The script calls the tool with no load, so the server's one tool is not deferred.
     let prelude = format!(
         "[[mcp.servers]]\nname = \"stub\"\ntransport = \"stdio\"\ncommand = \"python3\"\nargs = \
-         [{fixture:?}, {:?}]\n",
+         [{fixture:?}, {:?}]\neager_load_tools = [\"search\"]\n",
         state_path.to_string_lossy()
     );
     let script = serde_json::json!([[

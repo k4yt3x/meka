@@ -49,7 +49,7 @@ use std::{
 use async_trait::async_trait;
 #[cfg(any(test, feature = "testing"))]
 use meka_base::conversation::ContentBlock;
-#[cfg(any(test, feature = "testing"))]
+#[cfg(test)]
 use meka_base::conversation::Message;
 use meka_base::{conversation::ToolResultContent, error::Result, permission::Permission};
 use meka_provider::ToolDefinition;
@@ -62,10 +62,6 @@ mod gate;
 mod registry;
 
 pub use self::{gate::*, registry::*};
-
-/// Most unused parameters one advisory will name before it starts costing more context than the
-/// discovery is worth.
-const MAX_ADVISED_PARAMETERS: usize = 5;
 
 /// The universal output-redirection parameter every tool accepts, handled by the agent loop rather
 /// than by the tool itself. See [`crate::scratchpad::save_explicit_scratchpad_results`].
@@ -293,6 +289,18 @@ fn offer_background(parameters: &mut serde_json::Value) -> bool {
     true
 }
 
+/// `definition`, a tool's own, as a request declares it: with Meka's `background` property when
+/// the registry offers it and `tool` can run in the background. The one rendering of a tool's
+/// parameters, for the array and for the schema a load answers with as text, so the model reads
+/// the same contract either way. Answers whether the property was added.
+pub(crate) fn declare_background(
+    definition: &mut ToolDefinition,
+    tool: &dyn Tool,
+    offered: bool,
+) -> bool {
+    offered && tool.as_detachable().is_some() && offer_background(&mut definition.parameters)
+}
+
 /// The `background` property as spliced into a schema.
 fn background_property() -> serde_json::Value {
     serde_json::json!({
@@ -311,24 +319,17 @@ static BACKGROUND_PROPERTY_TOKENS: std::sync::LazyLock<u64> = std::sync::LazyLoc
     )
 });
 
-/// The note added to a `tool_result` when the call and the tool's advertised schema disagree, or
-/// `None` when they don't.
+/// The note added to a `tool_result` when the call carries arguments the tool's advertised schema
+/// does not declare, or `None` when it carries none.
 ///
-/// Two disagreements are worth reporting, and they are mirror images:
-///
-/// - **Parameters the schema documents that the call omitted.** Only raised for a deferred tool the
-///   model never loaded, because that is the case where it was working from a truncated one-line
-///   summary and could not have known. A `send_file` call that omits `as_photo` is the shape: the
-///   call succeeds, the default is silently wrong, and nothing anywhere says a knob existed.
-/// - **Arguments the schema doesn't declare.** Servers almost universally ignore unknown keys, so
-///   without this the model concludes the parameter "didn't work" rather than "was never
-///   delivered", which is what a server binary older than its own source looks like from the
-///   outside.
+/// Servers almost universally ignore unknown keys, so without this the model concludes the
+/// parameter "didn't work" rather than "was never delivered", which is what a server binary older
+/// than its own source looks like from the outside. The mirror image, a documented parameter the
+/// call left out, is not reported: a tool runs only where a request declares it or a load asked for
+/// it ([`ToolRegistry::call_runs_as`]), so leaving one out is the model's choice to make.
 pub fn schema_disagreement(
-    tool_name: &str,
     input: &serde_json::Value,
     schema: &serde_json::Value,
-    report_unused: bool,
 ) -> Option<String> {
     let properties = schema.get("properties")?.as_object()?;
     // A schema that declares no properties at all describes nothing to disagree with. Servers do
@@ -341,8 +342,6 @@ pub fn schema_disagreement(
         .as_object()
         .map(|object| object.keys().map(String::as_str).collect())
         .unwrap_or_default();
-
-    let mut lines: Vec<String> = Vec::new();
 
     let undeclared: Vec<&str> = passed
         .iter()
@@ -359,59 +358,12 @@ pub fn schema_disagreement(
         .get("additionalProperties")
         .and_then(serde_json::Value::as_bool)
         .unwrap_or(false);
-    if !undeclared.is_empty() && !open {
-        lines.push(format!(
+    (!undeclared.is_empty() && !open).then(|| {
+        format!(
             "Sent but not declared in this tool's schema; check the result before relying on these arguments: {}.",
             undeclared.join(", "),
-        ));
-    }
-
-    if report_unused {
-        let mut unused: Vec<String> = properties
-            .iter()
-            .filter(|(key, _)| !passed.contains(key.as_str()))
-            .filter_map(|(key, spec)| {
-                let description = spec
-                    .get("description")
-                    .and_then(serde_json::Value::as_str)?;
-                let default = spec
-                    .get("default")
-                    .map(|value| format!(", default {value}"))
-                    .unwrap_or_default();
-                let kind = spec
-                    .get("type")
-                    .and_then(serde_json::Value::as_str)
-                    .unwrap_or("any");
-                Some(format!("{key} ({kind}{default}): {description}"))
-            })
-            .collect();
-        if !unused.is_empty() {
-            let dropped = unused.len().saturating_sub(MAX_ADVISED_PARAMETERS);
-            unused.truncate(MAX_ADVISED_PARAMETERS);
-            let tail = if dropped > 0 {
-                format!("\n  (+{dropped} more)")
-            } else {
-                String::new()
-            };
-            lines.push(format!(
-                "Called without loading its schema. These documented parameters were omitted:\n  {}{}",
-                unused.join("\n  "),
-                tail,
-            ));
-        }
-    }
-
-    if lines.is_empty() {
-        return None;
-    }
-    // Only point at `tool_load` when the schema is genuinely still hidden; telling a model to load
-    // something it already loaded reads as noise and trains it to skim these.
-    if report_unused {
-        lines.push(format!(
-            "Call `tool_load` with \"{tool_name}\" for the full contract.",
-        ));
-    }
-    Some(lines.join("\n"))
+        )
+    })
 }
 
 /// `" Did you mean `a` or `b`?"` for a tool name that isn't registered, or `""` when nothing is
@@ -557,12 +509,11 @@ pub enum Admission {
 
 /// The one rule for whether a tool call runs, is submitted for approval, or is refused.
 ///
-/// Dispatch, the checkpoint, and the two registry meta-tools (`tool_search` and `tool_load`, which
-/// tell the model what a call would do before it makes one) all ask this, so no two doors can
-/// disagree. The level bounds what runs unattended and the approvals switch decides what happens
-/// at the edge of it. An approved call still runs *at the level*: the write fence and the shell's
-/// confinement read the same cell, so approval never widens reach, it only turns a refusal into a
-/// question.
+/// Asked by whatever runs a call and by whatever says beforehand what one would meet, so no two
+/// doors can disagree; for a tool in hand through [`ToolRegistry::admission_of`]. The level bounds
+/// what runs unattended and the approvals switch decides what happens at the edge of it. An
+/// approved call still runs *at the level*: the write fence and the shell's confinement read the
+/// same cell, so approval never widens reach, it only turns a refusal into a question.
 ///
 /// `unconfinable` is the door `Permission::allows` cannot provide for a tool Meka cannot confine.
 /// `allows` treats `workspace` and `unrestricted` as equal on purpose, so a tool requiring
@@ -572,7 +523,7 @@ pub enum Admission {
 /// a refusal otherwise, the way the shell refuses when its sandbox is unavailable: half a boundary
 /// reported as a whole one is worse than an error saying so. Only `workspace` promises a boundary
 /// it might fail to apply, so only there does the flag matter.
-pub fn admit_tool_call(
+pub(crate) fn admit_tool_call(
     name: &str,
     required: Permission,
     permission: Permission,
@@ -673,11 +624,11 @@ pub struct SpillHint {
     /// The name to spill under instead of the tool's own. MCP adapters set it so the entry is
     /// named `mcp_<server>_<remote_tool>`.
     pub name: Option<String>,
-    /// The tool bounded this result itself, against the
-    /// [`crate::context::ContextGauge`] when the window is known and at the inline bound
-    /// when it is not, so the spill pass leaves it inline however large. Only a tool that did so
-    /// may say so; an unbounded result over the bound would go out unbounded.
-    pub(crate) sized_to_context: bool,
+    /// The spill pass leaves this result inline however large. Only a tool that bounded the result
+    /// itself, against the [`crate::context::ContextGauge`] when the window is known and at the
+    /// inline bound when it is not, or one whose text the model has to be shown whole, may say so;
+    /// any other result over the bound would go out unbounded.
+    pub(crate) stays_inline: bool,
 }
 
 impl SpillHint {
@@ -685,7 +636,7 @@ impl SpillHint {
     pub(crate) fn under(name: String) -> Self {
         Self {
             name: Some(name),
-            sized_to_context: false,
+            stays_inline: false,
         }
     }
 
@@ -693,18 +644,25 @@ impl SpillHint {
     pub(crate) fn sized_to_context() -> Self {
         Self {
             name: None,
-            sized_to_context: true,
+            stays_inline: true,
         }
     }
 
-    /// A hint spilling under `name` when given, and saying the tool bounded its result when
-    /// `sized_to_context`, for a test above that builds a tool's output.
-    #[cfg(any(test, feature = "testing"))]
-    pub fn for_test(name: Option<String>, sized_to_context: bool) -> Self {
+    /// Never spill: the text is what shows the model a schema no request declares, and a preview in
+    /// its place would show none of it. Bounded by the batch a load takes, each schema as large as
+    /// its server made it, which is what the array would carry on a wire that appends.
+    pub(crate) fn shown_whole() -> Self {
         Self {
-            name,
-            sized_to_context,
+            name: None,
+            stays_inline: true,
         }
+    }
+
+    /// A hint spilling under `name` when given, and leaving the result inline when
+    /// `stays_inline`, for a test above that builds a tool's output.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn for_test(name: Option<String>, stays_inline: bool) -> Self {
+        Self { name, stays_inline }
     }
 }
 
@@ -928,7 +886,8 @@ pub trait Tool: Send + Sync {
     /// Whether this tool's result has to come back inline, so the `scratchpad` parameter does not
     /// redirect it. True for a tool whose result reports on what the model keeps: the scratchpad,
     /// where an entry the call named would take the place of what the call wrote, the checklist,
-    /// and the context. False, the default, for every other tool.
+    /// and the context; and for `tool_load` and `tool_search`, whose result is what the model loads
+    /// a tool by or picks one from. False, the default, for every other tool.
     fn keeps_result_inline(&self) -> bool {
         false
     }
@@ -1086,22 +1045,21 @@ pub async fn start_and_run_for_test(
     start_and_run(tool, input, context).await
 }
 
-/// The text of a tool result, concatenated, without a note Meka added to it. Images carry nothing
-/// a predicate can judge.
+/// The text of a tool result as every reader of one string reads it, without a note Meka added to
+/// it or an image, which carries nothing a predicate can judge.
 fn flatten_tool_text(output: &ToolOutput) -> String {
-    output
+    let judged: Vec<ToolResultContent> = output
         .content
         .iter()
-        .filter(|block| !matches!(block, ToolResultContent::HarnessNote { .. }))
-        .filter_map(|block| match block.wire_part() {
-            meka_base::conversation::ResultPart::Text(text) => Some(text),
-            meka_base::conversation::ResultPart::ToolReference(tool_name) => {
-                Some(std::borrow::Cow::Borrowed(tool_name))
-            }
-            meka_base::conversation::ResultPart::Image(_) => None,
+        .filter(|item| {
+            !matches!(
+                item,
+                ToolResultContent::HarnessNote { .. } | ToolResultContent::Image { .. }
+            )
         })
-        .collect::<Vec<_>>()
-        .concat()
+        .cloned()
+        .collect();
+    meka_base::conversation::ContentBlock::tool_result_text_content(&judged)
 }
 
 /// The argument of a built-in that is a program, and the language it is written in: what the
@@ -1301,7 +1259,7 @@ fn builtin_primary_key(name: &str) -> Option<&'static str> {
         "shell_execute" => "command",
         "skill_delete" | "skill_edit" | "skill_read" | "skill_write" => "name",
         "skill_search" => "pattern",
-        "tool_load" => "name",
+        "tool_call" | "tool_load" => "name",
         "tool_search" => "query",
         "web_fetch" => "url",
         _ => return None,

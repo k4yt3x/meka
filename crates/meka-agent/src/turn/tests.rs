@@ -4,6 +4,7 @@ use meka_base::{
 };
 use meka_provider::mock::text_round;
 use meka_store::inbox::NewInboxItem;
+use meka_tools::subagent::testing::binding_on;
 
 use super::*;
 use crate::{
@@ -14,7 +15,10 @@ use crate::{
         build_test_agent, call, checklist_call_round, complete_round, enqueue_later,
         register_checklist_tools, tool_round,
     },
-    tests::{REJECTION, alternating_turns, image_source, send_file_registry},
+    tests::{
+        REJECTION, alternating_turns, image_source, send_file_registry,
+        send_file_registry_without_a_loader,
+    },
 };
 
 /// A schedule's fire, due at `due_at` and fired half an hour later, standing for three
@@ -1381,10 +1385,10 @@ async fn a_conversation_read_at_a_turn_names_the_tools_it_called() {
     }]);
 }
 
-/// A tool the serving wire does not carry is refused at dispatch before it is reached, so it is
+/// A tool whose name the serving wire rejects is refused at dispatch before it is reached, so it is
 /// not a call the session made, live or read back from the conversation.
 #[tokio::test]
-async fn a_tool_the_wire_does_not_carry_is_never_called() {
+async fn a_tool_the_wire_rejects_is_never_called() {
     let (agent, provider, _store, _session) = agent_with_a_tool_on(
         MockProvider::from_rounds(vec![call_round("memory_read"), text_round("ok")])
             .rejecting("memory_read"),
@@ -9768,11 +9772,11 @@ fn send_file_round(input: serde_json::Value) -> Vec<meka_provider::mock::MockEve
     ]
 }
 
-/// A call of a tool the wire does not carry is refused at dispatch with the same sentence a
+/// A call of a tool whose name the wire rejects is refused at dispatch with the same sentence a
 /// load gives, and the tool does not run: a model that saw the schema on an earlier profile
 /// may still ask for it after the session moved.
 #[tokio::test]
-async fn a_call_of_a_tool_the_wire_does_not_carry_is_refused() {
+async fn a_call_of_a_tool_the_wire_rejects_is_refused() {
     use meka_provider::mock::{MockEvent, MockProvider, MockStopReason};
 
     let provider = Arc::new(
@@ -9790,15 +9794,7 @@ async fn a_call_of_a_tool_the_wire_does_not_carry_is_refused() {
         .rejecting("mcp__bridge__send_file"),
     );
     let registry = send_file_registry();
-    registry.publish_profile_for_test(&meka_provider::PublishedProfile::detached(
-        &meka_provider::ResolvedProfile {
-            provider: Arc::clone(&provider) as Arc<dyn meka_provider::Provider>,
-            profile: "test".to_string(),
-            context_window: 200_000,
-            vision: true,
-            max_output_tokens: None,
-        },
-    ));
+    registry.publish_profile_for_test(&binding_on(Arc::clone(&provider) as Arc<dyn Provider>));
     let (agent, _store) = agent_with_registry_for_test(provider, registry).await;
 
     let mut messages = Conversation::new();
@@ -9823,7 +9819,7 @@ async fn a_call_of_a_tool_the_wire_does_not_carry_is_refused() {
         })
         .collect();
     assert!(
-        results.contains(&meka_tools::not_carried_refusal("mcp__bridge__send_file")),
+        results.contains(&meka_tools::rejected_name_refusal("mcp__bridge__send_file")),
         "{results}"
     );
     assert!(
@@ -9832,24 +9828,208 @@ async fn a_call_of_a_tool_the_wire_does_not_carry_is_refused() {
     );
 }
 
-/// The whole case, end to end: a deferred tool is callable without `tool_load`, so a model
-/// working from the truncated `[Tool discovery]` summary takes a silently wrong default. The
-/// result has to say so, because the call itself succeeds and there is no error to read.
+/// The tool results a conversation holds, joined.
+fn tool_results(messages: &Conversation) -> String {
+    messages
+        .iter()
+        .flat_map(|message| message.content.iter())
+        .filter_map(|block| match block {
+            ContentBlock::ToolResult { content, .. } => {
+                Some(ContentBlock::tool_result_text_content(content))
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// The whole case, end to end, of a worker whose allow-list names a deferred tool and nothing that
+/// loads it: under every delivery the request declares the tool with its schema, the context
+/// lists it as available with no `[Tool discovery]` section, and a call of it by its own name
+/// runs with nothing asked first and nothing noted after.
 #[tokio::test]
-async fn blind_deferred_call_is_told_what_it_omitted() {
+async fn a_scope_that_names_a_deferred_tool_and_no_loader_is_sent_it_declared() {
+    use meka_provider::{
+        DeferredToolDelivery::{Appended, Indirect, Referenced, Searched},
+        mock::{MockEvent, MockProvider, MockStopReason},
+    };
+
+    for delivery in [Appended, Referenced, Searched, Indirect] {
+        let provider = Arc::new(
+            MockProvider::from_rounds(vec![
+                send_file_round(serde_json::json!({"path": "/tmp/a.png"})),
+                vec![
+                    MockEvent::Text {
+                        text: "sent".to_string(),
+                    },
+                    MockEvent::MessageEnd {
+                        stop_reason: MockStopReason::EndTurn,
+                    },
+                ],
+            ])
+            .delivering(delivery),
+        );
+        let registry = send_file_registry_without_a_loader(true);
+        registry.publish_profile_for_test(&binding_on(Arc::clone(&provider) as Arc<dyn Provider>));
+        let (agent, _store) =
+            agent_with_registry_for_test(Arc::clone(&provider) as Arc<dyn Provider>, registry)
+                .await;
+
+        let mut messages = Conversation::new();
+        agent
+            .run_turn(
+                &mut messages,
+                crate::TurnInput::from_parts("send the picture".to_string(), Vec::new())
+                    .expect("a prompt"),
+                crate::TurnCancellation::new(),
+            )
+            .await
+            .expect("turn succeeds");
+
+        let streams = provider.streams();
+        let opening = streams.first().expect("a request");
+        let declared = opening
+            .tools
+            .iter()
+            .find(|tool| tool.name == "mcp__bridge__send_file")
+            .unwrap_or_else(|| panic!("{delivery:?}: declared in the first request"));
+        assert!(
+            declared.parameters["properties"].get("as_photo").is_some(),
+            "{delivery:?}: with its schema"
+        );
+        assert!(
+            !opening.tools.iter().any(|tool| tool.name == "tool_call"),
+            "{delivery:?}: nothing is called through `tool_call`"
+        );
+        let context: String = opening
+            .messages
+            .iter()
+            .flat_map(|message| message.content.iter())
+            .filter_map(|block| block.model_text().map(|text| text.into_owned()))
+            .collect();
+        assert!(
+            context.contains("- **mcp__bridge__send_file**"),
+            "{delivery:?}: {context}"
+        );
+        assert!(
+            !context.contains("[Tool discovery]"),
+            "{delivery:?}: {context}"
+        );
+
+        let results = tool_results(&messages);
+        assert_eq!(results, "Sent (message id 1)", "{delivery:?}");
+    }
+}
+
+/// A call that loads and names a scratchpad entry still answers inline, whichever tool loads and
+/// whatever shows the model the schema: an entry in the answer's place would tell the model of a
+/// load the next request does not hold, or leave it a loaded tool it was never shown.
+#[tokio::test]
+async fn a_load_that_names_a_scratchpad_entry_still_loads() {
+    use meka_provider::{
+        DeferredToolDelivery::{Indirect, Referenced, Searched},
+        mock::MockProvider,
+    };
+    let target = "mcp__bridge__send_file";
+    let by_name = serde_json::json!({"name": target, "scratchpad": "found"});
+    for (door, delivery, input) in [
+        ("tool_load", Indirect, by_name.clone()),
+        ("tool_load", Referenced, by_name),
+        (
+            "tool_search",
+            Searched,
+            serde_json::json!({"names": [target], "scratchpad": "found"}),
+        ),
+        (
+            "tool_search",
+            Referenced,
+            serde_json::json!({"query": "send file", "scratchpad": "found"}),
+        ),
+    ] {
+        let provider: Arc<dyn Provider> = Arc::new(
+            MockProvider::from_rounds(vec![
+                tool_round(vec![call("load", door, input)]),
+                text_round("loaded"),
+            ])
+            .delivering(delivery),
+        );
+        let registry = send_file_registry();
+        registry.register_search_tool_for_test();
+        registry.publish_profile_for_test(&binding_on(Arc::clone(&provider)));
+        let (agent, store) = agent_with_registry_for_test(provider, registry).await;
+        let mut messages = Conversation::new();
+        agent
+            .run_turn(
+                &mut messages,
+                crate::TurnInput::from_parts("load it".to_string(), Vec::new()).expect("a prompt"),
+                crate::TurnCancellation::new(),
+            )
+            .await
+            .expect("turn succeeds");
+
+        assert_eq!(
+            meka_tools::load_tool::loaded_tool_names(&messages, delivery),
+            [target],
+            "{door} on {delivery:?}: what the next request takes as loaded"
+        );
+        let results = tool_results(&messages);
+        assert_eq!(
+            results.contains("\"as_photo\""),
+            delivery == Indirect,
+            "{door} on {delivery:?}: the schema is in the text where the text shows it: {results}"
+        );
+        let session = agent.cells().session_id.get().expect("the turn's session");
+        let entries = store.list_scratchpad_entries(session).await.expect("read");
+        assert!(entries.is_empty(), "{door} on {delivery:?}: {entries:?}");
+    }
+}
+
+/// A deferred tool called before it is loaded is refused with the tool to load it by, and a load
+/// in the same message as the call does not save it: the model wrote the call before it read
+/// the schema. The round after the load, the same call runs, with nothing to advise.
+#[tokio::test]
+async fn a_load_and_its_call_in_one_message_refuses_the_call_and_the_next_round_runs_it() {
     use meka_provider::mock::{MockEvent, MockProvider, MockStopReason};
 
-    let provider = Arc::new(MockProvider::from_rounds(vec![
-        send_file_round(serde_json::json!({"path": "/tmp/a.png"})),
-        vec![
-            MockEvent::Text {
-                text: "sent".to_string(),
+    let call = |id: &str| {
+        [
+            MockEvent::ToolUseStart {
+                id: id.to_string(),
+                name: "mcp__bridge__send_file".to_string(),
             },
-            MockEvent::MessageEnd {
-                stop_reason: MockStopReason::EndTurn,
+            MockEvent::ToolUseEnd {
+                input: serde_json::json!({"path": "/tmp/a.png"}),
             },
-        ],
-    ]));
+        ]
+    };
+    let ends_on_tools = || MockEvent::MessageEnd {
+        stop_reason: MockStopReason::ToolUse,
+    };
+    let together: Vec<MockEvent> = [
+        MockEvent::ToolUseStart {
+            id: "load-1".to_string(),
+            name: meka_provider::LOAD_TOOL_NAME.to_string(),
+        },
+        MockEvent::ToolUseEnd {
+            input: serde_json::json!({"name": "mcp__bridge__send_file"}),
+        },
+    ]
+    .into_iter()
+    .chain(call("call-1"))
+    .chain([ends_on_tools()])
+    .collect();
+    let after: Vec<MockEvent> = call("call-2")
+        .into_iter()
+        .chain([ends_on_tools()])
+        .collect();
+    let provider = Arc::new(MockProvider::from_rounds(vec![together, after, vec![
+        MockEvent::Text {
+            text: "sent".to_string(),
+        },
+        MockEvent::MessageEnd {
+            stop_reason: MockStopReason::EndTurn,
+        },
+    ]]));
     let (agent, _store) = agent_with_registry_for_test(provider, send_file_registry()).await;
 
     let mut messages = Conversation::new();
@@ -9863,20 +10043,38 @@ async fn blind_deferred_call_is_told_what_it_omitted() {
         .await
         .expect("turn succeeds");
 
-    let results: String = messages
-        .iter()
-        .flat_map(|message| message.content.iter())
-        .filter_map(|block| match block {
-            ContentBlock::ToolResult { content, .. } => {
-                Some(ContentBlock::tool_result_text_content(content))
-            }
-            _ => None,
-        })
-        .collect();
-
-    assert!(results.contains("Sent (message id 1)"), "{results}");
-    assert!(results.contains("as_photo"), "the omitted flag: {results}");
-    assert!(results.contains("tool_load"), "{results}");
+    let result_of = |id: &str| {
+        messages
+            .iter()
+            .flat_map(|message| message.content.iter())
+            .find_map(|block| match block {
+                ContentBlock::ToolResult {
+                    tool_use_id,
+                    content,
+                    is_error,
+                    ..
+                } if tool_use_id == id => {
+                    Some((ContentBlock::tool_result_text_content(content), *is_error))
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("a result for {id}"))
+    };
+    let (loaded, failed) = result_of("load-1");
+    assert!(
+        !failed && loaded.contains("# mcp__bridge__send_file"),
+        "{loaded}"
+    );
+    let (refused, failed) = result_of("call-1");
+    assert!(failed, "{refused}");
+    assert!(
+        refused.contains("'mcp__bridge__send_file' is a deferred tool")
+            && refused.contains("`tool_load` first"),
+        "{refused}"
+    );
+    let (ran, failed) = result_of("call-2");
+    assert!(!failed, "{ran}");
+    assert_eq!(ran, "Sent (message id 1)");
 }
 
 /// A thinking block that carries no text still has to announce that it ended.
@@ -13631,4 +13829,239 @@ async fn a_rejection_after_a_prompt_withdrawn_past_an_accepted_request_is_still_
              is degraded and the turn goes on: {outcome:?}"
         );
     }
+}
+
+/// The whole case on a profile that calls deferred tools indirectly: the model loads a tool and
+/// calls it through `tool_call`, and every request of the turn carries the same array, with the
+/// three discovery tools the registry holds and never the loaded tool. The load answers with the
+/// schema as text and promises none in a request, the context block says what calls the tool,
+/// and the call, of a tool loaded, runs with no advisory. On a profile that appends, the same
+/// load puts the tool in the array and `tool_call` is nowhere.
+#[tokio::test]
+async fn an_indirect_profile_loads_and_calls_a_deferred_tool_with_the_array_as_it_was() {
+    use meka_provider::DeferredToolDelivery;
+
+    async fn turn_on(delivery: DeferredToolDelivery) -> Vec<meka_provider::mock::StreamRequest> {
+        let provider = Arc::new(
+            MockProvider::from_rounds(vec![
+                tool_round(vec![call(
+                    "call-load",
+                    "tool_load",
+                    serde_json::json!({"name": "mcp__bridge__send_file"}),
+                )]),
+                tool_round(vec![call(
+                    "call-send",
+                    "tool_call",
+                    serde_json::json!({
+                        "name": "mcp__bridge__send_file",
+                        "arguments": {"path": "/tmp/a.png"},
+                    }),
+                )]),
+                text_round("done"),
+            ])
+            .delivering(delivery),
+        );
+        let registry = send_file_registry();
+        registry.register_call_tool_for_test();
+        registry.publish_profile_for_test(&binding_on(Arc::clone(&provider) as Arc<dyn Provider>));
+        let (agent, _store) =
+            agent_with_registry_for_test(Arc::clone(&provider) as Arc<dyn Provider>, registry)
+                .await;
+        let mut messages = Conversation::new();
+        agent
+            .run_turn(
+                &mut messages,
+                crate::TurnInput::from_parts("send it".to_string(), Vec::new()).expect("a prompt"),
+                crate::TurnCancellation::new(),
+            )
+            .await
+            .expect("the turn runs");
+        provider.streams()
+    }
+    let names = |request: &meka_provider::mock::StreamRequest| -> Vec<String> {
+        request.tools.iter().map(|tool| tool.name.clone()).collect()
+    };
+    let said = |request: &meka_provider::mock::StreamRequest| -> String {
+        request
+            .messages
+            .iter()
+            .flat_map(|message| message.content.iter())
+            .filter_map(|block| match block {
+                ContentBlock::ToolResult { content, .. } => {
+                    Some(ContentBlock::tool_result_text_content(content))
+                }
+                other => other.model_text().map(|text| text.into_owned()),
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+
+    let indirect = turn_on(DeferredToolDelivery::Indirect).await;
+    let [opening, after_the_load, after_the_call] = indirect.as_slice() else {
+        panic!("three requests: {}", indirect.len());
+    };
+    assert_eq!(names(opening), [
+        "context_replace",
+        "tool_load",
+        "tool_call"
+    ]);
+    assert_eq!(names(after_the_load), names(opening));
+    assert_eq!(names(after_the_call), names(opening));
+    let context = said(opening);
+    assert!(context.contains("- **tool_call**"), "{context}");
+    assert!(
+        context.contains("then call it through `tool_call`"),
+        "{context}"
+    );
+    // The load's own answer, apart from the context block, which names `tool_call` on every
+    // request.
+    let loaded = after_the_load
+        .messages
+        .iter()
+        .flat_map(|message| message.content.iter())
+        .find_map(|block| match block {
+            ContentBlock::ToolResult {
+                tool_use_id,
+                content,
+                ..
+            } if tool_use_id == "call-load" => {
+                Some(ContentBlock::tool_result_text_content(content))
+            }
+            _ => None,
+        })
+        .expect("the load's result");
+    assert!(
+        loaded.contains("## Schema") && loaded.contains("\"as_photo\""),
+        "{loaded}"
+    );
+    assert!(
+        !loaded.contains("next model request") && !loaded.contains("tool_call"),
+        "the schema stays text, and how the tool is called is the discovery text's to say: \
+         {loaded}"
+    );
+    let called = said(after_the_call);
+    assert!(called.contains("Sent (message id 1)"), "{called}");
+
+    let appended = turn_on(DeferredToolDelivery::Appended).await;
+    assert_eq!(names(&appended[0]), ["context_replace", "tool_load"]);
+    assert_eq!(names(&appended[1]), [
+        "context_replace",
+        "tool_load",
+        "mcp__bridge__send_file"
+    ]);
+    assert!(!said(&appended[0]).contains("tool_call"));
+}
+
+/// A deferred tool whose schema alone runs past the bound a tool result keeps inline.
+struct WideSchema;
+
+#[async_trait::async_trait]
+impl meka_tools::Tool for WideSchema {
+    fn definition(&self) -> meka_provider::ToolDefinition {
+        meka_provider::ToolDefinition {
+            name: "mcp__bridge__wide".to_string(),
+            description: "Takes one wide argument.".to_string(),
+            parameters: serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "wide": {
+                        "type": "string",
+                        "description": "w".repeat(meka_base::conversation::MAX_INLINE_RESULT_BYTES),
+                    },
+                    "last_property": {"type": "string"},
+                },
+            }),
+            ..Default::default()
+        }
+    }
+
+    fn required_permission(&self) -> meka_base::permission::Permission {
+        meka_base::permission::Permission::Read
+    }
+
+    async fn execute(
+        &self,
+        _input: serde_json::Value,
+        _context: meka_tools::ToolContext,
+    ) -> Result<meka_tools::ToolOutput> {
+        Ok(meka_tools::ToolOutput::text("ran wide".to_string(), false))
+    }
+}
+
+/// Where the text a load answers with is the schema, that text stays whole in the conversation
+/// however large it is and whatever entry the call named: a preview or a note of where it went
+/// would show the model no schema, and the tool would count as loaded all the same. The call
+/// through `tool_call` that follows runs, on a schema the model was shown to its end.
+#[tokio::test]
+async fn a_load_s_schema_stays_whole_in_the_conversation_where_no_request_declares_the_tool() {
+    let provider = Arc::new(
+        MockProvider::from_rounds(vec![
+            tool_round(vec![call(
+                "call-load",
+                "tool_load",
+                serde_json::json!({"name": "mcp__bridge__wide", "scratchpad": "schemas"}),
+            )]),
+            tool_round(vec![call(
+                "call-wide",
+                "tool_call",
+                serde_json::json!({"name": "mcp__bridge__wide", "arguments": {}}),
+            )]),
+            text_round("done"),
+        ])
+        .delivering(meka_provider::DeferredToolDelivery::Indirect),
+    );
+    let registry = meka_tools::ToolRegistry::for_test(vec![Arc::new(WideSchema)]);
+    registry.register_load_tool_for_test();
+    registry.register_call_tool_for_test();
+    registry.mark_deferred_for_test("mcp__bridge__wide");
+    registry.publish_profile_for_test(&binding_on(Arc::clone(&provider) as Arc<dyn Provider>));
+    let (agent, _store) =
+        agent_with_registry_for_test(Arc::clone(&provider) as Arc<dyn Provider>, registry).await;
+    let mut messages = Conversation::new();
+    agent
+        .run_turn(
+            &mut messages,
+            crate::TurnInput::from_parts("use it".to_string(), Vec::new()).expect("a prompt"),
+            crate::TurnCancellation::new(),
+        )
+        .await
+        .expect("the turn runs");
+
+    let result_of = |id: &str| {
+        messages
+            .as_slice()
+            .iter()
+            .flat_map(|message| message.content.iter())
+            .find_map(|block| match block {
+                ContentBlock::ToolResult {
+                    tool_use_id,
+                    content,
+                    is_error,
+                    ..
+                } if tool_use_id == id => Some((content.clone(), *is_error)),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("the result of {id}"))
+    };
+    let (load, failed) = result_of("call-load");
+    assert!(!failed, "{load:?}");
+    assert!(
+        load.iter().all(|item| !matches!(
+            item,
+            meka_base::conversation::ToolResultContent::LargeOutput { .. }
+        )),
+        "no preview stands in for the schema"
+    );
+    let shown = ContentBlock::tool_result_text_content(&load);
+    assert!(
+        shown.len() > meka_base::conversation::MAX_INLINE_RESULT_BYTES
+            && shown.contains("\"last_property\""),
+        "the schema is shown to its end: {} bytes",
+        shown.len()
+    );
+    let (call, failed) = result_of("call-wide");
+    assert!(
+        !failed && ContentBlock::tool_result_text_content(&call).contains("ran wide"),
+        "{call:?}"
+    );
 }

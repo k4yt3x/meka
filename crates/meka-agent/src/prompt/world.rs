@@ -53,9 +53,8 @@ pub(super) fn render_world_state_full(current: &WorldSnapshot) -> String {
         sections.push(out);
     }
 
-    let discovery = render_tool_discovery(&catalog, current.loads_by_search);
-    if !discovery.is_empty() {
-        sections.push(discovery);
+    if let Some(usage) = &current.deferred_tool_usage {
+        sections.push(render_tool_discovery(&catalog, usage));
     }
 
     // Skips alone are enough to render the section, for the reason `[Memory]` gives just below.
@@ -767,7 +766,8 @@ pub(super) fn render_world_state_diff(current: &WorldSnapshot, previous: &WorldS
     // A tool whose name and callability both held still but whose facts moved underneath: an MCP
     // server reconnecting with a reworded description for the same tool. Without this bucket the
     // snapshot would advance while nothing was said, leaving the model working from a stale
-    // summary for the rest of the session.
+    // summary for the rest of the session. Of an active tool only the level can move here: the
+    // snapshot keeps it no summary, and the request states its description.
     let restated: Vec<(&String, &Facts)> = current
         .tools
         .iter()
@@ -810,17 +810,23 @@ pub(super) fn render_world_state_diff(current: &WorldSnapshot, previous: &WorldS
     ) {
         lines.push(line);
     }
-    let new_deferred_lead = format!(
-        "- New deferred tools (use `{}` for schemas): ",
-        load_door(current.loads_by_search)
-    );
     if let Some(line) = tool_change_line(
-        &new_deferred_lead,
+        "- New deferred tools: ",
         &described(&newly_deferred),
         &named(&newly_deferred),
         searchable,
     ) {
         lines.push(line);
+    }
+    // How a deferred tool is loaded and called is said once, in the discovery text, and the
+    // older sentence stands in the model's context until it is told otherwise: a session moved
+    // onto another profile keeps calling the tool the first one named. With nothing deferred
+    // any longer there is no sentence to say, and the lines here name the tools that left or
+    // whose schemas the request now declares.
+    if current.deferred_tool_usage != previous.deferred_tool_usage
+        && let Some(usage) = &current.deferred_tool_usage
+    {
+        lines.push(format!("- Deferred tools are now used this way: {usage}"));
     }
     let departed: Vec<String> = gone.iter().map(|name| format!("`{name}`")).collect();
     if let Some(line) = tool_change_line(

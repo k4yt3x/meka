@@ -87,6 +87,7 @@ impl Schedules {
                 store,
                 level,
                 assembly.gate_tools.as_deref(),
+                None,
                 config.max_schedules,
                 new,
             )

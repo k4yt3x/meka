@@ -792,10 +792,10 @@ impl Provider for ClaudeSubscriptionProvider {
     }
 
     fn deferred_tool_delivery(&self) -> crate::DeferredToolDelivery {
-        match self.deferred_tools {
-            meka_base::config::DeferredTools::Native => crate::DeferredToolDelivery::Referenced,
-            meka_base::config::DeferredTools::Append => crate::DeferredToolDelivery::Appended,
-        }
+        crate::DeferredToolDelivery::of(
+            self.deferred_tools,
+            crate::DeferredToolDelivery::Referenced,
+        )
     }
 
     /// The endpoint answers a request declaring a tool named `mcp_<x>` with 400 "You're out of

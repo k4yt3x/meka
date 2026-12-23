@@ -204,33 +204,44 @@ fn a_cache_control_flag_is_kept_only_where_it_is_read() {
     }
 }
 
-/// Chat Completions and Cloud Code load a tool through the array alone, so the flag is refused
-/// there and kept on the five backends whose endpoint has a way of its own.
+/// Chat Completions and Cloud Code load a tool through the array alone, so `--deferred-tools
+/// native` is refused there ahead of any prompt, naming the profile and the backend, and kept on
+/// the five backends whose endpoint has a way of its own; `indirect` is kept on all seven.
 #[test]
-fn a_deferred_tools_flag_is_refused_only_where_the_wire_declares_none() {
+fn a_native_deferred_tools_flag_is_refused_only_where_there_is_no_mechanism() {
     for backend in config::Backend::ALL {
-        let flags = ProfileTuning {
-            deferred_tools: Some(config::DeferredTools::Native),
-            thinking: backend
-                .takes_thinking()
-                .then_some(config::ThinkingMode::Off),
-            context_window: Some(1_024),
-            effort: backend
-                .reads_profile_key("effort")
-                .then(|| "low".to_string()),
-            ..Default::default()
+        let resolve = |setting: config::DeferredTools| {
+            let flags = ProfileTuning {
+                deferred_tools: Some(setting),
+                thinking: backend
+                    .takes_thinking()
+                    .then_some(config::ThinkingMode::Off),
+                context_window: Some(1_024),
+                effort: backend
+                    .reads_profile_key("effort")
+                    .then(|| "low".to_string()),
+                ..Default::default()
+            };
+            // Every prompted setting is pinned, so this returns before any prompt: no stdin.
+            resolve_tuning(flags, backend, "work", None, None)
+                .map(|tuning| tuning.deferred_tools)
+                .map_err(|error| error.to_string())
         };
-        let resolved = resolve_tuning(flags, backend, "work", None, None);
-        if matches!(
-            backend,
-            config::Backend::OpenAiChatCompletions | config::Backend::GoogleAiSubscription
-        ) {
-            assert!(resolved.is_err(), "{backend} kept a flag it never sends");
+        assert_eq!(
+            resolve(config::DeferredTools::Indirect),
+            Ok(Some(config::DeferredTools::Indirect)),
+            "{backend}"
+        );
+        let native = resolve(config::DeferredTools::Native);
+        if backend.loads_deferred_tools_natively() {
+            assert_eq!(native, Ok(Some(config::DeferredTools::Native)), "{backend}");
         } else {
-            assert_eq!(
-                resolved.expect("read").deferred_tools,
-                Some(config::DeferredTools::Native),
-                "{backend}"
+            let refusal = native.expect_err("no mechanism to ask for");
+            assert!(
+                ["profile 'work'", "'native'", backend.name()]
+                    .iter()
+                    .all(|said| refusal.contains(said)),
+                "{backend}: {refusal}"
             );
         }
     }

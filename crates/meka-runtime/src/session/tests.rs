@@ -570,6 +570,14 @@ impl Setup {
             for (server, eager, deferred) in &self.listed {
                 publish(manager, server, eager, deferred).await;
             }
+            // What leaves a listed tool deferred to the model rather than withheld from it.
+            if self
+                .listed
+                .iter()
+                .any(|(_, _, deferred)| !deferred.is_empty())
+            {
+                agent.tool_registry().register_load_tool_for_test();
+            }
             let subscription = meka_tools::mcp_adapter::attach_session_registry(
                 manager,
                 agent.tool_registry().clone(),

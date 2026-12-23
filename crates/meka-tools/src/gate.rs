@@ -13,6 +13,10 @@ use super::*;
 /// Built once per host and shared by every schedule, which is why it holds the config slice rather
 /// than a prebuilt registry: the registry cannot be shared, because the cwd belongs to the
 /// schedule.
+///
+/// So a tool the session is not shown resolves here as any other does. What the agent of a session
+/// may name in a gate is its registry's to say, which `schedule_create` asks before a gate is
+/// written.
 pub struct GateToolset {
     pub(super) mcp: Option<std::sync::Arc<meka_mcp::McpClientManager>>,
     pub(super) core: crate::session::CoreMaterials,
@@ -156,6 +160,10 @@ impl meka_base::schedule::GateTools for GateToolset {
             Some(manager) => futures::executor::block_on(manager.server_is_still_connecting(name)),
             None => false,
         }
+    }
+
+    fn stands_for_another(&self, name: &str) -> bool {
+        name == CALL_TOOL_NAME
     }
 
     async fn call(

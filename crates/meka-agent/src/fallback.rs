@@ -180,25 +180,28 @@ impl Agent {
     /// tier that guarantees the window shrinks, so refusing to send would leave a `/compact` the
     /// user just pressed Ctrl+C on with the window as full as before.
     /// `a_stop_during_the_summary_of_a_compaction_a_person_asked_for_does_not_cut_it` pins it.
+    ///
+    /// Answers with the reply and, where a fallback served it, the tools that request carried in
+    /// place of `request`'s own, which its calls are held to.
     pub(super) async fn complete_with_retry(
         &self,
         what: &str,
         request: CompletionRequest<'_>,
         // The tools to send once a fallback binds another profile, whose wire may carry another
         // set, or carry its deferred tools another way; `None` for a request that carries none.
-        rebuild: Option<&(dyn Fn() -> meka_tools::ActiveTools + Sync)>,
+        rebuild: Option<&(dyn Fn() -> super::turn::RequestTools + Sync)>,
         cancellation: &CancellationToken,
         attempt_cancellation: &CancellationToken,
-    ) -> Result<meka_provider::Completion> {
+    ) -> Result<(meka_provider::Completion, Option<super::turn::RequestTools>)> {
         let mut started = tokio::time::Instant::now();
         let mut retries = 0_u32;
-        let mut rebuilt: Option<meka_tools::ActiveTools> = None;
+        let mut rebuilt: Option<super::turn::RequestTools> = None;
         loop {
             let provider: Arc<dyn meka_provider::Provider> = self.provider();
             let attempt = match &rebuilt {
-                Some(active) => CompletionRequest {
-                    tools: &active.definitions,
-                    deferred_tools: &active.deferred_definitions,
+                Some(tools) => CompletionRequest {
+                    tools: &tools.active.definitions,
+                    deferred_tools: &tools.active.deferred_definitions,
                     ..request.clone()
                 },
                 None => request.clone(),
@@ -210,7 +213,7 @@ impl Agent {
             {
                 Ok(completed) => {
                     self.providers.mark_available(&self.profile());
-                    return Ok(completed);
+                    return Ok((completed, rebuilt));
                 }
                 Err(error) => {
                     let Some(delay) =

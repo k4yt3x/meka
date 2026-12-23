@@ -232,6 +232,10 @@ pub(crate) struct GoogleAiSubscriptionProvider {
     max_output_tokens: Option<u64>,
     /// See [`meka_base::config::ProfileConfig::max_request_bytes`]; unset means no ceiling here.
     max_request_bytes: Option<usize>,
+    /// See `ProfileConfig::deferred_tools`: whether a loaded tool joins the array or is called
+    /// through `tool_call`. Cloud Code's `generateContent` has no mechanism of its own, so
+    /// `native` is refused when the profile is read.
+    deferred_tools: meka_base::config::DeferredTools,
     /// The account's project and plan, asked once.
     code_assist: tokio::sync::OnceCell<CodeAssist>,
     /// The profile's model as the account's roster lists it, asked once.
@@ -251,6 +255,7 @@ impl GoogleAiSubscriptionProvider {
             token_store,
             max_output_tokens,
             max_request_bytes,
+            deferred_tools,
             account_session,
             ..
         } = settings;
@@ -272,6 +277,7 @@ impl GoogleAiSubscriptionProvider {
             userinfo_url: USERINFO_URL.to_string(),
             max_output_tokens,
             max_request_bytes,
+            deferred_tools,
             code_assist: tokio::sync::OnceCell::new(),
             roster_model: tokio::sync::OnceCell::new(),
         })
@@ -684,6 +690,10 @@ impl crate::credential::RefreshesCredential for GoogleAiSubscriptionProvider {
 impl Provider for GoogleAiSubscriptionProvider {
     fn model(&self) -> Option<&str> {
         Some(&self.model)
+    }
+
+    fn deferred_tool_delivery(&self) -> crate::DeferredToolDelivery {
+        crate::DeferredToolDelivery::of(self.deferred_tools, crate::DeferredToolDelivery::Appended)
     }
 
     /// A whole reply is the stream aggregated: the client asks Cloud Code for a stream alone.

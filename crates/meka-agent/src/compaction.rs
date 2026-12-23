@@ -953,26 +953,23 @@ impl Agent {
         }
         context_message.push(']');
 
-        // Snapshot the deferred-tool active set before compaction so the `CompactBoundary` event
-        // carries it forward; otherwise tools the model loaded pre-compaction would silently drop
-        // out of the active set on the next turn.
+        // Snapshot every load the log holds, so the `CompactBoundary` event carries them forward:
+        // a wire that appends declares a loaded tool whatever became of its exchange, and after
+        // the boundary the snapshot is all the log knows of the loads before it.
         //
-        // Read from the events, like the per-turn active set, and not from the materialized slice:
-        // a slice scan sees only `tool_load` exchanges still standing in the current view, and
+        // Read from the events and not from the materialized slice: a slice scan sees only
+        // `tool_load` exchanges still standing in the current view, and
         // `DegradeTier::ToolExchanges` empties a refused call in place while a previous compaction
         // replaces everything before it with a summary that names nothing. A short snapshot would
         // be made permanent by `prune_compacted_events`.
         //
-        // Recorded as an appending wire reads the log whatever this profile's wire does: a reader
-        // on a declaring wire forgets the snapshot at the boundary anyway, and a session moved
-        // onto an appending profile later needs every load the log knows.
+        // Recorded whatever this profile's wire does: every other wire reads its loads off the
+        // view and never asks for the snapshot, and a session moved onto an appending profile
+        // later needs every load the log knows.
         let loaded_tools_snapshot: std::collections::BTreeSet<String> =
-            meka_tools::load_tool::extract_loaded_tool_names_from_events(
-                messages.events(),
-                meka_provider::DeferredToolDelivery::Appended,
-            )
-            .into_iter()
-            .collect();
+            meka_tools::load_tool::loaded_in_the_log(messages)
+                .into_iter()
+                .collect();
 
         // The last point before the window is destroyed, and the one that catches an interrupt
         // arriving once the summary is written, past the checks before it and the summarizer's
@@ -1253,7 +1250,7 @@ impl Agent {
         // The request carries what the turn's own builder sends from the same loaded set, so its
         // prefix is the turn's and the prompt cache holds. The checkpoint's allow-list is narrower
         // and is enforced at dispatch, through `admitted`.
-        let rebuild = || self.request_tools(messages.events()).1;
+        let rebuild = || self.request_tools(messages);
         let admitted: std::collections::HashMap<String, Arc<dyn meka_tools::Tool>> = self
             .tool_registry
             .checkpoint_tools(
@@ -1305,7 +1302,7 @@ impl Agent {
                 return Ok(None);
             }
             // Read per round, so a round after a fallback carries what the serving wire does.
-            let (loaded, active) = self.request_tools(messages.events());
+            let tools = self.request_tools(messages);
             let completed = loop {
                 match self
                     .complete_with_retry(
@@ -1313,9 +1310,9 @@ impl Agent {
                         CompletionRequest::new(
                             &system_prompt,
                             &checkpoint_messages,
-                            &active.definitions,
+                            &tools.active.definitions,
                         )
-                        .declaring(&active.deferred_definitions)
+                        .with_deferred_tools(&tools.active.deferred_definitions)
                         .attributed(meka_provider::Attribution {
                             tools_used: self.session_stats.tools_used(),
                             ..attribution.clone()
@@ -1326,7 +1323,9 @@ impl Agent {
                     )
                     .await
                 {
-                    Ok(completed) => break completed,
+                    // The tools a fallback was sent are not kept: a checkpoint's calls are of
+                    // its own allow-list, which holds no deferred tool to be loaded first.
+                    Ok((completed, _)) => break completed,
                     // A stop that landed on the reply itself rather than between rounds: the same
                     // outcome as the check above, for the same reason.
                     Err(MekaError::Interrupted) => {
@@ -1440,7 +1439,6 @@ impl Agent {
                                     input: &input,
                                     unparsed: unparsed.as_ref(),
                                 },
-                                &loaded,
                                 &attribution,
                                 cancellation.clone(),
                                 door,
@@ -1625,7 +1623,7 @@ impl Agent {
                              thinking"
                         );
                     }
-                    completed => break completed,
+                    completed => break completed.map(|(completed, _)| completed),
                 }
             };
             let meka_provider::Completion {
@@ -1759,7 +1757,7 @@ impl Agent {
             &live,
             permission,
             &entries,
-            &prompt::AvailableTools::new(self.tool_registry.registered_tool_names()),
+            &prompt::AvailableTools::new(self.tool_registry.offered_tool_names()),
         )
     }
 }

@@ -133,7 +133,7 @@ fn the_reserved_fields_are_what_the_builder_writes() {
         .parameters(crate::parameters_for_test()),
     )
     .expect("build test provider");
-    let tools = [tool("read")];
+    let tools = [tool(crate::SEARCH_TOOL_NAME), tool("read")];
     let deferred = [tool("mcp__kv__probe")];
     let body = provider.build_body("s", &[Message::user("hi")], &tools, &deferred);
     assert_eq!(body["tools"][0]["type"], "tool_search", "{body}");
@@ -141,8 +141,8 @@ fn the_reserved_fields_are_what_the_builder_writes() {
 }
 
 /// The profile's `deferred_tools` decides how a load is carried: `native` through the endpoint's
-/// own search item, which the request then declares in place of the deferred tools, `append`
-/// through the array, which then holds what it is handed and nothing else.
+/// own search item, which the request then declares the `tool_search` it is handed as, `append`
+/// through the array, which then holds what it is handed as functions and nothing else.
 #[test]
 fn the_profile_s_deferred_tools_decides_how_a_load_is_carried() {
     use meka_base::config::DeferredTools;
@@ -158,7 +158,7 @@ fn the_profile_s_deferred_tools_decides_how_a_load_is_carried() {
         )
         .expect("build test provider")
     };
-    let tools = [tool("read")];
+    let tools = [tool(crate::SEARCH_TOOL_NAME), tool("read")];
     let deferred = [tool("mcp__kv__probe")];
     let declared = |provider: &GeminiInteractionsProvider| -> Vec<String> {
         let body = provider.build_body("", &[Message::user("hi")], &tools, &deferred);
@@ -185,7 +185,10 @@ fn the_profile_s_deferred_tools_decides_how_a_load_is_carried() {
         append.deferred_tool_delivery(),
         crate::DeferredToolDelivery::Appended
     );
-    assert_eq!(declared(&append), [r#""function":"read""#]);
+    assert_eq!(declared(&append), [
+        r#""function":"tool_search""#,
+        r#""function":"read""#
+    ]);
 
     // A stated ceiling builds the body on its own path, which is handed the deferred tools too.
     let mut capped = carrying(DeferredTools::Native);
@@ -539,7 +542,8 @@ async fn a_loaded_tool_past_the_name_cap_is_declared_and_called_under_its_cut_na
     ];
     let reply = provider
         .complete(
-            CompletionRequest::new("", &history, &[]).declaring(&deferred),
+            CompletionRequest::new("", &history, &[tool(crate::SEARCH_TOOL_NAME)])
+                .with_deferred_tools(&deferred),
             CancellationToken::new(),
         )
         .await

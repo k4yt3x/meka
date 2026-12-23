@@ -157,10 +157,7 @@ impl Provider for GeminiInteractionsProvider {
     }
 
     fn deferred_tool_delivery(&self) -> crate::DeferredToolDelivery {
-        match self.deferred_tools {
-            meka_base::config::DeferredTools::Native => crate::DeferredToolDelivery::Searched,
-            meka_base::config::DeferredTools::Append => crate::DeferredToolDelivery::Appended,
-        }
+        crate::DeferredToolDelivery::of(self.deferred_tools, crate::DeferredToolDelivery::Searched)
     }
 
     /// A whole reply is the stream aggregated: the request is always streamed, so this backend

@@ -74,10 +74,12 @@ the client labels its own, and nothing more about them has been tested.
 On a profile: `model`, [`max_output_tokens`](../configuration/config-file.md#max_output_tokens)
 (unset, the request carries the roster's cap for the model),
 [`max_request_bytes`](../configuration/config-file.md#max_request_bytes), `context_window`,
-`vision` and `fallbacks`. Not `effort`, not
-[`parameters`](../configuration/config-file.md#parameters) (the request is the client's, against
-an endpoint that cannot vary), and not `deferred_tools`: this wire has no deferred declaration,
-so a loaded tool joins `tools` on the next request.
+`vision`, `fallbacks` and [`deferred_tools`](../configuration/config-file.md#deferred_tools).
+Not `effort`, and not [`parameters`](../configuration/config-file.md#parameters) (the request is
+the client's, against an endpoint that cannot vary). This wire has no deferred declaration, so
+`deferred_tools` takes `append`, the default, under which a loaded tool joins `tools` on the next
+request, or `indirect`, under which the array never changes and a loaded tool is called through
+`tool_call`; `native` is refused.
 
 On an account: `base_url`, and the two OAuth overrides, `client_id` and `oauth_token_url`. A tool
 name may be up to 64 bytes here; a longer one is cut, as on the other backends.

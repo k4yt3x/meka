@@ -991,7 +991,7 @@ retention = "90d"
 fn load_warns_about_each_stated_key_the_backend_never_sends() {
     let file: ConfigFile = toml::from_str(
         "[accounts.chat]\nbackend = \"openai-chat-completions\"\n\n[profiles.inert]\naccount = \
-             \"chat\"\nmodel = \"m\"\ndeferred_tools = \"native\"\ncyber_access_program = \
+             \"chat\"\nmodel = \"m\"\nreasoning_summary = true\ncyber_access_program = \
              \"daybreak_blue\"\n\n[profiles.blank]\naccount = \"chat\"\nmodel = \
              \"m\"\ncyber_access_program = \" \"\n",
     )
@@ -999,7 +999,7 @@ fn load_warns_about_each_stated_key_the_backend_never_sends() {
     let captured = crate::streams::capture::capture_logs(tracing::Level::WARN);
     warn_about_inert_profile_keys(&file.accounts, &file.profiles);
     let logged = captured.logged();
-    for key in ["deferred_tools", "cyber_access_program"] {
+    for key in ["reasoning_summary", "cyber_access_program"] {
         assert!(
             logged.contains(&format!("profile 'inert' sets `{key}`")),
             "{logged}"
@@ -1009,7 +1009,8 @@ fn load_warns_about_each_stated_key_the_backend_never_sends() {
 }
 
 /// Unset, the key takes the endpoint's answer: native where the endpoint is fixed or official,
-/// append behind a `base_url`, and Chat Completions and Cloud Code never read it at all.
+/// append behind a `base_url` and on the two backends with no mechanism of their own. Every
+/// backend reads the key, and no default is a value its backend refuses.
 #[test]
 fn deferred_tools_defaults_to_native_on_an_official_endpoint_only() {
     use Backend::*;
@@ -1034,14 +1035,38 @@ fn deferred_tools_defaults_to_native_on_an_official_endpoint_only() {
             expected,
             "{backend} base_url={has_base_url}"
         );
+        assert_eq!(expected.refusal_on(backend), None, "{backend}");
     }
     for backend in Backend::ALL {
-        assert_eq!(
-            backend.reads_profile_key("deferred_tools"),
-            !matches!(backend, OpenAiChatCompletions | GoogleAiSubscription),
-            "{backend}"
-        );
+        assert!(backend.reads_profile_key("deferred_tools"), "{backend}");
     }
+}
+
+/// `native` is the endpoint's own mechanism, so it is refused by name on the two backends whose
+/// protocol has none; `append` and `indirect` are taken everywhere. The three names read back as
+/// the values they name.
+#[test]
+fn native_deferred_tools_is_refused_where_the_protocol_has_no_mechanism() {
+    use Backend::*;
+    for backend in Backend::ALL {
+        for setting in [DeferredTools::Append, DeferredTools::Indirect] {
+            assert_eq!(setting.refusal_on(backend), None, "{setting} on {backend}");
+        }
+        let refusal = DeferredTools::Native.refusal_on(backend);
+        if matches!(backend, OpenAiChatCompletions | GoogleAiSubscription) {
+            let refusal = refusal.expect("no mechanism to ask for");
+            for said in ["`deferred_tools`", "'native'", backend.name()] {
+                assert!(refusal.contains(said), "{said}: {refusal}");
+            }
+        } else {
+            assert_eq!(refusal, None, "{backend}");
+        }
+    }
+    for setting in DeferredTools::ALL {
+        assert_eq!(setting.name().parse::<DeferredTools>(), Ok(setting));
+    }
+    assert_eq!(DeferredTools::Indirect.name(), "indirect");
+    assert!(DeferredTools::ALL.is_sorted_by_key(|setting| setting.name()));
 }
 
 #[test]
@@ -1180,7 +1205,12 @@ fn the_interactions_backend_reads_its_own_keys_alone() {
 #[test]
 fn the_google_ai_subscription_backend_reads_a_subscription_s_keys_alone() {
     let backend = Backend::GoogleAiSubscription;
-    for key in ["max_output_tokens", "max_request_bytes", "context_window"] {
+    for key in [
+        "max_output_tokens",
+        "max_request_bytes",
+        "context_window",
+        "deferred_tools",
+    ] {
         assert!(backend.reads_profile_key(key), "{key}");
     }
     for key in [
@@ -1188,7 +1218,6 @@ fn the_google_ai_subscription_backend_reads_a_subscription_s_keys_alone() {
         "parameters",
         "reasoning_summary",
         "encrypted_reasoning",
-        "deferred_tools",
         "thinking",
         "thinking_budget",
         "thinking_display",

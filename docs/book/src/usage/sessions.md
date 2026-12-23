@@ -229,10 +229,11 @@ A fallback crosses backends when the profiles do, and carries what a switch to i
 ([what a switch carries](#what-a-profile-switch-carries)): reasoning its protocol has no place for
 is not sent while it serves.
 
-A fallback must be able to carry what the session holds: the same `vision`, and a window and a
-request cap no smaller ([`fallbacks`](../configuration/config-file.md#fallbacks)). While a fallback
-serves, the session keeps gauging against its own profile's window. A profile with `vision` off,
-reached by a switch rather than a fallback, refuses a turn while the context holds an image.
+A fallback must be able to carry what the session holds: the same `vision`, a window and a
+request cap no smaller, and `deferred_tools = "indirect"` on both or on neither
+([`fallbacks`](../configuration/config-file.md#fallbacks)). While a fallback serves, the session
+keeps gauging against its own profile's window. A profile with `vision` off, reached by a switch
+rather than a fallback, refuses a turn while the context holds an image.
 
 ## Storage location
 
@@ -416,7 +417,7 @@ Compacted the conversation on user request. Wrote 2 memories: deploy-pipeline-qu
 
 Note that an *automatic* compaction runs a checkpoint too, unattended, and can write memory without anyone watching.
 
-Compaction preserves scratchpad entries, copies the open [checklist](checklist.md) into the summary verbatim, and re-injects environment context so the agent isn't disoriented afterwards. The tool catalog, skill list, and MCP server instructions are restated in full on the next turn, since the messages that carried them may have been summarized away. Tools loaded via `tool_load` stay loaded; the deferred-tool active set is snapshotted into the compaction boundary. If a detail was dropped, the model can `conversation_search` / `conversation_read` the full pre-compaction history, which stays on disk.
+Compaction preserves scratchpad entries, copies the open [checklist](checklist.md) into the summary verbatim, and re-injects environment context so the agent isn't disoriented afterwards. The tool catalog, skill list, and MCP server instructions are restated in full on the next turn, since the messages that carried them may have been summarized away. On a profile whose [`deferred_tools`](../configuration/config-file.md#deferred_tools) is `append`, tools loaded via `tool_load` stay loaded: the deferred-tool active set is snapshotted into the compaction boundary. Under `native` and `indirect` a loaded schema sits in the window: a load the summary replaced is forgotten, and the agent loads the tool again when it needs it, while one in the rounds kept verbatim still counts. If a detail was dropped, the model can `conversation_search` / `conversation_read` the full pre-compaction history, which stays on disk.
 
 Internally, compaction does not delete pre-compaction rows from the store. It appends a `compact_boundary` row to the `messages` table; the materialized view is reconstructed from the event log, so the persisted log itself stays append-only until [turn retention](#turn-retention), if set, takes the rows a boundary has superseded. A resume reads that log from its last `compact_boundary` row: nothing before it can reach the view, so opening a session costs the same however long its history is. `conversation_search`, `conversation_read`, `GET /history`, a rewind and an export still read the whole log.
 

@@ -862,9 +862,11 @@ fn is_attachment(item: &ToolResultContent) -> bool {
 /// Structure is preserved rather than pruned. A `tool_use` whose result is dropped would be an
 /// orphan the provider rejects in a *new* way, and dropping the `tool_use` itself is worse still:
 /// the tool has already run, side effects and all, so erasing the record invites the model to run
-/// it again. Instead the `tool_result` keeps its `tool_use_id` and is marked `is_error`, which is
-/// exactly the shape Meka already uses for a tool that failed outright, so the model needs no new
-/// concept to understand it and no host needs new rendering.
+/// it again. Instead the `tool_result` keeps its `tool_use_id`, its words and the outcome its call
+/// reported, with a note in place of what was taken, so the model needs no new concept to
+/// understand it and no host needs new rendering. A tool reference taken this way is a load the
+/// view no longer shows, which [`meka_tools::load_tool::loaded_tool_names`] reads by the item
+/// that is gone, the result still standing as a success.
 pub(super) fn strip_non_text_content(
     messages: &[Message],
     reason: &str,

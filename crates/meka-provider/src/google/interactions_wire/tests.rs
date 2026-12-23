@@ -10,7 +10,7 @@ use meka_base::{
 use serde_json::json;
 
 use super::*;
-use crate::LOAD_TOOL_NAME;
+use crate::{LOAD_TOOL_NAME, SEARCH_TOOL_NAME};
 
 /// The origin the thoughts these tests replay were signed at, as Google's endpoint is.
 const GEMINI_ORIGIN: &str = "https://generativelanguage.googleapis.com";
@@ -658,21 +658,32 @@ fn reference(tool_name: &str) -> ToolResultContent {
     }
 }
 
-/// Under `Searched` the array opens with the endpoint's search item in the shape its beta takes,
-/// client-executed and named as Meka's search tool, and holds neither Meka's two discovery
-/// functions nor a deferred tool, which this wire declares in a search's result alone. With
-/// nothing deferred and no search to replay the item leaves too. An appending wire declares what
-/// it is handed, the discovery functions among it.
+/// The `tool_search` a request is handed where the endpoint's own search item loads, as the
+/// registry declares it there.
+fn search_item() -> ToolDefinition {
+    ToolDefinition::new(
+        SEARCH_TOOL_NAME,
+        "Find deferred tools by keyword, or load them by exact name.",
+        json!({
+            "type": "object",
+            "properties": {
+                "query": {"type": "string"},
+                "names": {"type": "array", "items": {"type": "string"}},
+            },
+        }),
+    )
+}
+
+/// Under `Searched` the `tool_search` the request was handed is declared as the endpoint's
+/// search item in the shape its beta takes, client-executed, under the tool's own name,
+/// description and parameters and in its place in the array, which holds no deferred tool: this
+/// wire declares one in a search's result alone. An appending wire declares what it is handed
+/// as functions, the discovery tools among it.
 #[test]
-fn a_searched_wire_declares_the_endpoint_s_search_item_and_no_deferred_tool() {
-    let tools = [
-        definition(LOAD_TOOL_NAME),
-        definition(SEARCH_TOOL_NAME),
-        definition("file_read"),
-    ];
+fn a_searched_wire_declares_the_tool_search_it_is_handed_as_the_endpoint_s_search_item() {
     let deferred = [definition("mcp__kv__probe")];
-    let declared = |delivery: DeferredToolDelivery, deferred: &[ToolDefinition]| {
-        body_under(delivery, &[Message::user("hi")], &tools, deferred)["tools"]
+    let declared = |delivery: DeferredToolDelivery, tools: &[ToolDefinition]| {
+        body_under(delivery, &[Message::user("hi")], tools, &deferred)["tools"]
             .as_array()
             .cloned()
             .unwrap_or_default()
@@ -684,32 +695,27 @@ fn a_searched_wire_declares_the_endpoint_s_search_item_and_no_deferred_tool() {
         "parameters": {"type": "object", "properties": {"file_read": {"type": "string"}}},
     });
 
-    let searched = declared(DeferredToolDelivery::Searched, &deferred);
+    let item = search_item();
+    let searched = declared(DeferredToolDelivery::Searched, &[
+        definition("file_read"),
+        item.clone(),
+    ]);
     assert_eq!(searched, [
+        file_read.clone(),
         json!({
             "type": "tool_search",
             "execution": "client",
             "name": "tool_search",
-            "description": SEARCH_ITEM_DESCRIPTION,
-            "parameters": search_tool_parameters(DeferredToolDelivery::Searched),
+            "description": item.description,
+            "parameters": item.parameters,
         }),
-        file_read.clone(),
     ]);
-    assert!(
-        searched[0]["parameters"]["properties"]
-            .get("names")
-            .is_some(),
-        "the item is the one door that loads here: {searched:?}"
-    );
 
-    // Nothing deferred and no search in the history: the item leaves with the discovery
-    // functions, so a compaction's request or a session with every tool eager declares none.
-    assert_eq!(
-        declared(DeferredToolDelivery::Searched, &[]),
-        std::slice::from_ref(&file_read)
-    );
-
-    let appended = declared(DeferredToolDelivery::Appended, &deferred);
+    let appended = declared(DeferredToolDelivery::Appended, &[
+        definition(LOAD_TOOL_NAME),
+        definition(SEARCH_TOOL_NAME),
+        definition("file_read"),
+    ]);
     let names: Vec<&str> = appended
         .iter()
         .map(|tool| tool["name"].as_str().unwrap_or(""))
@@ -719,33 +725,44 @@ fn a_searched_wire_declares_the_endpoint_s_search_item_and_no_deferred_tool() {
     assert_eq!(appended[2], file_read);
 }
 
-/// With nothing deferred any longer the endpoint's item stays declared while a result in the
-/// request declares a tool, since a result declares only as that item's. A request that holds no
-/// tool for a result to declare, as a summary's does, carries no item to be called in place of the
-/// words it asks for, and a wire that appends never carries one.
+/// The search item is the `tool_search` the request was handed: with none among its tools, where
+/// a filter or a scope withholds it or nothing is deferred, the wire declares no item whatever
+/// is deferred, and a search the conversation holds goes back as the function call and result
+/// it reads as, its references the names they are. So a request that wants words alone, as a
+/// summary's does, offers no call in their place.
 #[test]
-fn the_search_item_outlives_the_deferred_tools_only_while_a_result_declares() {
+fn a_request_handed_no_tool_search_declares_no_search_item() {
     let history = searched(json!({"names": ["mcp__kv__probe"]}), vec![reference(
         "mcp__kv__probe",
     )]);
-    let tools = [definition("file_read"), definition("mcp__kv__probe")];
-    let body = body_under(DeferredToolDelivery::Searched, &history, &tools, &[]);
-    assert_eq!(body["tools"][0]["type"], "tool_search", "{body}");
-    assert_eq!(body["tools"].as_array().map(Vec::len), Some(3), "{body}");
-    // The tool is declared in the array now, and its reference still finds it.
-    assert_eq!(body["input"][3]["result"][0]["name"], "mcp__kv__probe");
+    let deferred = [definition("mcp__kv__probe")];
+    let withheld = body_under(
+        DeferredToolDelivery::Searched,
+        &history,
+        &[definition("file_read")],
+        &deferred,
+    );
+    let declared = withheld["tools"].as_array().expect("tools");
+    assert_eq!(declared.len(), 1, "{withheld}");
+    assert_eq!(declared[0]["type"], "function", "{withheld}");
+    assert_eq!(declared[0]["name"], "file_read", "{withheld}");
+    assert_eq!(withheld["input"][2]["type"], "function_call", "{withheld}");
+    assert_eq!(withheld["input"][2]["name"], "tool_search", "{withheld}");
+    assert_eq!(
+        withheld["input"][3]["result"], "mcp__kv__probe",
+        "{withheld}"
+    );
 
     let summary = body_under(DeferredToolDelivery::Searched, &history, &[], &[]);
     assert!(summary.get("tools").is_none(), "{summary}");
     assert_eq!(summary["input"][3]["result"], "mcp__kv__probe", "{summary}");
 
-    let appended = body_under(DeferredToolDelivery::Appended, &history, &tools, &[]);
-    assert!(
-        appended["tools"]
-            .as_array()
-            .is_some_and(|declared| declared.iter().all(|tool| tool["type"] == "function")),
-        "{appended}"
-    );
+    // Handed the tool, the same history's result declares, from the array where the tool is
+    // declared there by now.
+    let tools = [search_item(), definition("mcp__kv__probe")];
+    let held = body_under(DeferredToolDelivery::Searched, &history, &tools, &[]);
+    assert_eq!(held["tools"][0]["type"], "tool_search", "{held}");
+    assert_eq!(held["input"][3]["result"][0]["name"], "mcp__kv__probe");
 }
 
 /// A load's result goes back as the declarations of the tools it referenced, which is what makes
@@ -761,7 +778,7 @@ fn a_load_s_result_declares_the_tools_it_referenced() {
         reference("file_read"),
     ];
     let history = searched(names.clone(), content.clone());
-    let tools = [definition("file_read")];
+    let tools = [search_item(), definition("file_read")];
     let deferred = [definition("mcp__kv__other"), definition("mcp__kv__probe")];
     let steps = |delivery: DeferredToolDelivery, history: &[Message]| {
         body_under(delivery, history, &tools, &deferred)["input"]
@@ -834,7 +851,13 @@ fn a_search_that_declares_nothing_answers_as_any_function_does() {
             assistant(vec![call("call_1", SEARCH_TOOL_NAME, arguments)]),
             user(vec![result("call_1", content, failed)]),
         ];
-        body_under(DeferredToolDelivery::Searched, &history, &[], &deferred)["input"][3].clone()
+        body_under(
+            DeferredToolDelivery::Searched,
+            &history,
+            &[search_item()],
+            &deferred,
+        )["input"][3]
+            .clone()
     };
 
     let found = answered(
@@ -882,7 +905,12 @@ fn what_a_search_says_beside_its_declarations_follows_its_result() {
         reference("mcp__kv__probe"),
     ]);
     let deferred = [definition("mcp__kv__probe")];
-    let body = body_under(DeferredToolDelivery::Searched, &history, &[], &deferred);
+    let body = body_under(
+        DeferredToolDelivery::Searched,
+        &history,
+        &[search_item()],
+        &deferred,
+    );
     let steps = body["input"].as_array().expect("input");
     assert_eq!(
         steps[3]["result"].as_array().map(|declared| declared

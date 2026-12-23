@@ -783,7 +783,18 @@ fn a_followup_narrows_a_recorded_grant_by_config_on_every_axis() {
         "web_search".to_string(),
     ]);
 
-    let combined = combined_for_followup(spec.clone(), &config, MemoryAccess::None);
+    // A parent that can load, so what narrows here is the configuration alone.
+    let parent = ToolRegistry::new();
+    parent.register_load_tool_for_test();
+    let combined = combined_for_followup(
+        spec.clone(),
+        &config,
+        &parent.handle(),
+        Permission::Read,
+        false,
+        MemoryAccess::None,
+    )
+    .expect("the registry is there");
 
     assert!(
         combined.denied_servers.contains(&"mekabridge".to_string()),
@@ -803,7 +814,16 @@ fn a_followup_narrows_a_recorded_grant_by_config_on_every_axis() {
     // Never the other direction: config cannot hand back what the spawn call withheld.
     assert_eq!(combined.permission, Permission::Read);
     assert_eq!(
-        combined_for_followup(spec, &ToolScope::default(), MemoryAccess::Write).memory,
+        combined_for_followup(
+            spec,
+            &ToolScope::default(),
+            &parent.handle(),
+            Permission::Read,
+            false,
+            MemoryAccess::Write
+        )
+        .expect("the registry is there")
+        .memory,
         MemoryAccess::Write,
         "an empty config leaves the recorded grant exactly as it was"
     );

@@ -698,6 +698,44 @@ one session is a defect. A one-time rewrite when a new release starts is accepte
 sections are ordered by what reads logically to the model (a search ahead of the load it feeds), and
 no test pins an order for the cache's sake.
 
+## The registry owns what a request declares
+
+Every tool a model is shown is one the registry holds: defined in `meka-tools`, listed by `meka
+tool list`, under scopes, filters and the context gauge. A wire declares what it is handed, in the
+slot its protocol has for it (the Responses and Interactions `tool_search` item is the registered
+`tool_search` in the protocol's own slot), and never adds a tool of its own. A capability several
+wires need is one registered tool behind a setting, never a copy per wire.
+
+A call that stands for another (`tool_call`) is replaced by the call it names at the dispatch door,
+ahead of every check, so each check is the named tool's and runs once; the record keeps the call as
+the model sent it. A deferred tool is called only once it is loaded, and through `tool_call` where
+its delivery calls it so and the model has that tool; any other call of it is refused there with
+what to do first. `ToolRegistry::call_runs_as` says both, and a door that runs a model's call asks
+it.
+
+Where the model has no tool that loads a deferred tool, one the scope's allow-list names is declared
+outright, schema and all, and every other is withheld: deferring a tool the model cannot load only
+hides its schema, and declaring them all costs each request the whole catalog. `Carried::of` decides
+it once, and every door that shows, finds, loads or runs a tool for the model reads `Carried`, never
+the registry's own list or its deferred marks, so a withheld tool is answered as a name the registry
+does not hold.
+
+A sub-agent is given only what its parent can reach, and `RegistryHandle::scope_to_give` says what
+that is: every door that starts a sub-agent under terms asks it (`agent_spawn`, which records the
+answer, and `agent_followup`, which does not). A gate runs in the process, past what a session is
+shown, so a door that lets an agent name a tool to run unattended asks the session's registry
+whether the agent reaches it with nobody asked (`RegistryHandle::reaches_unasked`, at
+`schedule_create`). The level and the approvals switch are asked at these doors and never in
+`Carried::of`, since the tool array heads the cached prefix and a change of either must not rewrite
+it.
+
+A reader of recorded calls that acts on the tool a call reached asks `ToolRegistry::call_stood_for`
+(`load_tool::named_call` where it holds no registry), never the name the call was made under.
+
+How a wire carries deferred tools is a `DeferredToolDelivery`, and each question a site asks of one
+is one method there. A site calls the method that names its question; only a wire building a
+delivery's own encoding names a variant.
+
 ## Built-in tool naming
 
 Names are read by the model every turn and `tool_catalog` is sorted, so a name is both label and
@@ -724,18 +762,19 @@ of every existing session, so get a name right at introduction. A rename anyway 
 - `BUILTIN_TOOL_NAMES` (sorted), `MCP_META_TOOL_NAMES` and `builtin_primary_param` in
   `crates/meka-tools/src/tools.rs`; a tool is shown by its real name on every surface, the way MCP
   tools are, so there is no display alias to update;
-- the stored data it reaches: the calls in every session's history, the `denied_tools` and
-  `allowed_tools` of every sub-agent spec and the tool on every background task row, each converted
-  by a ledger step in the store and, in every archive an older build wrote, by an entry in the
-  migration module's archive conversion (`bring_archive_forward`), the one place that may know an
-  older name. The active tool set is recovered by scanning history for `tool_load` calls by name, so
-  that step is what keeps a resumed session's loaded tools.
+- the stored data it reaches: the calls in every session's history, the name a recorded `tool_call`
+  carries among them, the `denied_tools` and `allowed_tools` of every sub-agent spec and the tool on
+  every background task row, each converted by a ledger step in the store and, in every archive an
+  older build wrote, by an entry in the migration module's archive conversion
+  (`bring_archive_forward`), the one place that may know an older name. The active tool set is
+  recovered by scanning history for `tool_load` calls by name, so that step is what keeps a resumed
+  session's loaded tools.
 
 A rename anchors every substitution to a name boundary, because a blanket find-and-replace also
 rewrites the MCP tool names that contain a built-in's name. The edit-distance hint
-(`did_you_mean_hint`, behind `builtin_name_hint` and `near_miss_hint`) catches a typo, a dropped
-`mcp__server__` prefix, a bare family noun and reordered words; a rename that changes the words
-themselves leaves a resumed model with only the preamble to point it at the new name.
+(`did_you_mean_hint`, behind `builtin_name_hint`, a load and the dispatch door) catches a typo, a
+dropped `mcp__server__` prefix, a bare family noun and reordered words; a rename that changes the
+words themselves leaves a resumed model with only the preamble to point it at the new name.
 
 ## Tool arguments
 

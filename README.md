@@ -89,7 +89,7 @@ The agent has access to the following built-in tools, grouped by class:
 - `task_*`: list and cancel background tasks
 - `image_render`: view an image from base64 or a scratchpad entry
 - `mcp_*`: list, read, and subscribe to MCP resources, and render MCP prompts
-- `tool_*`: find a tool by keyword, or load a deferred tool's schema
+- `tool_*`: find a tool by keyword, load a deferred tool's schema, or call one
 
 Run `meka tool list` for the current set with descriptions. See the [tool reference](https://docs.meka.bot/tools/overview.html).
 

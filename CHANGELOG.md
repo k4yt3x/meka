@@ -15,10 +15,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Add the `google-ai-subscription` backend: Gemini billed to a Google AI subscription.
 - Let a `gemini-interactions` profile set `parameters.generation_config` beside Meka's own keys.
 - Load deferred tools on a `gemini-interactions` profile without rewriting the prompt cache.
+- Add `deferred_tools = "indirect"`: a loaded tool never joins `tools`, on any backend.
+- Add the `tool_call` built-in, which calls a loaded tool by name on an `indirect` profile.
 
 ### Changed
 
+- **Breaking:** `deferred_tools = "native"` on an `openai-chat-completions` profile is refused.
+- **Breaking:** A `[tools]` list or scope without the tool that loads deferred tools offers none.
+- In `allow_tools`, a deferred tool the parent can reach needs no `tool_load` beside it.
+- A deferred tool called before it is loaded is refused with the tool to load it by.
+- A gate the agent sets with `schedule_create` may only name a tool the agent can reach.
+- `tool_load` and `tool_search` answer inline even when the call names a `scratchpad` entry.
+- An MCP server's instructions are sent only to an agent with a tool that reaches the server.
+- `GET /v1/sessions/{id}/tools` lists `tool_load` and `tool_search` only while a request has them.
 - Session archives are `format_version` 33; a 0.97 archive is read as it is.
+
+### Fixed
+
+- Tool names in a result no longer run together when a loaded tool's reference is read as text.
+- `[tools]` or a sub-agent's scope withholding `tool_search` is honored on a `native` profile.
+- `tool_load` no longer tells a sub-agent the state of an MCP server it is denied.
 
 ## [0.97.3] - 2026-12-10
 

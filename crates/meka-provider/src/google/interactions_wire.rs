@@ -21,8 +21,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::SKIP_THOUGHT_SIGNATURE;
 use crate::{
-    DeferredToolDelivery, SEARCH_ITEM_DESCRIPTION, SEARCH_TOOL_NAME, Stop, StopReason, StreamEvent,
-    ToolDefinition, is_discovery_tool, search_tool_parameters,
+    DeferredToolDelivery, Stop, StopReason, StreamEvent, ToolDefinition,
     sse::{End, Step},
 };
 
@@ -33,12 +32,12 @@ use crate::{
 /// A thought goes back signed to `replays_thoughts_from` alone, the origin of the endpoint the
 /// request goes to: a signature is a blob only its issuer can open.
 ///
-/// Under [`DeferredToolDelivery::Searched`] the endpoint's own `tool_search` is declared with
-/// client execution in place of Meka's two discovery tools, `deferred_tools` are declared nowhere,
-/// and a result of that item carries the definitions of the tools it referenced, since only that
+/// Under [`DeferredToolDelivery::Searched`] the `tool_search` among `tools` is declared as the
+/// endpoint's own search item with client execution, `deferred_tools` are declared nowhere, and a
+/// result of that item carries the definitions of the tools it referenced, since only that
 /// result makes a tool callable without the array changing. A call of the item is a
-/// `function_call` step like any other. Under any other delivery the request is the one a wire
-/// that appends sends.
+/// `function_call` step like any other. With no `tool_search` among `tools`, and under any other
+/// delivery, the request is the one a wire that appends sends.
 #[allow(clippy::too_many_arguments, reason = "one argument per request field")]
 pub(super) fn build_request_body(
     delivery: DeferredToolDelivery,
@@ -52,21 +51,23 @@ pub(super) fn build_request_body(
     max_output_tokens: Option<u64>,
     replays_thoughts_from: Option<&str>,
 ) -> serde_json::Value {
-    // What a result of the endpoint's search item loads from; nothing where the wire has no such
-    // item, and `tool_search` is Meka's function.
-    let loadable = (delivery == DeferredToolDelivery::Searched).then_some(Loadable {
-        tools,
-        deferred_tools,
-    });
+    // What a result of the endpoint's search item loads from; nothing where the request declares
+    // no such item, and a `tool_search` is a function like any other.
+    let loadable = tools
+        .iter()
+        .any(|tool| delivery.is_search_item(&tool.name))
+        .then_some(Loadable {
+            delivery,
+            tools,
+            deferred_tools,
+        });
     let mut steps = Vec::with_capacity(messages.len());
     // The name of each call by its id, as far as the conversation has come.
     let mut call_names: std::collections::HashMap<&str, &str> = std::collections::HashMap::new();
-    let mut declares_in_a_result = false;
     for message in messages {
         match message.role {
             Role::User => {
-                declares_in_a_result |=
-                    encode_user_message(message, &call_names, loadable.as_ref(), &mut steps);
+                encode_user_message(message, &call_names, loadable.as_ref(), &mut steps);
             }
             Role::Assistant => {
                 encode_assistant_message(message, replays_thoughts_from, &mut steps);
@@ -89,7 +90,7 @@ pub(super) fn build_request_body(
         );
     }
 
-    let declared = encode_tools(tools, deferred_tools, delivery, declares_in_a_result);
+    let declared = encode_tools(tools, delivery);
     if !declared.is_empty() {
         body.insert("tools".into(), serde_json::Value::Array(declared));
     }
@@ -127,69 +128,61 @@ fn function_declaration(tool: &ToolDefinition) -> serde_json::Value {
     })
 }
 
-/// The endpoint's own search item, declared with client execution so Meka answers it. One door for
-/// finding by keyword and loading by name, because only its result declares a tool on this wire
-/// without the array changing. Named as Meka's search tool is, so a call of it dispatches there.
-fn tool_search_declaration() -> serde_json::Value {
+/// `tool`, the `tool_search` the request was handed, as the endpoint's own search item, declared
+/// with client execution so Meka answers it: only its result declares a tool on this wire without
+/// the array changing. Under the tool's own name, so a call of it dispatches there.
+fn tool_search_declaration(tool: &ToolDefinition) -> serde_json::Value {
     serde_json::json!({
         "type": "tool_search",
         "execution": "client",
-        "name": SEARCH_TOOL_NAME,
-        "description": SEARCH_ITEM_DESCRIPTION,
-        "parameters": search_tool_parameters(DeferredToolDelivery::Searched),
+        "name": tool.name,
+        "description": tool.description,
+        "parameters": tool.parameters,
     })
 }
 
-/// The `tools` array. The deferred tools are in it under no delivery: `defer_loading` belongs to
-/// the retrieval the endpoint runs itself, and a search the client answers declares a tool in its
-/// result.
+/// The `tools` array: each tool the request was handed, in its order, the `tool_search` as the
+/// endpoint's search item where that item loads. The deferred tools are in it under no delivery:
+/// `defer_loading` belongs to the retrieval the endpoint runs itself, and a search the client
+/// answers declares a tool in its result.
 fn encode_tools(
     tools: &[ToolDefinition],
-    deferred_tools: &[ToolDefinition],
     delivery: DeferredToolDelivery,
-    declares_in_a_result: bool,
 ) -> Vec<serde_json::Value> {
-    let searched = delivery == DeferredToolDelivery::Searched;
-    let mut declared = Vec::with_capacity(tools.len() + 1);
-    // The endpoint's search item rides while there is something for it to find, or while a result
-    // in the request declares a tool, which a result does only as that item's. With neither it is a
-    // tool the model can only call for nothing, and a request that wants words alone (a summary's,
-    // which holds no tool for a result to declare) would offer a call in their place.
-    if searched && (!deferred_tools.is_empty() || declares_in_a_result) {
-        declared.push(tool_search_declaration());
-    }
-    declared.extend(
-        tools
-            .iter()
-            // The endpoint's search item does both jobs here, under the name of one of Meka's two
-            // function tools, which would be a second door whose results declare nothing.
-            .filter(|tool| !(searched && is_discovery_tool(&tool.name)))
-            .map(function_declaration),
-    );
-    declared
+    tools
+        .iter()
+        .map(|tool| {
+            if delivery.is_search_item(&tool.name) {
+                tool_search_declaration(tool)
+            } else {
+                function_declaration(tool)
+            }
+        })
+        .collect()
 }
 
 /// The tools a result of the endpoint's search item may declare: every tool the request holds,
 /// declared or deferred.
 struct Loadable<'a> {
+    delivery: DeferredToolDelivery,
     tools: &'a [ToolDefinition],
     deferred_tools: &'a [ToolDefinition],
 }
 
 impl Loadable<'_> {
-    /// The declarations of the tools `content` references, in its order. A name the request no
-    /// longer holds (a server withdrew it) is left out.
-    fn declarations(&self, content: &[ToolResultContent]) -> Vec<serde_json::Value> {
-        content
-            .iter()
-            .filter_map(|item| match item {
-                ToolResultContent::ToolReference { tool_name } => self
-                    .tools
+    /// The declarations of the tools `content`, the result of a call of `tool`, loads, in its order
+    /// ([`DeferredToolDelivery::references_expanded`]). A name the request no longer holds (a
+    /// server withdrew it) is left out.
+    fn declarations(&self, tool: &str, content: &[ToolResultContent]) -> Vec<serde_json::Value> {
+        self.delivery
+            .references_expanded(tool, content)
+            .into_iter()
+            .filter_map(|name| {
+                self.tools
                     .iter()
                     .chain(self.deferred_tools)
-                    .find(|tool| &tool.name == tool_name)
-                    .map(function_declaration),
-                _ => None,
+                    .find(|tool| tool.name == name)
+                    .map(function_declaration)
             })
             .collect()
     }
@@ -237,15 +230,14 @@ fn function_result_content(content: &[ToolResultContent]) -> serde_json::Value {
         .collect()
 }
 
-/// The steps of a user message, and whether a result among them declares a tool.
+/// The steps of a user message.
 fn encode_user_message(
     message: &Message,
     call_names: &std::collections::HashMap<&str, &str>,
     loadable: Option<&Loadable<'_>>,
     steps: &mut Vec<serde_json::Value>,
-) -> bool {
+) {
     let mut parts: Vec<serde_json::Value> = Vec::new();
-    let mut declares = false;
 
     for block in &message.content {
         match block {
@@ -281,10 +273,8 @@ fn encode_user_message(
                 if let Some(name) = name {
                     step.insert("name".into(), serde_json::json!(name));
                 }
-                let declarations = match loadable {
-                    Some(loadable) if name == Some(SEARCH_TOOL_NAME) => {
-                        loadable.declarations(content)
-                    }
+                let declarations = match (loadable, name) {
+                    (Some(loadable), Some(name)) => loadable.declarations(name, content),
                     _ => Vec::new(),
                 };
                 if declarations.is_empty() {
@@ -294,7 +284,6 @@ fn encode_user_message(
                     // list says neither.
                     step.insert("result".into(), function_result_content(content));
                 } else {
-                    declares = true;
                     step.insert("result".into(), serde_json::Value::Array(declarations));
                     // A list of declarations has no place for anything else, so what the search
                     // said in words beside them follows as part of the message.
@@ -323,7 +312,6 @@ fn encode_user_message(
     if !parts.is_empty() {
         steps.push(serde_json::json!({"type": "user_input", "content": parts}));
     }
-    declares
 }
 
 /// A `thought` step: its signature when it goes back signed, and the summary it showed.

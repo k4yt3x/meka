@@ -12,11 +12,49 @@ and `-shm` companions with the file.
 
 ## 0.97 to 0.98
 
-Nothing in `config.toml` changes shape. The store moves forward on its first open, behind the
-automatic backup, so that a thinking block can record the signature a Gemini model returns with a
-thought; nothing converts. 0.97 refuses a store 0.98 has opened; downgrading means restoring the
-backup the upgrade took. Session archives are `format_version` 33; a 0.97 archive (32) imports as
-it is, and 0.97 refuses a 33.
+The store moves forward on its first open, behind the automatic backup, so that a thinking block
+can record the signature a Gemini model returns with a thought; nothing converts. 0.97 refuses a
+store 0.98 has opened; downgrading means restoring the backup the upgrade took. Session archives
+are `format_version` 33; a 0.97 archive (32) imports as it is, and 0.97 refuses a 33.
+
+**`deferred_tools = "native"` is refused on `openai-chat-completions`.** Every backend now reads
+the key, which gains a third value, `indirect`, and `native` is the endpoint's own way of loading a
+tool, which Chat Completions does not have. A profile on that backend that states `native`, which
+0.97 loaded with a warning that the key was never sent, now fails the config's load, and `meka
+profile add`, `meka profile set` and the HTTP API refuse to write it. Remove the key to keep
+appending, or set
+[`deferred_tools = "indirect"`](../configuration/config-file.md#deferred_tools) to keep the
+`tools` array, and the prompt cache behind it, unchanged across a load:
+
+```console
+$ meka profile set work deferred_tools indirect
+```
+
+A profile and its [`fallbacks`](../configuration/config-file.md#fallbacks) are `indirect` together
+or not at all, so for a profile in a chain set the key on every profile of the chain in
+`config.toml`, where one edit changes them together.
+
+**A `[tools]` list without the tool that loads deferred tools no longer offers them.** Most MCP
+tools are [deferred](../tools/overview.md#deferred-tools). Where `[tools]` left out or disabled the
+tool that loads them, 0.97 still listed them, and ran a call of one by its exact name though the
+agent had never been shown its schema. 0.98 withholds them: no request carries or lists them, and a
+call of one is answered as a call of an unknown tool. Which tool loads them depends on the profile:
+`tool_load`; `tool_search` where the endpoint's own search item loads; either one on a Claude
+profile under `native`. To keep them on every profile, name both in `allowed_tools`, or stop
+disabling them:
+
+```toml
+[tools]
+allowed_tools = ["file_read", "file_find", "file_search", "web_fetch", "tool_load", "tool_search"]
+```
+
+To have a server's tools without a tool that loads them, set
+[`deferral = "eager"`](../configuration/config-file.md#mcpservers) on it.
+
+A sub-agent whose scope withholds the tool that loads loses its deferred tools in the same way, but
+for the ones its `allow_tools` names that its parent can reach, which it is given with their schemas.
+
+Nothing else in `config.toml` changes shape.
 
 ## 0.96 to 0.97
 

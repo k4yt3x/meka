@@ -20,8 +20,9 @@
 mod world;
 
 use meka_base::permission::Permission;
-use meka_provider::{LOAD_TOOL_NAME, SEARCH_TOOL_NAME, is_discovery_tool, load_door};
+use meka_provider::{DeferredToolDelivery, Loader, SEARCH_TOOL_NAME};
 use meka_store::ScratchpadEntry;
+use meka_tools::load_tool::CALL_TOOL_NAME;
 
 pub(crate) use self::world::render_world_state;
 use self::world::*;
@@ -65,24 +66,6 @@ impl AvailableTools {
         .to_string()
     }
 }
-
-/// Names of the seven built-in MCP-resource helper tools (defined in
-/// `crates/meka-tools/src/mcp_resources.rs`). Used to group deferred entries into the `MCP resource
-/// tools` subsection of `[Tool discovery]`.
-///
-/// Enumerated rather than matched on their shared `mcp_` prefix: a server tool is
-/// `mcp__<server>__<tool>`, so a `starts_with("mcp_")` test would swallow every MCP server's tools
-/// into this group as well. Exact membership is checked before the `mcp__` split below for the same
-/// reason.
-const MCP_RESOURCE_TOOLS: &[&str] = &[
-    "mcp_resource_list",
-    "mcp_resource_read",
-    "mcp_prompt_list",
-    "mcp_prompt_get",
-    "mcp_resource_subscribe",
-    "mcp_resource_unsubscribe",
-    "mcp_resource_updates_list",
-];
 
 /// One memory's line in the `[Memory]` index. Carries the timestamp rather than a rendered age so
 /// the snapshot compares equal across a midnight boundary.
@@ -211,13 +194,17 @@ struct ScheduledIndexEntry {
 /// a real "did the model's picture change" test rather than an ordering accident. Skills and
 /// memories are `Vec`s because their order is meaningful (see [`WorldSnapshot::memories`]) and
 /// already canonical when it arrives.
-#[derive(Clone, Debug, Default, Eq)]
+#[derive(Clone, Debug, Eq)]
 pub(crate) struct WorldSnapshot {
-    /// Tool name → `(required permission, deferred, one-line summary)`.
+    /// Tool name → `(required permission, deferred, one-line summary)`. The summary is a deferred
+    /// tool's, which is all the model has of it until it loads the tool; an active tool keeps
+    /// none, since its description is in the request and no rendering shows it.
     tools: std::collections::BTreeMap<String, (Permission, bool, String)>,
-    /// Whether the wire loads a deferred tool through `tool_search` named by exact name rather
-    /// than through `tool_load`, which is what the discovery text tells the model to call.
-    loads_by_search: bool,
+    /// What the model is told about loading and calling a deferred tool ([`deferred_tool_usage`]);
+    /// `None` with nothing deferred. The sentence rather than the delivery it is built from, so a
+    /// change of it is a change the diff states, and two deliveries that tell the model the same
+    /// compare equal.
+    deferred_tool_usage: Option<String>,
     /// `(skill name, description)`, in the `(priority, name)` order [`meka_base::skills`]
     /// produced.
     ///
@@ -246,7 +233,8 @@ pub(crate) struct WorldSnapshot {
     memories: Vec<MemoryIndexEntry>,
     /// What the inline band could not fit, when anything; see [`InlineOverflow`].
     inline_overflow: Option<InlineOverflow>,
-    /// MCP server name → its `initialize` instructions.
+    /// MCP server name → its `initialize` instructions, of each server the model has a tool of or
+    /// can reach the resources and prompts of.
     mcp_instructions: std::collections::BTreeMap<String, String>,
     /// Whether the model can act on the `[Memory]` index beyond reading one entry.
     ///
@@ -276,7 +264,7 @@ impl PartialEq for WorldSnapshot {
         // Destructured whole, so a field added later is compared, or left out, on purpose.
         let Self {
             tools,
-            loads_by_search,
+            deferred_tool_usage,
             skills,
             skipped_skills,
             scheduled,
@@ -289,7 +277,7 @@ impl PartialEq for WorldSnapshot {
             read_at: _,
         } = self;
         *tools == other.tools
-            && *loads_by_search == other.loads_by_search
+            && *deferred_tool_usage == other.deferred_tool_usage
             && *skills == other.skills
             && *skipped_skills == other.skipped_skills
             && *scheduled == other.scheduled
@@ -405,13 +393,6 @@ impl WorldSnapshot {
         self
     }
 
-    /// Say that this wire loads a deferred tool through `tool_search`; see
-    /// [`Self::loads_by_search`].
-    pub(crate) fn loading_by_search(mut self, loads_by_search: bool) -> Self {
-        self.loads_by_search = loads_by_search;
-        self
-    }
-
     /// Say which project the session is on; see [`Self::project`].
     pub(crate) fn with_project(mut self, project: Option<String>) -> Self {
         self.project = project;
@@ -427,8 +408,13 @@ impl WorldSnapshot {
     /// the section would keep instructing the model to call a tool that no longer exists. Gating
     /// here rather than at render time means the snapshot records what the model was *told*, so the
     /// diff and the equality check stay honest.
+    ///
+    /// `catalog` is what the model is shown of the registry
+    /// ([`meka_tools::ToolRegistry::tool_catalog`]), which holds a discovery tool only where a
+    /// request carries it, and `delivery` how its wire carries the deferred tools among them.
     pub(crate) fn new(
         catalog: &[ToolCatalogEntry],
+        delivery: DeferredToolDelivery,
         skills: &meka_base::skills::SkillIndex,
         memories: &[meka_base::memory::Memory],
         mcp_server_instructions: &[(String, String)],
@@ -441,6 +427,17 @@ impl WorldSnapshot {
             } else {
                 &[]
             };
+        // A server's guidance is for its tools and, through the meta-tools, its resources and
+        // prompts: with neither in the catalog the model has nothing to follow it with.
+        let reaches_every_server = catalog
+            .iter()
+            .any(|(name, ..)| meka_tools::is_mcp_meta_tool(name));
+        let mcp_server_instructions = mcp_server_instructions.iter().filter(|(server, _)| {
+            reaches_every_server
+                || catalog
+                    .iter()
+                    .any(|(name, ..)| meka_tools::server_of_tool(name) == Some(server.as_str()))
+        });
         // The whole index, not just the loaded half, for the reason memory takes its whole index:
         // the skips are gated with the entries they belong to, so a model with no `skill_read`
         // hears about neither.
@@ -458,10 +455,6 @@ impl WorldSnapshot {
             &[]
         };
         let now = std::time::SystemTime::from(read_at);
-        // The two discovery tools leave with the section they serve, as they leave the request
-        // (`ToolRegistry::active_tools`): named under `[Available tools]` with nothing to find,
-        // they would be an instruction the model cannot use.
-        let anything_deferred = catalog.iter().any(|(_, _, _, deferred)| *deferred);
         let memories: Vec<MemoryIndexEntry> = memories
             .iter()
             .map(|memory| MemoryIndexEntry {
@@ -503,19 +496,16 @@ impl WorldSnapshot {
             meka_base::config::MEMORY_INLINE_MAX_BYTES_DEFAULT,
         );
         Self {
-            loads_by_search: false,
+            deferred_tool_usage: deferred_tool_usage(catalog, delivery),
             tools: catalog
                 .iter()
-                .filter(|(name, ..)| anything_deferred || !is_discovery_tool(name))
                 .map(|(name, description, required, deferred)| {
-                    (
-                        name.clone(),
-                        (
-                            *required,
-                            *deferred,
-                            meka_base::text::short_description(description),
-                        ),
-                    )
+                    let summary = if *deferred {
+                        meka_base::text::short_description(description)
+                    } else {
+                        String::new()
+                    };
+                    (name.clone(), (*required, *deferred, summary))
                 })
                 .collect(),
             skills: skills
@@ -537,7 +527,6 @@ impl WorldSnapshot {
             memories,
             inline_overflow,
             mcp_instructions: mcp_server_instructions
-                .iter()
                 .map(|(server, body)| (server.clone(), body.trim_end().to_string()))
                 .collect(),
             memory_tools: MemoryTools {
@@ -596,8 +585,46 @@ impl WorldSnapshot {
     }
 }
 
-/// The `[Tool discovery]` index over the deferred half of `catalog`, or an empty string when
-/// nothing is deferred.
+/// What the model is told about loading and calling a deferred tool under `delivery`, or `None`
+/// with nothing deferred in `catalog`, what the model is shown: how it loads one with a tool the
+/// catalog holds ([`DeferredToolDelivery::loads_with`]), and `tool_call` where a loaded tool is
+/// called through it and the catalog holds it, so a scope or a filter that withholds `tool_call`
+/// leaves no instruction to call it.
+///
+/// Where a loaded tool is called through `tool_call`, no schema ever joins the API catalog, so the
+/// sentence says where a schema is read and what calls the tool.
+pub(crate) fn deferred_tool_usage(
+    catalog: &[ToolCatalogEntry],
+    delivery: DeferredToolDelivery,
+) -> Option<String> {
+    if !catalog.iter().any(|(_, _, _, deferred)| *deferred) {
+        return None;
+    }
+    let loader = delivery.loads_with(|name| catalog_has(catalog, name))?;
+    let tool = loader.tool();
+    if delivery.calls_indirectly() {
+        let call = if catalog_has(catalog, CALL_TOOL_NAME) {
+            format!(", then call it through `{CALL_TOOL_NAME}`")
+        } else {
+            String::new()
+        };
+        return Some(format!(
+            "Call `{tool}` with a tool's exact name or a list of names for its schema{call}."
+        ));
+    }
+    let named = match loader {
+        Loader::Load => "its exact name or a list of names",
+        Loader::SearchByNames => "the exact names in `names`",
+        Loader::SearchByQuery => "its exact name in `query`",
+    };
+    Some(format!(
+        "If a schema is absent from the API catalog, call `{tool}` with {named} before using it."
+    ))
+}
+
+/// The `[Tool discovery]` index over the deferred half of `catalog`, opening on `usage`, what the
+/// model is told about loading and calling a deferred tool ([`deferred_tool_usage`], which says
+/// nothing where nothing is deferred and there is no index to open).
 ///
 /// Every deferred tool is named with the level it requires. Summaries ride along while the whole
 /// section fits [`TOOL_INDEX_MAX_BYTES`]; past that every entry drops to its name, and past
@@ -611,7 +638,7 @@ impl WorldSnapshot {
 /// Root and worker world state use this renderer over their own registries. Summarizing is
 /// idempotent, so a catalog that already carries summaries (the world snapshot's) renders
 /// unchanged.
-pub(crate) fn render_tool_discovery(catalog: &[ToolCatalogEntry], loads_by_search: bool) -> String {
+pub(crate) fn render_tool_discovery(catalog: &[ToolCatalogEntry], usage: &str) -> String {
     let deferred: Vec<ToolCatalogEntry> = catalog
         .iter()
         .filter(|(_, _, _, deferred)| *deferred)
@@ -624,21 +651,11 @@ pub(crate) fn render_tool_discovery(catalog: &[ToolCatalogEntry], loads_by_searc
             )
         })
         .collect();
-    if deferred.is_empty() {
-        return String::new();
-    }
     let searchable = catalog_has(catalog, TOOL_SEARCH_TOOL);
 
-    // The endpoint's search item loads the exact names in `names`; `tool_load` takes one name or
-    // a list, and a name passed as a query would load its near misses too.
-    let load = if loads_by_search {
-        format!("call `{TOOL_SEARCH_TOOL}` with the exact names in `names`")
-    } else {
-        format!("call `{LOAD_TOOL_NAME}` with its exact name or a list of names")
-    };
     let mut out = format!(
-        "[Tool discovery]\nRegistered tools with schemas loaded on demand. If a schema is absent \
-         from the API catalog, {load} before using it. Summaries ending in `…` are shortened."
+        "[Tool discovery]\nRegistered tools with schemas loaded on demand. {usage} Summaries ending \
+         in `…` are shortened."
     );
     if searchable {
         out.push_str(
@@ -799,9 +816,6 @@ fn hidden_tools_line(hidden: usize, unlisted_groups: usize, searchable: bool) ->
 fn group_deferred_entries<'a>(
     deferred: &[&'a ToolCatalogEntry],
 ) -> Vec<(String, Vec<&'a ToolCatalogEntry>)> {
-    let mcp_resource_set: std::collections::HashSet<&str> =
-        MCP_RESOURCE_TOOLS.iter().copied().collect();
-
     let mut scratchpad: Vec<&ToolCatalogEntry> = Vec::new();
     let mut mcp_resource: Vec<&ToolCatalogEntry> = Vec::new();
     let mut mcp_servers: std::collections::BTreeMap<String, Vec<&ToolCatalogEntry>> =
@@ -812,7 +826,7 @@ fn group_deferred_entries<'a>(
         let name = entry.0.as_str();
         if name.starts_with("scratchpad_") {
             scratchpad.push(entry);
-        } else if mcp_resource_set.contains(name) {
+        } else if meka_tools::is_mcp_meta_tool(name) {
             mcp_resource.push(entry);
         } else if let Some(rest) = name.strip_prefix("mcp__") {
             // Format: `mcp__<server>__<tool>`. Split on the first `__` to isolate the server name;

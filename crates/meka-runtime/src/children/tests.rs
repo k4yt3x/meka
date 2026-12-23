@@ -172,7 +172,9 @@ async fn refusal_of_a_spawn(
     parent_permission: Permission,
     input: serde_json::Value,
 ) -> MekaError {
+    let registry = ToolRegistry::for_test(Vec::new());
     let spawn = AgentSpawnTool {
+        registry: registry.handle(),
         parent_permission: SharedPermission::new(parent_permission, EnabledPermissions::ALL),
         tool_builder_params: params.on_provider(Arc::new(
             meka_provider::mock::MockProvider::from_rounds(vec![text_round("done")]),
@@ -281,7 +283,8 @@ async fn denying_agent_spawn_takes_the_lifecycle_tools_with_it() {
         store.clone(),
         meka_tools::session::SharedSessionId::new(Some(parent_sid)),
     );
-    let spawn = |params: ToolBuilderParams| AgentSpawnTool {
+    let spawn = |params: ToolBuilderParams, registry: &ToolRegistry| AgentSpawnTool {
+        registry: registry.handle(),
         parent_permission: SharedPermission::new(Permission::Unrestricted, EnabledPermissions::ALL),
         tool_builder_params: params.on_provider(Arc::new(
             meka_provider::mock::MockProvider::from_rounds(Vec::new()),
@@ -292,7 +295,7 @@ async fn denying_agent_spawn_takes_the_lifecycle_tools_with_it() {
     };
 
     let permitted = ToolRegistry::for_test(Vec::new());
-    register_subagent_tools(&permitted, spawn(params.clone())).expect("register");
+    register_subagent_tools(&permitted, spawn(params.clone(), &permitted)).expect("register");
     for name in [
         "agent_spawn",
         "agent_list",
@@ -308,7 +311,7 @@ async fn denying_agent_spawn_takes_the_lifecycle_tools_with_it() {
         vec!["agent_spawn".to_string()],
         std::collections::HashMap::new(),
     ));
-    register_subagent_tools(&filtered, spawn(params)).expect("register");
+    register_subagent_tools(&filtered, spawn(params, &filtered)).expect("register");
     for name in [
         "agent_spawn",
         "agent_list",
@@ -339,6 +342,7 @@ async fn every_agent_tool_describes_itself_and_the_arguments_it_requires() {
     );
     let registry = ToolRegistry::for_test(Vec::new());
     register_subagent_tools(&registry, AgentSpawnTool {
+        registry: registry.handle(),
         parent_permission: SharedPermission::new(Permission::Unrestricted, EnabledPermissions::ALL),
         tool_builder_params: params.on_provider(Arc::new(
             meka_provider::mock::MockProvider::from_rounds(Vec::new()),
@@ -812,7 +816,9 @@ async fn a_failed_skill_load_leaves_no_orphan_session() {
     );
     params.materials.skills = skills;
 
+    let registry = ToolRegistry::for_test(Vec::new());
     let spawn = AgentSpawnTool {
+        registry: registry.handle(),
         parent_permission: SharedPermission::new(Permission::Read, EnabledPermissions::ALL),
         tool_builder_params: params.on_provider(Arc::new(
             meka_provider::mock::MockProvider::from_rounds(vec![text_round("never runs")]),
@@ -883,7 +889,9 @@ async fn spawning_a_broken_skill_names_the_file_rather_than_offering_alternative
     );
     params.materials.skills = meka_base::skills::SkillCache::for_root(Some(root));
 
+    let registry = ToolRegistry::for_test(Vec::new());
     let spawn = AgentSpawnTool {
+        registry: registry.handle(),
         parent_permission: SharedPermission::new(Permission::Read, EnabledPermissions::ALL),
         tool_builder_params: params.on_provider(Arc::new(
             meka_provider::mock::MockProvider::from_rounds(vec![text_round("never runs")]),
@@ -1000,9 +1008,11 @@ async fn followup_and_delete_refuse_a_session_that_is_not_the_parent() {
         meka_tools::session::SharedSessionId::new(Some(stranger)),
     );
 
+    let registry = ToolRegistry::for_test(Vec::new());
     let followup = agent_followup_for_test(
         SharedPermission::new(Permission::Unrestricted, EnabledPermissions::ALL),
         params.clone().on_provider(provider),
+        &registry,
         Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
     );
     let error = followup
@@ -1136,6 +1146,7 @@ async fn followup_refuses_a_worker_with_no_recorded_spec() {
         Arc::new(meka_provider::mock::MockProvider::from_rounds(vec![
             text_round("should never run"),
         ]));
+    let registry = ToolRegistry::for_test(Vec::new());
     let followup = agent_followup_for_test(
         SharedPermission::new(Permission::Unrestricted, EnabledPermissions::ALL),
         params_for_test(
@@ -1143,6 +1154,7 @@ async fn followup_refuses_a_worker_with_no_recorded_spec() {
             meka_tools::session::SharedSessionId::new(Some(parent_sid)),
         )
         .on_provider(provider),
+        &registry,
         Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
     );
     let error = followup
@@ -1181,8 +1193,13 @@ fn mock(
     Arc::new(meka_provider::mock::MockProvider::from_rounds(rounds))
 }
 
-fn spawn_tool_for(params: ToolBuilderParams, provider: Arc<dyn Provider>) -> AgentSpawnTool {
+fn spawn_tool_for(
+    params: ToolBuilderParams,
+    provider: Arc<dyn Provider>,
+    registry: &ToolRegistry,
+) -> AgentSpawnTool {
     AgentSpawnTool {
+        registry: registry.handle(),
         parent_permission: params.cells.permission.clone(),
         tool_builder_params: params.on_provider(provider),
         inherited_scope: ToolScope::default(),
@@ -1214,6 +1231,7 @@ fn params_with_profile_choice(
 async fn the_registered_tool_offers_profiles_only_while_the_choice_is_open() {
     let store = store_for_test().await;
     let provider: Arc<dyn Provider> = mock(Vec::new());
+    let registry = ToolRegistry::for_test(Vec::new());
     let open = spawn_tool_for(
         params_with_profile_choice(
             store.clone(),
@@ -1221,6 +1239,7 @@ async fn the_registered_tool_offers_profiles_only_while_the_choice_is_open() {
             Arc::clone(&provider),
         ),
         Arc::clone(&provider),
+        &registry,
     );
     assert_eq!(
         open.definition().parameters["properties"]["profile"]["enum"],
@@ -1229,6 +1248,7 @@ async fn the_registered_tool_offers_profiles_only_while_the_choice_is_open() {
     let closed = spawn_tool_for(
         params_for_test(store, meka_tools::session::SharedSessionId::new(None)),
         provider,
+        &registry,
     );
     assert!(
         closed.definition().parameters["properties"]
@@ -1295,7 +1315,8 @@ async fn a_profile_is_refused_while_the_choice_is_closed() {
         store.clone(),
         meka_tools::session::SharedSessionId::new(Some(parent_sid)),
     );
-    let spawn = spawn_tool_for(params, mock(vec![text_round("never runs")]));
+    let registry = ToolRegistry::for_test(Vec::new());
+    let spawn = spawn_tool_for(params, mock(vec![text_round("never runs")]), &registry);
     let error = spawn
         .execute(
             serde_json::json!({ "prompt": "look into it", "profile": "other" }),
@@ -1370,7 +1391,8 @@ async fn refused_spawn(level: Permission, cwd: PathBuf, input: serde_json::Value
         level,
         cwd,
     );
-    let spawn = spawn_tool_for(params, mock(vec![text_round("never runs")]));
+    let registry = ToolRegistry::for_test(Vec::new());
+    let spawn = spawn_tool_for(params, mock(vec![text_round("never runs")]), &registry);
     let error = spawn
         .execute(
             input,
@@ -1441,7 +1463,8 @@ async fn a_readable_directory_outside_the_parents_reach_is_refused() {
         dirs.work.clone(),
     );
     confine_reads(&mut params);
-    let spawn = spawn_tool_for(params, mock(vec![text_round("never runs")]));
+    let registry = ToolRegistry::for_test(Vec::new());
+    let spawn = spawn_tool_for(params, mock(vec![text_round("never runs")]), &registry);
     let error = spawn
         .execute(
             serde_json::json!({

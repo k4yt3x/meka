@@ -37,7 +37,8 @@ gateway that serves the protocol:
 base_url = "https://generativelanguage.googleapis.com/v1"
 ```
 
-An account with a `base_url` loads deferred tools by `append` unless its profile says `native`.
+An account with a `base_url` loads deferred tools by `append` unless its profile sets
+[`deferred_tools`](#deferred_tools).
 
 ### `effort`
 
@@ -48,17 +49,20 @@ its own default. The endpoint rejects a level the model does not have. See the
 
 ### `deferred_tools`
 
-How a deferred tool is loaded, `native` or `append`. Unset is `native` on an account with no
-`base_url` and `append` on one with a `base_url`. Under `native` the request declares the
-endpoint's own `tool_search`, executed by the client, in place of Meka's `tool_load` and
-`tool_search`: the model calls it with a `query` to find a tool or with `names` to load tools by
-exact name, Meka answers a load with the tools' declarations, and the `tools` array never changes,
-so a load rewrites nothing the endpoint cached. Under `append` a loaded tool joins the array on the
-next request.
+How a deferred tool is loaded, `native`, `append` or `indirect`. Unset is `native` on an account
+with no `base_url` and `append` on one with a `base_url`. Under `native` the request declares
+`tool_search` as the endpoint's own search item, executed by the client, and `tool_load` is not
+used: the model calls it with a `query` to find a tool or with `names` to load tools by exact
+name, Meka answers a load with the tools' declarations, and the `tools` array never changes, so a
+load rewrites nothing the endpoint cached. A keyword search loads as well: every deferred tool
+among the results it returns, up to ten, is declared with the answer. Under `append` a loaded tool
+joins the array on the next request. Under `indirect` the array never changes either: a load answers with the schema as
+text and the model calls the tool through `tool_call`.
 
-The API's stable version refuses the item, and a model without tool search answers `400` with
-`tool search is not supported for this model`; set `deferred_tools = "append"` on a profile for
-either. See the [`deferred_tools`](../configuration/config-file.md#deferred_tools) reference.
+The API's stable version rejects the item, and a model without tool search answers `400` with
+`tool search is not supported for this model`; set `deferred_tools` to `append` or `indirect` on a
+profile for either. See the [`deferred_tools`](../configuration/config-file.md#deferred_tools)
+reference.
 
 ### `reasoning_summary`
 
@@ -123,8 +127,8 @@ for the other direction.
 
 Function tools, declared flat in `tools`. A deferred tool is not in the array: under
 [`deferred_tools = "native"`](#deferred_tools) a load declares it in the result of the endpoint's
-`tool_search` and the array stays as it was, and under `append` a loaded tool joins the array on
-the next request. A tool name may be up to 128 bytes; a longer one is cut, as
+`tool_search` and the array stays as it was, under `append` a loaded tool joins the array on
+the next request, and under `indirect` it is called through `tool_call` and never joins. A tool name may be up to 128 bytes; a longer one is cut, as
 on the other backends (see [`max_tool_name_bytes`](../configuration/config-file.md#max_tool_name_bytes)).
 The endpoint's own server-side tools are not used, its server-side tool retrieval among them.
 

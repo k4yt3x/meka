@@ -2701,10 +2701,13 @@ async fn an_account_with_no_credential_is_refused_before_a_device_id_is_written(
     );
 }
 
-/// The built-in tools are what a session the same process opens on the same settings is offered:
+/// The built-in tools are what a session the same process opens on the same settings holds:
 /// every name, description, level and deferral. The session's registry is built over the
 /// runtime's ports and the listing's over [`super::Unopened`], so no registration or definition
-/// reads a port.
+/// reads a port. The listing names every registered tool, and showing one by its name
+/// and the hint for a name near it read that list too, where a session's own lists what its agent
+/// is shown: the discovery tools are in the first whatever is deferred, and in the second only
+/// while something is.
 #[tokio::test(start_paused = true)]
 async fn the_built_in_tools_are_what_a_session_on_the_same_settings_is_offered() {
     let install = crate::process::tests::Install::new();
@@ -2721,9 +2724,14 @@ async fn the_built_in_tools_are_what_a_session_on_the_same_settings_is_offered()
         .collect::<std::collections::BTreeSet<_>>()
         .into_iter()
         .collect();
-    let listed: Vec<_> = runtime
-        .builtin_tools()
-        .expect("the built-in tools")
+    let built_in = runtime.builtin_tools().expect("the built-in tools");
+    for name in ["tool_call", "tool_load", "tool_search"] {
+        let shown = built_in.show(name).expect("a listed tool is shown");
+        assert_eq!(shown.tool.tool.name, name);
+        let hint = built_in.nearest(&format!("{name}s"));
+        assert!(hint.contains(&format!("`{name}`")), "{name}: {hint}");
+    }
+    let listed: Vec<_> = built_in
         .list()
         .into_iter()
         .map(|view| {
@@ -2735,10 +2743,22 @@ async fn the_built_in_tools_are_what_a_session_on_the_same_settings_is_offered()
             )
         })
         .collect();
+    for name in ["agent_spawn", "tool_call", "tool_load", "tool_search"] {
+        assert!(
+            listed.iter().any(|tool| tool.0 == name),
+            "{name}: {listed:?}"
+        );
+    }
     assert!(
-        listed.iter().any(|tool| tool.0 == "agent_spawn"),
-        "{listed:?}"
+        !offered
+            .iter()
+            .any(|tool| meka_tools::load_tool::is_discovery_tool(&tool.0)),
+        "nothing is deferred for them to find: {offered:?}"
     );
+    let listed: Vec<_> = listed
+        .into_iter()
+        .filter(|tool| !meka_tools::load_tool::is_discovery_tool(&tool.0))
+        .collect();
     assert_eq!(listed, offered);
     within(runtime.shutdown()).await;
 }

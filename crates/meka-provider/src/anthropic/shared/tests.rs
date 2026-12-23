@@ -780,8 +780,7 @@ fn a_result_keeps_only_the_references_the_request_declares() {
 }
 
 /// A result with no reference the request can send names its tools in text, in place: every
-/// reference when none is declared, and every reference beside other content, which no
-/// declaration makes sendable.
+/// reference when none is declared.
 #[test]
 fn a_result_with_no_sendable_reference_names_its_tools_in_text() {
     let result = |content: serde_json::Value| {
@@ -808,19 +807,6 @@ fn a_result_with_no_sendable_reference_names_its_tools_in_text() {
         serde_json::json!([
             {"type": "text", "text": "mcp__gone__tool"},
             {"type": "text", "text": "mcp__gone__other"},
-        ])
-    );
-
-    let mut beside_text = result(serde_json::json!([
-        {"type": "text", "text": "loaded"},
-        {"type": "tool_reference", "tool_name": "mcp__kv__probe"},
-    ]));
-    declare_deferred_tools(&mut beside_text, &deferred);
-    assert_eq!(
-        beside_text["messages"][0]["content"][0]["content"],
-        serde_json::json!([
-            {"type": "text", "text": "loaded"},
-            {"type": "text", "text": "mcp__kv__probe"},
         ])
     );
 
@@ -867,31 +853,43 @@ fn a_result_names_is_error_only_on_a_failure() {
     assert_eq!(failed[0]["content"][0]["is_error"], true);
 }
 
-/// A tool reference in a result goes to Claude as the `tool_reference` block the API expands.
+/// A tool reference in a result made of references goes to Claude as the `tool_reference` block
+/// the API expands, and one beside other content as the tool's name, since the API rejects a
+/// reference mixed with anything else.
 #[test]
 fn a_tool_reference_in_a_result_is_a_reference_block() {
-    let message = meka_base::conversation::Message {
-        role: meka_base::conversation::Role::User,
-        content: vec![ContentBlock::ToolResult {
-            tool_use_id: "toolu_1".to_string(),
-            content: vec![
-                ToolResultContent::Text {
-                    text: "loaded".to_string(),
-                },
-                ToolResultContent::ToolReference {
-                    tool_name: "mcp__kv__probe".to_string(),
-                },
-            ],
-            is_error: false,
-            display: None,
-        }],
-        provider_fields: None,
+    let result = |content: Vec<ToolResultContent>| {
+        let message = meka_base::conversation::Message {
+            role: meka_base::conversation::Role::User,
+            content: vec![ContentBlock::ToolResult {
+                tool_use_id: "toolu_1".to_string(),
+                content,
+                is_error: false,
+                display: None,
+            }],
+            provider_fields: None,
+        };
+        convert_messages_to_claude_content(&[message], None)[0]["content"][0]["content"].clone()
     };
-    let converted = convert_messages_to_claude_content(&[message], None);
-    let content = &converted[0]["content"][0]["content"];
-    assert_eq!(content[0]["type"], "text");
-    assert_eq!(content[1]["type"], "tool_reference", "{content}");
-    assert_eq!(content[1]["tool_name"], "mcp__kv__probe");
+    let reference = || ToolResultContent::ToolReference {
+        tool_name: "mcp__kv__probe".to_string(),
+    };
+    assert_eq!(
+        result(vec![reference()]),
+        serde_json::json!([{"type": "tool_reference", "tool_name": "mcp__kv__probe"}])
+    );
+    assert_eq!(
+        result(vec![
+            ToolResultContent::Text {
+                text: "loaded".to_string(),
+            },
+            reference(),
+        ]),
+        serde_json::json!([
+            {"type": "text", "text": "loaded"},
+            {"type": "text", "text": "mcp__kv__probe"},
+        ])
+    );
 }
 
 /// The mirror of the other encoders' refusals, for a session recorded against OpenAI or a

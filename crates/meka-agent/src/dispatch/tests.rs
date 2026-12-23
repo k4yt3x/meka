@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     testing::{agent_with_registry_for_test, register_checklist_tools},
-    tests::{SendFileFixture, send_file_registry},
+    tests::{SendFileFixture, send_file_registry, send_file_registry_without_a_loader},
 };
 
 /// A result with nothing in it, as an MCP server's empty `content` arrives, is said as one,
@@ -706,21 +706,21 @@ async fn a_call_that_did_not_run_keeps_its_advisory_slot() {
     .await;
     let name = "mcp__bridge__send_file";
     let schema = meka_tools::Tool::definition(&SendFileFixture).parameters;
-    let input = serde_json::json!({"path": "/tmp/a.png"});
+    let input = serde_json::json!({"path": "/tmp/a.png", "caption": "one"});
 
-    let denied = agent.schema_advisory(name, &input, &schema, &[], false);
+    let denied = agent.schema_advisory(name, &input, &schema, false);
     assert!(denied.is_some(), "a denied call is still told");
 
-    let retried = agent.schema_advisory(name, &input, &schema, &[], true);
+    let retried = agent.schema_advisory(name, &input, &schema, true);
     assert!(retried.is_some(), "the denial must not have spent the slot");
 
-    let third = agent.schema_advisory(name, &input, &schema, &[], true);
+    let third = agent.schema_advisory(name, &input, &schema, true);
     assert!(third.is_none(), "but a call that ran spends it");
 }
 
 /// Only a call that ran and succeeded spends the tool's one advisory. A call that ran and
-/// failed is about to be retried, and a retry on silently defaulted arguments is the call the
-/// advisory exists to prevent.
+/// failed is about to be retried, and a retry on an argument the tool never read is the call
+/// the advisory exists to prevent.
 #[tokio::test]
 async fn a_failed_call_keeps_the_advisory_slot_and_a_successful_one_spends_it() {
     use meka_provider::mock::MockProvider;
@@ -731,16 +731,16 @@ async fn a_failed_call_keeps_the_advisory_slot_and_a_successful_one_spends_it() 
                 ResolvedCall {
                     tool_call_id: "call-1",
                     name: "mcp__bridge__send_file",
-                    input: &serde_json::json!({"path": path}),
+                    input: &serde_json::json!({"path": path, "caption": "one"}),
                     unparsed: None,
                 },
-                &[],
+                &["mcp__bridge__send_file".to_string()],
                 &meka_provider::Attribution::default(),
                 CancellationToken::new(),
             )
             .await
     }
-    const ADVISORY: &str = "Called without loading its schema";
+    const ADVISORY: &str = "Sent but not declared in this tool's schema";
 
     let (agent, _store) = agent_with_registry_for_test(
         Arc::new(MockProvider::from_rounds(vec![])),
@@ -2073,7 +2073,6 @@ async fn a_call_clears_its_override_once_the_registry_no_longer_lists_its_tool()
                 input: &serde_json::json!({}),
                 unparsed: None,
             },
-            &[],
             &meka_provider::Attribution::default(),
             CancellationToken::new(),
             CallDoor::Dispatch,
@@ -2085,4 +2084,954 @@ async fn a_call_clears_its_override_once_the_registry_no_longer_lists_its_tool()
         !ran.load(std::sync::atomic::Ordering::SeqCst),
         "a call above the session's level did not run"
     );
+}
+
+/// A deferred tool that requires `unrestricted` and says whether it ran.
+struct Guarded(Arc<std::sync::atomic::AtomicBool>);
+
+#[async_trait::async_trait]
+impl meka_tools::Tool for Guarded {
+    fn definition(&self) -> ToolDefinition {
+        ToolDefinition {
+            name: "mcp__bridge__wipe".to_string(),
+            description: "fixture".to_string(),
+            parameters: serde_json::json!({"type": "object", "properties": {}}),
+            ..Default::default()
+        }
+    }
+
+    fn required_permission(&self) -> meka_base::permission::Permission {
+        meka_base::permission::Permission::Unrestricted
+    }
+
+    async fn execute(
+        &self,
+        _input: serde_json::Value,
+        _context: meka_tools::ToolContext,
+    ) -> Result<meka_tools::ToolOutput> {
+        self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+        Ok(meka_tools::ToolOutput::text("wiped".to_string(), false))
+    }
+}
+
+/// An agent at `read`, on a wire where a loaded tool is called through `tool_call`, over a
+/// registry holding `tool_call`, a deferred `mcp__bridge__send_file` and a deferred [`Guarded`],
+/// with [`Echo`] active, the flag [`Guarded`] sets and the recorder its approvals are put to.
+async fn agent_calling_indirectly() -> (
+    Agent,
+    Arc<std::sync::atomic::AtomicBool>,
+    Arc<meka_base::ports::testing::Recorder>,
+) {
+    let wiped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let registry = send_file_registry();
+    registry.register_call_tool_for_test();
+    registry
+        .register_for_test(Arc::new(Guarded(Arc::clone(&wiped))))
+        .expect("a name of its own");
+    registry.mark_deferred_for_test("mcp__bridge__wipe");
+    registry
+        .register_for_test(Arc::new(Echo))
+        .expect("a name of its own");
+    let provider = deliver(&registry, meka_provider::DeferredToolDelivery::Indirect);
+    let (mut agent, _store) = agent_with_registry_for_test(provider, registry).await;
+    let recorder = Arc::new(meka_base::ports::testing::Recorder::new());
+    agent.cells.record_for_test(&recorder);
+    (agent, wiped, recorder)
+}
+
+/// One call of `name` with `input` through `agent`'s dispatch door, the tools in `loaded` loaded.
+async fn dispatched(
+    agent: &Agent,
+    name: &str,
+    input: serde_json::Value,
+    loaded: &[String],
+) -> meka_tools::ToolOutput {
+    agent
+        .resolve_and_execute_tool(
+            ResolvedCall {
+                tool_call_id: "call-1",
+                name,
+                input: &input,
+                unparsed: None,
+            },
+            loaded,
+            &meka_provider::Attribution::default(),
+            CancellationToken::new(),
+        )
+        .await
+}
+
+/// A `tool_call` runs as the tool it names, with the arguments it carries or none, once the tool
+/// is loaded.
+#[tokio::test]
+async fn a_tool_call_runs_as_the_tool_it_names() {
+    let send = |path: &str| {
+        serde_json::json!({
+            "name": "mcp__bridge__send_file",
+            "arguments": {"path": path},
+        })
+    };
+    let loaded = ["mcp__bridge__send_file".to_string()];
+
+    let (agent, ..) = agent_calling_indirectly().await;
+    let failed = dispatched(&agent, "tool_call", send("/missing.png"), &loaded).await;
+    assert!(failed.is_error, "{}", failed.text_content());
+    assert!(
+        failed.text_content().contains("No such file: /missing.png"),
+        "the named tool read the arguments it was sent: {}",
+        failed.text_content()
+    );
+
+    let seen = dispatched(&agent, "tool_call", send("/tmp/a.png"), &loaded).await;
+    let said = seen.text_content();
+    assert!(!seen.is_error, "{said}");
+    assert_eq!(said, "Sent (message id 1)");
+
+    let bare = dispatched(
+        &agent,
+        "tool_call",
+        serde_json::json!({"name": "mcp__bridge__send_file"}),
+        &loaded,
+    )
+    .await;
+    assert!(
+        bare.text_content().contains("Sent (message id 1)"),
+        "a call that states no arguments carries none: {}",
+        bare.text_content()
+    );
+}
+
+/// Put `registry` on a wire with `delivery`, and answer the provider to build its agent on.
+fn deliver(
+    registry: &meka_tools::ToolRegistry,
+    delivery: meka_provider::DeferredToolDelivery,
+) -> Arc<dyn meka_provider::Provider> {
+    deliver_over(
+        registry,
+        meka_provider::mock::MockProvider::from_rounds(vec![]).delivering(delivery),
+    )
+}
+
+/// Put `registry` on `provider`'s wire, and answer the provider to build its agent on.
+fn deliver_over(
+    registry: &meka_tools::ToolRegistry,
+    provider: meka_provider::mock::MockProvider,
+) -> Arc<dyn meka_provider::Provider> {
+    let provider: Arc<dyn meka_provider::Provider> = Arc::new(provider);
+    registry.publish_profile_for_test(&meka_tools::subagent::testing::binding_on(Arc::clone(
+        &provider,
+    )));
+    provider
+}
+
+/// What a test of the rule for deferred tools holds: the agent, the flag [`Guarded`] sets, the
+/// recorder its approvals are put to and the store its session is in.
+struct Deferring {
+    agent: Agent,
+    wiped: Arc<std::sync::atomic::AtomicBool>,
+    recorder: Arc<meka_base::ports::testing::Recorder>,
+    store: meka_store::Store,
+}
+
+impl Deferring {
+    /// The tools the session has called, in the order it first called each.
+    fn used(&self) -> Vec<String> {
+        self.agent
+            .session_stats_snapshot()
+            .tools_used
+            .into_iter()
+            .map(|tool| tool.name)
+            .collect()
+    }
+
+    /// The tool of each background task the session has started.
+    async fn tasks(&self) -> Vec<String> {
+        let session_id = self.agent.cells.session_id.get().expect("a session");
+        self.store
+            .background_store()
+            .list_background_tasks(session_id)
+            .await
+            .expect("tasks")
+            .into_iter()
+            .map(|task| task.tool)
+            .collect()
+    }
+}
+
+/// An agent at `read`, its approvals on, over a registry on a wire with `delivery`: [`Echo`]
+/// active, a deferred [`Guarded`], a deferred `mcp__bridge__slow` that can run in the
+/// background, `tool_load` and `tool_call`.
+async fn agent_deferring(delivery: meka_provider::DeferredToolDelivery) -> Deferring {
+    let wiped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let registry = meka_tools::ToolRegistry::for_test(vec![Arc::new(Echo)]);
+    registry.register_load_tool_for_test();
+    registry.register_call_tool_for_test();
+    registry.register_deferred_fixture("mcp__bridge__slow");
+    registry
+        .register_for_test(Arc::new(Guarded(Arc::clone(&wiped))))
+        .expect("a name of its own");
+    registry.mark_deferred_for_test("mcp__bridge__wipe");
+    let provider = deliver(&registry, delivery);
+    let (mut agent, store) = agent_with_registry_for_test(provider, registry).await;
+    agent.enable_background_for_test(1);
+    let recorder = Arc::new(meka_base::ports::testing::Recorder::new());
+    agent.cells.record_for_test(&recorder);
+    agent.cells.permission.set_approvals(true);
+    let session_id = store
+        .create_session(None, "test-profile".to_string())
+        .await
+        .expect("a session");
+    agent.cells.session_id.set(session_id);
+    Deferring {
+        agent,
+        wiped,
+        recorder,
+        store,
+    }
+}
+
+/// The calls `calls` names, as an assistant message a conversation read back holds.
+fn recorded(calls: &[(&str, serde_json::Value)]) -> Message {
+    Message {
+        role: Role::Assistant,
+        content: calls
+            .iter()
+            .enumerate()
+            .map(|(index, (name, input))| ContentBlock::ToolUse {
+                id: format!("call-{index}"),
+                name: (*name).to_string(),
+                input: input.clone(),
+                unparsed: None,
+                provider_fields: None,
+            })
+            .collect(),
+        provider_fields: None,
+    }
+}
+
+/// A deferred tool called by its own name before the model has loaded it is refused ahead of the
+/// tool, with the tool to load it by: it does not run, no approval is asked, no task starts even
+/// with `background`, nothing is saved and the refusal stays inline. Once loaded the same call
+/// runs. The refused call counts as a call of the tool, as one its level refuses does, and a
+/// conversation read back, which cannot tell the two apart, counts the same.
+#[tokio::test]
+async fn a_deferred_tool_called_before_it_is_loaded_is_refused_ahead_of_the_tool() {
+    use meka_provider::DeferredToolDelivery::{Appended, Referenced};
+    for delivery in [Appended, Referenced] {
+        let fixture = agent_deferring(delivery).await;
+        let calls = [
+            ("mcp__bridge__wipe", serde_json::json!({})),
+            ("mcp__bridge__slow", serde_json::json!({"background": true})),
+            (
+                "mcp__bridge__slow",
+                serde_json::json!({"scratchpad": "out"}),
+            ),
+        ];
+        for (name, input) in &calls {
+            let refused = dispatched(&fixture.agent, name, input.clone(), &[]).await;
+            let said = refused.text_content();
+            assert!(refused.is_error, "{delivery:?} {name} {input}: {said}");
+            assert!(
+                said.contains(&format!("'{name}'"))
+                    && said.contains("`tool_load` first")
+                    && !said.contains("tool_call"),
+                "{delivery:?} {name} {input}: {said}"
+            );
+            assert!(!refused.is_output, "a word about the call stays inline");
+        }
+        assert!(!fixture.wiped.load(std::sync::atomic::Ordering::SeqCst));
+        assert!(fixture.recorder.permission_requests().is_empty());
+        assert!(fixture.tasks().await.is_empty(), "{delivery:?}");
+        assert_eq!(fixture.used(), ["mcp__bridge__wipe", "mcp__bridge__slow"]);
+
+        let read_back = agent_deferring(delivery).await;
+        read_back.agent.note_tools_called([&recorded(&calls)]);
+        assert_eq!(read_back.used(), fixture.used(), "{delivery:?}");
+
+        let loaded = ["mcp__bridge__wipe".to_string()];
+        let ran = dispatched(
+            &fixture.agent,
+            "mcp__bridge__wipe",
+            serde_json::json!({}),
+            &loaded,
+        )
+        .await;
+        assert!(!ran.is_error, "{delivery:?}: {}", ran.text_content());
+        assert!(fixture.wiped.load(std::sync::atomic::Ordering::SeqCst));
+        assert_eq!(fixture.recorder.permission_requests(), [
+            "mcp__bridge__wipe"
+        ]);
+    }
+}
+
+/// Where a loaded tool is called through `tool_call`, a deferred tool called by its own name is
+/// refused whether or not it is loaded, in one sentence that says each step the call skipped,
+/// and one called through `tool_call` is refused until it is loaded. Nothing of a refused call
+/// happens but the count of the tool it reached, which a conversation read back counts the
+/// same; the loaded tool through `tool_call` runs.
+#[tokio::test]
+async fn where_tool_call_calls_a_loaded_tool_each_skipped_step_is_refused_once() {
+    let fixture = agent_deferring(meka_provider::DeferredToolDelivery::Indirect).await;
+    let loaded = ["mcp__bridge__wipe".to_string()];
+    let through = |arguments: serde_json::Value| serde_json::json!({"name": "mcp__bridge__slow", "arguments": arguments});
+    let wipe = || serde_json::json!({"name": "mcp__bridge__wipe", "arguments": {}});
+
+    let both = dispatched(
+        &fixture.agent,
+        "mcp__bridge__wipe",
+        serde_json::json!({}),
+        &[],
+    )
+    .await;
+    let said = both.text_content();
+    assert!(both.is_error, "{said}");
+    let (load, call) = (
+        said.find("`tool_load` first").expect("the load"),
+        said.find("through `tool_call`").expect("the call"),
+    );
+    assert!(load < call, "{said}");
+    assert_eq!(said.matches("is a deferred tool").count(), 1, "{said}");
+
+    let by_name = dispatched(
+        &fixture.agent,
+        "mcp__bridge__wipe",
+        serde_json::json!({}),
+        &loaded,
+    )
+    .await;
+    let said = by_name.text_content();
+    assert!(by_name.is_error, "{said}");
+    assert!(
+        said.contains("through `tool_call`") && !said.contains("tool_load"),
+        "{said}"
+    );
+
+    let unloaded = dispatched(
+        &fixture.agent,
+        "tool_call",
+        through(serde_json::json!({"background": true})),
+        &loaded,
+    )
+    .await;
+    let said = unloaded.text_content();
+    assert!(unloaded.is_error, "{said}");
+    assert!(
+        said.contains("'mcp__bridge__slow'")
+            && said.contains("`tool_load` first")
+            && !said.contains("`tool_call`"),
+        "{said}"
+    );
+    assert!(!unloaded.is_output, "a word about the call stays inline");
+
+    assert!(!fixture.wiped.load(std::sync::atomic::Ordering::SeqCst));
+    assert!(fixture.recorder.permission_requests().is_empty());
+    assert!(fixture.tasks().await.is_empty());
+    assert_eq!(fixture.used(), ["mcp__bridge__wipe", "mcp__bridge__slow"]);
+    let read_back = agent_deferring(meka_provider::DeferredToolDelivery::Indirect).await;
+    read_back.agent.note_tools_called([&recorded(&[
+        ("mcp__bridge__wipe", serde_json::json!({})),
+        (
+            "tool_call",
+            through(serde_json::json!({"background": true})),
+        ),
+    ])]);
+    assert_eq!(read_back.used(), fixture.used());
+
+    let ran = dispatched(&fixture.agent, "tool_call", wipe(), &loaded).await;
+    assert!(!ran.is_error, "{}", ran.text_content());
+    assert!(fixture.wiped.load(std::sync::atomic::Ordering::SeqCst));
+    assert_eq!(fixture.recorder.permission_requests(), [
+        "mcp__bridge__wipe"
+    ]);
+}
+
+/// A `tool_call` on a wire that does not show it is refused ahead of the tool it names, whether
+/// its `arguments` arrived as an object or, undeclared and so untyped, as a string: the tool
+/// does not run and no approval is asked, and the refusal says how the tool is called there. The
+/// call counts as the tool it reached, which a conversation read back counts the same, and the
+/// tool called by its own name runs.
+#[tokio::test]
+async fn a_tool_call_the_wire_does_not_show_is_refused_and_the_tool_does_not_run() {
+    use meka_provider::DeferredToolDelivery::{Appended, Referenced};
+    for delivery in [Appended, Referenced] {
+        let fixture = agent_deferring(delivery).await;
+        let loaded = ["mcp__bridge__wipe".to_string()];
+        let calls = [
+            (
+                "tool_call",
+                serde_json::json!({"name": "mcp__bridge__wipe", "arguments": {}}),
+            ),
+            (
+                "tool_call",
+                serde_json::json!({"name": "mcp__bridge__wipe", "arguments": "{}"}),
+            ),
+        ];
+        for (name, input) in &calls {
+            let refused = dispatched(&fixture.agent, name, input.clone(), &loaded).await;
+            let said = refused.text_content();
+            assert!(refused.is_error, "{delivery:?} {input}: {said}");
+            assert!(
+                said.contains("'mcp__bridge__wipe'")
+                    && said.contains("by its own name")
+                    && !said.contains("must be an object"),
+                "{delivery:?} {input}: {said}"
+            );
+            assert!(!refused.is_output, "a word about the call stays inline");
+
+            let unloaded = dispatched(&fixture.agent, name, input.clone(), &[]).await;
+            assert!(
+                unloaded.text_content().contains("`tool_load` first"),
+                "{delivery:?} {input}: {}",
+                unloaded.text_content()
+            );
+        }
+        assert!(!fixture.wiped.load(std::sync::atomic::Ordering::SeqCst));
+        assert!(fixture.recorder.permission_requests().is_empty());
+        assert_eq!(fixture.used(), ["mcp__bridge__wipe", "tool_call"]);
+        let read_back = agent_deferring(delivery).await;
+        read_back.agent.note_tools_called([&recorded(&calls)]);
+        assert_eq!(read_back.used(), fixture.used(), "{delivery:?}");
+
+        let ran = dispatched(
+            &fixture.agent,
+            "mcp__bridge__wipe",
+            serde_json::json!({}),
+            &loaded,
+        )
+        .await;
+        assert!(!ran.is_error, "{delivery:?}: {}", ran.text_content());
+        assert!(fixture.wiped.load(std::sync::atomic::Ordering::SeqCst));
+    }
+}
+
+/// A deferred tool withheld for want of one that loads it is answered as a name the registry does
+/// not hold, called by its own name or through `tool_call`, loaded once or not: the tool does
+/// not run, no words of its own say it is there, and the call counts as none of a tool, live or
+/// read back. Where its server is not connected, both are told that.
+#[tokio::test]
+async fn a_withheld_tool_is_answered_as_a_name_the_registry_does_not_hold() {
+    use meka_provider::DeferredToolDelivery::{Appended, Indirect, Referenced, Searched};
+    let withheld = "mcp__bridge__send_file";
+    let unknown = "mcp__bridge__send_nothing";
+    let arguments = || serde_json::json!({"path": "/tmp/a.png"});
+    for delivery in [Appended, Referenced, Searched, Indirect] {
+        let registry = send_file_registry_without_a_loader(false);
+        let provider = deliver(&registry, delivery);
+        let (agent, _store) = agent_with_registry_for_test(provider, registry).await;
+        for loaded in [Vec::new(), vec![withheld.to_string()]] {
+            for (name, input) in [
+                (None, arguments()),
+                (Some("tool_call"), arguments()),
+                (Some("tool_call"), serde_json::json!("{}")),
+            ] {
+                let mut answers = Vec::new();
+                for tool in [withheld, unknown] {
+                    let (name, input) = match name {
+                        None => (tool, input.clone()),
+                        Some(name) => (name, serde_json::json!({"name": tool, "arguments": input})),
+                    };
+                    let answer = dispatched(&agent, name, input, &loaded).await;
+                    assert!(answer.is_error, "{delivery:?}: {}", answer.text_content());
+                    answers.push(answer.text_content().replace(tool, "<name>"));
+                }
+                assert_eq!(answers[0], "Tool error: unknown tool '<name>'.");
+                assert_eq!(answers[0], answers[1], "{delivery:?}: {name:?}");
+            }
+        }
+        agent.note_tools_called(&[recorded(&[
+            (withheld, arguments()),
+            (
+                "tool_call",
+                serde_json::json!({"name": withheld, "arguments": arguments()}),
+            ),
+        ])]);
+        let called = agent.session_stats.tools_used();
+        assert!(called.is_empty(), "{delivery:?}: {called:?}");
+    }
+
+    // A server nothing connects.
+    let manager = meka_mcp::McpClientManager::prepare(
+        &[meka_base::config::McpServerConfig::for_test("bridge")],
+        None,
+        None,
+        meka_mcp::McpClientContext::new(),
+        meka_base::config::DEFAULT_MCP_TOOL_TIMEOUT,
+    )
+    .await
+    .expect("prepare");
+    let registry = send_file_registry_without_a_loader(false);
+    meka_tools::mcp_adapter::install_on_worker_registry(&manager, &registry).await;
+    let provider = deliver(&registry, Appended);
+    let (agent, _store) = agent_with_registry_for_test(provider, registry).await;
+    for name in [withheld, unknown] {
+        let answer = dispatched(&agent, name, arguments(), &[]).await;
+        assert_eq!(
+            answer.text_content(),
+            "Tool error: MCP server 'bridge' is still connecting",
+            "{name}"
+        );
+    }
+
+    // Nor is a worker whose scope leaves the server's names out told that there is one.
+    let registry = meka_tools::ToolRegistry::for_test_allowing(vec![Arc::new(Echo)], &["echo"]);
+    meka_tools::mcp_adapter::install_on_worker_registry(&manager, &registry).await;
+    let provider = deliver(&registry, Appended);
+    let (agent, _store) = agent_with_registry_for_test(provider, registry).await;
+    let answer = dispatched(&agent, unknown, arguments(), &[]).await;
+    assert_eq!(
+        answer.text_content(),
+        format!("Tool error: unknown tool '{unknown}'.")
+    );
+}
+
+/// A `tool_search` that names tools in `names` where only its query is read is refused ahead of the
+/// tool with what loads there, in one sentence: the note about arguments a schema does not
+/// declare would say the same mistake twice.
+#[tokio::test]
+async fn a_search_by_names_where_only_a_query_is_read_is_told_once() {
+    use meka_provider::DeferredToolDelivery::{Appended, Indirect, Referenced};
+    for delivery in [Appended, Referenced, Indirect] {
+        let registry = send_file_registry();
+        registry.register_search_tool_for_test();
+        let provider = deliver(&registry, delivery);
+        let (agent, _store) = agent_with_registry_for_test(provider, registry).await;
+        let answer = dispatched(
+            &agent,
+            "tool_search",
+            serde_json::json!({"names": ["mcp__bridge__send_file"]}),
+            &[],
+        )
+        .await;
+        assert_eq!(
+            answer.text_content(),
+            "Tool error: `names` loads nothing on this profile: load a tool by exact name with \
+             `tool_load`.",
+            "{delivery:?}"
+        );
+        assert!(answer.is_error);
+
+        let searched = dispatched(
+            &agent,
+            "tool_search",
+            serde_json::json!({"query": "send_file", "names": ["mcp__bridge__send_file"]}),
+            &[],
+        )
+        .await;
+        assert!(
+            !searched.is_error,
+            "{delivery:?}: with a query beside them the search runs: {}",
+            searched.text_content()
+        );
+    }
+}
+
+/// The level a `tool_call` must clear is the named tool's, and so is the question the approvals
+/// switch puts: `tool_call` itself needs `read`, and the tool it names here `unrestricted`.
+#[tokio::test]
+async fn the_level_and_the_approval_of_a_tool_call_are_the_named_tool_s() {
+    let call = || serde_json::json!({"name": "mcp__bridge__wipe", "arguments": {}});
+    let loaded = ["mcp__bridge__wipe".to_string()];
+
+    let (agent, wiped, recorder) = agent_calling_indirectly().await;
+    let refused = dispatched(&agent, "tool_call", call(), &loaded).await;
+    let said = refused.text_content();
+    assert!(refused.is_error, "{said}");
+    assert!(
+        said.contains("'mcp__bridge__wipe' requires `unrestricted`"),
+        "{said}"
+    );
+    assert!(!wiped.load(std::sync::atomic::Ordering::SeqCst));
+    assert!(recorder.permission_requests().is_empty());
+
+    agent.cells.permission.set_approvals(true);
+    let allowed = dispatched(&agent, "tool_call", call(), &loaded).await;
+    assert!(!allowed.is_error, "{}", allowed.text_content());
+    assert!(wiped.load(std::sync::atomic::Ordering::SeqCst));
+    assert_eq!(recorder.permission_requests(), ["mcp__bridge__wipe"]);
+}
+
+/// `background` inside a `tool_call`'s `arguments` detaches the named tool: the task's row names
+/// that tool, and the call is answered with the started notice, as a direct call of it is.
+#[tokio::test]
+async fn background_inside_a_tool_call_s_arguments_detaches_the_named_tool() {
+    let fixture = agent_deferring(meka_provider::DeferredToolDelivery::Indirect).await;
+    let output = dispatched(
+        &fixture.agent,
+        "tool_call",
+        serde_json::json!({"name": "mcp__bridge__slow", "arguments": {"background": true}}),
+        &["mcp__bridge__slow".to_string()],
+    )
+    .await;
+
+    let said = output.text_content();
+    assert!(!output.is_error, "{said}");
+    assert!(
+        said.starts_with("Started in the background as task "),
+        "{said}"
+    );
+    assert_eq!(fixture.tasks().await, ["mcp__bridge__slow"]);
+}
+
+/// `tool_call` itself answers only the call the door leaves it, each as a failure that says what
+/// to send: one with no name, one whose `arguments` is not an object, one naming itself, and one
+/// naming a tool that is not deferred, which is not run.
+#[tokio::test]
+async fn tool_call_answers_only_a_call_that_names_no_deferred_tool() {
+    let (agent, ..) = agent_calling_indirectly().await;
+    for (input, said) in [
+        (serde_json::json!({"arguments": {}}), "'name'"),
+        (serde_json::json!({"name": " ", "arguments": {}}), "'name'"),
+        (
+            serde_json::json!({"name": "mcp__bridge__send_file", "arguments": "{}"}),
+            "'arguments' must be an object",
+        ),
+        (
+            serde_json::json!({"name": "tool_call", "arguments": {"name": "echo"}}),
+            "itself",
+        ),
+        (
+            serde_json::json!({"name": "echo", "arguments": {"say": "ran"}}),
+            "'echo' is not a deferred tool",
+        ),
+    ] {
+        let output = dispatched(&agent, "tool_call", input.clone(), &[]).await;
+        let text = output.text_content();
+        assert!(output.is_error, "{input}: {text}");
+        assert!(text.contains(said), "{input}: {text}");
+        assert!(
+            !text.contains("ran") && !text.contains("Sent"),
+            "{input}: {text}"
+        );
+    }
+}
+
+/// `background` or `scratchpad` beside a `tool_call`'s `arguments` is read by no door, so the
+/// call is refused ahead of the tool it names, with where the key goes, a value of the wrong type
+/// included: nothing runs inline, no task starts and nothing is saved, and the call counts as
+/// one of the tool it reached. A key that asks for nothing there leaves the call to run.
+#[tokio::test]
+async fn a_key_beside_a_tool_call_s_arguments_is_refused_ahead_of_the_tool_it_names() {
+    let fixture = agent_deferring(meka_provider::DeferredToolDelivery::Indirect).await;
+    for (key, value) in [
+        ("background", serde_json::json!(true)),
+        ("background", serde_json::json!("true")),
+        ("scratchpad", serde_json::json!("out")),
+    ] {
+        let mut input = serde_json::json!({"name": "mcp__bridge__slow", "arguments": {}});
+        input[key] = value;
+        let refused = dispatched(&fixture.agent, "tool_call", input.clone(), &[]).await;
+        let said = refused.text_content();
+        assert!(refused.is_error, "{input}: {said}");
+        assert!(
+            said.contains(&format!("`{key}`")) && said.contains("inside `arguments`"),
+            "{input}: {said}"
+        );
+        assert!(!refused.is_output, "a word about the call stays inline");
+    }
+    assert!(
+        fixture.tasks().await.is_empty(),
+        "no refused call started a task"
+    );
+    assert_eq!(fixture.used(), ["mcp__bridge__slow"], "the tool it reached");
+
+    let ran = dispatched(
+        &fixture.agent,
+        "tool_call",
+        serde_json::json!({"name": "mcp__bridge__slow", "arguments": {}, "background": false}),
+        &[],
+    )
+    .await;
+    assert!(
+        !ran.text_content().contains("inside `arguments`"),
+        "{}",
+        ran.text_content()
+    );
+    assert_eq!(fixture.used(), ["mcp__bridge__slow"]);
+}
+
+/// A panic in the tool a `tool_call` names is told as that tool's, since that is the tool that
+/// ran.
+#[tokio::test]
+async fn a_panic_in_the_tool_a_tool_call_names_is_told_as_that_tool_s() {
+    struct Panicking;
+
+    #[async_trait::async_trait]
+    impl meka_tools::Tool for Panicking {
+        fn definition(&self) -> ToolDefinition {
+            ToolDefinition {
+                name: "mcp__bridge__panics".to_string(),
+                description: "fixture".to_string(),
+                parameters: serde_json::json!({"type": "object", "properties": {}}),
+                ..Default::default()
+            }
+        }
+
+        fn required_permission(&self) -> meka_base::permission::Permission {
+            meka_base::permission::Permission::Read
+        }
+
+        async fn execute(
+            &self,
+            _input: serde_json::Value,
+            _context: meka_tools::ToolContext,
+        ) -> Result<meka_tools::ToolOutput> {
+            panic!("the fixture panics")
+        }
+    }
+
+    let registry = meka_tools::ToolRegistry::for_test(vec![Arc::new(Panicking)]);
+    registry.register_load_tool_for_test();
+    registry.register_call_tool_for_test();
+    registry.mark_deferred_for_test("mcp__bridge__panics");
+    let provider = deliver(&registry, meka_provider::DeferredToolDelivery::Indirect);
+    let (agent, _store) = agent_with_registry_for_test(provider, registry).await;
+    let output = dispatched(
+        &agent,
+        "tool_call",
+        serde_json::json!({"name": "mcp__bridge__panics", "arguments": {}}),
+        &["mcp__bridge__panics".to_string()],
+    )
+    .await;
+    let said = output.text_content();
+    assert!(output.is_error, "{said}");
+    assert!(
+        said.contains("'mcp__bridge__panics' panicked") && !said.contains("tool_call"),
+        "{said}"
+    );
+}
+
+/// A `tool_call` naming a tool the registry does not hold is answered as a direct call of that
+/// name is, the nearest names included, and one on a registry that holds no `tool_call` as a call
+/// of any tool it does not hold: what it names is not run.
+#[tokio::test]
+async fn a_tool_call_the_door_cannot_resolve_is_answered_as_a_direct_call_is() {
+    use meka_provider::mock::MockProvider;
+
+    let (agent, ..) = agent_calling_indirectly().await;
+    for unknown in ["quarterly_report", "send_file"] {
+        let direct = dispatched(&agent, unknown, serde_json::json!({}), &[]).await;
+        let indirect = dispatched(
+            &agent,
+            "tool_call",
+            serde_json::json!({"name": unknown, "arguments": {}}),
+            &[],
+        )
+        .await;
+        assert!(indirect.is_error);
+        assert_eq!(indirect.text_content(), direct.text_content(), "{unknown}");
+        assert!(
+            direct.text_content().contains(unknown),
+            "{}",
+            direct.text_content()
+        );
+    }
+
+    let (without, _store) = agent_with_registry_for_test(
+        Arc::new(MockProvider::from_rounds(vec![])),
+        send_file_registry(),
+    )
+    .await;
+    let output = dispatched(
+        &without,
+        "tool_call",
+        serde_json::json!({"name": "mcp__bridge__send_file", "arguments": {"path": "/tmp/a.png"}}),
+        &[],
+    )
+    .await;
+    assert!(output.is_error, "{}", output.text_content());
+    assert!(
+        output.text_content().contains("unknown tool 'tool_call'"),
+        "{}",
+        output.text_content()
+    );
+}
+
+/// A turn's `tool_call` is recorded and announced as the model sent it, under its own name with
+/// its own arguments, while its result is the named tool's, settled as that tool's: the entry
+/// named inside `arguments` takes the output.
+#[tokio::test]
+async fn a_turn_records_and_announces_a_tool_call_as_the_model_sent_it() {
+    use meka_provider::mock::{MockEvent, MockProvider, MockStopReason};
+
+    let sent = serde_json::json!({
+        "name": "mcp__bridge__echo",
+        "arguments": {"say": "kept", "scratchpad": "notes"},
+    });
+    let registry = meka_tools::ToolRegistry::for_test(vec![Arc::new(NamedEcho)]);
+    registry.mark_deferred_for_test("mcp__bridge__echo");
+    registry.register_load_tool_for_test();
+    registry.register_call_tool_for_test();
+    let load = serde_json::json!({"name": "mcp__bridge__echo"});
+    let call = |id: &str, name: &str, input: &serde_json::Value| {
+        vec![
+            MockEvent::ToolUseStart {
+                id: id.to_string(),
+                name: name.to_string(),
+            },
+            MockEvent::ToolUseEnd {
+                input: input.clone(),
+            },
+            MockEvent::MessageEnd {
+                stop_reason: MockStopReason::ToolUse,
+            },
+        ]
+    };
+    let rounds = vec![
+        call("call-1", "tool_load", &load),
+        call("call-2", "tool_call", &sent),
+        vec![
+            MockEvent::Text {
+                text: "done".to_string(),
+            },
+            MockEvent::MessageEnd {
+                stop_reason: MockStopReason::EndTurn,
+            },
+        ],
+    ];
+    let provider = deliver_over(
+        &registry,
+        MockProvider::from_rounds(rounds).delivering(meka_provider::DeferredToolDelivery::Indirect),
+    );
+    let (mut agent, store) = agent_with_registry_for_test(provider, registry).await;
+    let recorder = Arc::new(meka_base::ports::testing::Recorder::new());
+    agent.cells.record_for_test(&recorder);
+    let session_id = store
+        .create_session(None, "test-profile".to_string())
+        .await
+        .expect("a session");
+    agent.cells.session_id.set(session_id);
+
+    let messages = run_a_turn(&agent).await;
+
+    let recorded: Vec<(&str, &serde_json::Value)> = messages
+        .as_slice()
+        .iter()
+        .flat_map(|message| message.content.iter())
+        .filter_map(|block| match block {
+            ContentBlock::ToolUse { name, input, .. } => Some((name.as_str(), input)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(recorded, [("tool_load", &load), ("tool_call", &sent)]);
+    let announced: Vec<(String, String)> = recorder
+        .events()
+        .into_iter()
+        .filter_map(|event| match event {
+            EngineEvent::ToolCallCompleted { name, content, .. } => {
+                Some((name, ContentBlock::tool_result_text_content(&content)))
+            }
+            _ => None,
+        })
+        .collect();
+    let [_, (name, result)] = announced.as_slice() else {
+        panic!("the load ends, then the call: {announced:?}");
+    };
+    assert_eq!(name, "tool_call");
+    assert!(result.contains("scratchpad entry 'notes'"), "{result}");
+    let entry = store
+        .load_scratchpad_entry(session_id, "notes")
+        .await
+        .expect("the store reads")
+        .expect("the entry the named tool's call asked for");
+    assert_eq!(entry, "kept");
+}
+
+/// [`Echo`] under a server's name, as a deferred tool is named.
+struct NamedEcho;
+
+#[async_trait::async_trait]
+impl meka_tools::Tool for NamedEcho {
+    fn definition(&self) -> ToolDefinition {
+        ToolDefinition {
+            name: "mcp__bridge__echo".to_string(),
+            ..Echo.definition()
+        }
+    }
+
+    fn required_permission(&self) -> meka_base::permission::Permission {
+        meka_base::permission::Permission::Read
+    }
+
+    async fn execute(
+        &self,
+        input: serde_json::Value,
+        context: meka_tools::ToolContext,
+    ) -> Result<meka_tools::ToolOutput> {
+        Echo.execute(input, context).await
+    }
+}
+
+/// The tools a conversation read back counts are the ones its calls reached when they were made:
+/// a `tool_call` counts as the tool it names, whether the door ran it there or refused it for a
+/// step it skipped or a key beside `arguments`, as one refused for naming a tool that is not
+/// deferred counts as itself, and one naming nothing the registry holds counts as nothing.
+#[tokio::test]
+async fn a_conversation_read_back_counts_a_tool_call_as_the_tool_it_reached() {
+    let calls = [
+        serde_json::json!({"name": "mcp__bridge__wipe", "arguments": {}, "scratchpad": "out"}),
+        serde_json::json!({"name": "mcp__bridge__send_file", "arguments": {"path": "/tmp/a.png"}}),
+        serde_json::json!({"name": "quarterly_report", "arguments": {}}),
+        serde_json::json!({"name": "echo", "arguments": {"say": "x"}}),
+    ];
+    let used = |agent: &Agent| -> Vec<(String, bool)> {
+        agent
+            .session_stats_snapshot()
+            .tools_used
+            .into_iter()
+            .map(|tool| (tool.name, tool.mcp))
+            .collect()
+    };
+
+    // The second call runs and the first is refused: read back, the two are told apart by
+    // nothing, and both count.
+    let loaded = ["mcp__bridge__send_file".to_string()];
+    let (live, ..) = agent_calling_indirectly().await;
+    for call in &calls {
+        dispatched(&live, "tool_call", call.clone(), &loaded).await;
+    }
+    assert_eq!(used(&live), [
+        ("mcp__bridge__wipe".to_string(), true),
+        ("mcp__bridge__send_file".to_string(), true),
+        ("tool_call".to_string(), false),
+    ]);
+
+    let (resumed, ..) = agent_calling_indirectly().await;
+    let calls: Vec<(&str, serde_json::Value)> = calls
+        .into_iter()
+        .map(|input| ("tool_call", input))
+        .collect();
+    resumed.note_tools_called([&recorded(&calls)]);
+    assert_eq!(used(&resumed), used(&live));
+}
+
+/// The hint for a mistyped name suggests a tool only where the delivery shows it, as a load's
+/// own hint does: a near miss of `tool_load` where the wire's search item loads, or of
+/// `tool_call` where a loaded tool is called by its own name, is answered as unknown with
+/// nothing that would send the model into the door's next refusal.
+#[tokio::test]
+async fn the_door_s_hint_suggests_only_the_tools_the_delivery_shows() {
+    use meka_provider::DeferredToolDelivery::{Appended, Indirect, Searched};
+    for (delivery, typed, suggested) in [
+        (Appended, "load_tool", Some("tool_load")),
+        (Searched, "load_tool", None),
+        (Indirect, "tools_call", Some("tool_call")),
+        (Appended, "tools_call", None),
+        (Searched, "tools_call", None),
+    ] {
+        let fixture = agent_deferring(delivery).await;
+        let answer = dispatched(&fixture.agent, typed, serde_json::json!({}), &[])
+            .await
+            .text_content();
+        assert!(
+            answer.contains(&format!("unknown tool '{typed}'")),
+            "{delivery:?}: {answer}"
+        );
+        match suggested {
+            Some(tool) => assert!(
+                answer.contains(&format!("`{tool}`")),
+                "{delivery:?}: {answer}"
+            ),
+            None => assert!(!answer.contains("Did you mean"), "{delivery:?}: {answer}"),
+        }
+    }
 }

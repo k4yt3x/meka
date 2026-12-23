@@ -25,6 +25,27 @@ impl ToolRegistry {
         registry
     }
 
+    /// [`Self::for_test`] for a worker whose allow-list is `allowed`.
+    #[allow(
+        clippy::expect_used,
+        reason = "a test fixture panics on failure by design"
+    )]
+    pub fn for_test_allowing(tools: Vec<Arc<dyn Tool>>, allowed: &[&str]) -> Self {
+        let registry = Self::new_with_filter_and_scope(
+            BuiltinToolFilter::default(),
+            ToolScope::default().allowing(
+                None::<Vec<String>>,
+                Some(allowed.iter().map(|name| (*name).to_string())),
+            ),
+        );
+        for tool in tools {
+            registry
+                .register(tool)
+                .expect("a test's tool names are unique");
+        }
+        registry
+    }
+
     /// [`Self::for_test`] under the `[tools.tool_permissions]` overrides `overrides`.
     pub fn for_test_with_overrides(
         tools: Vec<Arc<dyn Tool>>,
@@ -103,8 +124,10 @@ impl ToolRegistry {
         Self::new_with_filter_and_scope(BuiltinToolFilter::default(), tool_scope)
     }
 }
-use meka_provider::DeferredToolDelivery;
-pub(crate) use meka_provider::{LOAD_TOOL_NAME, SEARCH_TOOL_NAME, is_discovery_tool};
+use meka_provider::{DeferredToolDelivery, Loader};
+pub(crate) use meka_provider::{LOAD_TOOL_NAME, SEARCH_TOOL_NAME};
+
+pub(crate) use super::load_tool::{CALL_TOOL_NAME, is_discovery_tool, is_shown_under};
 /// Most tools one `tool_load` call will render. A batch past this is more likely a model loading a
 /// whole server speculatively than a task that genuinely needs them all, and each schema is
 /// unbounded in size.
@@ -126,8 +149,8 @@ pub(crate) fn load_tool_names(input: &serde_json::Value) -> Vec<String> {
 }
 /// Every distinct name the call asked for, before [`MAX_LOAD_TOOL_BATCH`] is applied. `tool_load`
 /// compares this against [`load_tool_names`] so an over-long batch is reported rather than quietly
-/// half-honored, which is the same class of silent shortfall this whole advisory machinery exists
-/// to eliminate.
+/// half-honored: a name dropped in silence leaves the model believing it holds a schema it never
+/// saw.
 pub(crate) fn requested_tool_names(input: &serde_json::Value) -> Vec<String> {
     // Read from recorded calls as well as live ones, so what is not a name is dropped rather
     // than refused; a blank one is no name either.
@@ -143,52 +166,6 @@ pub(crate) fn requested_tool_names(input: &serde_json::Value) -> Vec<String> {
     let mut seen = HashSet::new();
     names.retain(|name| seen.insert(name.clone()));
     names
-}
-/// Walk the conversation and collect the names of tools that have been loaded via successful
-/// `tool_load` calls. A `tool_load` `tool_use` block counts only when paired with a non-error
-/// `tool_result` whose `tool_use_id` matches; this excludes errored loads (unknown name, malformed
-/// args) and orphan `tool_use` blocks awaiting their result.
-///
-/// A batch that resolved some names and not others returns a non-error result, so every name it
-/// carried is recorded here. Harmless: a name with no registry entry matches nothing when the
-/// active set is assembled (see [`ToolRegistry::active_tools`]).
-///
-/// Test-only, because the answer it gives is not the one production wants: a materialized slice
-/// shows only the `tool_load` exchanges still standing in the current view, and a compaction or a
-/// `DegradeTier::ToolExchanges` repair takes them out of it.
-/// [`crate::load_tool::extract_loaded_tool_names_from_events`] reads the log instead. The
-/// `#[cfg(test)]` is what keeps this out of a live path.
-#[cfg(any(test, feature = "testing"))]
-pub fn extract_loaded_tool_names(messages: &[Message]) -> HashSet<String> {
-    let mut pending: HashMap<String, Vec<String>> = HashMap::new();
-    let mut loaded: HashSet<String> = HashSet::new();
-    for message in messages {
-        for block in &message.content {
-            match block {
-                ContentBlock::ToolUse {
-                    id, name, input, ..
-                } if name == LOAD_TOOL_NAME => {
-                    let names = load_tool_names(input);
-                    if !names.is_empty() {
-                        pending.insert(id.clone(), names);
-                    }
-                }
-                ContentBlock::ToolResult {
-                    tool_use_id,
-                    is_error,
-                    ..
-                } => {
-                    if let Some(loaded_names) = pending.remove(tool_use_id)
-                        && !is_error
-                    {
-                        loaded.extend(loaded_names);
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
-    loaded
 }
 /// What a sub-agent registry may hold: `[subagents]` narrowed by the `allow_servers`,
 /// `allow_tools`, `deny_servers` and `deny_tools` of the `agent_spawn` call that built it.
@@ -269,6 +246,14 @@ impl ToolScope {
         self.allowed_tools
             .as_ref()
             .is_none_or(|tools| tools.contains(name))
+    }
+
+    /// Whether the tool allow-list names `name`: the spawner gave the worker that tool, as opposed
+    /// to having no list that leaves it out.
+    pub(crate) fn names_tool(&self, name: &str) -> bool {
+        self.allowed_tools
+            .as_ref()
+            .is_some_and(|tools| tools.contains(name))
     }
 
     /// This scope narrowed by `other`: everything either denies is denied, and what both allow is
@@ -391,21 +376,22 @@ pub(super) fn wire_delivery(
         .map(|profile| profile.current().provider.deferred_tool_delivery())
         .unwrap_or(DeferredToolDelivery::Appended)
 }
-/// Whether the wire of the session that published `profile` carries the tool `name`. A backend
-/// may reject a name outright, and a session can move onto one mid-conversation, so the tool stays
-/// registered and every door that would carry, show, load or run it asks here, per request. A
-/// cell no session published to carries everything.
-pub(super) fn is_carried_by_wire(
+/// Whether the wire of the session that published `profile` rejects the tool `name` by its name
+/// ([`meka_provider::Provider::rejects_tool_name`]). A session can move onto such a wire
+/// mid-conversation, so the tool stays registered and [`Carried::of`] asks here for each request,
+/// which is what every door that would show, load or run the tool reads. A cell no session
+/// published to rejects nothing.
+fn wire_rejects(
     profile: &std::sync::OnceLock<meka_provider::PublishedProfile>,
     name: &str,
 ) -> bool {
-    !profile
+    profile
         .get()
         .is_some_and(|profile| profile.current().provider.rejects_tool_name(name))
 }
-/// The one sentence a load or a call of a tool the wire does not carry is answered with, under the
-/// failure label each caller puts it under.
-pub fn not_carried_refusal(name: &str) -> String {
+/// The one sentence a load or a call of a tool whose name the wire rejects is answered with, under
+/// the failure label each caller puts it under.
+pub fn rejected_name_refusal(name: &str) -> String {
     format!("tool '{name}' is not available on this profile's backend.")
 }
 /// Server name out of a namespaced MCP tool name, or `None` for a built-in. Server names cannot
@@ -426,6 +412,10 @@ pub(crate) const MCP_META_TOOL_NAMES: &[&str] = &[
     "mcp_resource_unsubscribe",
     "mcp_resource_updates_list",
 ];
+/// Whether `name` is one of the tools through which a server's resources and prompts are reached.
+pub fn is_mcp_meta_tool(name: &str) -> bool {
+    MCP_META_TOOL_NAMES.contains(&name)
+}
 /// Canonical built-in names for the stale-entry warning pass, sorted.
 ///
 /// Every name a user may legitimately put in `[tools]` or `[subagents]`, which is wider than
@@ -487,6 +477,7 @@ pub(crate) const BUILTIN_TOOL_NAMES: &[&str] = &[
     "skill_write",
     "task_cancel",
     "task_list",
+    "tool_call",
     "tool_load",
     "tool_search",
     "web_fetch",
@@ -536,7 +527,7 @@ pub fn warn_on_stale_builtin_tool_config(filter: &BuiltinToolFilter) {
                 tracing::warn!(
                     "`[tools].allowed_tools` entry '{name}' matches no built-in tool.{hint}"
                 );
-            } else if MCP_META_TOOL_NAMES.contains(&name.as_str()) {
+            } else if is_mcp_meta_tool(name) {
                 // These register outside the allow-list (see
                 // `ToolRegistry::admits_infrastructure`), so naming one here is inert while
                 // looking like it keeps the tool.
@@ -619,9 +610,9 @@ pub struct ToolRegistry {
     /// Back-reference to the MCP manager, filled in by
     /// [`crate::mcp_adapter::attach_session_registry`] for session registries and
     /// [`crate::mcp_adapter::install_on_worker_registry`] for sub-agent ones. Both
-    /// `tool_load` and `Agent::resolve_and_execute_tool` read it to distinguish "no such tool"
-    /// from "that tool's server isn't connected". `Weak` because the manager owns the registry
-    /// list, not the other way round.
+    /// `tool_load` and the dispatch door read it, through [`RegistryView::server_reason`], to
+    /// distinguish "no such tool" from "that tool's server isn't connected". `Weak` because the
+    /// manager owns the registry list, not the other way round.
     pub(super) mcp_manager: Arc<std::sync::OnceLock<std::sync::Weak<meka_mcp::McpClientManager>>>,
     /// Whether the `background` property is spliced into the schemas this registry hands the
     /// provider. Off leaves it out entirely rather than refusing it at dispatch: a parameter the
@@ -693,11 +684,7 @@ impl Registered {
     /// the order.
     pub(super) fn insert(&mut self, tool: Arc<dyn Tool>) {
         let definition = tool.definition();
-        let schema_tokens = meka_base::tokens::estimate_text(&definition.name)
-            .saturating_add(meka_base::tokens::estimate_text(&definition.description))
-            .saturating_add(meka_base::tokens::estimate_text(
-                &definition.parameters.to_string(),
-            ));
+        let schema_tokens = schema_tokens_of(&definition);
         let is_server_tool = server_of_tool(&definition.name).is_some();
         let index = self.entries.partition_point(|entry| {
             let name = entry.definition.name.as_str();
@@ -730,48 +717,553 @@ impl Registered {
     pub(super) fn iter(&self) -> impl Iterator<Item = &RegisteredTool> {
         self.entries.iter()
     }
+}
 
-    pub(super) fn names(&self) -> impl Iterator<Item = &str> {
-        self.entries
-            .iter()
-            .map(|entry| entry.definition.name.as_str())
-    }
+/// What `definition` costs the window as a request declares it.
+fn schema_tokens_of(definition: &ToolDefinition) -> u64 {
+    meka_base::tokens::estimate_text(&definition.name)
+        .saturating_add(meka_base::tokens::estimate_text(&definition.description))
+        .saturating_add(meka_base::tokens::estimate_text(
+            &definition.parameters.to_string(),
+        ))
 }
 
 /// The tools a request carries, and what their schemas cost the window.
+#[derive(Debug)]
 pub struct ActiveTools {
     pub definitions: Vec<ToolDefinition>,
-    /// The deferred tools a wire that does not append is handed beside `definitions`, to declare
-    /// with `defer_loading` or to answer a load from; empty on a wire that appends a loaded tool
-    /// to `definitions` instead.
+    /// The deferred tools a wire a load answers by reference is handed beside `definitions`, to
+    /// declare with `defer_loading` or to answer a load from; empty under every other delivery.
     pub deferred_definitions: Vec<ToolDefinition>,
     pub schema_tokens: u64,
 }
 
-/// The registry's tools as one request carries them; see [`ToolRegistry::carried`].
-struct Carried<'a> {
-    delivery: DeferredToolDelivery,
-    /// Every carried tool that is not deferred, in the registry's order, the two discovery tools
-    /// among them whether or not they ride.
-    active: Vec<&'a RegisteredTool>,
-    /// Every carried deferred tool, in the registry's order.
-    deferred: Vec<&'a RegisteredTool>,
-    /// Whether the two discovery tools ride as functions: only while something is deferred for
-    /// them to find, and never on a wire whose own search item does both jobs.
-    discovery_rides: bool,
-    /// Whether the deferred tools are declared outright, schemas and all, because nothing else
-    /// rides. A declaring endpoint rejects an array that is deferred through, and an appending
-    /// wire would leave such a scope (a sub-agent allow-listed to one MCP tool, with no
-    /// `tool_load` in it) nothing it can call; with nothing active there is no prefix to keep
-    /// stable either way.
-    declared_outright: bool,
+/// What the dispatch door makes of a call; see [`ToolRegistry::call_runs_as`].
+pub struct RunsAs<'a> {
+    /// The call a `tool_call` names, which reaches a tool in its place; `None` for a call that
+    /// reaches a tool as itself.
+    pub named: Option<load_tool::NamedCall<'a>>,
+    /// What the door answers in place of running the call: each step it skipped.
+    pub refusal: Option<String>,
 }
 
-impl Carried<'_> {
-    /// Whether `entry` is in the array: every active tool but a discovery tool that does not ride.
-    fn rides(&self, entry: &RegisteredTool) -> bool {
-        self.discovery_rides || !is_discovery_tool(&entry.definition.name)
+/// What a call or a load of a name finds on a session's wire; see [`Carried::find`].
+pub enum Found {
+    /// An active tool: one that is not deferred, or one declared outright.
+    Active(Arc<dyn Tool>),
+    /// A tool deferred to the model, which it loads first.
+    Deferred(Arc<dyn Tool>),
+    /// A registered tool whose name the wire rejects.
+    Rejected,
+    /// No tool: a name the registry does not hold, or one it withholds from the model.
+    Nothing,
+}
+
+/// The registry's tools as one request carries them. It is decided once, in [`Self::of`], and every
+/// door reads it: the array, the catalog the model reads, a search's matches, a hint, a load and
+/// the dispatch of a call. So none shows the model a tool another withholds, or calls one deferred
+/// that the array declares.
+///
+/// A deferred tool is one of three things. Where the model holds a tool that loads
+/// ([`DeferredToolDelivery::loads_with`]), it is deferred to the model. Where a filter, a scope or
+/// the wire leaves the model none, a tool the scope's allow-list names is declared outright,
+/// schema and all: its spawner named it, and deferring a tool the model cannot load only hides its
+/// schema. Every other one is withheld with the tool that would have loaded it: declared, the whole
+/// catalog of every server would ride on each request. An allow-list is written by the agent that
+/// spawns, and names for a sub-agent only what that agent can reach, asked about or not
+/// ([`RegistryHandle::scope_to_give`]).
+pub(super) struct Carried<'a> {
+    delivery: DeferredToolDelivery,
+    /// Every tool that is not deferred, in the registry's order, the discovery tools among them
+    /// whether or not they ride; then the deferred tools declared outright, in the same order.
+    active: Vec<&'a RegisteredTool>,
+    /// The tools deferred to the model, in the registry's order, each of which it loads with a
+    /// tool it holds.
+    deferred: Vec<&'a RegisteredTool>,
+    /// Every tool whose name the wire rejects, which no request shows and a call is told.
+    rejected: Vec<&'a RegisteredTool>,
+}
+
+impl<'a> Carried<'a> {
+    /// What a request on the wire of the session that published `profile` carries of `tools`,
+    /// `deferred_names` being the ones the registry defers and `scope` the registry's.
+    pub(super) fn of(
+        profile: &std::sync::OnceLock<meka_provider::PublishedProfile>,
+        tools: &'a Registered,
+        deferred_names: &HashSet<String>,
+        scope: &ToolScope,
+    ) -> Self {
+        let delivery = wire_delivery(profile);
+        let (rejected, accepted): (Vec<&RegisteredTool>, Vec<&RegisteredTool>) = tools
+            .iter()
+            .partition(|entry| wire_rejects(profile, &entry.definition.name));
+        let (mut deferred, active): (Vec<&RegisteredTool>, Vec<&RegisteredTool>) = accepted
+            .into_iter()
+            .partition(|entry| deferred_names.contains(&entry.definition.name));
+        let mut carried = Self {
+            delivery,
+            active,
+            deferred: Vec::new(),
+            rejected,
+        };
+        if carried.can_load() {
+            carried.deferred = deferred;
+        } else {
+            deferred.retain(|entry| scope.names_tool(&entry.definition.name));
+            carried.active.extend(deferred);
+        }
+        carried
     }
+
+    /// Whether the model holds a tool that loads a deferred one, whether or not anything is
+    /// deferred for it to load yet.
+    fn can_load(&self) -> bool {
+        self.can_load_with(|_| true)
+    }
+
+    /// [`Self::can_load`], with one of the tools `usable` says yes to.
+    fn can_load_with(&self, usable: impl Fn(&RegisteredTool) -> bool) -> bool {
+        self.delivery
+            .loads_with(|name| entry_named(&self.active, name).is_some_and(&usable))
+            .is_some()
+    }
+
+    /// Whether the model is shown `entry`, an active tool: it is in the array, as a function or,
+    /// for `tool_search` where the wire's own search item loads, as that item. Every active tool
+    /// but a discovery tool with nothing deferred for it to find, or one the delivery has no use
+    /// for.
+    fn rides(&self, entry: &RegisteredTool) -> bool {
+        let name = &entry.definition.name;
+        (!self.deferred.is_empty() || !is_discovery_tool(name))
+            && is_shown_under(self.delivery, name)
+    }
+
+    /// The tools the model may be pointed at, by a search's matches or the hint for a mistyped
+    /// name: each active tool that rides, then each deferred one.
+    pub(super) fn offered(&self) -> impl Iterator<Item = &'a RegisteredTool> + '_ {
+        self.active
+            .iter()
+            .copied()
+            .filter(|entry| self.rides(entry))
+            .chain(self.deferred.iter().copied())
+    }
+
+    /// Whether the model may be pointed at the tool `name` ([`Self::offered`]).
+    pub(super) fn offers(&self, name: &str) -> bool {
+        self.offered().any(|entry| entry.definition.name == name)
+    }
+
+    /// The tool registered under `name`, unless it is withheld.
+    fn registered(&self, name: &str) -> Option<&'a RegisteredTool> {
+        [&self.active, &self.deferred, &self.rejected]
+            .into_iter()
+            .find_map(|entries| entry_named(entries, name))
+    }
+
+    /// The tools deferred to the model.
+    pub(super) fn deferred(&self) -> &[&'a RegisteredTool] {
+        &self.deferred
+    }
+
+    /// How the model loads a deferred tool, with a tool this request shows it; `None` with nothing
+    /// deferred.
+    pub(super) fn loads_with(&self) -> Option<Loader> {
+        self.delivery.loads_with(|name| self.offers(name))
+    }
+
+    /// What a call or a load of `name` finds.
+    pub(super) fn find(&self, name: &str) -> Found {
+        if let Some(entry) = entry_named(&self.active, name) {
+            Found::Active(Arc::clone(&entry.tool))
+        } else if let Some(entry) = entry_named(&self.deferred, name) {
+            Found::Deferred(Arc::clone(&entry.tool))
+        } else if entry_named(&self.rejected, name).is_some() {
+            Found::Rejected
+        } else {
+            Found::Nothing
+        }
+    }
+
+    /// `entry` as this request declares it. A tool's definition is the one it gave when it was
+    /// registered, but for `tool_search`, which the live delivery describes and shapes
+    /// ([`load_tool::search_definition`]): a session moves between deliveries, and a request that
+    /// declared another's parameters would have its calls refused for the shape it was shown.
+    fn definition(&self, entry: &'a RegisteredTool) -> std::borrow::Cow<'a, ToolDefinition> {
+        if entry.definition.name == SEARCH_TOOL_NAME {
+            std::borrow::Cow::Owned(load_tool::search_definition(self.delivery))
+        } else {
+            std::borrow::Cow::Borrowed(&entry.definition)
+        }
+    }
+
+    /// [`ToolRegistry::call_stood_for`], of what this request carries.
+    fn call_stood_for<'input>(
+        &self,
+        name: &str,
+        input: &'input serde_json::Value,
+    ) -> Option<load_tool::NamedCall<'input>> {
+        if name != CALL_TOOL_NAME || entry_named(&self.active, CALL_TOOL_NAME).is_none() {
+            return None;
+        }
+        let tool = load_tool::named_tool(input)?;
+        match self.find(tool) {
+            Found::Active(_) => None,
+            Found::Deferred(_) => load_tool::named_call(name, input),
+            // Nothing runs, so what the call says beside the name does not matter, a string in
+            // place of its `arguments` included.
+            Found::Rejected | Found::Nothing => Some(load_tool::NamedCall::of_name(tool)),
+        }
+    }
+
+    /// What the door answers a call of `name` with `input` with in place of running it, a sentence
+    /// for each thing it has to do instead; see [`ToolRegistry::call_runs_as`]. `named` is the call
+    /// it stands for ([`Self::call_stood_for`]).
+    fn refusal(
+        &self,
+        name: &str,
+        input: &serde_json::Value,
+        named: Option<&load_tool::NamedCall<'_>>,
+        loaded: &[String],
+    ) -> Vec<String> {
+        // One the registry does not hold, or the wire rejects by name, is the lookup's to answer.
+        let is_held = entry_named(&self.active, name).is_some();
+        match name {
+            // Run, it would answer in a form its wire does not read. One with nothing deferred
+            // runs all the same: it says what became of the tool asked for, such as a server that
+            // is not connected.
+            LOAD_TOOL_NAME if is_held && !is_shown_under(self.delivery, name) => {
+                vec![load_tool::not_shown_refusal(
+                    name,
+                    load_tool::Instead::LoadWith(self.loads_with()),
+                )]
+            }
+            SEARCH_TOOL_NAME if is_held => self
+                .loads_with()
+                .and_then(|loader| load_tool::misplaced_names_refusal(input, loader))
+                .into_iter()
+                .collect(),
+            CALL_TOOL_NAME if is_held && !self.offers(name) => {
+                let tool = load_tool::named_tool(input);
+                // One that names no tool the model can reach is answered for that name.
+                if tool
+                    .is_some_and(|tool| matches!(self.find(tool), Found::Rejected | Found::Nothing))
+                {
+                    return Vec::new();
+                }
+                std::iter::once(load_tool::not_shown_refusal(
+                    name,
+                    load_tool::Instead::CallByName(tool),
+                ))
+                .chain(tool.and_then(|tool| self.steps_skipped(tool, false, loaded)))
+                .collect()
+            }
+            _ => {
+                let reached = named.map_or(name, |named| named.name);
+                self.steps_skipped(reached, named.is_none(), loaded)
+                    .into_iter()
+                    .chain(named.and_then(|_| load_tool::misplaced_key_refusal(input)))
+                    .collect()
+            }
+        }
+    }
+
+    /// What a call that reaches the tool `name` is told to do first, or `None` for a call that
+    /// skipped nothing and for a tool that is not deferred to the model. Two steps lead to one that
+    /// is:
+    ///
+    /// - It is loaded, `loaded` naming it, through the tool the model loads it with
+    ///   ([`Self::loads_with`]). Until then the model has a name and a clipped summary to guess the
+    ///   arguments from.
+    /// - It is called through `tool_call` where the delivery calls a loaded tool through that,
+    ///   `by_its_own_name` being a call that did not. No request declares the tool there, so a
+    ///   provider passes a call under its own name with the arguments untyped. Asked only where the
+    ///   model is shown `tool_call`: where a filter or a scope withholds it, a loaded tool has no
+    ///   other way to be called.
+    fn steps_skipped(
+        &self,
+        name: &str,
+        by_its_own_name: bool,
+        loaded: &[String],
+    ) -> Option<String> {
+        entry_named(&self.deferred, name)?;
+        let mut steps = Vec::new();
+        if !loaded.iter().any(|entry| entry == name)
+            && let Some(loader) = self.loads_with()
+        {
+            steps.push(match loader {
+                Loader::Load => format!("load it with `{}` first", loader.tool()),
+                Loader::SearchByNames | Loader::SearchByQuery => format!(
+                    "load it with `{}` and its name in `{}` first",
+                    loader.tool(),
+                    loader.argument()
+                ),
+            });
+        }
+        if by_its_own_name && self.offers(CALL_TOOL_NAME) {
+            steps.push(format!("call it through `{CALL_TOOL_NAME}`"));
+        }
+        (!steps.is_empty())
+            .then(|| format!("'{name}' is a deferred tool; {}.", steps.join(", then ")))
+    }
+}
+
+/// The level a call of `name`, which resolved to `tool`, must clear under the
+/// `[tools.tool_permissions]` overrides `overrides` ([`crate::effective_permission`]).
+fn required_under(
+    overrides: &HashMap<String, Permission>,
+    name: &str,
+    tool: &dyn Tool,
+) -> Permission {
+    crate::effective_permission(overrides, name, tool.required_permission())
+}
+
+/// What a call of `name`, which resolved to `tool`, meets at `level` with `approvals` on or off,
+/// under the `[tools.tool_permissions]` overrides `overrides`: the one place a registered tool's
+/// own facts are put to [`crate::admit_tool_call`].
+fn admission_under(
+    overrides: &HashMap<String, Permission>,
+    name: &str,
+    tool: &dyn Tool,
+    level: Permission,
+    approvals: bool,
+) -> crate::Admission {
+    let required = required_under(overrides, name, tool);
+    let unconfinable = tool.runs_outside_confinement();
+    crate::admit_tool_call(name, required, level, approvals, unconfinable)
+}
+
+/// The entry of `entries` under `name`.
+fn entry_named<'a>(entries: &[&'a RegisteredTool], name: &str) -> Option<&'a RegisteredTool> {
+    entries
+        .iter()
+        .copied()
+        .find(|entry| entry.definition.name == name)
+}
+
+/// What of a [`ToolRegistry`] says what a request carries of it, and why a name finds nothing
+/// there.
+pub(super) struct RegistryView {
+    tools: Arc<std::sync::RwLock<Registered>>,
+    deferred: DeferredSet,
+    tool_scope: Arc<ToolScope>,
+    profile: Arc<std::sync::OnceLock<meka_provider::PublishedProfile>>,
+    mcp_manager: Arc<std::sync::OnceLock<std::sync::Weak<meka_mcp::McpClientManager>>>,
+}
+
+impl RegistryView {
+    /// What `read` makes of the registry's tools as a request carries them now.
+    pub(super) fn carried<T>(&self, read: impl FnOnce(&Carried<'_>) -> T) -> T {
+        let deferred = meka_base::sync::read(&self.deferred);
+        let tools = meka_base::sync::read(&self.tools);
+        let carried = Carried::of(&self.profile, &tools, &deferred, &self.tool_scope);
+        drop(deferred);
+        let made = read(&carried);
+        drop(carried);
+        drop(tools);
+        made
+    }
+
+    /// Why the server of `name`, a name a call or a load found nothing for, does not have the tool
+    /// to hand: that it is not connected. `None` where the server is not the reason, which leaves
+    /// the name unknown.
+    ///
+    /// A tool from a server that never connected was never registered. Saying "unknown" of it would
+    /// be false (it exists and is unreachable) and would teach the agent to stop asking for a
+    /// capability that may be seconds from returning.
+    ///
+    /// A name the scope does not admit is answered as unknown whatever its server's state: the
+    /// reason names the server, so giving it to a worker whose denial is meant to make that server
+    /// invisible would confirm the server exists and let the worker enumerate the rest by guessing.
+    pub(super) async fn server_reason(&self, name: &str) -> Option<String> {
+        if !self.tool_scope.admits_tool(name) {
+            return None;
+        }
+        let manager = self.mcp_manager.get()?.upgrade()?;
+        manager.unavailable_tool_reason(name).await
+    }
+}
+
+/// A [`ToolRegistry`] as a tool it holds reads it ([`ToolRegistry::handle`]). Weak on what the
+/// registry owns, since the registry owns the tool: held strongly, neither would ever be freed.
+#[derive(Clone)]
+pub struct RegistryHandle {
+    tools: std::sync::Weak<std::sync::RwLock<Registered>>,
+    deferred: std::sync::Weak<std::sync::RwLock<HashSet<String>>>,
+    tool_scope: Arc<ToolScope>,
+    permission_overrides: Arc<HashMap<String, Permission>>,
+    profile: Arc<std::sync::OnceLock<meka_provider::PublishedProfile>>,
+    mcp_manager: std::sync::Weak<std::sync::OnceLock<std::sync::Weak<meka_mcp::McpClientManager>>>,
+}
+
+impl RegistryHandle {
+    /// The registry, or `None` once it is gone.
+    pub(super) fn upgrade(&self) -> Option<RegistryView> {
+        Some(RegistryView {
+            tools: self.tools.upgrade()?,
+            deferred: self.deferred.upgrade()?,
+            tool_scope: Arc::clone(&self.tool_scope),
+            profile: Arc::clone(&self.profile),
+            mcp_manager: self.mcp_manager.upgrade()?,
+        })
+    }
+
+    /// How the session's wire carries deferred tools now; see [`wire_delivery`].
+    pub(super) fn delivery(&self) -> DeferredToolDelivery {
+        wire_delivery(&self.profile)
+    }
+
+    /// How the agent this registry is, whose tools `carried` holds, comes by a deferred tool at
+    /// `level`, with `approvals` on or off: by the tool that loads which it holds, a call of which
+    /// runs there, is put to the person, or is refused.
+    ///
+    /// The level is asked here and not in [`Carried::of`], which says what a request carries: the
+    /// array heads the cached prefix, and a change of level moves nothing in it.
+    fn loading_at(&self, carried: &Carried<'_>, level: Permission, approvals: bool) -> Loading {
+        let holds_a_loader = |approvals: bool| {
+            carried.can_load_with(|entry| {
+                !matches!(
+                    self.admission(&entry.definition.name, Some(entry), level, approvals),
+                    crate::Admission::Refuse(_)
+                )
+            })
+        };
+        if holds_a_loader(false) {
+            Loading::Unasked
+        } else if holds_a_loader(approvals) {
+            Loading::ByAsking
+        } else {
+            Loading::Never
+        }
+    }
+
+    /// The level a call to `name` must clear once it resolved to `tool`, as
+    /// [`ToolRegistry::required_permission_of`] says it.
+    pub(super) fn required_permission_of(&self, name: &str, tool: &dyn Tool) -> Permission {
+        required_under(&self.permission_overrides, name, tool)
+    }
+
+    /// What a call of `name`, which resolved to `tool`, meets, as [`ToolRegistry::admission_of`]
+    /// says it.
+    pub(super) fn admission_of(
+        &self,
+        name: &str,
+        tool: &dyn Tool,
+        level: Permission,
+        approvals: bool,
+    ) -> crate::Admission {
+        admission_under(&self.permission_overrides, name, tool, level, approvals)
+    }
+
+    /// What a call of `name` meets at `level`, with `approvals` on or off, `entry` being the tool
+    /// registered under it.
+    ///
+    /// A name no server has registered yet is judged by its `[tools.tool_permissions]` override,
+    /// else as a tool that needs `read`: the least a server's tool resolves to unless `[mcp]` puts
+    /// it lower (its server's `permission` or `tool_permissions`, or `default_permission`), which
+    /// this door does not read.
+    fn admission(
+        &self,
+        name: &str,
+        entry: Option<&RegisteredTool>,
+        level: Permission,
+        approvals: bool,
+    ) -> crate::Admission {
+        match entry {
+            Some(entry) => self.admission_of(name, &*entry.tool, level, approvals),
+            None => crate::admit_tool_call(
+                name,
+                crate::effective_permission(&self.permission_overrides, name, Permission::Read),
+                level,
+                approvals,
+                server_of_tool(name).is_some(),
+            ),
+        }
+    }
+
+    /// Whether a call of `name` runs at `level` with nobody asked.
+    fn runs_unasked(&self, carried: &Carried<'_>, name: &str, level: Permission) -> bool {
+        matches!(
+            self.admission(name, carried.registered(name), level, false),
+            crate::Admission::Run
+        )
+    }
+
+    /// Whether the agent this registry is reaches the tool `name` at `level` with nobody asked: it
+    /// holds the tool as active, or deferred where it loads unasked, loaded or not. A tool whose
+    /// name its wire rejects counts, for a caller that does not go through the wire. `false` once
+    /// the registry is gone.
+    pub(super) fn reaches_unasked(&self, name: &str, level: Permission) -> bool {
+        self.upgrade().is_some_and(|registry| {
+            registry.carried(|carried| match carried.find(name) {
+                Found::Active(_) | Found::Rejected => true,
+                Found::Deferred(_) => self.loading_at(carried, level, false) == Loading::Unasked,
+                Found::Nothing => false,
+            })
+        })
+    }
+
+    /// `scope` as the agent this registry is may give it to a sub-agent at `level` with `approvals`
+    /// on or off, its own level and switch now: a sub-agent is given only what its parent can
+    /// reach, by how the parent comes by a deferred tool ([`Loading`]). `None` once the registry is
+    /// gone.
+    pub(super) fn scope_to_give(
+        &self,
+        scope: &ToolScope,
+        level: Permission,
+        approvals: bool,
+    ) -> Option<ToolScope> {
+        self.upgrade()?.carried(|carried| {
+            let loading = self.loading_at(carried, level, approvals);
+            let denied = [LOAD_TOOL_NAME, SEARCH_TOOL_NAME]
+                .map(str::to_string)
+                .into_iter()
+                .chain(named_beyond(scope, carried))
+                .filter(|name| match loading {
+                    Loading::Unasked => false,
+                    Loading::ByAsking => self.runs_unasked(carried, name, level),
+                    Loading::Never => true,
+                });
+            Some(scope.narrow(&ToolScope::new(Vec::new(), denied)))
+        })
+    }
+}
+
+/// How an agent comes by a deferred tool at its level, which is what it may hand a sub-agent.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Loading {
+    /// A tool that loads runs with nobody asked. The agent reaches every deferred tool its
+    /// registry holds or will hold, and narrows a sub-agent's scope by nothing.
+    Unasked,
+    /// A tool that loads is put to the person. What the agent reaches goes through the person, so
+    /// what a sub-agent reaches must too: it is denied whichever of the tools that load, and of the
+    /// tools named for it ([`named_beyond`]), would run there unasked.
+    ///
+    /// A tool named beside one that loads and asks is denied all the same. The door that asks does
+    /// not know the sub-agent's wire, and on one that loads with another tool the named one would
+    /// be declared outright, to run with nobody asked about it or about its load.
+    ByAsking,
+    /// No tool loads. The agent reaches the deferred tools it holds declared and no other, now or
+    /// later, so a sub-agent is denied the tools that load, whatever profile it runs on, and every
+    /// tool named for it ([`named_beyond`]). One with no allow-list has nothing named for it, and
+    /// with nothing that loads each deferred tool is withheld from it as from the agent.
+    Never,
+}
+
+/// The tools `scope`'s allow-list names for a sub-agent that the agent of `carried` does not hold
+/// as active: the servers' tools and meta-tools among its names.
+///
+/// One not registered yet is among them, since its server connecting later would have it declared
+/// to the sub-agent: the list names it. Nothing the list leaves out can join later. A built-in is
+/// left alone, since it is never deferred and the sub-agent's registry passes the same `[tools]`
+/// filter.
+fn named_beyond(scope: &ToolScope, carried: &Carried<'_>) -> Vec<String> {
+    scope
+        .allowed_tool_list()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|name| server_of_tool(name).is_some() || is_mcp_meta_tool(name))
+        .filter(|name| !matches!(carried.find(name), Found::Active(_)))
+        .collect()
 }
 
 impl ToolRegistry {
@@ -950,8 +1442,8 @@ impl ToolRegistry {
                 .collect()
         };
         let prefix = format!("mcp__{server_name}__");
-        // In the order `active_tools` and `tool_catalog` take them, so neither side can hold one
-        // while it waits for the other.
+        // In the order `RegistryView::carried` and `registered_catalog` take them, so neither side
+        // can hold one while it waits for the other.
         let mut marks = meka_base::sync::write(&self.deferred);
         let mut tools = meka_base::sync::write(&self.tools);
         tools.retain(|definition| !definition.name.starts_with(&prefix));
@@ -999,18 +1491,42 @@ impl ToolRegistry {
         }
     }
 
+    /// The `tool_load` of this registry under the session's `permission`, which `tool_search` loads
+    /// through too.
+    pub(super) fn tool_load(
+        &self,
+        permission: meka_base::permission::SharedPermission,
+    ) -> load_tool::LoadToolTool {
+        load_tool::LoadToolTool {
+            registry: self.handle(),
+            permission,
+            background_enabled: Arc::clone(&self.background_enabled),
+        }
+    }
+
     /// Register just `tool_load`, for tests that exercise its unfindable-name path against a real
     /// registry + manager pair without building the whole builtin set.
     #[cfg(any(test, feature = "testing"))]
     pub fn register_load_tool_for_test(&self) {
-        self.register_builtin(Arc::new(load_tool::LoadToolTool {
-            tools: Arc::downgrade(&self.tools),
-            deferred: Arc::downgrade(&self.deferred),
-            mcp_manager: Arc::downgrade(&self.mcp_manager),
-            permission_overrides: Arc::clone(&self.permission_overrides),
-            permission: crate::testing::shared_permission_for_test(),
-            profile: Arc::clone(&self.profile),
+        self.register_builtin(Arc::new(
+            self.tool_load(crate::testing::shared_permission_for_test()),
+        ));
+    }
+
+    /// Register just `tool_search`, for a test of what a request declares of it against a
+    /// registry it built by hand.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn register_search_tool_for_test(&self) {
+        self.register_builtin(Arc::new(load_tool::ToolSearchTool {
+            tool_load: self.tool_load(crate::testing::shared_permission_for_test()),
         }));
+    }
+
+    /// Register just `tool_call`, for a test above that dispatches a deferred tool through it
+    /// against a registry it built by hand.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn register_call_tool_for_test(&self) {
+        self.register_builtin(Arc::new(load_tool::ToolCallTool));
     }
 
     /// Register `file_read`, `file_edit` and `file_write` over `site`, as the core tools are, for a
@@ -1037,6 +1553,29 @@ impl ToolRegistry {
         }));
     }
 
+    /// What of this registry says what a request carries of it.
+    fn view(&self) -> RegistryView {
+        RegistryView {
+            tools: Arc::clone(&self.tools),
+            deferred: Arc::clone(&self.deferred),
+            tool_scope: Arc::clone(&self.tool_scope),
+            profile: Arc::clone(&self.profile),
+            mcp_manager: Arc::clone(&self.mcp_manager),
+        }
+    }
+
+    /// This registry as a tool it holds reads it.
+    pub fn handle(&self) -> RegistryHandle {
+        RegistryHandle {
+            tools: Arc::downgrade(&self.tools),
+            deferred: Arc::downgrade(&self.deferred),
+            tool_scope: Arc::clone(&self.tool_scope),
+            permission_overrides: Arc::clone(&self.permission_overrides),
+            profile: Arc::clone(&self.profile),
+            mcp_manager: Arc::downgrade(&self.mcp_manager),
+        }
+    }
+
     /// Record the manager whose servers back this registry's MCP tools. Called by
     /// [`crate::mcp_adapter::attach_session_registry`] (session registries) and
     /// [`crate::mcp_adapter::install_on_worker_registry`] (sub-agent registries); a second
@@ -1054,11 +1593,10 @@ impl ToolRegistry {
         self.mcp_manager.get()?.upgrade()
     }
 
-    /// Mark a tool as deferred. Deferred tools live in the registry but are hidden from the
-    /// per-turn tools array until the model explicitly loads them via the `tool_load` meta-tool.
-    /// Discoverability is preserved by the `[Tool discovery]` section of the per-turn `<context>`
-    /// block (built from `tool_catalog()`), and the active set is recomputed per turn from the
-    /// conversation, not from registry state.
+    /// Mark a tool as deferred: its schema is kept from the model until the model loads it. What a
+    /// request makes of the mark, a tool to load, one declared outright or one withheld, is
+    /// [`Carried`]'s to say, and which tools are loaded is read from the conversation
+    /// ([`crate::load_tool::loaded_tool_names`]), never kept here.
     pub(crate) fn mark_deferred(&self, name: &str) {
         meka_base::sync::write(&self.deferred).insert(name.to_string());
     }
@@ -1086,32 +1624,101 @@ impl ToolRegistry {
         let _already_set = self.profile.set(profile.clone());
     }
 
-    /// Whether this session's wire carries the tool `name` now; see [`is_carried_by_wire`].
-    pub fn is_carried(&self, name: &str) -> bool {
-        is_carried_by_wire(&self.profile, name)
-    }
-
     /// How this session's wire carries deferred tools now; see [`wire_delivery`].
     pub fn deferred_tool_delivery(&self) -> DeferredToolDelivery {
         wire_delivery(&self.profile)
     }
 
-    /// Every registered tool name the wire carries. Unlike [`Self::tool_catalog`] this clones no
-    /// descriptions and imposes no order, which is all a "did you mean" lookup needs.
-    pub fn registered_tool_names(&self) -> Vec<String> {
-        meka_base::sync::read(&self.tools)
-            .names()
-            .filter(|name| self.is_carried(name))
-            .map(str::to_string)
-            .collect()
+    /// Every tool name the model may be pointed at ([`Carried::offered`]): what a hint for a
+    /// mistyped name suggests, and what a prompt asks before it names a tool.
+    pub fn offered_tool_names(&self) -> Vec<String> {
+        self.view().carried(|carried| {
+            carried
+                .offered()
+                .map(|entry| entry.definition.name.clone())
+                .collect()
+        })
     }
 
-    /// Whether `name` is deferred, i.e. whether the model has to have loaded it to have ever seen
-    /// its schema.
-    pub fn is_deferred(&self, name: &str) -> bool {
+    /// Whether the registry defers `name`: marked so, whatever a request makes of the mark
+    /// ([`Carried`]).
+    #[cfg(test)]
+    pub(crate) fn is_deferred(&self, name: &str) -> bool {
         meka_base::sync::read(&self.deferred).contains(name)
     }
 
+    /// The call a call of `name` with `input` reaches a tool as, when not as itself: the call a
+    /// `tool_call` names ([`load_tool::named_call`]), which the dispatch door puts in its place, to
+    /// run or to refuse. `None` for a call that reaches a tool as itself: any other tool's, and a
+    /// `tool_call`'s where this registry does not hold `tool_call` or its wire rejects the name,
+    /// so a filter or a scope that withholds it withholds what it would call, and where the tool it
+    /// names is active, which `tool_call` then refuses. A `tool_call` that names no tool the model
+    /// can reach stands for a call of that name, which the door answers as it answers any other.
+    ///
+    /// The half of [`Self::call_runs_as`] a conversation read back can answer: the count of its
+    /// calls asks this, since a call counts as the tool it reached whether the door then ran it or
+    /// refused it there, and what was loaded when a recorded call was made is not known.
+    pub fn call_stood_for<'a>(
+        &self,
+        name: &str,
+        input: &'a serde_json::Value,
+    ) -> Option<load_tool::NamedCall<'a>> {
+        // Every call of a conversation is asked about, and only a `tool_call` needs the registry.
+        if name != CALL_TOOL_NAME {
+            return None;
+        }
+        self.view()
+            .carried(|carried| carried.call_stood_for(name, input))
+    }
+
+    /// What the dispatch door makes of a call of `name` with `input`, `loaded` being the deferred
+    /// tools the model has loaded: the call it reaches a tool as ([`Self::call_stood_for`]), and
+    /// the refusal the door answers with in place of running it. One refusal says everything the
+    /// call has to do.
+    ///
+    /// A deferred tool is called only after it is loaded, through the tool its delivery calls it
+    /// through ([`Carried::steps_skipped`]). A `tool_call` the door would run as the call it names
+    /// is refused too when it carries a key beside `name` and `arguments`
+    /// ([`load_tool::misplaced_key_refusal`]), which no door reads.
+    ///
+    /// A call made in another delivery's form is refused with what the model does in its place: a
+    /// `tool_load` the delivery does not show and a `tool_call` no request carries
+    /// ([`load_tool::not_shown_refusal`]), since the provider passes the `arguments` of a call no
+    /// request declares untyped, as a string as often as not, and a `tool_search` that names tools
+    /// where only its query is read ([`load_tool::misplaced_names_refusal`]).
+    ///
+    /// A call that reaches no tool, a withheld one's among them, is refused nothing here: the
+    /// lookup ([`Self::find`]) answers it, so the two cannot be told apart.
+    pub fn call_runs_as<'a>(
+        &self,
+        name: &str,
+        input: &'a serde_json::Value,
+        loaded: &[String],
+    ) -> RunsAs<'a> {
+        self.view().carried(|carried| {
+            let named = carried.call_stood_for(name, input);
+            let said = carried.refusal(name, input, named.as_ref(), loaded);
+            RunsAs {
+                named,
+                refusal: (!said.is_empty()).then(|| said.join(" ")),
+            }
+        })
+    }
+
+    /// What a call of `name` finds on this session's wire ([`Carried::find`]): the one lookup of a
+    /// tool the model asks for, where [`Self::get`] is of whatever is registered.
+    pub fn find(&self, name: &str) -> Found {
+        self.view().carried(|carried| carried.find(name))
+    }
+
+    /// Why the server of `name`, which [`Self::find`] found nothing for, does not have the tool to
+    /// hand; see [`RegistryView::server_reason`]. Asked of the registry, since a sub-agent's agent
+    /// holds no manager of its own and its registry does.
+    pub async fn server_reason(&self, name: &str) -> Option<String> {
+        self.view().server_reason(name).await
+    }
+
+    /// The tool registered under `name`, whatever the model is shown of it.
     pub fn get(&self, name: &str) -> Option<Arc<dyn Tool>> {
         meka_base::sync::read(&self.tools)
             .get(name)
@@ -1129,137 +1736,111 @@ impl ToolRegistry {
     /// The level a call to `name` must clear once it resolved to `tool`, by
     /// [`crate::effective_permission`]: asked of the tool in hand, so no later lookup can find
     /// the name gone and fall back to the tool's own level past the operator's override.
-    pub fn required_permission_of(&self, name: &str, tool: &dyn Tool) -> Permission {
-        crate::effective_permission(&self.permission_overrides, name, tool.required_permission())
+    pub(crate) fn required_permission_of(&self, name: &str, tool: &dyn Tool) -> Permission {
+        required_under(&self.permission_overrides, name, tool)
     }
 
-    /// Slice-based convenience wrapper for tests: composes [`extract_loaded_tool_names`] with
-    /// [`Self::active_tools`]. Production code goes through the events-aware path
-    /// (see [`crate::load_tool::extract_loaded_tool_names_from_events`]) so
-    /// `Event::CompactBoundary::loaded_tools_snapshot` survives across compaction; a slice-only
-    /// scan loses the snapshot.
-    #[cfg(any(test, feature = "testing"))]
-    pub fn definitions_active(&self, messages: &[Message]) -> Vec<ToolDefinition> {
-        // Sorted so the slice-only path is deterministic; the events-aware path preserves real load
-        // order, which is what the append-only cache prefix depends on.
-        let mut loaded: Vec<String> = extract_loaded_tool_names(messages).into_iter().collect();
-        loaded.sort();
-        self.definitions_active_with_loaded(&loaded)
+    /// What a call of `name`, which resolved to `tool`, meets at `level` with `approvals` on or off
+    /// ([`crate::admit_tool_call`]): the level it must clear is [`Self::required_permission_of`]'s,
+    /// and whether anything confines it is the tool's own.
+    pub fn admission_of(
+        &self,
+        name: &str,
+        tool: &dyn Tool,
+        level: Permission,
+        approvals: bool,
+    ) -> crate::Admission {
+        admission_under(&self.permission_overrides, name, tool, level, approvals)
     }
 
-    /// Returns every active tool definition regardless of the caller's current permission. The
-    /// active set is the union of non-deferred tools and deferred tools whose schema has been
-    /// loaded via the `tool_load` meta-tool. `loaded` is computed by the caller (via
-    /// [`crate::load_tool::extract_loaded_tool_names_from_events`], which is the only door
-    /// for that question outside tests).
-    ///
-    /// Blocked calls are rejected at dispatch; keeping the tools array permission-independent is
-    /// what preserves the prompt cache prefix across `/permission` toggles (breakpoint 3 in the
-    /// Claude provider's cache layout). `loaded` must be in load order (see
-    /// [`crate::load_tool::extract_loaded_tool_names_from_events`]).
-    ///
-    /// Emits always-active tools first in [`Registered`]'s order, then loaded-deferred tools in the
-    /// order they were loaded. Both halves grow only at the tail as a session proceeds, which is
-    /// what keeps this array a stable cache prefix: `tool_load` only ever appends to the
-    /// conversation, so the second half only ever gains entries.
-    ///
-    /// Filtering the registry's list in place would *not* be append-only. With tools registered
-    /// `[a, b]`, loading `b` then `a` yields `[b]` and then `[a, b]`, inserting `a` ahead of `b`.
-    /// The array precedes every message, so that edit re-caches the whole conversation.
-    ///
-    /// The one thing that does disturb the first half is [`Self::replace_server_tools`], when an
-    /// MCP server's listing adds or withdraws a tool: the tool joins or leaves its place by name,
-    /// which rewrites the array from there on. A listing that changes nothing leaves it as it was.
-    #[cfg(any(test, feature = "testing"))]
+    /// The array of [`Self::active_tools`], for a test that asks nothing else of it.
+    #[cfg(test)]
     pub(crate) fn definitions_active_with_loaded(&self, loaded: &[String]) -> Vec<ToolDefinition> {
         self.active_tools(loaded).definitions
     }
 
-    /// The tools a request carries, by the wire's delivery. Every tool that is not deferred, in
-    /// [`Registered`]'s order; then, on a wire that appends, the deferred ones `loaded` names in
-    /// the order they were loaded, so a replay of the same conversation builds the same array. On a
-    /// wire that declares, every deferred tool rides separately as a deferred definition whatever
-    /// `loaded` holds, and `loaded` only prices the gauge. With what their schemas cost.
+    /// The tools a request carries, by the wire's delivery, with what their schemas cost. `loaded`
+    /// is the deferred tools the model has loaded, in load order
+    /// ([`crate::load_tool::loaded_tool_names`], the only door for that question).
     ///
-    /// `tool_load` and `tool_search` ride only while something is deferred for them to find, and
-    /// never on a wire whose own search item does both jobs: with every tool declared or hidden
-    /// they would be two schemas the model can only call for nothing.
+    /// Every active tool that rides ([`Carried::rides`]), in [`Registered`]'s order, then every
+    /// deferred one declared outright; then, on a wire that appends, the deferred ones `loaded`
+    /// names in the order they were loaded. On a wire a load answers by reference, every deferred
+    /// tool rides separately as a deferred definition whatever `loaded` holds, and `loaded` only
+    /// prices the gauge. Where a loaded tool is called through `tool_call`, a deferred tool rides
+    /// nowhere and a load costs nothing here: its schema is the text the load answered with.
+    ///
+    /// The array heads the cached prefix, so it is built to hold still. It does not turn on the
+    /// caller's permission: a blocked call is refused at dispatch, so a `/permission` toggle
+    /// rewrites nothing. And a load only ever adds to its tail: with tools registered `[a, b]`,
+    /// loading `b` then `a` yields `[b]` and then `[b, a]`, where filtering the registry's list in
+    /// place would insert `a` ahead of `b` and re-cache the whole conversation behind it. What does
+    /// disturb it is [`Self::replace_server_tools`], when a server's listing adds or withdraws a
+    /// tool: the tool joins or leaves its place by name, which rewrites the array from there on. A
+    /// listing that changes nothing leaves it as it was.
+    ///
+    /// A discovery tool rides only while something is deferred for it to find, and only where the
+    /// delivery has a use for it: with every tool declared or hidden it would be a schema the
+    /// model can only call for nothing. `tool_search` rides as the delivery declares it
+    /// ([`Carried::definition`]), which a wire with a search item of its own renders as that
+    /// item, so a filter or a scope that withholds the tool withholds the item.
     pub fn active_tools(&self, loaded: &[String]) -> ActiveTools {
-        let deferred = meka_base::sync::read(&self.deferred);
-        let tools = meka_base::sync::read(&self.tools);
-        let carried = self.carried(&tools, &deferred);
+        self.view()
+            .carried(|carried| self.active_tools_of(carried, loaded))
+    }
+
+    /// [`Self::active_tools`], of what a request carries.
+    fn active_tools_of(&self, carried: &Carried<'_>, loaded: &[String]) -> ActiveTools {
         let delivery = carried.delivery;
+        // A tool as the request declares it, with what it costs the window there.
+        let background = self.background_enabled();
+        let declared = |entry: &RegisteredTool| {
+            let (mut definition, schema_tokens) = match carried.definition(entry) {
+                std::borrow::Cow::Borrowed(definition) => (definition.clone(), entry.schema_tokens),
+                std::borrow::Cow::Owned(definition) => {
+                    let schema_tokens = schema_tokens_of(&definition);
+                    (definition, schema_tokens)
+                }
+            };
+            let background_tokens =
+                if crate::declare_background(&mut definition, &*entry.tool, background) {
+                    *BACKGROUND_PROPERTY_TOKENS
+                } else {
+                    0
+                };
+            (definition, schema_tokens.saturating_add(background_tokens))
+        };
 
         let mut definitions: Vec<ToolDefinition> = Vec::new();
         let mut deferred_definitions: Vec<ToolDefinition> = Vec::new();
         let mut schema_tokens: u64 = 0;
         for entry in carried.active.iter().filter(|entry| carried.rides(entry)) {
-            definitions.push(entry.definition.clone());
-            schema_tokens = schema_tokens.saturating_add(entry.schema_tokens);
+            let (definition, tokens) = declared(entry);
+            definitions.push(definition);
+            schema_tokens = schema_tokens.saturating_add(tokens);
         }
-        for entry in &carried.deferred {
-            if carried.declared_outright {
-                definitions.push(entry.definition.clone());
-                schema_tokens = schema_tokens.saturating_add(entry.schema_tokens);
-            } else if delivery.declares() {
-                deferred_definitions.push(entry.definition.clone());
-            }
+        if delivery.takes_deferred_tools() {
+            // Priced when loaded, below: the window holds only the schemas the model loaded.
+            deferred_definitions.extend(carried.deferred.iter().map(|entry| declared(entry).0));
         }
 
         // On a wire that appends, a loaded tool joins the array in load order, so a replay of the
-        // same conversation builds the same array; on a wire that declares, its schema reaches the
-        // model through the reference rather than the array, so the load only prices it. A name
-        // that isn't deferred is in the active half already; one with no registry entry was loaded
-        // and later removed (an MCP `tools/list_changed` swap) and drops out; a set declared
-        // outright is in the array and priced.
-        let mut loaded_names: HashSet<&str> = HashSet::new();
-        for name in loaded {
-            if carried.declared_outright || !deferred.contains(name) || !self.is_carried(name) {
-                continue;
-            }
-            if let Some(entry) = tools.get(name) {
-                loaded_names.insert(name.as_str());
-                if !delivery.declares() {
-                    definitions.push(entry.definition.clone());
-                }
-                schema_tokens = schema_tokens.saturating_add(entry.schema_tokens);
-            }
-        }
-        // Asked of the tools themselves while the map is held: the property rides on exactly the
-        // tools that can start in the background.
-        let detachable: HashSet<String> = definitions
+        // same conversation builds the same array; on a wire a load answers by reference, its
+        // schema reaches the model through the reference rather than the array, so the load only
+        // prices it; where it is called through `tool_call`, the conversation holds its schema as
+        // text and counts it there. A name that is not deferred to the model drops out: an active
+        // tool's is in the array and priced already, and a tool withheld, or removed since it was
+        // loaded (an MCP `tools/list_changed` swap), is not brought back by the load.
+        for entry in loaded
             .iter()
-            .chain(&deferred_definitions)
-            .filter(|definition| {
-                tools
-                    .get(&definition.name)
-                    .is_some_and(|entry| entry.tool.as_detachable().is_some())
-            })
-            .map(|definition| definition.name.clone())
-            .collect();
-        drop(carried);
-        drop(tools);
-        drop(deferred);
-
-        if self.background_enabled() {
-            for definition in &mut definitions {
-                if detachable.contains(&definition.name)
-                    && offer_background(&mut definition.parameters)
-                {
-                    schema_tokens = schema_tokens.saturating_add(*BACKGROUND_PROPERTY_TOKENS);
-                }
+            .filter(|_| delivery.prices_loaded_schemas())
+            .filter_map(|name| entry_named(&carried.deferred, name))
+        {
+            let (definition, tokens) = declared(entry);
+            if delivery.appends_loaded() {
+                definitions.push(definition);
             }
-            // A deferred declaration carries the property so the schema the endpoint expands
-            // offers it, but the window holds only the schemas the model loaded, so only those
-            // price it.
-            for definition in &mut deferred_definitions {
-                if detachable.contains(&definition.name)
-                    && offer_background(&mut definition.parameters)
-                    && loaded_names.contains(definition.name.as_str())
-                {
-                    schema_tokens = schema_tokens.saturating_add(*BACKGROUND_PROPERTY_TOKENS);
-                }
-            }
+            schema_tokens = schema_tokens.saturating_add(tokens);
         }
 
         ActiveTools {
@@ -1269,83 +1850,64 @@ impl ToolRegistry {
         }
     }
 
-    /// What a request carries of the registry, before pricing: one classification for the array
-    /// and the catalog, so the catalog never calls a tool deferred that the array declares.
-    fn carried<'a>(&self, tools: &'a Registered, deferred_names: &HashSet<String>) -> Carried<'a> {
-        let delivery = self.deferred_tool_delivery();
-        let (deferred, active): (Vec<&RegisteredTool>, Vec<&RegisteredTool>) = tools
-            .iter()
-            .filter(|entry| self.is_carried(&entry.definition.name))
-            .partition(|entry| deferred_names.contains(&entry.definition.name));
-        let discovery_rides = !deferred.is_empty() && delivery != DeferredToolDelivery::Searched;
-        let mut carried = Carried {
-            delivery,
-            active,
-            deferred,
-            discovery_rides,
-            declared_outright: false,
-        };
-        // Compaction's plumbing is in every catalog and loads nothing, so it does not make a set
-        // of deferred tools reachable: a catalog holding nothing else is declared outright, as an
-        // empty one is.
-        carried.declared_outright = !carried.deferred.is_empty()
-            && !carried
-                .active
-                .iter()
-                .any(|entry| entry.definition.name != "context_replace" && carried.rides(entry));
-        carried
-    }
-
-    /// Returns (name, description, required_permission, is_deferred) for every registered tool.
-    /// Drives the permission-independent `[Available tools]` catalog plus the per-turn
-    /// `[Permission context]` block that names currently-blocked tools. Sorted by (name) for
-    /// deterministic output.
-    #[allow(
-        clippy::significant_drop_tightening,
-        reason = "the classification borrows the registry guard until the entries are built; the guard \
-                  is scoped to that block and the sort runs after it is dropped"
-    )]
+    /// What the model is shown of the registry: (name, description, required_permission,
+    /// is_deferred) for every tool a request carries ([`Carried::rides`]) and every deferred one
+    /// behind them. Drives the permission-independent `[Available tools]` catalog, the
+    /// `[Tool discovery]` index, the per-turn `[Permission context]` block that names
+    /// currently-blocked tools, and a host's listing of what a session's agent can call. Sorted
+    /// by name for deterministic output.
     pub fn tool_catalog(&self) -> Vec<(String, String, Permission, bool)> {
-        let entry_of = |entry: &RegisteredTool, is_deferred: bool| {
-            let def = &entry.definition;
-            let required = crate::effective_permission(
-                &self.permission_overrides,
-                &def.name,
-                entry.tool.required_permission(),
-            );
-            (
-                def.name.clone(),
-                def.description.clone(),
-                required,
-                is_deferred,
-            )
-        };
-        let mut entries: Vec<(String, String, Permission, bool)> = {
-            let deferred = meka_base::sync::read(&self.deferred);
-            let tools = meka_base::sync::read(&self.tools);
-            let carried = self.carried(&tools, &deferred);
+        let mut entries: Vec<(String, String, Permission, bool)> = self.view().carried(|carried| {
             carried
                 .active
                 .iter()
-                // The wire's own search item answers to `tool_search`'s name; `tool_load` has no
-                // counterpart there and leaves the catalog as it leaves the request.
-                .filter(|entry| {
-                    !(entry.definition.name == LOAD_TOOL_NAME
-                        && carried.delivery == DeferredToolDelivery::Searched)
+                .filter(|entry| carried.rides(entry))
+                .map(|entry| {
+                    let description = carried.definition(entry).description.clone();
+                    self.catalog_entry(entry, description, false)
                 })
-                .map(|entry| entry_of(entry, false))
-                // A set declared outright is in the array with its schemas, so to the model it is
-                // not deferred.
-                .chain(
-                    carried
-                        .deferred
-                        .iter()
-                        .map(|entry| entry_of(entry, !carried.declared_outright)),
-                )
+                .chain(carried.deferred.iter().map(|entry| {
+                    self.catalog_entry(entry, entry.definition.description.clone(), true)
+                }))
                 .collect()
-        };
+        });
         entries.sort_by(|a, b| a.0.cmp(&b.0));
         entries
+    }
+
+    /// Every registered tool, whatever a request would carry of it: (name, description,
+    /// required_permission, is_deferred), sorted by name. What a listing of the installation's
+    /// tools reads, which names each tool a session's filters leave it, the discovery tools
+    /// among them under every delivery and with nothing deferred.
+    pub fn registered_catalog(&self) -> Vec<(String, String, Permission, bool)> {
+        let deferred = meka_base::sync::read(&self.deferred);
+        let mut entries: Vec<(String, String, Permission, bool)> =
+            meka_base::sync::read(&self.tools)
+                .iter()
+                .map(|entry| {
+                    self.catalog_entry(
+                        entry,
+                        entry.definition.description.clone(),
+                        deferred.contains(&entry.definition.name),
+                    )
+                })
+                .collect();
+        drop(deferred);
+        entries.sort_by(|a, b| a.0.cmp(&b.0));
+        entries
+    }
+
+    /// One catalog row for `entry`, described as `description`, at the level a call of it must
+    /// clear.
+    fn catalog_entry(
+        &self,
+        entry: &RegisteredTool,
+        description: String,
+        is_deferred: bool,
+    ) -> (String, String, Permission, bool) {
+        let name = &entry.definition.name;
+        let required = self.required_permission_of(name, &*entry.tool);
+        (name.clone(), description, required, is_deferred)
     }
 
     /// Register the core tools shared by the main agent and sub-agents: file I/O, search, web, and
@@ -1453,21 +2015,15 @@ impl ToolRegistry {
         let memories = materials.memories.clone();
         *meka_base::sync::write(&self.inherited_scratchpad_names) =
             inherited_scratchpad_names.clone();
-        // The two registry meta-tools, root and sub-agent alike: the same door for both is what
+        // The three registry meta-tools, root and sub-agent alike: the same door for both is what
         // keeps a worker's picture of its tools identical to its parent's.
-        let loader = load_tool::LoadToolTool {
-            tools: Arc::downgrade(&self.tools),
-            deferred: Arc::downgrade(&self.deferred),
-            mcp_manager: Arc::downgrade(&self.mcp_manager),
-            permission_overrides: Arc::clone(&self.permission_overrides),
-            permission: cells.permission.clone(),
-            profile: Arc::clone(&self.profile),
-        };
-        // In the order the model meets them: a search finds, a load follows.
+        let tool_load = self.tool_load(cells.permission.clone());
+        // In the order the model meets them: a search finds, a load follows, then the call.
         self.register_builtin(Arc::new(load_tool::ToolSearchTool {
-            loader: loader.clone(),
+            tool_load: tool_load.clone(),
         }));
-        self.register_builtin(Arc::new(loader));
+        self.register_builtin(Arc::new(tool_load));
+        self.register_builtin(Arc::new(load_tool::ToolCallTool));
         // Both stores register their tools only when the subsystem is switched on. Skipping is
         // the whole point of the config switch: a disabled subsystem must keep its schemas out of
         // every request, not ship tools that can only ever fail.
@@ -1534,6 +2090,7 @@ impl ToolRegistry {
                 store.clone(),
                 site.clone(),
                 schedule_config,
+                self.handle(),
                 gate_tools,
                 schedules,
             ) {
@@ -1674,16 +2231,9 @@ impl ToolRegistry {
             .iter()
             .filter_map(|name| self.get(name))
             .filter(|tool| {
-                let definition = tool.definition();
-                let required = self.required_permission_of(&definition.name, &**tool);
+                let name = tool.definition().name;
                 !matches!(
-                    crate::admit_tool_call(
-                        &definition.name,
-                        required,
-                        permission,
-                        approvals,
-                        tool.runs_outside_confinement(),
-                    ),
+                    self.admission_of(&name, &**tool, permission, approvals),
                     crate::Admission::Refuse(_)
                 )
             })
@@ -1776,6 +2326,7 @@ impl ToolRegistry {
                     parent_options: options.clone(),
                     children,
                 },
+                registry: registry.handle(),
                 inherited_scope: config_scope,
                 remaining_depth: materials.subagents.max_depth,
                 absolute_depth: 0,

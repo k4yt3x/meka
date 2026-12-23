@@ -993,12 +993,15 @@ impl Agent {
     }
 
     /// Record the tool `name` among those the session called, when the call reaches a tool: one
-    /// the registry resolves and the serving wire carries, as Claude Code records a call once its
-    /// tool is found. A name no tool answers to was never called, whatever the model asked for,
-    /// and neither was one dispatch refuses as not carried. The one rule for both doors, a call
-    /// about to go through its admission and a conversation read back.
+    /// dispatch finds ([`ToolRegistry::find`]), as Claude Code records a call once its tool is
+    /// found. A name no tool answers to was never called, whatever the model asked for, and
+    /// neither was one whose name the wire rejects. The one rule for both doors, a call about
+    /// to go through its admission and a conversation read back.
     pub(crate) fn note_tool_called(&self, name: &str) {
-        if self.tool_registry.get(name).is_none() || !self.tool_registry.is_carried(name) {
+        if !matches!(
+            self.tool_registry.find(name),
+            meka_tools::Found::Active(_) | meka_tools::Found::Deferred(_)
+        ) {
             return;
         }
         self.session_stats
@@ -1010,15 +1013,25 @@ impl Agent {
 
     /// Record the tools `messages` call among the session's, in order, by
     /// [`Self::note_tool_called`]'s rule: a conversation as it is read, as Claude Code reads its
-    /// transcript on a resume, so a session whose calls were never saved names them still.
+    /// transcript on a resume, so a session whose calls were never saved names them still. A call
+    /// that stands for another counts as the tool it reached, which is the one the door noted,
+    /// whether it ran there or was refused for a step it skipped.
     pub(crate) fn note_tools_called<'a>(
         &self,
         messages: impl IntoIterator<Item = &'a meka_base::conversation::Message>,
     ) {
+        // Each name is looked up once, since a conversation calls few tools many times.
+        let mut noted = std::collections::HashSet::new();
         for message in messages {
             for block in &message.content {
-                if let meka_base::conversation::ContentBlock::ToolUse { name, .. } = block {
-                    self.note_tool_called(name);
+                if let meka_base::conversation::ContentBlock::ToolUse { name, input, .. } = block {
+                    let name = self
+                        .tool_registry
+                        .call_stood_for(name, input)
+                        .map_or(name.as_str(), |named| named.name);
+                    if noted.insert(name) {
+                        self.note_tool_called(name);
+                    }
                 }
             }
         }

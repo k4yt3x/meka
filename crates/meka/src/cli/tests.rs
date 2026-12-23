@@ -1500,7 +1500,9 @@ fn fallbacks_must_name_another_configured_profile_once() {
 
 /// A fallback carries what a session of its profile may hold: the same `vision`, a window and
 /// a request cap no smaller, each resolved as a session resolves it, through
-/// `[session].context_window`, the documented window default and the backend's own cap.
+/// `[session].context_window`, the documented window default and the backend's own cap. It also
+/// calls a loaded tool the way its profile does: `indirect` on one and not the other is refused
+/// either way, while `native` and `append`, which differ only in where a schema travels, mix.
 #[test]
 fn a_fallback_must_carry_what_its_profile_holds() {
     let chains = |main: &str, backup: &str, session: &str| {
@@ -1521,6 +1523,40 @@ fn a_fallback_must_carry_what_its_profile_holds() {
     assert!(error.contains("`vision = false`"), "{error}");
     let error = chains("account = \"a\"\nvision = false", anthropic, "").expect_err("vision on");
     assert!(error.contains("`vision = true`"), "{error}");
+
+    let indirect = "account = \"a\"\ndeferred_tools = \"indirect\"";
+    let error = chains(indirect, anthropic, "").expect_err("a fallback that is not indirect");
+    assert!(
+        error.contains("'backup' does not have `deferred_tools = \"indirect\"`")
+            && error.contains("'main' does"),
+        "{error}"
+    );
+    let error = chains(anthropic, indirect, "").expect_err("a fallback that alone is indirect");
+    assert!(
+        error.contains("'backup' has `deferred_tools = \"indirect\"`")
+            && error.contains("'main' does not"),
+        "{error}"
+    );
+    chains(indirect, indirect, "").expect("indirect on both");
+    // An account the file does not have says nothing of how its profile calls a loaded tool, so the
+    // refusal is the account's.
+    let error = chains("account = \"ghost\"", indirect, "").expect_err("no such account");
+    assert!(
+        error.contains("ghost") && !error.contains("deferred_tools"),
+        "{error}"
+    );
+    chains(
+        "account = \"a\"\ndeferred_tools = \"native\"",
+        "account = \"a\"\ndeferred_tools = \"append\"",
+        "",
+    )
+    .expect("native behind append");
+    chains(
+        "account = \"a\"\ndeferred_tools = \"append\"",
+        anthropic,
+        "",
+    )
+    .expect("append behind the default");
 
     let error = chains(anthropic, "account = \"a\"\ncontext_window = 200000", "")
         .expect_err("200k behind the 1M default");

@@ -341,7 +341,17 @@ impl Scripts {
 
     /// The script session `id` runs on once it is next opened.
     pub(crate) fn give(&self, id: Uuid, rounds: Vec<Vec<MockEvent>>) -> Arc<MockProvider> {
-        let provider = Arc::new(MockProvider::from_rounds(rounds));
+        self.give_delivering(id, meka_provider::DeferredToolDelivery::Appended, rounds)
+    }
+
+    /// [`Self::give`] on a wire with `delivery`.
+    pub(crate) fn give_delivering(
+        &self,
+        id: Uuid,
+        delivery: meka_provider::DeferredToolDelivery,
+        rounds: Vec<Vec<MockEvent>>,
+    ) -> Arc<MockProvider> {
+        let provider = Arc::new(MockProvider::from_rounds(rounds).delivering(delivery));
         meka_base::sync::lock(&self.by_session).insert(Some(id), Arc::clone(&provider));
         provider
     }
@@ -349,6 +359,17 @@ impl Scripts {
     /// The script the next session opened that was given none runs on: a sub-agent's.
     pub(crate) fn give_child(&self, rounds: Vec<Vec<MockEvent>>) -> Arc<MockProvider> {
         let provider = Arc::new(MockProvider::from_rounds(rounds));
+        meka_base::sync::lock(&self.children).push_back(Arc::clone(&provider));
+        provider
+    }
+
+    /// [`Self::give_child`] on a wire with `delivery`.
+    pub(crate) fn give_child_delivering(
+        &self,
+        delivery: meka_provider::DeferredToolDelivery,
+        rounds: Vec<Vec<MockEvent>>,
+    ) -> Arc<MockProvider> {
+        let provider = Arc::new(MockProvider::from_rounds(rounds).delivering(delivery));
         meka_base::sync::lock(&self.children).push_back(Arc::clone(&provider));
         provider
     }

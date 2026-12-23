@@ -12,6 +12,8 @@ async fn harness() -> (ScheduleCreateTool, crate::session::SharedSessionId, Stor
     let tool = ScheduleCreateTool {
         store: manager.clone(),
         config: ResolvedScheduleConfig::default(),
+        // Gone at once: only a gate on a tool asks it, and a test of one hands the tool its own.
+        registry: crate::ToolRegistry::new().handle(),
         gate_tools: None,
         site: crate::session::ToolSite::for_test()
             .with_permission(meka_base::permission::SharedPermission::new(
@@ -21,6 +23,172 @@ async fn harness() -> (ScheduleCreateTool, crate::session::SharedSessionId, Stor
             .with_session_id(session_id.clone()),
     };
     (tool, session_id, manager)
+}
+
+/// The tool the process below reaches on a connected server.
+const ORDER: &str = "mcp__shop__get_order";
+
+/// A process whose one gate tool is [`ORDER`], whatever a session of it holds.
+#[derive(Debug)]
+struct ShopTools;
+
+#[async_trait]
+impl GateTools for ShopTools {
+    fn resolve(&self, name: &str) -> Option<Permission> {
+        (name == ORDER).then_some(Permission::Read)
+    }
+
+    async fn call(
+        &self,
+        _name: &str,
+        _arguments: &serde_json::Value,
+        _timeout: std::time::Duration,
+        _cwd: Option<&std::path::Path>,
+        _session_id: Option<Uuid>,
+    ) -> std::result::Result<meka_base::schedule::ProbeOutcome, String> {
+        Err("no gate runs as it is created".to_string())
+    }
+}
+
+/// A gate names a tool the session has: deferred and not loaded, declared outright, or one whose
+/// name its wire rejects, since a gate does not go through the wire. One withheld from the session
+/// is refused as a name no tool has is, ahead of an approval as when it runs, and leaves no row.
+#[tokio::test]
+async fn a_gate_names_only_a_tool_the_session_has() {
+    use crate::{ToolRegistry, ToolScope};
+    let with_order = |registry: ToolRegistry| {
+        registry.register_deferred_fixture(ORDER);
+        registry
+    };
+    let withholding = with_order(ToolRegistry::new());
+    let deferring = with_order(ToolRegistry::new());
+    deferring.register_load_tool_for_test();
+    let declaring = with_order(ToolRegistry::new_with_filter_and_scope(
+        meka_base::config::BuiltinToolFilter::default(),
+        ToolScope::default().allowing(None::<Vec<String>>, Some([ORDER.to_string()])),
+    ));
+    let rejected = with_order(ToolRegistry::new());
+    rejected.publish_profile_for_test(&crate::subagent::testing::binding_on(Arc::new(
+        meka_provider::mock::MockProvider::from_rounds(Vec::new()).rejecting(ORDER),
+    )));
+    assert!(
+        matches!(withholding.find(ORDER), crate::Found::Nothing)
+            && matches!(deferring.find(ORDER), crate::Found::Deferred(_))
+            && matches!(declaring.find(ORDER), crate::Found::Active(_))
+            && matches!(rejected.find(ORDER), crate::Found::Rejected),
+        "the premise: what each session has of the tool"
+    );
+
+    let (mut tool, session_id, store) = harness().await;
+    tool.gate_tools = Some(Arc::new(ShopTools));
+    let input = |name: &str| serde_json::json!({"prompt": "x", "every": "1h", "gate": {"check": {"tool": name}}});
+    let context = || crate::ToolContext::for_test(CancellationToken::new());
+    let absent = "mcp__shop__no_such_tool";
+
+    tool.registry = withholding.handle();
+    let mut refusals = Vec::new();
+    for name in [ORDER, absent] {
+        let ahead = tool
+            .refusal_at_level(Permission::Read, &input(name))
+            .await
+            .unwrap_or_else(|| panic!("{name} is refused ahead of an approval"))
+            .text_content();
+        let run = tool
+            .execute(input(name), context())
+            .await
+            .expect_err("refused as it runs");
+        assert_eq!(ahead, ToolOutput::from_error(&run).text_content());
+        refusals.push(ahead);
+    }
+    assert_eq!(refusals[0].replace(ORDER, absent), refusals[1]);
+    let session = session_id.get().expect("the session");
+    let rows = || async {
+        let listed = store.schedule_store().list_schedules(session).await;
+        listed.expect("listed").len()
+    };
+    assert_eq!(rows().await, 0, "a refused gate leaves no row");
+
+    for (having, registry) in [
+        ("deferred", &deferring),
+        ("declared", &declaring),
+        ("rejected by its wire", &rejected),
+    ] {
+        tool.registry = registry.handle();
+        assert!(
+            tool.refusal_at_level(Permission::Read, &input(ORDER))
+                .await
+                .is_none(),
+            "{having}"
+        );
+        tool.execute(input(ORDER), context())
+            .await
+            .unwrap_or_else(|error| panic!("{having}: {error}"));
+    }
+    assert_eq!(rows().await, 3);
+}
+
+/// A deferred tool the session holds is a gate's only at a level where the session can load it:
+/// with `[tools.tool_permissions]` putting `tool_load` above `read`, a gate on one set at `read` is
+/// refused as a name no tool has is, and one set at a level that admits the load is taken, with
+/// nothing loaded. The approvals switch changes neither, since nobody is asked when a gate runs.
+#[tokio::test]
+async fn a_gate_names_no_deferred_tool_the_session_loads_only_above_its_level() {
+    use crate::ToolRegistry;
+    let registry =
+        ToolRegistry::new_with_filter(meka_base::config::BuiltinToolFilter::from_config(
+            None,
+            Vec::new(),
+            std::collections::HashMap::from([("tool_load".to_string(), Permission::Unrestricted)]),
+        ));
+    registry.register_load_tool_for_test();
+    registry.register_deferred_fixture(ORDER);
+    assert!(
+        matches!(registry.find(ORDER), crate::Found::Deferred(_)),
+        "the premise: deferred to the session at any level"
+    );
+    let (mut tool, session_id, store) = harness().await;
+    tool.registry = registry.handle();
+    tool.gate_tools = Some(Arc::new(ShopTools));
+    let input = |name: &str| serde_json::json!({"prompt": "x", "every": "1h", "gate": {"check": {"tool": name}}});
+    let absent = "mcp__shop__no_such_tool";
+
+    for (level, approvals, is_taken) in [
+        (Permission::Read, false, false),
+        (Permission::Read, true, false),
+        (Permission::Workspace, false, true),
+        (Permission::Workspace, true, true),
+    ] {
+        tool.site.permission = meka_base::permission::SharedPermission::new(
+            level,
+            meka_base::permission::EnabledPermissions::ALL,
+        )
+        .with_approvals(approvals);
+        let mut ahead = Vec::new();
+        let mut run = Vec::new();
+        for name in [ORDER, absent] {
+            let said = tool.refusal_at_level(level, &input(name)).await;
+            ahead.push(said.map(|refusal| refusal.text_content().replace(name, "<name>")));
+            let context = crate::ToolContext::for_test(CancellationToken::new());
+            let said = tool.execute(input(name), context).await.err();
+            run.push(said.map(|refusal| {
+                let refusal = ToolOutput::from_error(&refusal);
+                refusal.text_content().replace(name, "<name>")
+            }));
+        }
+        assert_eq!(ahead, run, "{level}");
+        let [on_the_tool, on_no_tool] = ahead.as_slice() else {
+            panic!("two gates: {ahead:?}");
+        };
+        assert!(on_no_tool.is_some(), "{level}");
+        if is_taken {
+            assert_eq!(*on_the_tool, None, "{level}");
+        } else {
+            assert_eq!(on_the_tool, on_no_tool, "{level}");
+        }
+    }
+    let session = session_id.get().expect("the session");
+    let planted = store.schedule_store().list_schedules(session).await;
+    assert_eq!(planted.expect("listed").len(), 2);
 }
 
 #[tokio::test]
