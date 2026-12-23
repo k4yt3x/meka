@@ -96,7 +96,7 @@ pub const DEFAULT_CLAUDE_SUBSCRIPTION_CLIENT_ID: &str = "9d1c250a-e61b-44d9-88ed
 pub const DEFAULT_CLAUDE_SUBSCRIPTION_TOKEN_URL: &str =
     "https://platform.claude.com/v1/oauth/token";
 
-/// Codex's hardcoded OpenAI OAuth client ID. Mirrors the value used by the first-party CLI at
+/// Codex's hardcoded OpenAI OAuth client id. Mirrors the value used by the first-party CLI at
 /// `codex-rs/login/src/auth/manager.rs`.
 pub const DEFAULT_CHATGPT_SUBSCRIPTION_CLIENT_ID: &str = "app_EMoamEEZ73f0CkXaXp7hrann";
 

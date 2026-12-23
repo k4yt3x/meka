@@ -158,7 +158,7 @@ pub(super) struct Envelope<'a> {
 
 /// The system instruction's one text: the client's identity block, a blank line, and Meka's prompt;
 /// with no prompt the block goes alone. Nothing between the two disowns the block: it is where the
-/// model learns that a request sits in `<USER_REQUEST>`, the tags every turn's request goes in.
+/// model learns that a request sits in `<USER_REQUEST>`, the element Meka sends a request in.
 fn system_instruction(system_prompt: &str) -> String {
     if system_prompt.is_empty() {
         return IDENTITY_BLOCK.to_string();

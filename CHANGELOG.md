@@ -7,34 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.98.0] - 2026-12-21
+## [0.98.0] - 2026-12-23
 
 ### Added
 
 - Add the `gemini-interactions` backend: Gemini over Google's Interactions API with an API key.
 - Add the `google-ai-subscription` backend: Gemini billed to a Google AI subscription.
-- Let a `gemini-interactions` profile set `parameters.generation_config` beside Meka's own keys.
-- Load deferred tools on a `gemini-interactions` profile without rewriting the prompt cache.
-- Add `deferred_tools = "indirect"`: a loaded tool never joins `tools`, on any backend.
+- Add `deferred_tools = "indirect"`: loading a tool keeps the prompt cache, on any backend.
 - Add the `tool_call` built-in, which calls a loaded tool by name on an `indirect` profile.
 
 ### Changed
 
 - **Breaking:** `deferred_tools = "native"` on an `openai-chat-completions` profile is refused.
-- **Breaking:** A `[tools]` list or scope without the tool that loads deferred tools offers none.
-- In `allow_tools`, a deferred tool the parent can reach needs no `tool_load` beside it.
-- A deferred tool called before it is loaded is refused with the tool to load it by.
-- A gate the agent sets with `schedule_create` may only name a tool the agent can reach.
+- **Breaking:** Deferred tools are withheld when `[tools]` or a scope lacks the tool to load them.
+- A deferred tool called before it is loaded is refused, naming the tool that loads it.
 - A sub-agent gets the MCP tools its parent holds when it is started or followed up.
-- `tool_load` and `tool_search` answer inline even when the call names a `scratchpad` entry.
-- An MCP server's instructions are sent only to an agent with a tool that reaches the server.
+- A gate the agent sets with `schedule_create` may only name a tool the agent can reach.
 - `GET /v1/sessions/{id}/tools` lists `tool_load` and `tool_search` only while a request has them.
-- Google's overflow, quota and retry-delay errors are recognized on every backend.
-- A browser login is refused when the account's `base_url` changed while the login ran.
-- `meka account login` refuses a `base_url` its backend cannot use before the browser opens.
 - `claude-subscription` matches Claude Code 2.1.357, and `chatgpt-subscription` Codex 0.180.0.
+- Google's overflow, quota and retry-delay errors are recognized on every backend.
 - A Claude login opens Claude Code's short sign-in link unless the account has its own `client_id`.
-- A Claude login checks a pasted code's state only on an account with its own `client_id`.
 - A Claude login refuses a pasted web address, verification code or partial code and asks again.
 - `meka profile add` suggests `claude-opus-5-6` and `gpt-6.3-astra`, as Claude Code and Codex do.
 - The working row shows how long a turn has run as `3m 23s` or `1h 2m`, not as bare seconds.
@@ -42,16 +34,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- Tool names in a result no longer run together when a loaded tool's reference is read as text.
 - `[tools]` or a sub-agent's scope withholding `tool_search` is honored on a `native` profile.
-- `tool_load` no longer tells a sub-agent the state of an MCP server it is denied.
+- A sub-agent denied an MCP server no longer gets its instructions, or its state from `tool_load`.
 - A sub-agent at work is refused an MCP tool that `[mcp]` has since raised or disabled.
-- A failed account login names its cause: why a request went unanswered, or where a redirect led.
-- A reply's model is recorded when only the last event of an `openai-responses` stream names it.
-- An error relayed inside a stream with status 402 counts as exhausted, so a fallback takes over.
-- A quota reason or retry delay Google states inside a stream is acted on, as on a rejection.
 - A reply stopped while the model was composing a tool call no longer reports that call as started.
+- An error relayed inside a stream with status 402 counts as exhausted, so a fallback takes over.
 - A 402 whose body states when access resumes is shown with that time, as a 429 already is.
+- A failed account login names its cause: why a request went unanswered, or where a redirect led.
 
 ## [0.97.3] - 2026-12-10
 

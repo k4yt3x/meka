@@ -7,7 +7,9 @@
 //! is a contract with the agent's stream consumer, which logs the announcement and reports the
 //! typed error the driver returns, so the classification (retryable or not) survives the channel. A
 //! non-2xx status and an interrupt return without an announcement: nothing has been streamed, so
-//! there is no thinking indicator to close and nothing for the consumer to log.
+//! there is no thinking indicator to close and nothing for the consumer to log. A protocol with no
+//! terminal frame says when its reply has ended ([`Protocol::reply_has_ended`]): a stall or a
+//! failed connection from there on ends the stream and is no failure.
 
 use eventsource_stream::Eventsource;
 use futures::StreamExt;
@@ -30,8 +32,10 @@ pub(crate) enum Step {
 pub(crate) enum End {
     /// The protocol saw the message end.
     Finished,
-    /// The byte stream stopped before the protocol saw the message end. Whether that is a cut
-    /// message is the protocol's to say: one that has already seen a stop reason is complete.
+    /// The byte stream stopped before the protocol saw the message end, or broke after a protocol
+    /// with no terminal frame had read how the reply ended ([`Protocol::reply_has_ended`]).
+    /// Whether that is a cut message is the protocol's to say: one that has already seen a stop
+    /// reason is complete.
     Ended,
     /// The caller left. There is no half-written answer for anyone to act on, so this is not a
     /// failure; reported as one, an abandoned turn goes back through the retry path.
@@ -48,6 +52,14 @@ pub(crate) trait Protocol: Send {
         event: eventsource_stream::Event,
         event_sender: &mpsc::Sender<StreamEvent>,
     ) -> Result<Step>;
+
+    /// Whether the reply has said how it ended while its stream goes on, which only a protocol
+    /// with no terminal frame answers yes to. A connection that fails or goes quiet from there on
+    /// cuts only what the endpoint had left to state, too little to fail a reply that is already
+    /// told, so the loop ends the stream as one that stopped.
+    fn reply_has_ended(&self) -> bool {
+        false
+    }
 }
 
 /// Announce `message` on the channel, then hand back the error to return for it.
@@ -149,6 +161,10 @@ async fn drive_within<P: Protocol>(
                     if *meka_base::sync::lock(&last_byte) + STREAM_IDLE_TIMEOUT > tokio::time::Instant::now() {
                         continue;
                     }
+                    if protocol.reply_has_ended() {
+                        tracing::debug!("the {what} stream went quiet after the reply ended");
+                        return Ok(End::Ended);
+                    }
                     let message = format!(
                         "idle timeout waiting for a {what} SSE event after {}s",
                         STREAM_IDLE_TIMEOUT.as_secs()
@@ -176,6 +192,12 @@ async fn drive_within<P: Protocol>(
                             tracing::trace!("stream event receiver dropped");
                         }
                         return Err(MekaError::Provider(message));
+                    }
+                    Err(eventsource_stream::EventStreamError::Transport(BodyError::Transport(
+                        error,
+                    ))) if protocol.reply_has_ended() => {
+                        tracing::debug!("the {what} stream failed after the reply ended: {error}");
+                        return Ok(End::Ended);
                     }
                     Err(error) => return Err(stream_error(event_sender, error.to_string()).await),
                 };

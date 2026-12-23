@@ -101,7 +101,7 @@ impl ProviderBuilder {
         self
     }
 
-    /// OAuth client ID. Consumed by the subscription backends.
+    /// OAuth client id. Consumed by the subscription backends.
     pub(crate) fn client_id(mut self, value: Option<String>) -> Self {
         self.client_id = value;
         self

@@ -92,7 +92,8 @@ the per-run CLI flag) is the source of truth.
 ### Timeouts
 
 Every backend connects with a 30-second handshake deadline and fails a stream that produces nothing
-for five minutes, which surfaces as a retryable error rather than a hung turn.
+for five minutes, which surfaces as a retryable error rather than a hung turn. A
+`google-ai-subscription` reply that has already said how it ended is kept instead.
 
 Neither is a limit on the turn. There is deliberately no cap on how long a turn may run, how many
 tool calls it may make, or how many tokens it may spend: those ceilings belong to your API key and

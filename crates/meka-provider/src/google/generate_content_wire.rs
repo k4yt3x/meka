@@ -3,9 +3,10 @@
 //!
 //! This is that client's dialect, not the public Gemini API's. A tool's result goes back under the
 //! role `model`, a call and its result carry the call's id, a thought's signature rides the part it
-//! came on, and what a turn asks of the model is wrapped in the tags the client's identity block
-//! names to it. [`super::subscription`] owns where a request goes and what wraps it; nothing here
-//! knows the endpoint.
+//! came on, and a user message's text goes inside the client's own elements: a request in the one
+//! its identity block names to the model, the context block in the one the client keeps for what it
+//! adds, the rest in the one it keeps for what its user did not send. [`super::subscription`] owns
+//! where a request goes and what wraps it; nothing here knows the endpoint.
 
 mod schema;
 
@@ -27,9 +28,20 @@ use crate::{
     sse::{End, Step},
 };
 
-/// The element the client encloses what a turn asks of the model in, opening and closing: its
-/// identity block tells the model that a request is found there.
+/// The element the client encloses its user's request in, opening and closing: its identity block
+/// tells the model that a request is found there, and to always address it.
 const USER_REQUEST: [&str; 2] = ["<USER_REQUEST>", "</USER_REQUEST>"];
+
+/// The element the client encloses what reaches the model as a user message and its user did not
+/// send, opening and closing: a message from another agent in its own sessions.
+const SYSTEM_MESSAGE: [&str; 2] = ["<SYSTEM_MESSAGE>", "</SYSTEM_MESSAGE>"];
+
+/// The sentence the client writes ahead of a [`SYSTEM_MESSAGE`], a blank line between, byte for
+/// byte as its session with a sub-agent captured on 2026-12-23 carries it. The identity block
+/// names no such element, so this is where the model learns what one is.
+const SYSTEM_MESSAGE_LEAD: &str = "The following is a <SYSTEM_MESSAGE> not actually sent by the \
+                                   user. It is provided by the system as important information to \
+                                   pay attention to.";
 
 /// The element what the client itself adds to a request rides in, opening and closing, which
 /// carries Meka's context block.
@@ -125,37 +137,60 @@ pub(super) fn carries_words_or_images(message: &Message) -> bool {
     text.is_some() || !images.is_empty()
 }
 
+/// Who a block of a user message's text is from, which is the element it goes in.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SentBy {
+    /// Whoever the request is from: a person, a sub-agent's parent, or Meka in a request of its
+    /// own, a compaction's. What they typed, invoked, attached or sent.
+    Requester,
+    /// The system, in the client's word: what Meka wrote or relays and the requester did not send,
+    /// a tool's output in a report among it.
+    System,
+}
+
 /// What a user message says beside its tool results: its one text part, tagged as the client tags
 /// its own, and its images in block order, a tool result's among them.
 ///
-/// The text is every block that renders text but the context block, a blank line between, inside
-/// the request element: a nudge, an inbox item, a schedule's fire, a report and a summary are what
-/// the turn asks of the model, and a model that reads this client's tags may pass over what sits
-/// outside them. The context block follows in the element the client keeps for what it adds itself.
-/// No other function spells a tag.
+/// The text is every block that renders text but the context block, each run of blocks from one
+/// sender in one element and a blank line between its blocks. What the requester sent goes inside
+/// the request element, which the identity block tells the model to always address. The rest goes
+/// inside the element the client keeps for what its user did not send, behind the sentence the
+/// client introduces it with: a report holds a tool's output, and inside the request element it
+/// would reach the model as a request. The context block follows in the element the client keeps
+/// for what it adds itself. No other function spells a tag.
 fn user_parts(message: &Message) -> (Option<String>, Vec<LoadedImage<'_>>) {
-    let mut requests: Vec<std::borrow::Cow<'_, str>> = Vec::new();
+    let mut runs: Vec<(SentBy, Vec<std::borrow::Cow<'_, str>>)> = Vec::new();
     let mut contexts: Vec<&str> = Vec::new();
     let mut images: Vec<LoadedImage<'_>> = Vec::new();
     for block in &message.content {
         match block {
             ContentBlock::TurnContext { text } => contexts.push(text),
             ContentBlock::Text { .. }
-            | ContentBlock::Nudge { .. }
+            | ContentBlock::Inbox { .. }
+            | ContentBlock::Invocation { .. }
+            | ContentBlock::Resource { .. } => {
+                say(&mut runs, SentBy::Requester, block.model_text());
+            }
+            ContentBlock::Nudge { .. }
             | ContentBlock::HarnessNote { .. }
             | ContentBlock::Summary { .. }
-            | ContentBlock::Inbox { .. }
             | ContentBlock::Scheduled { .. }
-            | ContentBlock::BackgroundReport { .. }
-            | ContentBlock::Invocation { .. }
-            | ContentBlock::Resource { .. } => requests.extend(block.model_text()),
-            ContentBlock::Image { source } => take_image(source, &mut requests, &mut images),
+            | ContentBlock::BackgroundReport { .. } => {
+                say(&mut runs, SentBy::System, block.model_text());
+            }
+            ContentBlock::Image { source } => {
+                say(
+                    &mut runs,
+                    SentBy::Requester,
+                    take_image(source, &mut images),
+                );
+            }
             // A result's images follow it here, since a `functionResponse` holds text alone. Not
             // captured: the client's own tools return none.
             ContentBlock::ToolResult { content, .. } => {
                 for item in content {
                     if let ToolResultContent::Image { source } = item {
-                        take_image(source, &mut requests, &mut images);
+                        say(&mut runs, SentBy::System, take_image(source, &mut images));
                     }
                 }
             }
@@ -166,34 +201,56 @@ fn user_parts(message: &Message) -> (Option<String>, Vec<LoadedImage<'_>>) {
             | ContentBlock::Unrecognized { .. } => {}
         }
     }
-    requests.retain(|text| !text.is_empty());
-    let mut text = String::new();
-    if !requests.is_empty() {
-        text.push_str(&element(USER_REQUEST, &requests.join("\n\n")));
-    }
-    for context in contexts.into_iter().filter(|context| !context.is_empty()) {
-        if !text.is_empty() {
-            text.push('\n');
+    let elements = runs.iter().map(|(sender, said)| {
+        let said = said.join("\n\n");
+        match sender {
+            SentBy::Requester => element(USER_REQUEST, &said),
+            SentBy::System => format!(
+                "{SYSTEM_MESSAGE_LEAD}\n\n{}",
+                element(SYSTEM_MESSAGE, &said)
+            ),
         }
-        text.push_str(&element(ADDITIONAL_METADATA, context));
-    }
+    });
+    let contexts = contexts
+        .into_iter()
+        .filter(|context| !context.is_empty())
+        .map(|context| element(ADDITIONAL_METADATA, context));
+    let text = elements.chain(contexts).collect::<Vec<_>>().join("\n");
     ((!text.is_empty()).then_some(text), images)
+}
+
+/// Add `text` to what `sender` says in a user message: to the run in progress where it is the
+/// sender's, and as a run of its own otherwise. Text with nothing in it says nothing.
+fn say<'a>(
+    runs: &mut Vec<(SentBy, Vec<std::borrow::Cow<'a, str>>)>,
+    sender: SentBy,
+    text: Option<std::borrow::Cow<'a, str>>,
+) {
+    let Some(text) = text.filter(|text| !text.is_empty()) else {
+        return;
+    };
+    match runs.last_mut() {
+        Some((last, said)) if *last == sender => said.push(text),
+        _ => runs.push((sender, vec![text])),
+    }
 }
 
 /// An image whose bytes are here: its MIME type and its base64 payload.
 type LoadedImage<'a> = (&'a str, &'a str);
 
 /// Take the image at `source` into a user message's parts: among `images`, which follow the text,
-/// or, its bytes never loaded, among `requests` as the sentence that says so, where the image
-/// stood among the words.
+/// or, its bytes never loaded, as the sentence that says so, which goes where the image stood
+/// among the words.
 fn take_image<'a>(
     source: &'a ImageSource,
-    requests: &mut Vec<std::borrow::Cow<'a, str>>,
     images: &mut Vec<LoadedImage<'a>>,
-) {
+) -> Option<std::borrow::Cow<'a, str>> {
     match source.base64_data() {
-        Some(data) => images.push((source.media_type(), data)),
-        None => requests.push(std::borrow::Cow::Borrowed(
+        Some(data) => {
+            images.push((source.media_type(), data));
+            None
+        }
+        None => Some(std::borrow::Cow::Borrowed(
             meka_base::image::UNRESOLVED_IMAGE_PLACEHOLDER,
         )),
     }
@@ -766,30 +823,41 @@ pub(super) async fn drive_generate_content_sse_stream(
             ..SseState::default()
         },
     };
-    let end = crate::sse::drive(
+    let ended = match crate::sse::drive(
         response,
         "generateContent",
         &event_sender,
         &cancellation,
         &mut protocol,
     )
-    .await?;
-    if matches!(end, End::ReceiverGone) {
-        return Ok(());
-    }
-    // The wire has no terminal frame: the reply ends at the frame that says how, and the stream
-    // then ends when the endpoint has nothing more to state. One that ends without a finish reason
-    // was cut, and committing it would write a truncated turn as a complete one with the retry path
-    // never consulted.
-    let Some(ending) = protocol.state.message_end() else {
-        return Err(crate::sse::stream_error(
-            &event_sender,
-            "the generateContent stream ended before a finish reason".to_string(),
-        )
-        .await);
+    .await
+    {
+        Ok(End::ReceiverGone) => Ok(()),
+        // The wire has no terminal frame: the reply ends at the frame that says how, and the
+        // stream then ends when the endpoint has nothing more to state, or when its connection
+        // fails with that still unsaid (`GenerateContentStream::reply_has_ended`). One that ends
+        // without a finish reason was cut, and committing it would write a truncated turn as a
+        // complete one with the retry path never consulted.
+        Ok(End::Finished | End::Ended) => match protocol.state.message_end() {
+            Some(ending) => {
+                crate::sse::send_all(ending, &event_sender).await;
+                Ok(())
+            }
+            None => Err(crate::sse::stream_error(
+                &event_sender,
+                "the generateContent stream ended before a finish reason".to_string(),
+            )
+            .await),
+        },
+        Err(error) => Err(error),
     };
-    crate::sse::send_all(ending, &event_sender).await;
-    Ok(())
+    // A part a failed stream left open goes last: the failure has been said by then, so it goes to
+    // the attempt's partial reply with the fields it carried. A reply that ended has none open,
+    // since its end closes it.
+    let mut held = Vec::new();
+    protocol.state.close_open(&mut held);
+    crate::sse::send_all(held, &event_sender).await;
+    ended
 }
 
 /// The driver's state between frames: [`process_event`]'s accumulator.
@@ -810,6 +878,10 @@ impl crate::sse::Protocol for GenerateContentStream {
             return Ok(Step::ReceiverGone);
         }
         Ok(Step::Continue)
+    }
+
+    fn reply_has_ended(&self) -> bool {
+        self.state.ending.is_some()
     }
 }
 

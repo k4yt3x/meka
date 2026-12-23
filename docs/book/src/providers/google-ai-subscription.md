@@ -122,10 +122,14 @@ what its own client asks. Copied:
   client computes from the conversation id.
 - **The identity block:** the system instruction opens with the client's own `<identity>`
   element, and Meka's system prompt follows it after a blank line.
-- **The two tags around a user message:** what a turn asks of the model goes inside
-  `<USER_REQUEST>`, where the identity block tells the model a request is found, and Meka's
-  context block inside `<ADDITIONAL_METADATA>`, the element the client keeps for what it adds
-  itself.
+- **The tags around a user message:** what was sent to the session (your prompt, an invocation,
+  an inbox item, an attached resource, and for a sub-agent its parent's task and messages) goes
+  inside `<USER_REQUEST>`, where the identity block tells the model a request is found, and so
+  does the request Meka makes for a compaction's summary. What else Meka adds on its own (a
+  nudge, a compaction's summary, a schedule's fire, a background task's report) goes inside
+  `<SYSTEM_MESSAGE>`, behind the sentence the client introduces one with, so a tool's output in
+  a report is not sent as your request. Meka's context block goes inside
+  `<ADDITIONAL_METADATA>`, the element the client keeps for what it adds itself.
 - **Three calls around a request:** `loadCodeAssist` for the account's project and
   `fetchAvailableModels` for its roster, each once for as long as an access token lasts (Meka
   asks again after a refresh), and `writeTrajectoryAcls` ahead of a conversation's first

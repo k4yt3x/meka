@@ -1135,6 +1135,10 @@ const LABELS: &[(&str, &str)] = &[
         "<ADDITIONAL_METADATA>",
         "crates/meka-provider/src/google/generate_content_wire.rs",
     ),
+    (
+        "<SYSTEM_MESSAGE>",
+        "crates/meka-provider/src/google/generate_content_wire.rs",
+    ),
 ];
 
 /// A label is spelled by the file that renders it and nowhere else, so nothing reads meaning back

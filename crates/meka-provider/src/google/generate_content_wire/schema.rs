@@ -93,33 +93,52 @@ struct Budget {
     short: bool,
 }
 
-/// The document a schema's references point into, with the size of each schema named so far as
-/// the server sent it, measured once however often it is named.
+/// The document a schema's references point into, with what each schema named so far comes to,
+/// worked out once however often it is named: a server may name one schema from as many
+/// references as it likes, and the conversion runs on every request.
 struct Definitions<'a> {
     root: &'a serde_json::Value,
-    sizes: std::collections::HashMap<String, usize>,
+    /// Each named schema's size in bytes as the server sent it, by its [`address`].
+    sizes: std::collections::HashMap<usize, usize>,
+    /// [`unfollowed`] of each named schema a pass left unfollowed, by its [`address`].
+    unfollowed: std::collections::HashMap<usize, serde_json::Map<String, serde_json::Value>>,
 }
 
 impl<'a> Definitions<'a> {
-    /// The schema a local reference names, its size in bytes, and the JSON Pointer (RFC 6901) that
-    /// finds it in the document: the reference's fragment with its percent-encoding undone, by
-    /// which one schema is one however a reference spells it. A pointer reaches any schema the
-    /// document holds, a property's as much as a definition's, and the empty one is the document.
-    /// A reference to another document names nothing Meka holds, and neither does a fragment that
-    /// is no pointer.
-    fn named(&mut self, reference: &str) -> Option<(String, &'a serde_json::Value, usize)> {
+    /// The schema a local reference names. The reference's fragment, its percent-encoding undone,
+    /// is a JSON Pointer (RFC 6901), which reaches any schema the document holds, a property's as
+    /// much as a definition's; the empty one is the document. A reference to another document
+    /// names nothing Meka holds, and neither does a fragment that is no pointer.
+    fn named(&self, reference: &str) -> Option<&'a serde_json::Value> {
         let pointer = percent_decoded(reference.strip_prefix('#')?)?;
-        let definition = self.root.pointer(&pointer)?;
-        let size = match self.sizes.get(&pointer) {
-            Some(size) => *size,
-            None => {
-                let size = json_bytes(definition);
-                self.sizes.insert(pointer.clone(), size);
-                size
-            }
-        };
-        Some((pointer, definition, size))
+        self.root.pointer(&pointer)
     }
+
+    /// The size in bytes of `definition`, a schema of the document, as the server sent it.
+    fn size(&mut self, definition: &serde_json::Value) -> usize {
+        *self
+            .sizes
+            .entry(address(definition))
+            .or_insert_with(|| json_bytes(definition))
+    }
+
+    /// [`unfollowed`] of `definition`, a schema of the document.
+    fn unfollowed(
+        &mut self,
+        definition: &serde_json::Value,
+    ) -> serde_json::Map<String, serde_json::Value> {
+        self.unfollowed
+            .entry(address(definition))
+            .or_insert_with(|| unfollowed(definition))
+            .clone()
+    }
+}
+
+/// Where a schema of the document is, which tells it from every other: one schema is one however
+/// a reference spells the way to it, and a pointer's text spells some ways twice (a `~` no digit
+/// follows stands for itself, as `~0` does).
+fn address(schema: &serde_json::Value) -> usize {
+    std::ptr::from_ref(schema).addr()
 }
 
 /// `fragment` with each `%XX` read as the byte it spells, as a URI fragment writes a character it
@@ -202,6 +221,7 @@ pub(super) fn gemini_schema(schema: &serde_json::Value) -> serde_json::Value {
     let mut definitions = Definitions {
         root: schema,
         sizes: std::collections::HashMap::new(),
+        unfollowed: std::collections::HashMap::new(),
     };
     let bound = inlined_bound(json_bytes(schema));
     let mut following = |levels: usize, inlined: usize, deepest: usize| {
@@ -242,11 +262,12 @@ pub(super) fn gemini_schema(schema: &serde_json::Value) -> serde_json::Value {
     following(whole + 1, bound - left, left).0
 }
 
-/// One pass over a schema: the document its references point into, the references being followed
-/// now, by which one that leads back to itself is found, and what the pass may still write.
+/// One pass over a schema: the document its references point into, the [`address`] of each schema
+/// a reference is being followed into now, by which one that leads back to itself is found, and
+/// what the pass may still write.
 struct Pass<'document, 'pass> {
     definitions: &'pass mut Definitions<'document>,
-    resolving: Vec<String>,
+    resolving: Vec<usize>,
     budget: Budget,
 }
 
@@ -282,14 +303,15 @@ impl Pass<'_, '_> {
         &mut self,
         reference: &str,
     ) -> Option<serde_json::Map<String, serde_json::Value>> {
-        let (pointer, definition, size) = self.definitions.named(reference)?;
+        let definition = self.definitions.named(reference)?;
         // A definition that contains itself has no finite form here, and one past the levels this
         // pass follows is not its to write.
         let level = self.resolving.len() + 1;
-        if self.resolving.contains(&pointer) || level > self.budget.levels {
-            return Some(unfollowed(definition));
+        if self.resolving.contains(&address(definition)) || level > self.budget.levels {
+            return Some(self.definitions.unfollowed(definition));
         }
         // A definition is written whole or not at all, out of what its level has left.
+        let size = self.definitions.size(definition);
         let deepest = level == self.budget.levels;
         let left = if deepest {
             &mut self.budget.deepest
@@ -298,10 +320,10 @@ impl Pass<'_, '_> {
         };
         if size > *left {
             self.budget.short = !deepest;
-            return Some(unfollowed(definition));
+            return Some(self.definitions.unfollowed(definition));
         }
         *left -= size;
-        self.resolving.push(pointer);
+        self.resolving.push(address(definition));
         let converted = self.convert_unsettled(definition);
         self.resolving.pop();
         Some(converted)
@@ -500,9 +522,12 @@ fn own_types(object: &serde_json::Map<String, serde_json::Value>) -> (Vec<&'stat
 /// The values of an `enum` as the message lists them, which is as strings: a string as it is, and a
 /// number or a boolean as its JSON text, the way the message's own documentation lists the values
 /// of an integer. Anything else is no value the message can list, and neither is the empty string,
-/// which the endpoint rejects as one. A list left with none is not written.
+/// which the endpoint rejects as one. A list left with none is not written. Each value is listed
+/// once: a repeat allows nothing more, and a list held with its repeats is read whole again by
+/// every schema [`joined`] narrows it with.
 fn enum_values(members: &[serde_json::Value]) -> Option<serde_json::Value> {
     use serde_json::Value;
+    let mut listed = std::collections::HashSet::new();
     let values: Vec<Value> = members
         .iter()
         .filter_map(|member| match member {
@@ -510,7 +535,7 @@ fn enum_values(members: &[serde_json::Value]) -> Option<serde_json::Value> {
             Value::Number(_) | Value::Bool(_) => Some(member.to_string()),
             _ => None,
         })
-        .filter(|value| !value.is_empty())
+        .filter(|value| !value.is_empty() && listed.insert(value.clone()))
         .map(Value::String)
         .collect();
     (!values.is_empty()).then_some(Value::Array(values))

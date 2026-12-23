@@ -509,6 +509,11 @@ fn a_value_the_message_cannot_hold_is_left_out() {
         gemini_schema(&json!({"enum": ["a", "b"]})),
         json!({"enum": ["a", "b"]})
     );
+    // A value listed twice, in whatever form, is listed once.
+    assert_eq!(
+        gemini_schema(&json!({"enum": ["a", 1, "a", "1", "b"]})),
+        json!({"enum": ["a", "1", "b"]})
+    );
     assert_eq!(
         gemini_schema(&json!({"enum": ["a", null]})),
         json!({"enum": ["a"], "nullable": true})
@@ -666,19 +671,27 @@ fn a_local_reference_names_any_schema_of_the_document() {
         assert_eq!(named(reference), json!({}), "{reference}");
     }
 
-    // One schema is one however a reference spells it: a cycle closes where its pointer repeats.
-    let spelled_twice = json!({
-        "type": "object",
-        "properties": {"root": {"$ref": "#/$defs/Node"}},
-        "$defs": {"Node": {
+    // One schema is one however a reference spells the way to it: a cycle closes where its schema
+    // repeats, under a percent-encoding and under a `~` that no digit follows, which stands for
+    // itself as `~0` does.
+    for (key, first, again) in [
+        ("Node", "#/$defs/Node", "#/%24defs/Node"),
+        ("a~b", "#/$defs/a~0b", "#/$defs/a~b"),
+    ] {
+        let spelled_twice = json!({
             "type": "object",
-            "properties": {"next": {"$ref": "#/%24defs/Node"}},
-        }},
-    });
-    assert_eq!(
-        gemini_schema(&spelled_twice)["properties"]["root"],
-        json!({"type": "OBJECT", "properties": {"next": {"type": "OBJECT"}}})
-    );
+            "properties": {"root": {"$ref": first}},
+            "$defs": {key: {
+                "type": "object",
+                "properties": {"next": {"$ref": again}},
+            }},
+        });
+        assert_eq!(
+            gemini_schema(&spelled_twice)["properties"]["root"],
+            json!({"type": "OBJECT", "properties": {"next": {"type": "OBJECT"}}}),
+            "{again}"
+        );
+    }
 
     // A schema that holds itself is followed once and ends where the cycle closes.
     let tree = json!({
@@ -1570,6 +1583,66 @@ fn what_many_schemas_say_together_is_joined_in_linear_time() {
 
     assert_eq!(required_twice["required"], json!(names));
     assert_eq!(refined_by_each["properties"]["a"]["required"], json!(names));
+    assert!(took < std::time::Duration::from_secs(20), "{took:?}");
+}
+
+/// What a server says often converts in time that grows with what it sent. A schema that many
+/// references name is measured once, and what it is written as where it is not followed is worked
+/// out once, however a reference spells the way to it: one definition with a long list of types is
+/// named from as many properties, most of which the bound leaves unfollowed, and one large
+/// definition sits under a key of tildes that each reference spells its own way, since a `~` no
+/// digit follows stands for itself as `~0` does. And a list of values that repeats one is held
+/// without its repeats, so the many schemas that narrow it each read a short list.
+#[test]
+fn what_a_server_says_often_converts_in_linear_time() {
+    let named_from = |count: usize, reference: &dyn Fn(usize) -> String| {
+        (0..count)
+            .map(|number| (format!("p{number}"), json!({"$ref": reference(number)})))
+            .collect::<serde_json::Map<String, serde_json::Value>>()
+    };
+    let listed = json!({
+        "type": "object",
+        "properties": named_from(40_000, &|_| "#/$defs/listed".to_string()),
+        "$defs": {"listed": {"type": vec!["string"; 40_000]}},
+    });
+    let spelled_its_own_way = |number: usize| {
+        let key: String = (0..14)
+            .map(|bit| if number >> bit & 1 == 1 { "~0" } else { "~" })
+            .collect();
+        format!("#/$defs/{key}")
+    };
+    let description = "x".repeat(1_000_000);
+    let spelled = json!({
+        "type": "object",
+        "properties": named_from(16_000, &spelled_its_own_way),
+        "$defs": {"~".repeat(14): {"description": description}},
+    });
+
+    let mut narrowed = vec![json!({"enum": vec!["a"; 90_000]})];
+    narrowed.resize(30_000, json!({"enum": ["a"]}));
+    let narrowed = json!({"allOf": narrowed});
+
+    let started = std::time::Instant::now();
+    let listed = gemini_schema(&listed);
+    let spelled = gemini_schema(&spelled);
+    let narrowed = gemini_schema(&narrowed);
+    let took = started.elapsed();
+
+    assert_eq!(narrowed, json!({"enum": ["a"]}));
+    // The first reference is followed and the last is not, and each is written as the definition's
+    // one type either way.
+    for name in ["p0", "p39999"] {
+        assert_eq!(
+            listed["properties"][name],
+            json!({"type": "STRING"}),
+            "{name}"
+        );
+    }
+    assert_eq!(
+        spelled["properties"]["p0"]["description"],
+        json!(description)
+    );
+    assert_eq!(spelled["properties"]["p15999"], json!({}));
     assert!(took < std::time::Duration::from_secs(20), "{took:?}");
 }
 
