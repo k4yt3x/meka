@@ -37,6 +37,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A Claude login checks a pasted code's state only on an account with its own `client_id`.
 - A Claude login refuses a pasted web address, verification code or partial code and asks again.
 - `meka profile add` suggests `claude-opus-5-6` and `gpt-6.3-astra`, as Claude Code and Codex do.
+- The working row shows how long a turn has run as `3m 23s` or `1h 2m`, not as bare seconds.
 - Session archives are `format_version` 33; a 0.97 archive is read as it is.
 
 ### Fixed

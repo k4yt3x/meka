@@ -32,9 +32,10 @@ markdown: a list item hangs under its marker, and a table's columns fit the wind
 
 While the agent works, a row of its own appears above the composer, under the blank line that
 always keeps the conversation off it: a spinner in column 0, then what the agent is doing
-(`Working`, `Thinking`, `Answering` or `Using a tool`), how many seconds the turn has run, and
-`Esc to stop`. The spinner stands still as `•` while the turn waits on you, for an approval or a
-question, and the row goes when the turn ends. A `!command` has the same row, as `Running command`.
+(`Working`, `Thinking`, `Answering` or `Using a tool`), how long the turn has run (`45s`,
+`3m 23s`, `1h 2m`), and `Esc to stop`. The spinner stands still as `•` while the turn waits on
+you, for an approval or a question, and the row goes when the turn ends. A `!command` has the
+same row, as `Running command`.
 A hint the screen gives, such as `Copied 3 rows` or what a second Ctrl+C would do, stands for a
 few seconds at the right end of the row above the composer, on the working row while there is one.
 
@@ -558,9 +559,9 @@ a space, goes to the agent with the rest of the line. On the transcript the comm
 
 The command runs in the session's working directory, so it follows `/cd`. Its output is captured
 and shown in the transcript, colors included, with a line naming the exit status when it failed.
-It runs beside the screen, which keeps drawing and counts the seconds on the working row; **Esc** or
-**Ctrl+C** kills it, with everything it started, and marks it `! Interrupted`; so does leaving
-Meka, a hangup or SIGTERM included. (On Windows the shell alone is killed.) Its output keeps its
+It runs beside the screen, which keeps drawing and shows on the working row how long it has run;
+**Esc** or **Ctrl+C** kills it, with everything it started, and marks it `! Interrupted`; so does
+leaving Meka, a hangup or SIGTERM included. (On Windows the shell alone is killed.) Its output keeps its
 last 1 MiB and 10,000 lines, and a row says when more was let go. It reads nothing from the keyboard, and a command that needs the terminal itself (an editor, a pager) belongs in a
 shell beside Meka. On Unix it runs without a controlling terminal, so a command that opens one (a
 password prompt) fails at once.

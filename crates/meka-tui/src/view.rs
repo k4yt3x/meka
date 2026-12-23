@@ -2153,8 +2153,9 @@ pub(crate) fn spinner_frame(elapsed: Duration) -> usize {
 }
 
 /// The working row: the spinner in column 0 (the agent's glyph, still, while the turn waits on
-/// the user), what the agent is doing at the text edge, then the seconds and the key that stops
-/// it, dimmed. What does not fit at `width` goes from the end.
+/// the user), what the agent is doing at the text edge, then how long the work has run, as the
+/// row that closes a turn states it, and the key that stops it, dimmed. What does not fit at
+/// `width` goes from the end.
 pub(crate) fn working_line(
     activity: &Activity,
     elapsed: Duration,
@@ -2183,7 +2184,10 @@ pub(crate) fn working_line(
         Activity::Compacting => "Compacting the conversation",
     };
     spans.push(Span::raw(word.to_string()));
-    let mut tail = vec![Span::styled(format!(" · {}s", elapsed.as_secs()), gray())];
+    let mut tail = vec![Span::styled(
+        format!(" · {}", meka_base::text::format_elapsed(elapsed)),
+        gray(),
+    )];
     if !activity.is_waiting() {
         tail.push(Span::styled(" · Esc to stop".to_string(), gray()));
     }

@@ -2558,9 +2558,9 @@ fn the_pill_s_foot_joins_it_to_a_half_padding_row() {
     );
 }
 
-/// The working row names what the agent is doing, with the seconds and the stop key after
-/// it; the stop key goes first when the row is too narrow, and the row stands still, without
-/// it, while the turn waits on the user.
+/// The working row names what the agent is doing, with how long the work has run, as the row
+/// that closes a turn states a duration, and the stop key after it; the stop key goes first when
+/// the row is too narrow, and the row stands still, without it, while the turn waits on the user.
 #[test]
 fn the_working_row_says_what_the_agent_is_doing() {
     let text = |line: Line<'static>| -> String {
@@ -2586,6 +2586,15 @@ fn the_working_row_says_what_the_agent_is_doing() {
     assert_eq!(
         text(working_line(&Activity::Waiting, seconds, 7, 80)),
         "• Waiting for your answer · 12s"
+    );
+    assert_eq!(
+        text(working_line(
+            &Activity::Working,
+            Duration::from_secs(203),
+            0,
+            80
+        )),
+        "⠋ Working · 3m 23s · Esc to stop"
     );
     assert_eq!(spinner_frame(Duration::from_millis(1050)), 0);
     assert_eq!(spinner_frame(Duration::from_millis(350)), 3);

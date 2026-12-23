@@ -3848,7 +3848,6 @@ impl<'held> Screen<'held> {
         }
     }
 
-    /// The status row counts the seconds of work; a new second is a reason to draw.
     /// The working row's word and how long the work has run, while something runs: the turn's
     /// activity, stilled to a wait while a question is open, or the `!command`.
     fn working_row(&self) -> Option<(view::Activity, Duration)> {
@@ -3865,6 +3864,7 @@ impl<'held> Screen<'held> {
         Some((activity, since.elapsed()))
     }
 
+    /// A new second of work, or a new frame of the spinner, is a reason to draw the working row.
     fn tick_working(&mut self) {
         if let Some((activity, elapsed)) = self.working_row() {
             let spinner = if activity.is_waiting() {
