@@ -720,14 +720,16 @@ it once, and every door that shows, finds, loads or runs a tool for the model re
 the registry's own list or its deferred marks, so a withheld tool is answered as a name the registry
 does not hold.
 
-A sub-agent is given only what its parent can reach, and `RegistryHandle::scope_to_give` says what
-that is: every door that starts a sub-agent under terms asks it (`agent_spawn`, which records the
-answer, and `agent_followup`, which does not). A gate runs in the process, past what a session is
-shown, so a door that lets an agent name a tool to run unattended asks the session's registry
-whether the agent reaches it with nobody asked (`RegistryHandle::reaches_unasked`, at
-`schedule_create`). The level and the approvals switch are asked at these doors and never in
-`Carried::of`, since the tool array heads the cached prefix and a change of either must not rewrite
-it.
+A sub-agent is given only what its parent can reach, and `RegistryHandle::gives` says what that is:
+the scope, and the servers' listings its parent's registry holds, of one moment. Every door that
+starts a sub-agent under terms asks it (`agent_spawn`, which records the scope, and
+`agent_followup`, which does not), and the sub-agent's registry takes a server's tools from those
+listings alone, never from the MCP manager, which may hold a tool the parent does not hold yet or
+holds at another level. A gate runs in the process, past what a session is shown, so a door that
+lets an agent name a tool to run unattended asks the session's registry whether the agent reaches it
+with nobody asked (`RegistryHandle::reaches_unasked`, at `schedule_create`). The level and the
+approvals switch are asked at these doors and never in `Carried::of`, since the tool array heads the
+cached prefix and a change of either must not rewrite it.
 
 A reader of recorded calls that acts on the tool a call reached asks `ToolRegistry::call_stood_for`
 (`load_tool::named_call` where it holds no registry), never the name the call was made under.

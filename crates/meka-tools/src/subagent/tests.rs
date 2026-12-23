@@ -786,7 +786,7 @@ fn a_followup_narrows_a_recorded_grant_by_config_on_every_axis() {
     // A parent that can load, so what narrows here is the configuration alone.
     let parent = ToolRegistry::new();
     parent.register_load_tool_for_test();
-    let combined = combined_for_followup(
+    let (combined, _) = combined_for_followup(
         spec.clone(),
         &config,
         &parent.handle(),
@@ -823,6 +823,7 @@ fn a_followup_narrows_a_recorded_grant_by_config_on_every_axis() {
             MemoryAccess::Write
         )
         .expect("the registry is there")
+        .0
         .memory,
         MemoryAccess::Write,
         "an empty config leaves the recorded grant exactly as it was"

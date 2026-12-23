@@ -365,6 +365,68 @@ fn resolve_tool_permission_with_source_attributes_each_step() {
     assert_eq!(source, PermissionSource::Fallback);
 }
 
+/// A call through a tool goes to the tool of its name its server lists now. The tool itself while
+/// it is the one listed, or while nothing is listed; the one listed in its place where that is the
+/// same tool of the server and needs no more; refused where that one needs more than the tool held,
+/// where it is another tool of the server that sanitizes to the name, and where the server lists
+/// none of the name.
+#[tokio::test]
+async fn a_call_through_a_tool_goes_to_the_tool_of_its_name_listed_now() {
+    let context = McpClientContext::new();
+    let manager = McpClientManager::prepare(
+        &[McpServerConfig::for_test("kv")],
+        None,
+        None,
+        Arc::clone(&context),
+        meka_base::config::DEFAULT_MCP_TOOL_TIMEOUT,
+    )
+    .await
+    .expect("prepare");
+    context.set_manager(Arc::downgrade(&manager));
+    let entry = manager.entry("kv").expect("the configured entry");
+    let named = |name: &str, raw: &str, permission: Permission| {
+        Arc::new(McpTool::for_test(
+            name.to_string(),
+            raw.to_string(),
+            "fixture".to_string(),
+            serde_json::json!({"type": "object"}),
+            permission,
+            Arc::clone(&entry),
+        ))
+    };
+    let list = async |tools: Vec<Arc<McpTool>>| {
+        let deferred = Vec::new();
+        manager
+            .update_server_tools_for_test(&entry, ServerTools { tools, deferred })
+            .await;
+    };
+    let tool = |raw: &str, permission: Permission| named("mcp__kv__do_it", raw, permission);
+    let another = named("mcp__kv__other", "other", Permission::Read);
+    let held = tool("do it", Permission::Read);
+    let refused = async || held.callee().await.err().map(|refusal| refusal.to_string());
+
+    assert!(Arc::ptr_eq(&held.callee().await.expect("unlisted"), &held));
+    list(vec![Arc::clone(&held)]).await;
+    assert!(Arc::ptr_eq(&held.callee().await.expect("listed"), &held));
+
+    let lower = tool("do it", Permission::None);
+    list(vec![Arc::clone(&lower)]).await;
+    assert!(Arc::ptr_eq(&held.callee().await.expect("lower"), &lower));
+
+    list(vec![tool("do it", Permission::Workspace)]).await;
+    assert_eq!(
+        refused().await.as_deref(),
+        Some("MCP connection error: kv: 'mcp__kv__do_it' now requires `workspace`")
+    );
+    for gone in [vec![tool("do.it", Permission::Read)], vec![another]] {
+        list(gone).await;
+        assert_eq!(
+            refused().await.as_deref(),
+            Some("MCP connection error: kv: no longer offers 'mcp__kv__do_it'")
+        );
+    }
+}
+
 #[test]
 fn permission_source_labels_match_config_keys() {
     // The labels printed by `meka mcp tools` must match the config keys users would edit to

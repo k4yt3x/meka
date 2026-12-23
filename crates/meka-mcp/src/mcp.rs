@@ -467,7 +467,7 @@ pub struct McpClientManager {
     /// The names whose server was removed and not added since. A restart takes its entry out a
     /// moment before it puts the new one in, so a name that serves nothing is a restart under way
     /// unless it is here: what a tool of an entry a restart took out is told
-    /// ([`handler::McpTool::replacement`]).
+    /// ([`handler::McpTool::callee`]).
     removed: std::sync::Mutex<std::collections::HashSet<String>>,
     /// The context every server's handler reports into; the ledgers a tool reads live on it.
     pub client_context: Arc<McpClientContext>,
@@ -494,7 +494,7 @@ pub struct McpClientManager {
     /// failed since keeps its listing here, as the registries keep its tools. The connector writes
     /// here as each server reaches `Connected`, and `on_tool_list_changed` writes here on dynamic
     /// updates. Kept in server name order, the order in which [`Self::subscribe`] replays it to a
-    /// new subscriber and [`Self::connected_server_tools`] hands it to a worker's registry.
+    /// new subscriber.
     tools_snapshot: tokio::sync::RwLock<std::collections::BTreeMap<String, ServerTools>>,
     /// Who is told when a server's tool list changes, held weakly: a session's registry subscribes
     /// when the session opens and leaves when it closes, or once nothing else holds it, so a
@@ -2249,12 +2249,27 @@ impl McpClientManager {
             .map(Arc::clone)
     }
 
-    /// Whether the entry held under `server_name` has listed its tools. A restart takes the
-    /// listing of the entry it takes out before the new entry is held, and a listing lands only
-    /// for the entry held ([`Self::update_server_tools`]), so one under the name is the held
-    /// entry's.
-    pub(crate) async fn has_listed(&self, server_name: &str) -> bool {
-        self.tools_snapshot.read().await.contains_key(server_name)
+    /// The tool `name` among what `server_name` last listed, from one read of the listings: `None`
+    /// while the server has listed nothing, `Some(None)` where its listing holds no tool of the
+    /// name. A restart takes the listing of the entry it takes out before the new entry is held,
+    /// and a listing lands only for the entry held ([`Self::update_server_tools`]), so one under
+    /// the name is the held entry's.
+    pub(crate) async fn listed_tool(
+        &self,
+        server_name: &str,
+        name: &str,
+    ) -> Option<Option<Arc<McpTool>>> {
+        self.tools_snapshot
+            .read()
+            .await
+            .get(server_name)
+            .map(|listing| {
+                listing
+                    .tools
+                    .iter()
+                    .find(|tool| tool.namespaced_name == name)
+                    .map(Arc::clone)
+            })
     }
 
     /// Whether `server_name` names a server that was removed and not added since.
@@ -2322,28 +2337,6 @@ impl McpClientManager {
         entry.listings.registered.store(count, Ordering::SeqCst);
         entry.listings.answered.store(answers, Ordering::SeqCst);
         Ok(count)
-    }
-
-    /// Every `Connected` server's tools as the manager last listed them, in server name order:
-    /// what every session's registry holds of it, with no round trip to the server.
-    pub async fn connected_server_tools(&self) -> Vec<(String, ServerTools)> {
-        let listed: Vec<(String, ServerTools)> = self
-            .tools_snapshot
-            .read()
-            .await
-            .iter()
-            .map(|(name, tools)| (name.clone(), tools.clone()))
-            .collect();
-        let mut connected = Vec::with_capacity(listed.len());
-        for (name, tools) in listed {
-            let Some(entry) = self.entry(&name) else {
-                continue;
-            };
-            if matches!(entry.state().await, ServerState::Connected { .. }) {
-                connected.push((name, tools));
-            }
-        }
-        connected
     }
 
     /// Heal one server on demand, picking the right repair for the state it is actually in.

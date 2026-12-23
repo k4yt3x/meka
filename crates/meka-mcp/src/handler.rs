@@ -617,15 +617,41 @@ impl McpTool {
         self.entry.server_name()
     }
 
-    /// What a call through a listing that follows no change goes to once the manager has
-    /// restarted this tool's server under a new entry: the tool of this one's name that the entry
-    /// in its place lists. `None` while this tool's entry is the one the manager holds, and while
-    /// the restart is still under way, the new entry not yet in place, connecting or listing, when
-    /// the call meets the restart's own words, true then. Refused once the entry in place has
-    /// settled without a tool of the name, in the words of its state (disabled, failed) or that it
-    /// no longer offers the tool, and once no entry is in place since the server was removed: a
-    /// call made again through this tool would meet the entry taken out, and could never be made.
-    pub async fn replacement(&self) -> Result<Option<Arc<McpTool>>> {
+    /// The tool a call through this one goes to: the tool of its name its server lists now, and
+    /// this one while the server has listed nothing or its restart is under way. A registry takes a
+    /// listing at a round's top, and a sub-agent's follows none, so a call can come through a tool
+    /// listed before its server's tools were listed again, under a policy put in place since or a
+    /// list the server changed, or before the manager restarted the server under a new entry, where
+    /// a call through this one would meet the entry taken out and be told to make the call again.
+    ///
+    /// Followed only where the tool the manager holds is the same tool of the server, by the name
+    /// the server gives it, and needs no more than this one, whose level admitted the call: one
+    /// that needs more is refused rather than run under the old level, one of another raw name is
+    /// no tool the call was made for, and a listing with no tool of the name leaves none to call.
+    pub async fn callee(self: &Arc<Self>) -> Result<Arc<McpTool>> {
+        let Some((current, restarted)) = self.listed_now().await? else {
+            return Ok(Arc::clone(self));
+        };
+        let name = &self.namespaced_name;
+        let since = if restarted { "was restarted, and " } else { "" };
+        let reason = if current.remote_tool_name != self.remote_tool_name {
+            format!("{since}no longer offers '{name}'")
+        } else if !current.permission.is_within(self.permission) {
+            format!("{since}'{name}' now requires `{}`", current.permission)
+        } else {
+            return Ok(current);
+        };
+        Err(current.entry.unavailable(Some(reason)))
+    }
+
+    /// The tool of this one's name the manager holds now, and whether the manager has restarted
+    /// the server since this one was listed. `None` while the server has listed nothing, and while
+    /// a restart is still under way, the new entry not yet in place, connecting or listing, when
+    /// the call meets the restart's own words, true then. Refused once the server has settled
+    /// without a tool of the name, in the words of its state (disabled, failed) or that it no
+    /// longer offers the tool, and once no entry is in place since the server was removed: a call
+    /// made again through this tool would meet the entry taken out, and could never be made.
+    async fn listed_now(&self) -> Result<Option<(Arc<McpTool>, bool)>> {
         let Some(manager) = self
             .entry
             .client_context
@@ -634,33 +660,39 @@ impl McpTool {
         else {
             return Ok(None);
         };
+        let (server_name, name) = (self.entry.server_name(), &self.namespaced_name);
         if manager.holds(&self.entry) {
-            return Ok(None);
+            return match manager.listed_tool(server_name, name).await {
+                None => Ok(None),
+                Some(Some(tool)) => Ok(Some((tool, false))),
+                Some(None) => Err(self
+                    .entry
+                    .unavailable(Some(format!("no longer offers '{name}'")))),
+            };
         }
-        let Some(current) = manager.entry(self.entry.server_name()) else {
-            if manager.was_removed(self.entry.server_name()) {
+        let Some(current) = manager.entry(server_name) else {
+            if manager.was_removed(server_name) {
                 return Err(self.entry.closed_refusal(CloseReason::Removed));
             }
             return Ok(None);
         };
-        if let Some(tool) = manager
-            .tool_by_name(&self.namespaced_name)
-            .await
+        // Read once: a listing that landed between two reads would be told as one without the tool.
+        let listed = manager.listed_tool(server_name, name).await;
+        if let Some(tool) = listed
+            .as_ref()
+            .and_then(Option::as_ref)
             .filter(|tool| Arc::ptr_eq(&tool.entry, &current))
         {
-            return Ok(Some(tool));
+            return Ok(Some((Arc::clone(tool), true)));
         }
         // Still connecting, or connected and not yet listed, it may yet list the tool, and the
         // restart's words are true: the call made again once it has listed goes to it.
         let reason = match current.state().await {
             ServerState::Pending => return Ok(None),
-            ServerState::Connected { .. } if !manager.has_listed(current.server_name()).await => {
-                return Ok(None);
+            ServerState::Connected { .. } if listed.is_none() => return Ok(None),
+            ServerState::Connected { .. } => {
+                Some(format!("was restarted, and no longer offers '{name}'"))
             }
-            ServerState::Connected { .. } => Some(format!(
-                "was restarted, and no longer offers '{}'",
-                self.namespaced_name
-            )),
             settled => settled.unavailable_reason(),
         };
         Err(current.unavailable(reason))

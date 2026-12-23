@@ -14,7 +14,7 @@ use meka_mcp::{
 };
 use meka_provider::ToolDefinition;
 
-use super::{Tool, ToolContext, ToolOutput, ToolRegistry, mcp_resources};
+use super::{ServerListings, Tool, ToolContext, ToolOutput, ToolRegistry, mcp_resources};
 
 /// One remote tool as the registry sees it.
 pub(crate) struct McpToolAdapter {
@@ -24,32 +24,6 @@ pub(crate) struct McpToolAdapter {
 impl McpToolAdapter {
     pub(crate) fn new(tool: Arc<McpTool>) -> Self {
         Self { tool }
-    }
-
-    /// The tool a call through this adapter goes to: its own, or, once the manager has restarted
-    /// its server under a new entry, the tool of the same name the new entry lists. A session's
-    /// registry takes the new listing in this adapter's place, but a sub-agent's follows no
-    /// listing, and every call through it would meet the entry taken out and be told to make the
-    /// call again. Where the new entry lists no tool of the name, the call is refused in the words
-    /// of that entry's state, or as a tool the server no longer offers
-    /// ([`McpTool::replacement`]). Followed only where this adapter's permission, which admitted
-    /// the call, covers the new tool's: a restart that raised it is refused rather than run under
-    /// the old one.
-    async fn callee(&self) -> Result<Arc<McpTool>> {
-        let Some(replacement) = self.tool.replacement().await? else {
-            return Ok(Arc::clone(&self.tool));
-        };
-        if !replacement.permission.is_within(self.tool.permission) {
-            return Err(meka_base::error::MekaError::McpConnection {
-                server_name: self.tool.server_name().to_string(),
-                message: format!(
-                    "was restarted, and '{name}' now requires `{required}`",
-                    name = replacement.namespaced_name,
-                    required = replacement.permission
-                ),
-            });
-        }
-        Ok(replacement)
     }
 }
 
@@ -94,7 +68,7 @@ impl crate::Detachable for McpToolAdapter {
         _context: &ToolContext,
     ) -> Result<crate::Started> {
         let arguments = forwarded_arguments(&input, &self.tool.parameters);
-        let tool = self.callee().await?;
+        let tool = self.tool.callee().await?;
         Ok(crate::Started::running(None, move |context| async move {
             let result = tool.call(arguments, &call_context(context)).await?;
             let hint = format!("mcp_{}_{}", tool.server_name(), tool.raw_name());
@@ -237,25 +211,24 @@ pub async fn attach_session_follower(
 }
 
 /// Install MCP tools onto a freshly built worker registry. Mirrors [`attach_session_registry`]
-/// minus the subscription: every `Connected` server contributes the tools the manager last listed
-/// for it, the listing its parent's registry holds, deferred as there, with no round trip to the
-/// server; Pending or Failed servers are skipped, so their tools simply do not appear in the
-/// worker's catalog. A server the registry's scope withholds contributes nothing.
+/// minus the subscription: the registry takes `listings`, the servers' tools its parent's registry
+/// held as the parent's door judged the worker's scope ([`crate::RegistryHandle`]), each deferred
+/// as there, with no round trip to a server, and follows nothing after. What the manager has
+/// listed is not read: a tool its parent does not hold yet, or holds at another level, would be
+/// one the door never judged. A tool the registry's scope withholds is left out.
 ///
-/// Idempotent and safe to call concurrently from separate `agent_spawn` invocations operating on
-/// distinct registries.
-pub async fn install_on_worker_registry(manager: &Arc<McpClientManager>, registry: &ToolRegistry) {
+/// Safe to call concurrently from separate `agent_spawn` invocations operating on distinct
+/// registries.
+pub fn install_on_worker_registry(
+    manager: &Arc<McpClientManager>,
+    registry: &ToolRegistry,
+    listings: &ServerListings,
+) {
     // A worker that reaches for a dead server's tool should get the same answer the parent would,
     // not a bare "not registered".
     registry.set_mcp_manager(Arc::downgrade(manager));
     mcp_resources::register_all(registry, Arc::clone(manager));
-    for (name, tools) in manager.connected_server_tools().await {
-        if !registry.tool_scope().admits_server(&name) {
-            tracing::info!("MCP server '{name}' is outside the sub-agent's tool scope");
-            continue;
-        }
-        apply(registry, &name, &tools);
-    }
+    registry.install_listings(listings);
 }
 
 /// The registry form of the tool a schedule's gate names, or `None` when no connected server

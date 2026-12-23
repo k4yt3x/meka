@@ -2793,6 +2793,7 @@ async fn each_port_a_listing_is_built_over_refuses_as_no_session_opens() {
             network: meka_base::config::Network::Host,
         },
         permission: Permission::Read,
+        listings: meka_tools::ServerListings::default(),
     };
     let parent = meka_tools::subagent::ToolBuilderParams {
         materials: meka_tools::session::SessionMaterials::for_test(

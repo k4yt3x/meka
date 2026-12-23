@@ -130,7 +130,7 @@ So a deferred tool is called only after it is loaded:
 tool_load({"name": ["mcp__notion__search", "mcp__notion__fetch"]})
 ```
 
-Sub-agents see the same picture: a worker's system prompt carries the identical `[Tool discovery]` section over its own registry (its parent's servers minus whatever [`[subagents]`](../configuration/config-file.md#subagents) and `agent_spawn` deny), and it has `tool_search`, `tool_load` and `tool_call` like the root. A worker whose scope withholds the tool that loads has no such section: of the deferred tools its parent can reach it gets the ones its `allow_tools` names, declared with their schemas, and no others.
+Sub-agents see the same picture: a worker's system prompt carries the identical `[Tool discovery]` section over its own registry (the servers' tools its parent holds, minus whatever [`[subagents]`](../configuration/config-file.md#subagents) and `agent_spawn` deny), and it has `tool_search`, `tool_load` and `tool_call` like the root. A worker whose scope withholds the tool that loads has no such section: of the deferred tools its parent can reach it gets the ones its `allow_tools` names, declared with their schemas, and no others.
 
 `tool_call` is how a loaded tool is called on a profile whose [`deferred_tools`](../configuration/config-file.md#deferred_tools) is `indirect`, where no deferred tool ever joins the `tools` array. It takes the tool's exact `name` and its `arguments`, an object the tool's schema defines; `background` and `scratchpad`, where the tool takes them, go inside `arguments` as they would sit in a direct call, and a call that carries any key beside `name` and `arguments` is refused, naming the key, since the tool would otherwise run without it:
 

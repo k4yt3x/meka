@@ -17,7 +17,7 @@ use meka_provider::ToolDefinition;
 use uuid::Uuid;
 
 use super::{
-    RegistryHandle, Tool, ToolOutput, ToolRegistry, ToolScope,
+    RegistryHandle, ServerListings, Tool, ToolOutput, ToolRegistry, ToolScope,
     util::{optional_str, string_or_list},
 };
 use crate::session::AgentOptions;
@@ -108,6 +108,9 @@ pub struct ChildTerms {
     /// The level the child runs at now, which its row records: the spec's own on a spawn, and on a
     /// follow-up the lower of that and what the parent holds.
     pub permission: Permission,
+    /// The servers' listings the parent held as the door judged the child's scope, which the
+    /// child's registry is built from.
+    pub listings: ServerListings,
 }
 
 /// A child that is ready to run.
@@ -797,7 +800,10 @@ impl crate::Detachable for AgentSpawnTool {
         // nothing, as one that matches no tool does, and nothing says so. As denials they are
         // recorded with the terms, so every worker below holds to them too. With approvals on a
         // load above the level is one this agent makes by asking, and not one out of its reach.
-        let effective_scope = scope_to_give(
+        let crate::Given {
+            scope: effective_scope,
+            listings,
+        } = given(
             &self.registry,
             &self.inherited_scope.narrow(&call_site_scope),
             parent_level,
@@ -972,6 +978,7 @@ impl crate::Detachable for AgentSpawnTool {
                     spec,
                     workspace,
                     permission: sub_perm,
+                    listings,
                 },
                 task,
                 context,
@@ -1555,17 +1562,17 @@ impl Drop for FollowupGuard {
     }
 }
 
-/// `scope` as the agent of `registry`, at `level` with `approvals` on or off now, may give it to a
-/// worker ([`RegistryHandle::scope_to_give`]), at the door of the tool `tool_name`.
-fn scope_to_give(
+/// What the agent of `registry`, at `level` with `approvals` on or off now, gives a worker of its
+/// tools under `scope` ([`RegistryHandle::gives`]), at the door of the tool `tool_name`.
+fn given(
     registry: &RegistryHandle,
     scope: &ToolScope,
     level: Permission,
     approvals: bool,
     tool_name: &'static str,
-) -> Result<ToolScope> {
+) -> Result<crate::Given> {
     registry
-        .scope_to_give(scope, level, approvals)
+        .gives(scope, level, approvals)
         .ok_or_else(|| MekaError::ToolExecution {
             tool_name: tool_name.to_string(),
             message: "tool registry is no longer available.".to_string(),
@@ -1574,7 +1581,8 @@ fn scope_to_give(
 
 /// The spec a follow-up actually runs under: the recorded grant, narrowed by whatever the operator
 /// has denied since and by what the parent, whose registry is `parent`, can reach now, at `level`
-/// with `approvals` on or off.
+/// with `approvals` on or off; with the servers' listings the parent holds now, which the worker's
+/// registry is built from for this run.
 ///
 /// Named rather than inlined at the call site because the narrowing is the security property and it
 /// is not observable there: the stored spec is deliberately left alone, so the only assertion a
@@ -1590,22 +1598,23 @@ fn combined_for_followup(
     level: Permission,
     approvals: bool,
     memory_access: MemoryAccess,
-) -> Result<SubagentSpec> {
-    let scope = scope_to_give(
+) -> Result<(SubagentSpec, ServerListings)> {
+    let crate::Given { scope, listings } = given(
         parent,
         &spec.tool_scope().narrow(config_scope),
         level,
         approvals,
         "agent_followup",
     )?;
-    Ok(SubagentSpec {
+    let combined = SubagentSpec {
         denied_servers: scope.denied_server_list(),
         denied_tools: scope.denied_tool_list(),
         allowed_servers: scope.allowed_server_list(),
         allowed_tools: scope.allowed_tool_list(),
         memory: spec.memory.min(memory_access),
         ..spec
-    })
+    };
+    Ok((combined, listings))
 }
 
 /// `agent_followup`'s schema. Free-standing for the reason [`agent_spawn_definition`] is.
@@ -1730,7 +1739,7 @@ impl crate::Detachable for AgentFollowupTool {
         // what this agent currently holds, so a worker cannot outlive its granter's own limits.
         // Both combines take the more restrictive side, so neither can widen the worker.
         let ceiling = self.parent_permission.get();
-        let spec = combined_for_followup(
+        let (spec, listings) = combined_for_followup(
             spec,
             &self.tool_builder_params.config_scope,
             &self.registry,
@@ -1841,6 +1850,7 @@ impl crate::Detachable for AgentFollowupTool {
                     spec,
                     workspace,
                     permission: effective_permission,
+                    listings,
                 },
                 prompt,
                 context,

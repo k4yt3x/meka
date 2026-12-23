@@ -2560,7 +2560,11 @@ async fn a_withheld_tool_is_answered_as_a_name_the_registry_does_not_hold() {
     .await
     .expect("prepare");
     let registry = send_file_registry_without_a_loader(false);
-    meka_tools::mcp_adapter::install_on_worker_registry(&manager, &registry).await;
+    meka_tools::mcp_adapter::install_on_worker_registry(
+        &manager,
+        &registry,
+        &meka_tools::ServerListings::default(),
+    );
     let provider = deliver(&registry, Appended);
     let (agent, _store) = agent_with_registry_for_test(provider, registry).await;
     for name in [withheld, unknown] {
@@ -2574,7 +2578,11 @@ async fn a_withheld_tool_is_answered_as_a_name_the_registry_does_not_hold() {
 
     // Nor is a worker whose scope leaves the server's names out told that there is one.
     let registry = meka_tools::ToolRegistry::for_test_allowing(vec![Arc::new(Echo)], &["echo"]);
-    meka_tools::mcp_adapter::install_on_worker_registry(&manager, &registry).await;
+    meka_tools::mcp_adapter::install_on_worker_registry(
+        &manager,
+        &registry,
+        &meka_tools::ServerListings::default(),
+    );
     let provider = deliver(&registry, Appended);
     let (agent, _store) = agent_with_registry_for_test(provider, registry).await;
     let answer = dispatched(&agent, unknown, arguments(), &[]).await;

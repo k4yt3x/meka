@@ -7913,17 +7913,19 @@ fn what_became_of_the_deferred_tool(script: &MockProvider) -> (bool, String) {
 
 /// [`what_became_of_the_deferred_tool`], of the tool `name`, called as `c1`.
 fn what_became_of(name: &str, script: &MockProvider) -> (bool, String) {
-    let requests = script.streams();
-    let sent = |name: &str| {
-        let first = &requests[0];
-        first.tools.iter().any(|tool| tool.name == name)
-            || first
-                .messages
-                .iter()
-                .any(|message| message.wire_text().contains(name))
-            || first.system_prompt.contains(name)
-    };
-    (sent(name), answer_to(&requests[1].messages, "c1"))
+    let answered = answer_to(&script.streams()[1].messages, "c1");
+    (names_in_its_first_request(name, script), answered)
+}
+
+/// Whether the first request of the agent on `script` named the tool `name` anywhere.
+fn names_in_its_first_request(name: &str, script: &MockProvider) -> bool {
+    let first = &script.streams()[0];
+    first.tools.iter().any(|tool| tool.name == name)
+        || first
+            .messages
+            .iter()
+            .any(|message| message.wire_text().contains(name))
+        || first.system_prompt.contains(name)
 }
 
 /// What the call `id` was answered, among `messages`.
@@ -8192,12 +8194,17 @@ struct Late {
 #[cfg(unix)]
 impl Late {
     fn new(more: &str) -> Self {
+        Self::serving(CONFIG, Permission::Read, more)
+    }
+
+    /// [`Self::new`] over the configuration `config`, the server's tools needing `permission`.
+    fn serving(config: &str, permission: Permission, more: &str) -> Self {
         let stub = tempfile::tempdir().expect("a directory");
         std::fs::write(stub.path().join("state.json"), r#"{"tools": ["search"]}"#)
             .expect("the stub's state");
-        let install = Install::with(&format!(
-            "\n[[mcp.servers]]\nname = \"shop\"\ntransport = \"stdio\"\ncommand = \
-             \"false\"\npermission = \"read\"\n{more}"
+        let install = Install::configured(&format!(
+            "{config}\n[[mcp.servers]]\nname = \"shop\"\ntransport = \"stdio\"\ncommand = \
+             \"false\"\npermission = \"{permission}\"\n{more}"
         ));
         Self { install, stub }
     }
@@ -8219,10 +8226,11 @@ impl Late {
         meka_mcp::testing::connect_one(entry, Arc::clone(&manager), Duration::from_secs(20)).await;
         assert!(
             manager
-                .connected_server_tools()
+                .tools_snapshot_for_test()
+                .read()
                 .await
-                .iter()
-                .any(|(server, tools)| server == "shop" && tools.deferred == [LATE]),
+                .get("shop")
+                .is_some_and(|tools| tools.deferred == [LATE]),
             "the premise: the server lists its tool, deferred"
         );
     }
@@ -8588,10 +8596,7 @@ async fn a_sub_agent_is_given_the_tool_its_root_can_load_whenever_its_server_con
         let runtime = late.install.runtime(&scripts).await;
         late.connect(&runtime).await;
         let (root, _) = a_root(&late.install, &scripts, &runtime, vec![
-            spawn_round(
-                "s1",
-                serde_json::json!({"prompt": "look", "allow_tools": ["file_read", LATE]}),
-            ),
+            spawn_round("s1", naming_the_late_tool()),
             text_round("done"),
         ])
         .await;
@@ -8605,6 +8610,289 @@ async fn a_sub_agent_is_given_the_tool_its_root_can_load_whenever_its_server_con
             "connected ahead of it",
         );
     }
+}
+
+/// A root at `none` that asks, on an installation of [`Late`]: the level where every call is put
+/// to the person, so the root reaches a deferred tool only through a load it is asked about.
+#[cfg(unix)]
+struct AskingRoot {
+    late: Late,
+    scripts: Arc<Scripts>,
+    runtime: Runtime,
+    root: SessionHandle,
+    id: Uuid,
+    script: Arc<MockProvider>,
+}
+
+#[cfg(unix)]
+impl AskingRoot {
+    /// The root opened on `rounds`, its server's tools needing `permission`.
+    async fn opened(permission: Permission, rounds: Vec<Vec<MockEvent>>) -> Self {
+        let late = Late::serving(
+            &permissions_enabling("\"none\", \"read\"", ""),
+            permission,
+            "",
+        );
+        let scripts = Scripts::new();
+        let runtime = late.install.runtime(&scripts).await;
+        let at_none = at_level(Permission::None);
+        let (root, id, script) =
+            a_root_opened(&late.install, &scripts, &runtime, at_none, rounds).await;
+        within(root.set(crate::handle::SettingChange::Approvals(true)))
+            .await
+            .expect("approvals on");
+        Self {
+            late,
+            scripts,
+            runtime,
+            root,
+            id,
+            script,
+        }
+    }
+}
+
+/// Spawn terms that name [`LATE`] for a sub-agent, and nothing that loads it.
+#[cfg(unix)]
+fn naming_the_late_tool() -> serde_json::Value {
+    serde_json::json!({"prompt": "look", "allow_tools": ["file_read", LATE]})
+}
+
+/// Put the tools of the server at `permission` in `[mcp]`, as an edit of the configuration does
+/// under a running process, which lists them again at it.
+#[cfg(unix)]
+async fn relisted_at(runtime: &Runtime, permission: Permission) {
+    let manager = runtime.assembly().mcp_manager.clone().expect("a client");
+    let entry = manager.server_entry("shop").expect("its entry");
+    let mut config = (*entry.config_for_test()).clone();
+    config.permission = Some(permission);
+    manager
+        .reconfigure_server(&config)
+        .await
+        .expect("reconfigured");
+    let held_at = manager.tool_by_name(LATE).await.map(|tool| tool.permission);
+    assert_eq!(
+        held_at,
+        Some(permission),
+        "the premise: the process holds the tool at the new level"
+    );
+}
+
+/// A sub-agent's registry is built from what its parent's holds, not from what the process has
+/// listed. A server that comes up between a root's request and the spawn its reply makes has
+/// listed its tool to the process and not to the root, whose registry takes a listing at a round's
+/// top: the sub-agent the root names the tool for holds none of it. Nothing is recorded as denied
+/// either: a name the root does not hold is judged as a tool that needs `read`, which at `none` is
+/// asked about. A root at `none` that asks reaches a deferred tool only through a load the person
+/// is asked about, and this one `[mcp]` puts at `none`, so once the root holds it, a follow-up
+/// gives the sub-agent none of it either, where it would run with nobody asked.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_sub_agent_holds_no_tool_its_root_does_not_hold_yet() {
+    use crate::event::ApprovalAnswer::Allow;
+    let listed = tokio_util::sync::CancellationToken::new();
+    let AskingRoot {
+        late,
+        scripts,
+        runtime,
+        root,
+        id,
+        script: root_script,
+    } = AskingRoot::opened(Permission::None, vec![
+        held_before(&listed, spawn_round("s1", naming_the_late_tool())),
+        text_round("done"),
+    ])
+    .await;
+    let store = runtime.store_for_test();
+    let child_script = scripts.give_child(calling_the_late_tool());
+
+    // The server lists its tool once the root's request is out, ahead of the reply that spawns.
+    let listing = async {
+        requests_reach(&root_script, 1).await;
+        late.connect(&runtime).await;
+        listed.cancel();
+    };
+    let ((children, asked), ()) = tokio::join!(asked_in_a_turn(&root, |_| Allow), listing);
+
+    let [child] = children[..] else {
+        panic!("one sub-agent: {children:?}");
+    };
+    let without_it = ["context_replace", "file_read"];
+    let unknown = format!("Tool error: unknown tool '{LATE}'.");
+    assert_eq!(asked, [(id, "agent_spawn".to_string())]);
+    assert_eq!(tools_asked(&child_script, 0), without_it);
+    assert_eq!(what_became_of(LATE, &child_script).1, unknown);
+    let denied = terms_of(&store, child).await.terms_for_test().denied_tools;
+    assert!(denied.is_empty(), "{denied:?}");
+
+    let at_none = at_level(Permission::None);
+    let (root, root_script) = opened_again(&scripts, &runtime, root, id, at_none, vec![
+        follow_up_round("f1", child),
+        text_round("followed up"),
+    ])
+    .await;
+    let resumed = scripts.give(child, calling_the_late_tool());
+    let (_, asked) = asked_in_a_turn(&root, |_| Allow).await;
+    assert!(
+        names_in_its_first_request(LATE, &root_script),
+        "the premise: the root holds the tool by now"
+    );
+    assert_eq!(asked, [(id, "agent_followup".to_string())]);
+    assert_eq!(tools_asked(&resumed, 0), without_it);
+    assert_eq!(what_became_of(LATE, &resumed).1, unknown);
+}
+
+/// A sub-agent holds a server's tool at the level its parent holds it at. A root at `none` that
+/// asks holds the tool at `read`, where a call of it is put to the person, and `[mcp]` puts it at
+/// `none` once the root's request is out: the sub-agent the reply then spawns holds the root's,
+/// and its call of the tool is put to the person, as the root's would be.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_sub_agent_holds_a_tool_at_the_level_its_root_holds_it_at() {
+    use crate::event::ApprovalAnswer::Allow;
+    let lowered = tokio_util::sync::CancellationToken::new();
+    let AskingRoot {
+        late,
+        scripts,
+        runtime,
+        root,
+        id,
+        script: root_script,
+    } = AskingRoot::opened(Permission::Read, vec![
+        held_before(&lowered, spawn_round("s1", naming_the_late_tool())),
+        text_round("done"),
+    ])
+    .await;
+    late.connect(&runtime).await;
+    let child_script = scripts.give_child(calling_the_late_tool());
+
+    let lowering = async {
+        requests_reach(&root_script, 1).await;
+        relisted_at(&runtime, Permission::None).await;
+        lowered.cancel();
+    };
+    let ((children, asked), ()) = tokio::join!(asked_in_a_turn(&root, |_| Allow), lowering);
+
+    let [child] = children[..] else {
+        panic!("one sub-agent: {children:?}");
+    };
+    assert_eq!(tools_asked(&child_script, 0), [
+        "context_replace",
+        "file_read",
+        LATE
+    ]);
+    assert_eq!(asked, [
+        (id, "agent_spawn".to_string()),
+        (child, LATE.to_string())
+    ]);
+    assert_eq!(what_became_of(LATE, &child_script).1, "search ran");
+}
+
+/// A sub-agent's registry follows no listing, so what it hands on is what it was built from,
+/// however long ago: a sub-agent of a root at `none` that asks holds the tool at `read`, `[mcp]`
+/// puts it at `none` while the sub-agent works, and the sub-agent it spawns a round later holds
+/// the tool at `read` too, its call put to the person. So for a sub-agent that loads the tool
+/// itself and for one that holds it declared.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_sub_agent_of_a_sub_agent_holds_a_tool_at_the_level_its_parent_holds_it_at() {
+    use crate::event::ApprovalAnswer::Allow;
+    let that_loads = serde_json::json!({"prompt": "delegate"});
+    let that_holds_it_declared = serde_json::json!({
+        "prompt": "delegate",
+        "allow_tools": ["agent_spawn", "file_read", LATE],
+    });
+    for parent in [that_loads, that_holds_it_declared] {
+        let AskingRoot {
+            late,
+            scripts,
+            runtime,
+            root,
+            id,
+            ..
+        } = AskingRoot::opened(Permission::Read, vec![
+            spawn_round("s1", parent.clone()),
+            text_round("done"),
+        ])
+        .await;
+        late.connect(&runtime).await;
+        let store = runtime.store_for_test();
+        let lowered = tokio_util::sync::CancellationToken::new();
+        let parent_script = scripts.give_child(vec![
+            held_before(
+                &lowered,
+                tool_round(vec![call(
+                    "r1",
+                    "file_read",
+                    serde_json::json!({"path": "/nonexistent"}),
+                )]),
+            ),
+            spawn_round("s2", naming_the_late_tool()),
+            text_round("delegated"),
+        ]);
+        let child_script = scripts.give_child(calling_the_late_tool());
+
+        let lowering = async {
+            requests_reach(&parent_script, 1).await;
+            relisted_at(&runtime, Permission::None).await;
+            lowered.cancel();
+        };
+        let ((children, asked), ()) = tokio::join!(asked_in_a_turn(&root, |_| Allow), lowering);
+
+        let [spawned] = children[..] else {
+            panic!("one sub-agent of the root: {children:?}");
+        };
+        let child = the_one_child_of(&store, id, spawned).await;
+        assert!(
+            asked.contains(&(child, LATE.to_string())),
+            "{parent}: {asked:?}"
+        );
+        assert_eq!(
+            what_became_of(LATE, &child_script).1,
+            "search ran",
+            "{parent}"
+        );
+    }
+}
+
+/// What a sub-agent holds of its root's is still held to the server's listing as it stands when
+/// it calls. A root holds the tool at `read`, `[mcp]` puts it at `unrestricted` once the root's
+/// request is out, and the sub-agent the reply then spawns holds the root's tool: its call, which
+/// its level admits by what it holds, is refused for what the tool needs now.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_sub_agent_s_call_meets_a_listing_raised_since_its_root_took_it() {
+    let late = Late::new("");
+    let scripts = Scripts::new();
+    let runtime = late.install.runtime(&scripts).await;
+    late.connect(&runtime).await;
+    let raised = tokio_util::sync::CancellationToken::new();
+    let (root, _, root_script) = a_root_opened(
+        &late.install,
+        &scripts,
+        &runtime,
+        OpenOptions::default(),
+        vec![
+            held_before(&raised, spawn_round("s1", naming_the_late_tool())),
+            text_round("done"),
+        ],
+    )
+    .await;
+    let child_script = scripts.give_child(calling_the_late_tool());
+
+    let raising = async {
+        requests_reach(&root_script, 1).await;
+        relisted_at(&runtime, Permission::Unrestricted).await;
+        raised.cancel();
+    };
+    tokio::join!(answered_in_a_turn(&root), raising);
+
+    let (held, answered) = what_became_of(LATE, &child_script);
+    assert!(held, "the premise: the sub-agent holds its root's tool");
+    assert!(
+        answered.ends_with(&format!("'{LATE}' now requires `unrestricted`")),
+        "{answered}"
+    );
 }
 
 /// A bare spawn has its root's whole scope: its working directory, its additional workspace and

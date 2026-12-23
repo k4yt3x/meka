@@ -1218,6 +1218,7 @@ impl ChildSessions for SessionChildren {
             WorkerPlacement {
                 workspace: terms.workspace,
                 binding,
+                listings: terms.listings,
             },
             parent_session,
             child,
@@ -1280,6 +1281,7 @@ impl ChildSessions for SessionChildren {
             WorkerPlacement {
                 workspace: terms.workspace,
                 binding,
+                listings: terms.listings,
             },
             parent_session,
             child,

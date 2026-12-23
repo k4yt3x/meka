@@ -25,6 +25,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - In `allow_tools`, a deferred tool the parent can reach needs no `tool_load` beside it.
 - A deferred tool called before it is loaded is refused with the tool to load it by.
 - A gate the agent sets with `schedule_create` may only name a tool the agent can reach.
+- A sub-agent gets the MCP tools its parent holds when it is started or followed up.
 - `tool_load` and `tool_search` answer inline even when the call names a `scratchpad` entry.
 - An MCP server's instructions are sent only to an agent with a tool that reaches the server.
 - `GET /v1/sessions/{id}/tools` lists `tool_load` and `tool_search` only while a request has them.
@@ -38,6 +39,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Tool names in a result no longer run together when a loaded tool's reference is read as text.
 - `[tools]` or a sub-agent's scope withholding `tool_search` is honored on a `native` profile.
 - `tool_load` no longer tells a sub-agent the state of an MCP server it is denied.
+- A sub-agent at work is refused an MCP tool that `[mcp]` has since raised or disabled.
 - A failed account login names its cause: why a request went unanswered, or where a redirect led.
 - A reply's model is recorded when only the last event of an `openai-responses` stream names it.
 - An error relayed inside a stream with status 402 counts as exhausted, so a fallback takes over.

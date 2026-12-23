@@ -521,7 +521,11 @@ async fn subagent_registry_also_explains_an_unconnected_server() {
 
     let registry = ToolRegistry::new();
     registry.register_load_tool_for_test();
-    crate::mcp_adapter::install_on_worker_registry(&manager, &registry).await;
+    crate::mcp_adapter::install_on_worker_registry(
+        &manager,
+        &registry,
+        &crate::ServerListings::default(),
+    );
 
     let tool_load = registry.get("tool_load").expect("tool_load registered");
     let output = tool_load
@@ -573,7 +577,11 @@ async fn a_server_s_state_is_told_of_no_name_the_scope_denies() {
 
     let admitted = ToolRegistry::new();
     admitted.register_load_tool_for_test();
-    crate::mcp_adapter::install_on_worker_registry(&manager, &admitted).await;
+    crate::mcp_adapter::install_on_worker_registry(
+        &manager,
+        &admitted,
+        &crate::ServerListings::default(),
+    );
     assert!(
         load(&admitted).await.contains("MCP server 'dead'"),
         "the premise: a scope that admits the server is told"
@@ -584,7 +592,11 @@ async fn a_server_s_state_is_told_of_no_name_the_scope_denies() {
         ToolScope::new(vec!["dead".to_string()], Vec::new()),
     );
     denied.register_load_tool_for_test();
-    crate::mcp_adapter::install_on_worker_registry(&manager, &denied).await;
+    crate::mcp_adapter::install_on_worker_registry(
+        &manager,
+        &denied,
+        &crate::ServerListings::default(),
+    );
     assert_eq!(denied.server_reason("mcp__dead__x").await, None);
     let said = load(&denied).await;
     assert!(
@@ -631,9 +643,7 @@ async fn load_tool_explains_an_unconnected_server() {
 }
 
 /// Sub-agent registry inherits the parent's MCP resource / prompt meta-tools, even when no
-/// server is connected yet. The per-server adapters only show up for `Connected` servers; that
-/// case is covered separately by manual verification since spinning up a real stdio MCP server
-/// here is heavy.
+/// server is connected yet, and its parent hands it no server's tool.
 #[tokio::test]
 async fn install_tools_on_registers_resource_meta_tools() {
     let mut config = McpServerConfig::for_test("subagent-fixture");
@@ -653,7 +663,11 @@ async fn install_tools_on_registers_resource_meta_tools() {
     .expect("prepare should succeed for a disabled server");
 
     let registry = crate::ToolRegistry::new();
-    crate::mcp_adapter::install_on_worker_registry(&manager, &registry).await;
+    crate::mcp_adapter::install_on_worker_registry(
+        &manager,
+        &registry,
+        &crate::ServerListings::default(),
+    );
 
     for name in [
         "mcp_resource_list",
@@ -687,7 +701,11 @@ async fn install_tools_on_noop_without_servers() {
     .expect("prepare with no servers should succeed");
 
     let registry = crate::ToolRegistry::new();
-    crate::mcp_adapter::install_on_worker_registry(&manager, &registry).await;
+    crate::mcp_adapter::install_on_worker_registry(
+        &manager,
+        &registry,
+        &crate::ServerListings::default(),
+    );
 
     assert!(
         registry.get("mcp_resource_list").is_none(),
@@ -695,49 +713,15 @@ async fn install_tools_on_noop_without_servers() {
     );
 }
 
-/// A sub-agent's registry takes its parent's tools from the listing the manager already holds:
-/// a spawn costs no server a `tools/list`, each tool arrives deferred or eager as it did for
-/// the parent, and neither a server the worker's scope denies nor one not connected now
-/// contributes a tool.
-#[cfg(unix)]
+/// A sub-agent's registry takes the servers' tools its parent's registry holds, each deferred or
+/// not as there, whatever the state of their servers, and none of a server its own scope denies.
 #[tokio::test]
-async fn a_worker_registry_takes_the_listing_without_asking_the_server_again() {
-    let temp = tempfile::tempdir().expect("tempdir");
-    let log = |name: &str| temp.path().join(format!("{name}.jsonl"));
-    let stub = |name: &str| {
-        let state = temp.path().join(format!("{name}.json"));
-        std::fs::write(
-            &state,
-            // A legacy server: a modern one's listing carries a time to live, inside which the
-            // client answers a second `tools/list` itself, and a spawn's would never reach it.
-            serde_json::json!({
-                "tools": ["search", "create_page"],
-                "legacy_only": true,
-                "log": log(name),
-            })
-            .to_string(),
-        )
-        .expect("write the stub's state");
-        let mut config = McpServerConfig::for_test(name);
-        config.transport = McpTransport::Stdio;
-        config.url = None;
-        config.command = Some("python3".to_string());
-        config.args = Some(vec![
-            format!(
-                "{}/../meka-mcp/tests/fixtures/mcp_stub_server.py",
-                env!("CARGO_MANIFEST_DIR")
-            ),
-            state.display().to_string(),
-        ]);
-        config.eager_load_tools = Some(vec!["search".to_string()]);
-        config
-    };
+async fn a_worker_registry_takes_the_listings_its_parent_holds() {
     let context = McpClientContext::new();
     let manager = McpClientManager::prepare(
         &[
-            stub("notion"),
-            stub("linear"),
-            McpServerConfig::for_test("ida"),
+            McpServerConfig::for_test("notion"),
+            McpServerConfig::for_test("linear"),
         ],
         None,
         None,
@@ -746,51 +730,30 @@ async fn a_worker_registry_takes_the_listing_without_asking_the_server_again() {
     )
     .await
     .expect("prepare");
-    context.set_manager(Arc::downgrade(&manager));
-    for name in ["notion", "linear"] {
-        meka_mcp::testing::connect_one(
-            manager.server_entry(name).expect("the configured entry"),
-            Arc::clone(&manager),
-            std::time::Duration::from_secs(20),
-        )
-        .await;
-    }
-    // The snapshot holds a listing for a server that is not connected now, as it does for one
-    // that is reconnecting.
-    let ida = manager.server_entry("ida").expect("the configured entry");
-    manager
-        .update_server_tools_for_test(&ida, ServerTools {
-            tools: vec![fixture_tool("mcp__ida__decompile")],
-            deferred: Vec::new(),
-        })
-        .await;
-    let parent = crate::ToolRegistry::new();
-    let _subscription = crate::mcp_adapter::attach_session_registry(&manager, parent.clone()).await;
-    assert!(parent.get("mcp__ida__decompile").is_some());
-    let listings = || {
-        ["notion", "linear"].map(|name| {
-            std::fs::read_to_string(log(name))
-                .unwrap_or_default()
-                .lines()
-                .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
-                .filter(|request| request["method"] == "tools/list")
-                .count()
-        })
+    let adapted = |name: &str| {
+        Arc::new(crate::mcp_adapter::McpToolAdapter::new(fixture_tool(name))) as Arc<dyn Tool>
     };
-    let listed = listings();
-    assert!(listed.iter().all(|count| *count >= 1), "the connects list");
+    let parent = crate::ToolRegistry::new();
+    parent.replace_server_tools(
+        "notion",
+        vec![
+            adapted("mcp__notion__search"),
+            adapted("mcp__notion__create_page"),
+        ],
+        &["mcp__notion__create_page".to_string()],
+    );
+    parent.replace_server_tools("linear", vec![adapted("mcp__linear__search")], &[]);
 
     let worker = crate::ToolRegistry::scoped_for_test(crate::ToolScope::new(
         vec!["linear".to_string()],
         Vec::new(),
     ));
-    crate::mcp_adapter::install_on_worker_registry(&manager, &worker).await;
-
-    assert_eq!(
-        listings(),
-        listed,
-        "the spawn asked a server for its tools again"
+    crate::mcp_adapter::install_on_worker_registry(
+        &manager,
+        &worker,
+        &parent.server_listings_for_test(),
     );
+
     for name in ["mcp__notion__search", "mcp__notion__create_page"] {
         assert!(worker.get(name).is_some(), "{name} reached the worker");
         assert_eq!(
@@ -800,14 +763,9 @@ async fn a_worker_registry_takes_the_listing_without_asking_the_server_again() {
         );
     }
     assert!(worker.is_deferred("mcp__notion__create_page"));
-    assert!(parent.get("mcp__linear__search").is_some());
     assert!(
         worker.get("mcp__linear__search").is_none(),
         "a server the worker's scope denies"
-    );
-    assert!(
-        worker.get("mcp__ida__decompile").is_none(),
-        "a server that is not connected"
     );
 }
 
@@ -1555,7 +1513,11 @@ async fn a_worker_s_call_made_again_after_its_server_restarts_reaches_the_restar
     };
     restart(Permission::Read).await;
     let worker = crate::ToolRegistry::new();
-    crate::mcp_adapter::install_on_worker_registry(&stub.manager, &worker).await;
+    crate::mcp_adapter::install_on_worker_registry(
+        &stub.manager,
+        &worker,
+        &stub.registry.server_listings_for_test(),
+    );
     let adapter = worker.get("mcp__stub__search").expect("the worker's tool");
     assert_eq!(adapter.required_permission(), Permission::Read);
     let call = async || {
@@ -1598,6 +1560,95 @@ async fn a_worker_s_call_made_again_after_its_server_restarts_reaches_the_restar
         .await;
 }
 
+/// A call through a tool its server has listed again since meets the listing as it stands, the
+/// server's entry still the one held: a policy put in place on the running server reaches a
+/// registry that follows no listing at its next call. The call goes on where the tool is listed no
+/// higher, admitted at the level the registry holds it at, and is refused by its start step,
+/// without reaching the server, once the tool needs more than that level, and once the server
+/// offers it no longer.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_call_through_a_tool_listed_again_since_meets_the_listing_as_it_stands() {
+    let stub = StubServer::prepare(serde_json::json!({"tools": ["search"]})).await;
+    stub.connect().await;
+    let configured = McpServerConfig::clone(
+        &stub
+            .manager
+            .server_entry("stub")
+            .expect("held")
+            .configured(),
+    );
+    let relist = async |change: fn(&mut McpServerConfig)| {
+        let mut config = configured.clone();
+        change(&mut config);
+        let kept = stub
+            .manager
+            .reconfigure_server(&config)
+            .await
+            .expect("reconfigured");
+        assert!(kept, "the premise: the server's entry stands");
+    };
+    relist(|config| config.permission = Some(Permission::Read)).await;
+    let worker = crate::ToolRegistry::new();
+    crate::mcp_adapter::install_on_worker_registry(
+        &stub.manager,
+        &worker,
+        &stub.registry.server_listings_for_test(),
+    );
+    let adapter = worker.get("mcp__stub__search").expect("the worker's tool");
+    let call = async || match adapter
+        .execute(
+            serde_json::json!({}),
+            ToolContext::for_test(CancellationToken::new()),
+        )
+        .await
+    {
+        Ok(output) => output.text_content(),
+        Err(error) => error.to_string(),
+    };
+
+    relist(|config| config.permission = Some(Permission::None)).await;
+    assert_eq!(call().await, "search ran");
+    assert_eq!(adapter.required_permission(), Permission::Read);
+
+    relist(|config| config.permission = Some(Permission::Unrestricted)).await;
+    assert_eq!(
+        call().await,
+        "MCP connection error: stub: 'mcp__stub__search' now requires `unrestricted`"
+    );
+    let started = adapter
+        .as_detachable()
+        .expect("an MCP tool's call can run in the background")
+        .start(
+            serde_json::json!({}),
+            &ToolContext::for_test(CancellationToken::new()),
+        )
+        .await;
+    assert_eq!(
+        started.err().map(|refusal| refusal.to_string()).as_deref(),
+        Some("MCP connection error: stub: 'mcp__stub__search' now requires `unrestricted`"),
+        "the refusal is the start's, so a call in the background leaves no task"
+    );
+
+    relist(|config| {
+        config.permission = Some(Permission::Read);
+        config.disabled_tools = Some(vec!["search".to_string()]);
+    })
+    .await;
+    assert_eq!(
+        call().await,
+        "MCP connection error: stub: no longer offers 'mcp__stub__search'"
+    );
+    assert_eq!(
+        stub.sent("tools/call"),
+        1,
+        "a refused call reached the server"
+    );
+    stub.manager
+        .shutdown_within(meka_mcp::SHUTDOWN_BUDGET)
+        .await;
+}
+
 /// A sub-agent's call once a restart has left no tool of its name is told why in the words of the
 /// server as it now stands, a listing without the tool, the state it was restarted into or its
 /// removal, never to make the call again: the call made again would meet the same entry taken
@@ -1608,7 +1659,11 @@ async fn a_worker_s_call_after_a_restart_that_left_no_tool_of_its_name_says_why(
     let stub = StubServer::prepare(serde_json::json!({"tools": ["search"]})).await;
     stub.connect().await;
     let worker = crate::ToolRegistry::new();
-    crate::mcp_adapter::install_on_worker_registry(&stub.manager, &worker).await;
+    crate::mcp_adapter::install_on_worker_registry(
+        &stub.manager,
+        &worker,
+        &stub.registry.server_listings_for_test(),
+    );
     let adapter = worker.get("mcp__stub__search").expect("the worker's tool");
     let call = async || match adapter
         .execute(
@@ -1683,6 +1738,66 @@ async fn a_worker_s_call_after_a_restart_that_left_no_tool_of_its_name_says_why(
         "MCP connection error: stub: was removed from the configuration"
     );
     assert_eq!(stub.sent("tools/call"), 0, "no call reached the server");
+    stub.manager
+        .shutdown_within(meka_mcp::SHUTDOWN_BUDGET)
+        .await;
+}
+
+/// A sub-agent's call once a restart lists another tool of the server under its tool's name is
+/// refused without reaching the server: the two share only the name Meka makes of theirs, and the
+/// call was made for the one offered no longer.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_worker_s_call_after_a_restart_reaches_no_other_tool_listed_under_its_name() {
+    // Both sanitize to `do_it`, which the first listed takes.
+    let stub = StubServer::prepare(serde_json::json!({"tools": ["do it", "do.it"]})).await;
+    stub.connect().await;
+    let worker = crate::ToolRegistry::new();
+    crate::mcp_adapter::install_on_worker_registry(
+        &stub.manager,
+        &worker,
+        &stub.registry.server_listings_for_test(),
+    );
+    let adapter = worker.get("mcp__stub__do_it").expect("the worker's tool");
+    let configured = McpServerConfig::clone(
+        &stub
+            .manager
+            .server_entry("stub")
+            .expect("held")
+            .configured(),
+    );
+
+    stub.manager
+        .replace_server(
+            &McpServerConfig {
+                disabled_tools: Some(vec!["do it".to_string()]),
+                ..configured
+            },
+            stub.entry.credential_generation,
+        )
+        .await
+        .expect("restarted");
+    assert!(
+        eventually(std::time::Duration::from_secs(20), async || stub
+            .manager
+            .tool_by_name("mcp__stub__do_it")
+            .await
+            .is_some_and(|tool| tool.raw_name() == "do.it"))
+        .await,
+        "the premise: the restarted server lists another tool under the name"
+    );
+    let refused = adapter
+        .execute(
+            serde_json::json!({}),
+            ToolContext::for_test(CancellationToken::new()),
+        )
+        .await
+        .expect_err("a call made for a tool offered no longer");
+    assert_eq!(
+        refused.to_string(),
+        "MCP connection error: stub: was restarted, and no longer offers 'mcp__stub__do_it'"
+    );
+    assert_eq!(stub.sent("tools/call"), 0, "the call reached the server");
     stub.manager
         .shutdown_within(meka_mcp::SHUTDOWN_BUDGET)
         .await;

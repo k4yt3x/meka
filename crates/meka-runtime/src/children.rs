@@ -268,12 +268,15 @@ pub(super) async fn record_follow_up(
     Ok(())
 }
 
-/// Where a worker runs: the workspace its door resolved and the profile it is bound to, from
-/// [`worker_binding`](meka_tools::subagent::worker_binding). One value because the door decides
-/// both before the build, and they describe the same worker.
+/// Where a worker runs and what of the servers' tools it is built from: the workspace its door
+/// resolved, the profile it is bound to, from
+/// [`worker_binding`](meka_tools::subagent::worker_binding), and the listings its parent held as
+/// the door judged its scope. One value because the door decides all three before the build, and
+/// they describe the same worker.
 pub(super) struct WorkerPlacement {
     pub(super) workspace: WorkerWorkspace,
     pub(super) binding: meka_provider::ResolvedProfile,
+    pub(super) listings: meka_tools::ServerListings,
 }
 
 /// Build the worker described by `spec`: its tool registry, its inherited MCP toolset, its own
@@ -316,7 +319,11 @@ pub(super) async fn build_worker(
     // runs that refuse its detached calls.
     agent_ports: meka_agent::AgentPorts,
 ) -> Result<Agent> {
-    let WorkerPlacement { workspace, binding } = placement;
+    let WorkerPlacement {
+        workspace,
+        binding,
+        listings,
+    } = placement;
     // The parent's live handle, not a snapshot of its level. Taking a `Permission` here would
     // let a worker outlive its parent's downgrade: the value would be read once and frozen into a
     // fresh atomic, so nothing the user did afterwards could reach the running child.
@@ -397,15 +404,14 @@ pub(super) async fn build_worker(
         message: format!("failed to build sub-agent tool registry: {error}"),
     })?;
 
-    // Inherit the parent's MCP toolset, minus anything the spec denies (the install reads the
-    // denials back off the registry). Skipped silently when no MCP manager is attached (no servers
-    // configured) or when the parent's servers are still Pending / Failed. Non-spawning and
-    // idempotent.
+    // Inherit the parent's MCP toolset as the door judged it, minus anything the spec denies (the
+    // install reads the denials back off the registry). Skipped silently when no MCP manager is
+    // attached (no servers configured). Non-spawning.
     if let Some(weak) = params.materials.mcp_manager.as_ref() {
         // Upgrade only if the manager is still alive. If the parent's `meka acp` process is
         // mid-shutdown, the Arc may already be gone. Skip silently.
         if let Some(manager) = weak.upgrade() {
-            meka_tools::mcp_adapter::install_on_worker_registry(&manager, &sub_registry).await;
+            meka_tools::mcp_adapter::install_on_worker_registry(&manager, &sub_registry, &listings);
         }
     }
 

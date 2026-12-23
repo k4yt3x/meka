@@ -1620,8 +1620,8 @@ async fn subagent_denied_builtin_is_absent() {
     );
 }
 
-/// A denied server's tools, and their deferred marks, never reach the registry even when
-/// handed to it directly, which is the path a mid-run `tools/list_changed` takes.
+/// A denied server's tools, and their deferred marks, never reach the registry through a
+/// listing handed to it.
 #[tokio::test]
 async fn subagent_denied_server_tools_are_dropped_on_replace() {
     let registry = subagent_registry(
@@ -1649,9 +1649,8 @@ async fn subagent_denied_server_tools_are_dropped_on_replace() {
     assert!(registry.is_deferred("mcp__allowed__send"));
 }
 
-/// The refresh door asks the same predicate as registration: a server outside the allow-list,
-/// and a tool outside the tool allow-list, never reach the registry through
-/// `tools/list_changed` either.
+/// A listing asks the same predicate as registration: a server outside the allow-list, and a
+/// tool outside the tool allow-list, never reach the registry through one either.
 #[tokio::test]
 async fn subagent_tools_outside_the_allow_lists_are_dropped_on_replace() {
     let registry = subagent_registry(
@@ -3324,8 +3323,9 @@ fn an_agent_gives_a_sub_agent_only_what_it_reaches() {
 
         let given = registry
             .handle()
-            .scope_to_give(&listed, level, approvals)
-            .expect("the registry is there");
+            .gives(&listed, level, approvals)
+            .expect("the registry is there")
+            .scope;
 
         assert_eq!(given.denied_tool_list(), denied, "an agent that {agent}");
         assert_eq!(given.allowed_tool_list(), listed.allowed_tool_list());

@@ -118,7 +118,6 @@ impl ToolRegistry {
     }
 
     /// An empty registry under `tool_scope`, as a sub-agent's starts.
-    #[cfg(unix)]
     #[cfg(test)]
     pub(crate) fn scoped_for_test(tool_scope: ToolScope) -> Self {
         Self::new_with_filter_and_scope(BuiltinToolFilter::default(), tool_scope)
@@ -601,8 +600,8 @@ pub struct ToolRegistry {
     pub(super) builtin_filter: Arc<BuiltinToolFilter>,
     /// The sub-agent's tool scope, unrestricted on the root agent's registry. Unlike
     /// `builtin_filter` this covers MCP tools too, and is read back out by
-    /// [`crate::mcp_adapter::install_on_worker_registry`] and
-    /// [`mcp_resources::register_all`] so the registry stays the single place the answer lives.
+    /// [`Self::replace_server_tools`] and [`mcp_resources::register_all`] so the registry stays
+    /// the single place the answer lives.
     pub(super) tool_scope: Arc<ToolScope>,
     /// Files read this session, shared with the file tools so `file_edit` can require a prior
     /// read. Cleared on conversation compaction.
@@ -632,14 +631,44 @@ pub struct ToolRegistry {
     /// The servers' listings a session's follower staged where they arrived, oldest first, at
     /// most one per server: applied by [`Self::take_staged`] where one reader owns the registry,
     /// so a round's request, its fallback and its calls read one list.
-    pub(super) staged: Arc<std::sync::Mutex<Vec<StagedListing>>>,
+    pub(super) staged: Arc<std::sync::Mutex<Vec<Listing>>>,
 }
-/// One server's listing, staged for a registry to take: its tools, adapted, and the names of
-/// those that are deferred.
-pub(super) struct StagedListing {
+/// One server's listing as a registry takes it: its tools, adapted, and the names of those that
+/// are deferred.
+pub(super) struct Listing {
     server_name: String,
     tools: Vec<Arc<dyn Tool>>,
     deferred: Vec<String>,
+}
+
+/// The servers' listings a registry holds, as its agent hands them to a sub-agent
+/// ([`RegistryHandle::gives`]). The sub-agent's registry is built from these and not from what the
+/// MCP manager has listed, so it holds no server's tool its parent does not, and none at another
+/// level or under another deferral: what its parent's registry says of a tool is what its own does.
+#[derive(Default)]
+pub struct ServerListings(Vec<Listing>);
+
+impl ServerListings {
+    /// The listings `tools` holds, `deferred_names` being the tools their registry defers.
+    fn of(tools: &Registered, deferred_names: &HashSet<String>) -> Self {
+        let mut by_server: std::collections::BTreeMap<&str, Listing> = Default::default();
+        for entry in &tools.entries {
+            let name = &entry.definition.name;
+            let Some(server_name) = server_of_tool(name) else {
+                continue;
+            };
+            let listing = by_server.entry(server_name).or_insert_with(|| Listing {
+                server_name: server_name.to_string(),
+                tools: Vec::new(),
+                deferred: Vec::new(),
+            });
+            listing.tools.push(Arc::clone(&entry.tool));
+            if deferred_names.contains(name) {
+                listing.deferred.push(name.clone());
+            }
+        }
+        Self(by_server.into_values().collect())
+    }
 }
 /// The registered tools in the order a request carries them, each with the definition it answered
 /// when it was registered, indexed by name.
@@ -771,7 +800,7 @@ pub enum Found {
 /// schema. Every other one is withheld with the tool that would have loaded it: declared, the whole
 /// catalog of every server would ride on each request. An allow-list is written by the agent that
 /// spawns, and names for a sub-agent only what that agent can reach, asked about or not
-/// ([`RegistryHandle::scope_to_give`]).
+/// ([`RegistryHandle::gives`]).
 pub(super) struct Carried<'a> {
     delivery: DeferredToolDelivery,
     /// Every tool that is not deferred, in the registry's order, the discovery tools among them
@@ -1040,8 +1069,8 @@ fn entry_named<'a>(entries: &[&'a RegisteredTool], name: &str) -> Option<&'a Reg
         .find(|entry| entry.definition.name == name)
 }
 
-/// What of a [`ToolRegistry`] says what a request carries of it, and why a name finds nothing
-/// there.
+/// What of a [`ToolRegistry`] says what a request carries of it, why a name finds nothing there,
+/// and what of the servers' tools its agent hands a sub-agent.
 pub(super) struct RegistryView {
     tools: Arc<std::sync::RwLock<Registered>>,
     deferred: DeferredSet,
@@ -1053,14 +1082,35 @@ pub(super) struct RegistryView {
 impl RegistryView {
     /// What `read` makes of the registry's tools as a request carries them now.
     pub(super) fn carried<T>(&self, read: impl FnOnce(&Carried<'_>) -> T) -> T {
+        self.held_and_carried(|_, _| (), read).1
+    }
+
+    /// [`Self::carried`], with the servers' listings the registry holds at that moment: one read,
+    /// so what is judged of the tools and what is handed on of them are the same tools.
+    fn carried_with_listings<T>(
+        &self,
+        read: impl FnOnce(&Carried<'_>) -> T,
+    ) -> (T, ServerListings) {
+        let (listings, made) = self.held_and_carried(ServerListings::of, read);
+        (made, listings)
+    }
+
+    /// What `first` makes of the registry's tools and deferred marks as it holds them, then what
+    /// `read` makes of them as a request carries them, under one hold of the tools.
+    fn held_and_carried<H, T>(
+        &self,
+        first: impl FnOnce(&Registered, &HashSet<String>) -> H,
+        read: impl FnOnce(&Carried<'_>) -> T,
+    ) -> (H, T) {
         let deferred = meka_base::sync::read(&self.deferred);
         let tools = meka_base::sync::read(&self.tools);
+        let held = first(&tools, &deferred);
         let carried = Carried::of(&self.profile, &tools, &deferred, &self.tool_scope);
         drop(deferred);
         let made = read(&carried);
         drop(carried);
         drop(tools);
-        made
+        (held, made)
     }
 
     /// Why the server of `name`, a name a call or a load found nothing for, does not have the tool
@@ -1157,10 +1207,12 @@ impl RegistryHandle {
     /// What a call of `name` meets at `level`, with `approvals` on or off, `entry` being the tool
     /// registered under it.
     ///
-    /// A name no server has registered yet is judged by its `[tools.tool_permissions]` override,
-    /// else as a tool that needs `read`: the least a server's tool resolves to unless `[mcp]` puts
-    /// it lower (its server's `permission` or `tool_permissions`, or `default_permission`), which
-    /// this door does not read.
+    /// A name the registry holds no tool under is judged by its `[tools.tool_permissions]`
+    /// override, else as a tool that needs `read`, which a meta-tool does. A server's tool of the
+    /// name is in no listing handed on, so there the judgment decides only whether the name is
+    /// recorded as denied: a denial recorded stands for the sub-agent's later runs whatever they
+    /// find, and with none recorded each later run asks again, of the tool as the agent holds it
+    /// then.
     fn admission(
         &self,
         name: &str,
@@ -1202,17 +1254,19 @@ impl RegistryHandle {
         })
     }
 
-    /// `scope` as the agent this registry is may give it to a sub-agent at `level` with `approvals`
-    /// on or off, its own level and switch now: a sub-agent is given only what its parent can
-    /// reach, by how the parent comes by a deferred tool ([`Loading`]). `None` once the registry is
-    /// gone.
-    pub(super) fn scope_to_give(
+    /// What the agent this registry is gives a sub-agent of its tools, at `level` with `approvals`
+    /// on or off, its own level and switch now: `scope` as it may hand it on, since a sub-agent is
+    /// given only what its parent can reach, by how the parent comes by a deferred tool
+    /// ([`Loading`]), and the servers' listings the registry holds, which the sub-agent's is built
+    /// from. Both are of one moment: a scope judged on tools other than the ones handed on would
+    /// say nothing of them. `None` once the registry is gone.
+    pub(super) fn gives(
         &self,
         scope: &ToolScope,
         level: Permission,
         approvals: bool,
-    ) -> Option<ToolScope> {
-        self.upgrade()?.carried(|carried| {
+    ) -> Option<Given> {
+        let (scope, listings) = self.upgrade()?.carried_with_listings(|carried| {
             let loading = self.loading_at(carried, level, approvals);
             let denied = [LOAD_TOOL_NAME, SEARCH_TOOL_NAME]
                 .map(str::to_string)
@@ -1223,9 +1277,18 @@ impl RegistryHandle {
                     Loading::ByAsking => self.runs_unasked(carried, name, level),
                     Loading::Never => true,
                 });
-            Some(scope.narrow(&ToolScope::new(Vec::new(), denied)))
-        })
+            scope.narrow(&ToolScope::new(Vec::new(), denied))
+        });
+        Some(Given { scope, listings })
     }
+}
+
+/// What an agent gives a sub-agent of its tools ([`RegistryHandle::gives`]).
+pub(super) struct Given {
+    /// The scope the sub-agent runs under.
+    pub(super) scope: ToolScope,
+    /// The servers' listings the agent held as the scope was judged.
+    pub(super) listings: ServerListings,
 }
 
 /// How an agent comes by a deferred tool at its level, which is what it may hand a sub-agent.
@@ -1252,10 +1315,10 @@ enum Loading {
 /// The tools `scope`'s allow-list names for a sub-agent that the agent of `carried` does not hold
 /// as active: the servers' tools and meta-tools among its names.
 ///
-/// One not registered yet is among them, since its server connecting later would have it declared
-/// to the sub-agent: the list names it. Nothing the list leaves out can join later. A built-in is
-/// left alone, since it is never deferred and the sub-agent's registry passes the same `[tools]`
-/// filter.
+/// One the agent holds no tool under yet is among them: the list names it, and what is judged of
+/// it is recorded with the sub-agent's terms ([`RegistryHandle::admission`]). Nothing the list
+/// leaves out can join later. A built-in is left alone, since it is never deferred and the
+/// sub-agent's registry passes the same `[tools]` filter.
 fn named_beyond(scope: &ToolScope, carried: &Carried<'_>) -> Vec<String> {
     scope
         .allowed_tool_list()
@@ -1334,9 +1397,9 @@ impl ToolRegistry {
             .unwrap_or_else(|| meka_base::workspace::WriteScope::deny_all(directories))
     }
 
-    /// What this registry refuses to register. Read by the MCP installation paths so they can skip
-    /// a withheld server's listing and its resource/prompt meta-tools, rather than each caller
-    /// threading its own copy of the lists.
+    /// What this registry refuses to register. Read by [`mcp_resources::register_all`], which
+    /// skips a withheld server's resource and prompt meta-tools, and by a turn, which leaves out
+    /// its instructions, rather than each caller threading its own copy of the lists.
     pub fn tool_scope(&self) -> &ToolScope {
         &self.tool_scope
     }
@@ -1430,9 +1493,8 @@ impl ToolRegistry {
         new_tools: Vec<Arc<dyn Tool>>,
         deferred: &[String],
     ) {
-        // Filter here rather than only at the call sites: a `tools/list_changed` notification
-        // arriving mid-run goes through this same path, so a denied server would otherwise walk its
-        // tools back in the moment it re-advertised them.
+        // Every door a server's tools come through (a listing followed, one staged, one a parent
+        // handed on) converges here, so the scope is asked here and at none of them.
         let new_tools: Vec<Arc<dyn Tool>> = if self.tool_scope.is_unrestricted() {
             new_tools
         } else {
@@ -1473,7 +1535,7 @@ impl ToolRegistry {
     ) {
         let mut staged = meka_base::sync::lock(&self.staged);
         staged.retain(|listing| listing.server_name != server_name);
-        staged.push(StagedListing {
+        staged.push(Listing {
             server_name: server_name.to_string(),
             tools: new_tools,
             deferred: deferred.to_vec(),
@@ -1488,6 +1550,26 @@ impl ToolRegistry {
         let staged = std::mem::take(&mut *meka_base::sync::lock(&self.staged));
         for listing in staged {
             self.replace_server_tools(&listing.server_name, listing.tools, &listing.deferred);
+        }
+    }
+
+    /// The servers' listings this registry holds now, as [`RegistryHandle::gives`] hands them on,
+    /// for a test that builds a sub-agent's registry from its parent's by hand.
+    #[cfg(test)]
+    pub(crate) fn server_listings_for_test(&self) -> ServerListings {
+        self.view().carried_with_listings(|_| ()).1
+    }
+
+    /// Take `listings`, what the agent that started the sub-agent this registry is of handed it,
+    /// each as [`Self::replace_server_tools`] takes one, so the registry's scope keeps out what it
+    /// does not admit.
+    pub(crate) fn install_listings(&self, listings: &ServerListings) {
+        for listing in &listings.0 {
+            self.replace_server_tools(
+                &listing.server_name,
+                listing.tools.clone(),
+                &listing.deferred,
+            );
         }
     }
 
