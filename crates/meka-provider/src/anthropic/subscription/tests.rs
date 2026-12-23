@@ -585,6 +585,14 @@ fn claude_request_body_metadata_fields() {
     assert_eq!(parsed["account_uuid"], "");
     let session_id = parsed["session_id"].as_str().unwrap();
     assert!(Uuid::parse_str(session_id).is_ok(), "{}", session_id);
+    // The members and their order as a signed-in Claude Code 2.1.357 sends them.
+    assert_eq!(parsed["cc_entrypoint"], "cli");
+    assert_eq!(parsed.as_object().unwrap().keys().collect::<Vec<_>>(), [
+        "device_id",
+        "account_uuid",
+        "session_id",
+        "cc_entrypoint"
+    ]);
 }
 
 #[test]
@@ -1695,12 +1703,12 @@ fn the_endpoint_s_name_reservation_is_mirrored_by_prefix() {
     }
 }
 
-/// Claude Code 2.1.334 with `showThinkingSummaries` on, captured on Opus 5.5: the same set
+/// Claude Code 2.1.357 with `showThinkingSummaries` on, captured on Opus 5.6: the same set
 /// as the default display minus the display-updates beta, and `display: "summarized"`.
 #[test]
-fn betas_under_summaries_match_the_2_1_334_capture() {
+fn betas_under_summaries_match_the_2_1_357_capture() {
     let provider = provider_full(
-        "claude-opus-5-5",
+        "claude-opus-5-6",
         true,
         "high",
         meka_base::config::ThinkingDisplay::Summarized,
@@ -3128,7 +3136,7 @@ async fn recorded_scopes(token_store: &meka_store::TokenStore) -> Option<Vec<Str
     }
 }
 
-/// A refresh is the request Claude Code 2.1.334 sends its token endpoint, as its capture shows
+/// A refresh is the request Claude Code 2.1.357 sends its token endpoint, as its capture shows
 /// it: the body's members in the client's order, and the four headers of the HTTP library the
 /// client reaches that endpoint with, none of a completion's among them. The encodings are the
 /// library's less `compress`, which Meka does not decode.
@@ -3360,7 +3368,7 @@ async fn every_encoding_a_request_offers_is_decoded() {
     }
 }
 
-/// Each account read goes out as Claude Code 2.1.334 words that read, which is none of the ways
+/// Each account read goes out as Claude Code 2.1.357 words that read, which is none of the ways
 /// it words a completion: to its own path, under the user agent the client gives it, with the
 /// OAuth beta only where the client sends it.
 #[tokio::test]
@@ -3385,8 +3393,8 @@ async fn each_account_read_is_worded_as_claude_code_words_it() {
 
     const ACCEPT: (&str, &str) = ("accept", "application/json, text/plain, */*");
     const JSON: (&str, &str) = ("content-type", "application/json");
-    const CLI: (&str, &str) = ("user-agent", "claude-cli/2.1.334 (external, cli)");
-    const PRODUCT: (&str, &str) = ("user-agent", "claude-code/2.1.334");
+    const CLI: (&str, &str) = ("user-agent", "claude-cli/2.1.357 (external, cli)");
+    const PRODUCT: (&str, &str) = ("user-agent", "claude-code/2.1.357");
     const BEARER: (&str, &str) = ("authorization", "Bearer access-test");
     const BETA: (&str, &str) = ("anthropic-beta", "oauth-2025-04-20");
     const ENCODINGS: (&str, &str) = ("accept-encoding", "gzip, deflate, br");

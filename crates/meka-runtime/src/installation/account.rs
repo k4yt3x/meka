@@ -21,18 +21,36 @@ use meka_provider::{
 pub use meka_store::AuthCredential;
 use meka_store::TokenStore;
 
-/// Claude Code 2.1.334's `MANUAL_REDIRECT_URL`: the hosted page that shows the code the user
+/// Claude Code 2.1.357's `MANUAL_REDIRECT_URL`: the hosted page that shows the code the user
 /// pastes back.
 const REDIRECT_URI: &str = "https://platform.claude.com/oauth/code/callback";
-/// Claude Code 2.1.334's `CLAUDE_AI_AUTHORIZE_URL`: the consumer login for a claude.ai account, as
+/// Claude Code 2.1.357's `CLAUDE_AI_AUTHORIZE_URL`: the consumer login for a claude.ai account, as
 /// opposed to its console login at `platform.claude.com/oauth/authorize`.
 const AUTHORIZE_URL: &str = "https://claude.com/cai/oauth/authorize";
-/// The scope set Claude Code 2.1.334 requests for a claude.ai login, in its order, as its own
-/// sign-in link carries it. The last, `org:desktop_config`, is what lets an organization answer
+/// The scope set Claude Code 2.1.357 requests for a claude.ai login, in the order its long
+/// sign-in link lists it. The last, `org:desktop_config`, is what lets an organization answer
 /// with a grant of its settings alone, `user:profile` and that scope and no inference.
 const SCOPES: &str = "org:create_api_key user:profile user:inference user:sessions:claude_code \
                       user:mcp_servers user:file_upload user:plugins user:privacy_consents:write \
                       org:desktop_config";
+/// Claude Code 2.1.357's `CLAUDE_AI_ORIGIN`, which answers its short sign-in link.
+const SHORT_LINK_ORIGIN: &str = "https://claude.ai";
+/// The scopes a short sign-in link names by a bit each, in the order of their bits. Read from
+/// Claude Code 2.1.337, the last release whose bundle is readable; the link 2.1.357 prints for
+/// [`SCOPES`] is the one this table gives.
+const SHORT_LINK_SCOPES: [&str; 11] = [
+    "org:create_api_key",
+    "user:profile",
+    "user:inference",
+    "user:sessions:claude_code",
+    "user:mcp_servers",
+    "user:file_upload",
+    "user:plugins",
+    "user:projects:read",
+    "user:projects:write",
+    "user:privacy_consents:write",
+    "org:desktop_config",
+];
 
 /// `chatgpt-subscription` OAuth flow constants. Mirror Codex's first-party CLI: the authorization
 /// server lives at `auth.openai.com`, and the redirect names the listener on `127.0.0.1:1455` by
@@ -852,6 +870,9 @@ pub async fn commit_login(
     store_credential(config_file, name, credential, token_store).await
 }
 
+/// Claude Code's long sign-in link, which names everything the login asks for and carries its
+/// state: what an account with a `client_id` of its own is given, since the short link can name
+/// Claude Code's client alone.
 fn build_authorize_url(
     client_id: &str,
     code_challenge: &str,
@@ -870,6 +891,27 @@ fn build_authorize_url(
     Ok(url.to_string())
 }
 
+/// Claude Code's short sign-in link for its own client, the one it prints: the origin's
+/// `/oauth/authorize?`, then one number and the PKCE challenge with nothing between them. The
+/// number is written in base 64 with the URL-safe alphabet, most significant digit first and no
+/// leading zero; its lowest bit says which client asks, clear for Claude Code's, and bit
+/// `index + 1` is set for each of [`SCOPES`] at `index` of [`SHORT_LINK_SCOPES`], which names
+/// them all.
+///
+/// The link names no redirect and no state: the server takes the client's own redirect, and the
+/// state its page shows beside the code is one it made.
+fn build_short_authorize_url(code_challenge: &str) -> String {
+    let number = SCOPES
+        .split(' ')
+        .filter_map(|scope| SHORT_LINK_SCOPES.iter().position(|named| *named == scope))
+        .fold(0_u32, |number, index| number | 2 << index);
+    // Twelve bits at most: the low three bytes make four digits, whose leading zeros go unwritten.
+    let [_, high, middle, low] = number.to_be_bytes();
+    let digits = URL_SAFE_NO_PAD.encode([high, middle, low]);
+    let number = digits.trim_start_matches('A');
+    format!("{SHORT_LINK_ORIGIN}/oauth/authorize?{number}{code_challenge}")
+}
+
 /// A login the person finishes in a browser, begun: the URL they open, and what completes it
 /// once they have.
 ///
@@ -883,7 +925,13 @@ struct BrowserLogin {
     /// The URL the person opens.
     authorization_url: String,
     code_verifier: String,
+    /// What the exchange names as this login's, and what the browser brings back where the URL
+    /// carried it.
     state: String,
+    /// Whether the URL carries [`Self::state`]. Claude Code's short sign-in link carries none, so
+    /// the state Anthropic's page shows beside the code is the server's own and says nothing of
+    /// which login the code is for; the exchange's PKCE verifier still does.
+    url_carries_state: bool,
     client_id: String,
     token_url: String,
     /// Where the browser is sent back to: the loopback listener for `chatgpt-subscription`, the
@@ -913,12 +961,20 @@ impl BrowserLogin {
         let kind = credential_kind(backend);
         let (code_verifier, code_challenge) = generate_pkce_pair()?;
         let state = generate_state()?;
-        let (client_id, token_url, redirect_uri, authorization_url) = match kind {
+        let (client_id, token_url, redirect_uri, authorization_url, url_carries_state) = match kind
+        {
             CredentialKind::ClaudeLogin => {
                 let client_id = client_id.unwrap_or(DEFAULT_CLAUDE_SUBSCRIPTION_CLIENT_ID);
                 let token_url = oauth_token_url.unwrap_or(DEFAULT_CLAUDE_SUBSCRIPTION_TOKEN_URL);
-                let url = build_authorize_url(client_id, &code_challenge, &state)?;
-                (client_id, token_url, REDIRECT_URI.to_string(), url)
+                // As Claude Code does: the short link for its own client, the only one that link
+                // can name, and the long one for any other.
+                let short = client_id == DEFAULT_CLAUDE_SUBSCRIPTION_CLIENT_ID;
+                let url = if short {
+                    build_short_authorize_url(&code_challenge)
+                } else {
+                    build_authorize_url(client_id, &code_challenge, &state)?
+                };
+                (client_id, token_url, REDIRECT_URI.to_string(), url, !short)
             }
             CredentialKind::ChatGptLogin => {
                 let client_id = client_id.unwrap_or(DEFAULT_CHATGPT_SUBSCRIPTION_CLIENT_ID);
@@ -926,7 +982,7 @@ impl BrowserLogin {
                 let redirect_uri = format!("http://127.0.0.1:{CODEX_REDIRECT_PORT}/auth/callback");
                 let url =
                     build_codex_authorize_url(client_id, &code_challenge, &state, &redirect_uri)?;
-                (client_id, token_url, redirect_uri, url)
+                (client_id, token_url, redirect_uri, url, true)
             }
             CredentialKind::GoogleAiLogin => {
                 let client_id = client_id.unwrap_or(DEFAULT_GOOGLE_AI_SUBSCRIPTION_CLIENT_ID);
@@ -938,6 +994,7 @@ impl BrowserLogin {
                     token_url,
                     GOOGLE_AI_SUBSCRIPTION_REDIRECT_URI.to_string(),
                     url,
+                    true,
                 )
             }
             CredentialKind::ApiKey => {
@@ -949,6 +1006,7 @@ impl BrowserLogin {
             authorization_url,
             code_verifier,
             state,
+            url_carries_state,
             client_id: client_id.to_string(),
             token_url: token_url.to_string(),
             redirect_uri,
@@ -982,11 +1040,8 @@ impl BrowserLogin {
         }
         match self.kind {
             CredentialKind::ClaudeLogin => {
-                let (code, state) = match trimmed.split_once('#') {
-                    Some((code, state)) => (code, Some(state.to_string())),
-                    None => (trimmed, None),
-                };
-                Ok((code.to_string(), state))
+                let (code, state) = parse_claude_paste(trimmed)?;
+                Ok((code, Some(state)))
             }
             CredentialKind::GoogleAiLogin => parse_google_ai_subscription_paste(trimmed),
             CredentialKind::ChatGptLogin | CredentialKind::ApiKey => {
@@ -1005,9 +1060,10 @@ impl BrowserLogin {
     }
 
     /// Whether `state`, as the browser brought it back, is this login's: a code presented under
-    /// another login's state is a code this login did not ask for.
+    /// another login's state is a code this login did not ask for. A URL that carried no state
+    /// leaves none to hold the answer to.
     fn state_matches(&self, state: &str) -> bool {
-        state == self.state
+        !self.url_carries_state || state == self.state
     }
 
     /// Exchange the code the browser brought back for the credential, refusing a state that is
@@ -1048,6 +1104,40 @@ impl BrowserLogin {
                 .await
             }
         }
+    }
+}
+
+/// The code and the state out of the `code#state` Anthropic's page shows, read as Claude Code
+/// 2.1.337 reads a paste. What a person pastes by mistake is refused ahead of the exchange, where
+/// a wrong code ends the login: a web address, the short code a browser asks for while signing
+/// in, and a paste missing either half. The short sign-in link leaves this the only thing between
+/// a wrong paste and the exchange, since the state it would bring back is not the login's to
+/// compare.
+fn parse_claude_paste(pasted: &str) -> anyhow::Result<(String, String)> {
+    let lower = pasted.to_ascii_lowercase();
+    if lower.contains("http://") || lower.contains("https://") || lower.contains("/magic-link#") {
+        anyhow::bail!("that is a web address, not the code; paste the code the sign-in page shows");
+    }
+    let unseparated: String = pasted
+        .chars()
+        .filter(|character| !character.is_whitespace() && *character != '-')
+        .collect();
+    if (4..=10).contains(&unseparated.len())
+        && unseparated.bytes().all(|byte| byte.is_ascii_digit())
+    {
+        anyhow::bail!(
+            "that looks like a verification code; enter it in the browser, then paste the code \
+             its last page shows"
+        );
+    }
+    let mut halves = pasted.split('#');
+    match (halves.next(), halves.next()) {
+        (Some(code), Some(state)) if !code.is_empty() && !state.is_empty() => {
+            Ok((code.to_string(), state.to_string()))
+        }
+        _ => anyhow::bail!(
+            "that is not the whole code; copy all of it, the '#' in the middle included"
+        ),
     }
 }
 
@@ -1112,8 +1202,8 @@ fn unanswered(what: &str, how: &str, error: impl std::fmt::Display) -> LoginUnan
 /// port is taken, the paste is all there is. A `claude-subscription` login takes the code
 /// Anthropic's page shows, pasted, and a `google-ai-subscription` login the code Google's page
 /// shows, then refreshes the token and asks the account's `base_url`, or the backend's own, for the
-/// account's project. A paste that carries no code, or another login's state, is refused to the
-/// prompt and waited past.
+/// account's project. A paste that carries no code, or another login's state where this login's
+/// URL carried one, is refused to the prompt and waited past.
 pub async fn browser_login(
     terms: &LoginTerms,
     callback_timeout: std::time::Duration,
@@ -1192,8 +1282,9 @@ pub async fn browser_login(
 }
 
 /// A pasted line that carries the code, read until one does: a blank line is waited past, one
-/// with no code or with another login's state is refused to the prompt and waited past, and a
-/// closed input parks the wait while a listener may still answer, else ends it.
+/// with no code, or with another login's state where this login's URL carried one, is refused to
+/// the prompt and waited past, and a closed input parks the wait while a listener may still
+/// answer, else ends it.
 async fn read_paste(
     login: &BrowserLogin,
     prompt: &dyn LoginPrompt,
@@ -1252,7 +1343,7 @@ async fn exchange_claude_code(
     // The provider client, so the grant goes to `token_url` and nowhere a redirect points, and
     // the reply is read under the same bound as every other.
     let client = meka_provider::build_http_client("claude-subscription", |builder| builder)?;
-    /// The exchange's body, in Claude Code 2.1.334's key order.
+    /// The exchange's body, in Claude Code 2.1.357's key order.
     #[derive(serde::Serialize)]
     struct CodeExchange<'a> {
         grant_type: &'static str,
@@ -1470,7 +1561,7 @@ fn build_codex_authorize_url(
     redirect_uri: &str,
 ) -> anyhow::Result<String> {
     let mut url = reqwest::Url::parse(CODEX_AUTHORIZE_URL)?;
-    // Codex 0.173.0's parameters, in the order its own sign-in link lists them.
+    // Codex 0.180.0's parameters, in the order its own sign-in link lists them.
     url.query_pairs_mut()
         .append_pair("response_type", "code")
         .append_pair("client_id", client_id)
@@ -1702,7 +1793,7 @@ async fn exchange_codex_code(
     redirect_uri: &str,
     token_url: &str,
 ) -> anyhow::Result<AuthCredential> {
-    // The form Codex 0.173.0 posts: its members in its order, encoded as a form encodes them.
+    // The form Codex 0.180.0 posts: its members in its order, encoded as a form encodes them.
     let body = url::form_urlencoded::Serializer::new(String::new())
         .append_pair("grant_type", "authorization_code")
         .append_pair("client_id", client_id)

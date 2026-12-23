@@ -20,7 +20,7 @@ Named for the subscription rather than the protocol because that is what you are
 
 ```bash
 meka account add anthropic --backend claude-subscription
-meka profile add work --account anthropic --model claude-opus-5-5
+meka profile add work --account anthropic --model claude-opus-5-6
 ```
 
 `meka account add` prints an authorization URL for you to open, walks you through authorization,
@@ -40,8 +40,8 @@ backend = "claude-subscription"
 
 [profiles.work]
 account = "anthropic"
-model = "claude-opus-5-5"
-effort = "xhigh"         # optional; unset sends "medium", Claude Code's default for Opus 5.5
+model = "claude-opus-5-6"
+effort = "xhigh"         # optional; unset sends "medium", Claude Code's default for Opus 5.6
 thinking = "adaptive"    # optional; "adaptive"|"budgeted"|"off", default "adaptive"
 thinking_display = "summarized"  # optional; summarized|updates|redacted, default summarized
 ```
@@ -52,7 +52,7 @@ See [Configuration → Config file](../configuration/config-file.md) for the ful
 
 ### `effort`
 
-Sent as `output_config.effort` under the `effort-2025-11-24` beta. When unset, Meka sends `medium`, Claude Code's default for Opus 5.5; only a model that takes no effort at all gets neither the field nor the beta. An explicit value is absolute: sent verbatim, with no validation or clamping, whatever model it is aimed at. Typical values: `"low"`, `"medium"`, `"high"`, `"xhigh"`, `"max"`. See [Reasoning effort](#reasoning-effort).
+Sent as `output_config.effort` under the `effort-2025-11-24` beta. When unset, Meka sends `medium`, Claude Code's default for Opus 5.6; only a model that takes no effort at all gets neither the field nor the beta. An explicit value is absolute: sent verbatim, with no validation or clamping, whatever model it is aimed at. Typical values: `"low"`, `"medium"`, `"high"`, `"xhigh"`, `"max"`. See [Reasoning effort](#reasoning-effort).
 
 ### `thinking`
 
@@ -97,6 +97,8 @@ Optional override for the OAuth client id. Defaults to Claude Code's client id; 
 
 The OAuth client id defaults to Claude Code's client id but can be overridden per account via `client_id`.
 
+The URL is the sign-in link Claude Code prints. On Claude Code's client id that is its short link, `https://claude.ai/oauth/authorize?` followed by a two-character number that names the client and the scopes, and then the PKCE challenge. It carries no state, so the state the page shows after the `#` of the code is the server's own, and Meka takes the code whatever state follows it. An account with a `client_id` of its own gets the long link, which names the client, the scopes and the state, and there a code pasted under another login's state is refused. Either way a paste that is not the whole `code#state` (a web address, a verification code from the browser, half of the code) is refused and asked for again, as Claude Code does.
+
 ### Token lifecycle
 
 1. Acquire the initial token with `meka account add` / `login`.
@@ -111,9 +113,9 @@ The OAuth client id defaults to Claude Code's client id but can be overridden pe
 
 ## Supported models
 
-Any model your Claude Code subscription exposes. For the current line-up and their retirement dates, see [Anthropic's models overview](https://docs.claude.com/en/docs/about-claude/models/overview); `meka profile add` suggests `claude-opus-5-5` for a profile on a Claude account.
+Any model your Claude Code subscription exposes. For the current line-up and their retirement dates, see [Anthropic's models overview](https://docs.claude.com/en/docs/about-claude/models/overview); `meka profile add` suggests `claude-opus-5-6` for a profile on a Claude account.
 
-Meka forwards the model string verbatim and doesn't gate which strings are valid. What is model-derived is a small set of gates, each pointed the way Claude Code points it. `temperature` is an allowlist, so an unrecognized model omits the field rather than earning a 400: it goes only to the models that still accept sampling params (Opus 4.6, Sonnet 4.6, Haiku 4.5, and older). `mid-conversation-system-2026-04-07` and `output_config.effort` are denylists, so an unrecognized model gets both: withholding the first would silently drop mid-conversation system messages, and effort is what a newer model is for. The `claude-code-20250219` beta is skipped for the Haiku tier. See [Beta header](#beta-header) and [Reasoning effort](#reasoning-effort).
+Meka forwards the model string verbatim and doesn't gate which strings are valid. What is model-derived is a small set of gates, each pointed the way Claude Code points it. `temperature` is an allowlist, so an unrecognized model omits the field rather than earning a 400: it goes only to the models that still accept sampling params (Opus 4.6, Sonnet 4.6, Haiku 4.5, and older). `mid-conversation-tool-changes-2026-07-01` and `output_config.effort` are denylists, so an unrecognized model gets both: withholding the first would silently drop the tool changes Meka relies on, and effort is what a newer model is for. The `claude-code-20250219` beta is skipped for the Haiku tier. See [Beta header](#beta-header) and [Reasoning effort](#reasoning-effort).
 
 ## API details
 
@@ -137,11 +139,11 @@ Meka forwards the model string verbatim and doesn't gate which strings are valid
 - `x-cc-context-compacted` and `x-claude-code-context-compacted`: the same word on the conversation's first request after a compaction
 - `x-claude-code-sandy-plover`: on every request, the tools the session and its sub-agents have called, each once and first call first (a call counts once it reaches its tool, refused or not; a name no tool answers to never does, nor a tool this backend does not carry), as a JSON array of `{"name": …}` with `"mcp": true` on an MCP server's tool; `[]` before the first call. The list survives a compaction and a resume. A name outside `A-Z`, `a-z`, `0-9` and `_.:-`, or longer than 256 bytes, is listed as `unreadable-tools-used-before-summary`. Past 64 entries or 7168 bytes the list opens on that name and carries as many of the rest as fit
 
-These are what Claude Code 2.1.334 says about each request; for the two compaction facts it keeps a first-party name and a gateway-hint name and sends both.
+These are what Claude Code 2.1.357 says about each request; for the two compaction facts it keeps a first-party name and a gateway-hint name and sends both.
 
 ### Account and token requests
 
-The requests outside a conversation are the ones Claude Code 2.1.334 makes through its HTTP library rather than its API client, and Meka words them the same way. Each carries `Accept: application/json, text/plain, */*` and `Accept-Encoding: gzip, deflate, br`, none of the headers above, and:
+The requests outside a conversation are the ones Claude Code 2.1.357 makes through its HTTP library rather than its API client, and Meka words them the same way. Each carries `Accept: application/json, text/plain, */*` and `Accept-Encoding: gzip, deflate, br`, none of the headers above, and:
 
 | Request | Made by | Also carries |
 |---|---|---|
@@ -155,7 +157,7 @@ The body of a token request lists its members in Claude Code's order: `grant_typ
 
 ### Beta header
 
-Composed dynamically from the model, window and thinking settings, mirroring Claude Code's own assembly. Order is significant; the list below matches the Claude Code 2.1.334 interactive-CLI wire capture on Opus 5.5 (tools present, thinking on, display summarized) exactly; the `updates` display adds its beta, captured on 2.1.301:
+Composed dynamically from the model, window and thinking settings, mirroring Claude Code's own assembly. Order is significant; the list below matches the Claude Code 2.1.357 interactive-CLI wire capture on Opus 5.6 (tools present, thinking on, display summarized) exactly; the `updates` display adds its beta, captured on 2.1.301:
 
 | Beta | When |
 |------|------|
@@ -166,7 +168,7 @@ Composed dynamically from the model, window and thinking settings, mirroring Cla
 | `redact-thinking-2026-02-12` | Any modern Claude under `thinking_display = "redacted"`, or with thinking off unless the display is `summarized` |
 | `context-management-2025-06-27` | Any modern Claude (4.x+) |
 | `prompt-caching-scope-2026-01-05` | Always |
-| `per-turn-control-2026-07-01` | Opus 5.5, Sonnet 5.5, Haiku 5.5, Fable 5.1, Fable 5.2 and Mythos 5.2, the six models Claude Code's bundled catalog grants per-turn effort; nothing newer, since Claude Code sends nothing for a model its catalog does not list |
+| `per-turn-control-2026-07-01` | Opus 5.5 and 5.6, Sonnet 5.5 and 5.6, Haiku 5.5, Fable 5.1, Fable 5.2 and Mythos 5.2, the eight models Claude Code sends per-turn effort for; nothing newer, since Claude Code sends nothing for a model its catalog does not list |
 | `mid-conversation-tool-changes-2026-07-01` | Everything except Claude 3.x, Opus 4.7 and older, Sonnet 5 and older, and Haiku 4.5, which is where Claude Code's catalog withholds `mid_conv_tool_change` |
 | `tool-provenance-2026-10-26` | Always. Its body half, `ownership_metadata` on an MCP server Claude Code connects to on the user's behalf, never applies: every MCP server Meka knows is one you configured |
 | `thinking-token-count-2026-05-13` | Any modern Claude (4.x+) |
@@ -203,7 +205,7 @@ Nothing in Meka depends on that order. `patch_request_body` finds the `cch=00000
 
 ### Other body fields
 
-- `metadata.user_id`: JSON-encoded `{"device_id": "...", "account_uuid": "...", "session_id": "..."}` (`device_id` from the account's `device_id`; `account_uuid` from the OAuth token, empty until one is known; `session_id` is the id the `X-Claude-Code-Session-Id` header carries).
+- `metadata.user_id`: JSON-encoded `{"device_id": "...", "account_uuid": "...", "session_id": "...", "cc_entrypoint": "cli"}` (`device_id` from the account's `device_id`; `account_uuid` from the OAuth token, empty until one is known; `session_id` is the id the `X-Claude-Code-Session-Id` header carries; `cc_entrypoint` is what Claude Code's terminal client names itself, which a signed-in 2.1.357 adds to every request).
 - `context_management.edits = [{type: "clear_thinking_20251015", keep: "all"}]`: present when thinking is enabled on a context-management-capable model. Mirrors Claude Code's `apiMicrocompact`.
 - `output_config.effort`: see [Reasoning effort](#reasoning-effort).
 - `thinking.display`: see [`thinking_display`](#thinking_display); absent with thinking off and under `redacted`.
@@ -211,7 +213,7 @@ Nothing in Meka depends on that order. `patch_request_body` finds the `cch=00000
 - `temperature: 1` (only when `thinking = "off"`, and only for models that still accept sampling params).
 - `tools`: never Meka's MCP meta-tools (`mcp_resource_*`, `mcp_prompt_*`). The endpoint answers a request declaring a tool named `mcp_<x>` with "You're out of extra usage" whatever the tool is, while a server's `mcp__<server>__<tool>` names pass, so a session on this backend neither carries nor lists them.
 - Nothing from a profile's [`parameters`](../configuration/config-file.md#parameters): the body is Claude Code's, and a table on such a profile is reported at startup and refused by `meka profile add` and `set`.
-- `max_tokens`: `128_000` under `thinking = "adaptive"`, `max(thinking_budget * 2, 32_000)` under `budgeted`, `32_000` under `off`. Claude Code reads the figure off a per-model catalog, which says `128_000` for the 5.5 line, Fable 5.2 and Mythos 5.2 and `64_000` for the rest of the current line-up; [`max_output_tokens`](../configuration/config-file.md#max_output_tokens) on the profile states another.
+- `max_tokens`: `128_000` under `thinking = "adaptive"`, `max(thinking_budget * 2, 32_000)` under `budgeted`, `32_000` under `off`. Claude Code reads the figure off a per-model catalog, which says `128_000` for the 5.5 line, Fable 5.2 and Mythos 5.2 and `64_000` for the rest of the current line-up, and it sends `128_000` for Opus 5.6 and Sonnet 5.6; [`max_output_tokens`](../configuration/config-file.md#max_output_tokens) on the profile states another.
 
 ### Reasoning effort
 
@@ -223,7 +225,7 @@ Claude Code never leaves `output_config.effort` to the server on a model that ta
 | profile sets nothing | `medium` |
 | model takes no effort | nothing, and no beta; a configured value is dropped with a warning |
 
-One value for every model, not a copy of that table. `medium` is what the 2.1.334 table says for Opus 5.5, the model `meka profile add` suggests, and for Sonnet 5.5, Haiku 5.5, Fable 5.2 and Mythos 5.2; Opus 4.7 says `xhigh`, the other entries say `high`, and `high` is what Claude Code falls back to for any model the table gives none. Carrying the per-model figures instead would add facts about Anthropic's data that go stale on their release schedule and buy nothing, because the server cannot tell a default Meka chose from a value you configured. Models that take no effort at all are the Claude 3.x line, Opus 4.0/4.1, Sonnet 4.0/4.5 and Haiku 4.5.
+One value for every model, not a copy of that table. `medium` is what Claude Code 2.1.357 sends for Opus 5.6, the model `meka profile add` suggests, and for Sonnet 5.6, and what the 2.1.334 table says for the 5.5 line, Fable 5.2 and Mythos 5.2; Opus 4.7 says `xhigh`, the other entries say `high`, and `high` is what Claude Code falls back to for any model the table gives none. Carrying the per-model figures instead would add facts about Anthropic's data that go stale on their release schedule and buy nothing, because the server cannot tell a default Meka chose from a value you configured. Models that take no effort at all are the Claude 3.x line, Opus 4.0/4.1, Sonnet 4.0/4.5 and Haiku 4.5.
 
 A value you configure is absolute. Claude Code silently lowers `xhigh` or `max` to `high` on a model whose bundled entry lacks the capability; Meka does not, because that table is a snapshot of someone else's system and quietly overriding what you asked for on the strength of it is worse than letting the API answer.
 

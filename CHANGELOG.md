@@ -32,6 +32,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Google's overflow, quota and retry-delay errors are recognized on every backend.
 - A browser login is refused when the account's `base_url` changed while the login ran.
 - `meka account login` refuses a `base_url` its backend cannot use before the browser opens.
+- `claude-subscription` matches Claude Code 2.1.357, and `chatgpt-subscription` Codex 0.180.0.
+- A Claude login opens Claude Code's short sign-in link unless the account has its own `client_id`.
+- A Claude login checks a pasted code's state only on an account with its own `client_id`.
+- A Claude login refuses a pasted web address, verification code or partial code and asks again.
+- `meka profile add` suggests `claude-opus-5-6` and `gpt-6.3-astra`, as Claude Code and Codex do.
 - Session archives are `format_version` 33; a 0.97 archive is read as it is.
 
 ### Fixed

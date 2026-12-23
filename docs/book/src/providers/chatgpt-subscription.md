@@ -23,7 +23,7 @@ For the same protocol with an API key, against OpenAI or any server that serves 
 meka account add chatgpt --backend chatgpt-subscription
 # Open the printed URL; sign in to ChatGPT and approve.
 # Tokens are saved to ~/.local/share/meka/meka.db (chmod 0600).
-meka profile add work --account chatgpt --model gpt-6-astra
+meka profile add work --account chatgpt --model gpt-6.3-astra
 ```
 
 `meka account add` binds a local listener on `127.0.0.1:1455` to receive the OAuth callback, matching the redirect URI registered with OpenAI's auth server. If port 1455 is already in use (e.g. you're already running the Codex CLI), free it first.
@@ -42,7 +42,7 @@ backend = "chatgpt-subscription"
 
 [profiles.work]
 account = "chatgpt"
-model   = "gpt-6-astra"
+model   = "gpt-6.3-astra"
 effort  = "xhigh"   # optional; unset sends none, so OpenAI's default applies
 ```
 
@@ -83,13 +83,13 @@ rejects one the model does not offer the account, naming the one to set.
 
 ## Supported models
 
-Whatever your ChatGPT subscription tier exposes. For the current line-up, see [OpenAI's models overview](https://platform.openai.com/docs/models); `meka profile add` suggests `gpt-6-astra` for a profile on an OpenAI account. The model field on the request body is forwarded verbatim; Meka doesn't gate which model strings are valid.
+Whatever your ChatGPT subscription tier exposes. For the current line-up, see [OpenAI's models overview](https://platform.openai.com/docs/models); `meka profile add` suggests `gpt-6.3-astra` for a profile on an OpenAI account. The model field on the request body is forwarded verbatim; Meka doesn't gate which model strings are valid.
 
 ## How it works
 
 Each request:
 
-1. **Auth header set**: `Authorization: Bearer <access_token>`, `ChatGPT-Account-ID: <workspace_id>` (extracted from the JWT id_token at login), `originator: codex_cli_rs`, and Codex CLI's `User-Agent`, `codex_cli_rs/0.173.0 (<OS> <version>; <arch>) unknown`, naming no terminal, as Codex does when it finds none; the login URL names the same originator. A turn also carries `session-id` and `thread-id`, both the session's id; see [Prompt caching](#prompt-caching).
+1. **Auth header set**: `Authorization: Bearer <access_token>`, `ChatGPT-Account-ID: <workspace_id>` (extracted from the JWT id_token at login), `originator: codex_cli_rs`, and Codex CLI's `User-Agent`, `codex_cli_rs/0.180.0 (<OS> <version>; <arch>) unknown`, naming no terminal, as Codex does when it finds none; the login URL names the same originator. A turn also carries `session-id` and `thread-id`, both the session's id; see [Prompt caching](#prompt-caching).
 2. **Cookie jar enabled**: `chatgpt.com` is fronted by Cloudflare; bot-clearance cookies (`__cf_bm` etc.) persist across requests automatically.
 3. **Body**: standard Responses API JSON: `instructions`, `input` (an array of `message` / `reasoning` / `function_call` / `function_call_output` items), `tools`, optional `reasoning.effort`, plus the two reasoning parameters Codex also sends: `reasoning.summary: "auto"` and `include: ["reasoning.encrypted_content"]`. Both are sent on every request, whether or not `effort` is configured. A turn adds `prompt_cache_key`, the session's id, and a profile's [`cyber_access_program`](#daybreak) adds `access_programs`.
 4. **Stream**: SSE events: `response.output_text.delta` for text, `response.output_item.added` / `…done` for tool calls, `response.reasoning_summary_text.delta` (and `response.reasoning_text.delta`) for thinking, `response.reasoning_summary_part.added` for the break between summary sections, `response.completed` for end-of-turn with token usage.
@@ -105,7 +105,7 @@ The encrypted content is opaque: Meka cannot read it, only replay it. It is stor
 OpenAI's prompt cache is automatic and unbilled, but a hit needs the request to land on the machine that holds the prefix, and the endpoint routes on the session named in `prompt_cache_key` and the `session-id` header. Meka names the session in both, as Codex does. Measured without them, a conversation whose prefix never changed was served from the cache on one request in four; with them, on nearly every request after the first. The endpoint fills its cache asynchronously, so a tool round that returns within a few seconds of the previous response can still miss. The cached share is the `cache hit` figure in `/status` and the per-turn usage line, read from the `cached_tokens` the endpoint reports inside its input count.
 5. **Token refresh**: when the access token is within 5 minutes of expiry, Meka transparently refreshes it against `auth.openai.com/oauth/token` before the next request.
 
-The sign-in link, the code exchange and the refresh are worded as Codex 0.173.0 words them: the link's parameters and the exchange's form members in Codex's order, and the refresh under Codex's `originator` and user agent with the `refresh_reason` Codex gives, `proactive_expiry` for a token about to expire and `unauthorized_recovery` for one the endpoint rejected. The account reads (`meka account usage`, `whoami` and `stats`) are worded as Codex's backend client words them: the user agent, the token and the account, without the `originator` a completion carries. Codex's `Accept-Encoding` is not copied: the transport names its own, every encoding Meka decodes, Codex's `zstd` and `gzip` among them.
+The sign-in link, the code exchange and the refresh are worded as Codex 0.180.0 words them: the link's parameters and the exchange's form members in Codex's order, and the refresh under Codex's `originator` and user agent with the `refresh_reason` Codex gives, `proactive_expiry` for a token about to expire and `unauthorized_recovery` for one the endpoint rejected. The account reads (`meka account usage`, `whoami` and `stats`) are worded as Codex's backend client words them: the user agent, the token and the account, without the `originator` a completion carries. Codex's `Accept-Encoding` is not copied: the transport names its own, every encoding Meka decodes, Codex's `zstd` and `gzip` among them.
 
 ## Limitations
 

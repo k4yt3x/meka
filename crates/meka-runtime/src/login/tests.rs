@@ -1247,18 +1247,19 @@ async fn read_request(stream: &mut tokio::net::TcpStream) -> String {
     String::from_utf8_lossy(&read).to_string()
 }
 
-/// Paste the code for the login `desk` was shown, the state its address carries after it, as
-/// Anthropic's page hands it back; answered with that state.
-fn paste_the_code(desk: &Desk) -> String {
-    let state = desk
-        .shown()
-        .split("state=")
-        .nth(1)
-        .and_then(|rest| rest.split('&').next())
-        .expect("its state")
-        .to_string();
-    desk.paste(&format!("SECRET-CODE#{state}"));
-    state
+/// Paste the code for the login `desk` was shown as Anthropic's page hands it back: the code, then
+/// a state of the page's own, since the short sign-in link carries none of the login's.
+fn paste_the_code(desk: &Desk) {
+    desk.paste("SECRET-CODE#SECRET-PAGE-STATE");
+}
+
+/// Each value an exchange posted under `member`, in the order the endpoint took them.
+fn posted_values(posted: &str, member: &str) -> Vec<String> {
+    posted
+        .split(&format!("\"{member}\":\""))
+        .skip(1)
+        .filter_map(|rest| rest.split('"').next().map(str::to_string))
+        .collect()
 }
 
 /// An account's browser login runs its own flow against a token endpoint on loopback: one the
@@ -1279,7 +1280,6 @@ async fn an_account_s_browser_login_commits_and_nothing_secret_is_answered_or_lo
     let logs = meka_base::streams::capture::capture_logs(tracing::Level::INFO);
     let subject = LoginSubject::Account("claude".to_string());
     let mut said = Vec::new();
-    let mut states = Vec::new();
     let mut ends = Vec::new();
     for _ in 0..3 {
         let desk = Arc::new(Desk::default());
@@ -1291,7 +1291,7 @@ async fn an_account_s_browser_login_commits_and_nothing_secret_is_answered_or_lo
         .await
         .expect("begun");
         said.push(format!("{login:?} {:?}", runtime.logins().status(login)));
-        states.push(paste_the_code(&desk));
+        paste_the_code(&desk);
         let end = soon(runtime.logins().ended(login)).await.expect("ended");
         said.push(format!("{end:?} {:?}", runtime.logins().status(login)));
         ends.push(end);
@@ -1319,15 +1319,14 @@ async fn an_account_s_browser_login_commits_and_nothing_secret_is_answered_or_lo
         assert_eq!(logged.matches(failed).count(), 1, "{failed}: {logged}");
     }
     let posted = meka_base::sync::lock(&endpoint.posted).join("\n");
-    let verifiers: Vec<String> = posted
-        .split("\"code_verifier\":\"")
-        .skip(1)
-        .filter_map(|rest| rest.split('"').next().map(str::to_string))
-        .collect();
-    assert_eq!(verifiers.len(), 3, "{posted}");
+    let verifiers = posted_values(&posted, "code_verifier");
+    let states = posted_values(&posted, "state");
+    assert_eq!((verifiers.len(), states.len()), (3, 3), "{posted}");
+    assert!(!states.iter().any(|state| state == "SECRET-PAGE-STATE"));
     let said = format!("{} {logged}", said.join(" "));
     for secret in states.iter().chain(&verifiers).map(String::as_str).chain([
         "SECRET-CODE",
+        "SECRET-PAGE-STATE",
         "SECRET-REPLY",
         "SECRET-ACCESS",
         "SECRET-REFRESH",

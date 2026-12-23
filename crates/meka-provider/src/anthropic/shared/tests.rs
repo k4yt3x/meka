@@ -1343,7 +1343,7 @@ fn temperature_is_sent_only_to_the_allowlisted_models() {
 }
 
 #[test]
-fn per_turn_effort_goes_to_the_six_models_the_catalog_grants_it() {
+fn per_turn_effort_goes_to_the_eight_models_claude_code_sends_it_for() {
     for model in [
         "claude-opus-5-5",
         "claude-sonnet-5-5",
@@ -1351,6 +1351,8 @@ fn per_turn_effort_goes_to_the_six_models_the_catalog_grants_it() {
         "claude-fable-5-1",
         "claude-fable-5-2",
         "claude-mythos-5-2",
+        "claude-opus-5-6",
+        "claude-sonnet-5-6",
     ] {
         assert!(model_supports_per_turn_effort(model), "{model}");
     }
@@ -1362,6 +1364,7 @@ fn per_turn_effort_goes_to_the_six_models_the_catalog_grants_it() {
         "claude-fable-5",
         "claude-sonnet-5",
         "claude-mythos-5-1",
+        "claude-haiku-5-6",
         "claude-opus-6",
         "claude-custom",
     ] {

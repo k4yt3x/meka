@@ -9,15 +9,15 @@ credential flow (OAuth login or API-key prompt) and writes the account to
 ```bash
 # Claude Code subscription (OAuth)
 meka account add claude --backend claude-subscription
-meka profile add work --account claude --model claude-opus-5-5
+meka profile add work --account claude --model claude-opus-5-6
 
 # or a Claude API key
 meka account add anthropic --backend anthropic-messages
-meka profile add work --account anthropic --model claude-opus-5-5
+meka profile add work --account anthropic --model claude-opus-5-6
 
 # or OpenAI
 meka account add openai --backend openai-chat-completions
-meka profile add work --account openai --model gpt-6-astra
+meka profile add work --account openai --model gpt-6.3-astra
 ```
 
 `account add` prompts for the backend you omit and acquires the secret (browser OAuth for the

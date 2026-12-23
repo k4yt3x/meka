@@ -121,10 +121,10 @@ pub(super) fn model_is_haiku(model: &str) -> bool {
 /// first-party feature an arbitrary endpoint may not implement.
 ///
 /// The `max_tokens` sent when the profile states no `max_output_tokens`: 128000 under adaptive
-/// thinking, which is what Claude Code 2.1.334 sends for Opus 5.5 (verified by wire capture), the
+/// thinking, which is what Claude Code 2.1.357 sends for Opus 5.6 (verified by wire capture), the
 /// model `profile add` suggests, and the most every model that takes adaptive thinking accepts;
 /// 32000 otherwise, raised to twice the budget under budgeted thinking when that is more. Claude
-/// Code reads the figure off a per-model catalog, which says the same for the rest of the 5.5
+/// Code reads the figure off a per-model catalog, which in 2.1.334 says the same for the 5.5
 /// line, Fable 5.2 and Mythos 5.2 and 64000 for the rest of the line-up;
 /// Meka carries one figure rather than that catalog, and the profile's `max_output_tokens` is
 /// where a user states another. The API requires the field, so omitting it is not a way to ask
@@ -244,10 +244,10 @@ pub(super) fn model_supports_effort(model: &str) -> bool {
 /// The effort `claude-subscription` sends when the profile configures none.
 ///
 /// Claude Code reads a per-model `default_effort` out of a table bundled in its binary and clamps
-/// it to what that model accepts. `medium` is the 2.1.334 table's figure for Opus 5.5, the model
-/// `profile add` suggests, and for the rest of the 5.5 line, Fable 5.2 and Mythos 5.2; Opus 4.7
-/// says `xhigh`, the other entries say `high`, and `high` is what Claude Code falls back to for a
-/// model the table gives none.
+/// it to what that model accepts. `medium` is what 2.1.357 sends for Opus 5.6, the model `profile
+/// add` suggests, and for Sonnet 5.6 (wire captures), and the 2.1.334 table's figure for the 5.5
+/// line, Fable 5.2 and Mythos 5.2; Opus 4.7 says `xhigh`, the other entries say `high`, and `high`
+/// is what Claude Code falls back to for a model the table gives none.
 ///
 /// One constant, and deliberately not a transcription of that table. A per-model figure would be a
 /// fact about someone else's data that goes stale on their release schedule with nothing in the
@@ -259,18 +259,21 @@ pub(super) const DEFAULT_EFFORT: &str = "medium";
 /// Whether a Claude model takes Claude Code's per-turn effort statements (the
 /// `per-turn-control-2026-07-01` beta).
 ///
-/// An **allowlist**, because that is the direction Claude Code 2.1.334's own gate points: it
-/// reads the `per_turn_effort` capability off the model catalog bundled in its binary, and a
-/// model the catalog does not list gets nothing. The catalog grants it to Opus 5.5, Sonnet 5.5,
-/// Haiku 5.5, Fable 5.1, Fable 5.2 and Mythos 5.2 alone, so an unrecognized name, which in
-/// practice means one newer than this list, resolves to `false` and the beta is omitted, which
-/// every model tolerates.
+/// An **allowlist**, because that is the direction Claude Code's own gate points: it reads the
+/// `per_turn_effort` capability off the model catalog bundled in its binary, and a model the
+/// catalog does not list gets nothing. The 2.1.334 catalog grants it to Opus 5.5, Sonnet 5.5,
+/// Haiku 5.5, Fable 5.1, Fable 5.2 and Mythos 5.2, and the 2.1.357 captures show the beta on the
+/// two models that release adds, Opus 5.6 and Sonnet 5.6. An unrecognized name, which in practice
+/// means one newer than this list, resolves to `false` and the beta is omitted, which every model
+/// tolerates.
 pub(super) fn model_supports_per_turn_effort(model: &str) -> bool {
     let lower = model.to_ascii_lowercase();
     let Some(version) = parse_model_version(&lower) else {
         return false;
     };
-    if lower.contains("opus") || lower.contains("sonnet") || lower.contains("haiku") {
+    if lower.contains("opus") || lower.contains("sonnet") {
+        matches!(version, (5, 5) | (5, 6))
+    } else if lower.contains("haiku") {
         version == (5, 5)
     } else if lower.contains("fable") {
         matches!(version, (5, 1) | (5, 2))

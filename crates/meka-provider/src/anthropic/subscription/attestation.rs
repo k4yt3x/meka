@@ -20,7 +20,12 @@ use uuid::Uuid;
 
 /// Claude Code version whose wire this module mirrors. A bump is verified against a capture of
 /// the real client first, because the server rejects a version too old for a new model.
-pub(super) const CC_VERSION: &str = "2.1.334";
+pub(super) const CC_VERSION: &str = "2.1.357";
+
+/// What Claude Code's interactive CLI names itself as: in its user agent and the billing header
+/// always, and in `metadata.user_id` on every request of a signed-in 2.1.357, where a flag the
+/// server hands the client turns it on.
+pub(super) const CC_ENTRYPOINT: &str = "cli";
 
 /// Fingerprint salt. `MHE` in the shipped 2.1.241 binary, present unchanged in 2.1.263.
 const FINGERPRINT_SALT: &str = "59cf53e54c78";
@@ -83,7 +88,7 @@ fn compute_fingerprint_from_messages(messages: &[Message]) -> String {
 /// real attestation by [`patch_request_body`] after serialization.
 ///
 /// The optional segments follow in the order Claude Code's builder emits them (2.1.241 through
-/// 2.1.334, verified against wire captures): `cch`, then `cc_workload`, `cc_is_subagent`,
+/// 2.1.357, verified against wire captures): `cch`, then `cc_workload`, `cc_is_subagent`,
 /// `cc_prev_req`, `cc_prompt_id`, `cc_turn_origin`, since 2.1.284 the pair `cc_prompt_index`
 /// and `cc_turn_index`, which go together or not at all, and since 2.1.322 `cc_prev_msg` and the
 /// pair `cc_prev_prompt_index` and `cc_prev_turn_index`, which name the response before a
@@ -138,9 +143,10 @@ pub(super) fn generate_billing_header(
         })
         .unwrap_or_default();
     format!(
-        "x-anthropic-billing-header: cc_version={}.{}; cc_entrypoint=cli; cch=00000;{}{}{}{}{}{}{}",
+        "x-anthropic-billing-header: cc_version={}.{}; cc_entrypoint={}; cch=00000;{}{}{}{}{}{}{}",
         CC_VERSION,
         compute_fingerprint_from_messages(messages),
+        CC_ENTRYPOINT,
         subagent,
         previous_request,
         prompt,
@@ -609,7 +615,7 @@ pub(super) fn patch_request_body(body_json: &str) -> Result<String> {
 
 /// Builds the User-Agent string matching claude-code's format.
 fn claude_user_agent() -> String {
-    format!("claude-cli/{CC_VERSION} (external, cli)")
+    format!("claude-cli/{CC_VERSION} (external, {CC_ENTRYPOINT})")
 }
 
 /// Stainless SDK / runtime versions. Must match the release corresponding to `CC_VERSION`. Values
@@ -645,7 +651,7 @@ fn stainless_os() -> &'static str {
 /// Applies all HTTP headers Claude Code sends, in the order it sends them.
 ///
 /// The order is not cosmetic: HTTP/2 preserves it, so it is as much a client signature as the
-/// values are. What the 2.1.241 through 2.1.334 wire captures show is the Stainless SDK's
+/// values are. What the 2.1.241 through 2.1.357 wire captures show is the Stainless SDK's
 /// `Headers` object serialized in a case-sensitive sort (uppercase before lowercase), then the
 /// transport's own `Connection` / `Host` / `Accept-Encoding` / `Content-Length` after it.
 /// `reqwest`'s `HeaderMap` iterates in insertion order, so inserting in that order reproduces it.
@@ -707,24 +713,24 @@ pub(super) fn apply_headers(
         .header("Accept-Encoding", SDK_ACCEPT_ENCODING)
 }
 
-/// The encodings Claude Code 2.1.334's API client offers on a completion, each one the client
+/// The encodings Claude Code 2.1.357's API client offers on a completion, each one the client
 /// Meka builds decodes: an answer in an encoding a request offered and its client cannot read is
 /// a reply lost.
 pub(super) const SDK_ACCEPT_ENCODING: &str = "gzip, deflate, br, zstd";
 
-/// What Claude Code 2.1.334's HTTP library puts on every request made through it, the token
+/// What Claude Code 2.1.357's HTTP library puts on every request made through it, the token
 /// endpoint's and the account reads': the library's own `Accept` and the encodings it decodes.
 /// These go through axios over the Node HTTP adapter, not through the Stainless SDK a completion
-/// uses, so they carry none of [`apply_headers`]' set (2.1.334 token capture).
+/// uses, so they carry none of [`apply_headers`]' set (2.1.357 token capture).
 const HTTP_LIBRARY_ACCEPT: &str = "application/json, text/plain, */*";
 /// The library's `gzip, compress, deflate, br` less `compress`, which Meka does not decode: an
 /// answer in an encoding the request offered and the client cannot read is a granted token lost.
 pub(super) const HTTP_LIBRARY_ACCEPT_ENCODING: &str = "gzip, deflate, br";
-/// The user agent of that library, which Claude Code 2.1.334 leaves on the requests to its token
+/// The user agent of that library, which Claude Code 2.1.357 leaves on the requests to its token
 /// endpoint and replaces on every other. Moves with the client, like the Stainless versions.
 const HTTP_LIBRARY_USER_AGENT: &str = "axios/1.15.2";
 
-/// The headers Claude Code 2.1.334 sends to its token endpoint, on a login's code exchange and on
+/// The headers Claude Code 2.1.357 sends to its token endpoint, on a login's code exchange and on
 /// a refresh alike, in its order.
 pub fn apply_token_headers(request: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
     request
@@ -734,7 +740,7 @@ pub fn apply_token_headers(request: reqwest::RequestBuilder) -> reqwest::Request
         .header("Accept-Encoding", HTTP_LIBRARY_ACCEPT_ENCODING)
 }
 
-/// A refresh's body, in Claude Code 2.1.334's key order.
+/// A refresh's body, in Claude Code 2.1.357's key order.
 #[derive(serde::Serialize)]
 pub(super) struct RefreshRequest<'a> {
     pub(super) grant_type: &'static str,
@@ -744,7 +750,7 @@ pub(super) struct RefreshRequest<'a> {
     pub(super) scope: Option<&'a str>,
 }
 
-/// An account read Claude Code 2.1.334 makes, each with the headers its capture shows: the client
+/// An account read Claude Code 2.1.357 makes, each with the headers its capture shows: the client
 /// words the four differently, and none of them as it words a completion.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum AccountRead {
@@ -800,7 +806,7 @@ impl AccountRead {
     }
 }
 
-/// The headers Claude Code 2.1.334 adds about the request itself, in the sorted position the
+/// The headers Claude Code 2.1.357 adds about the request itself, in the sorted position the
 /// captures show them: `x-cc-*`, then `x-claude-1p-request-class`, then `x-claude-code-*`, each
 /// group alphabetical. Two facts go out twice because Claude Code keeps a first-party name and a
 /// gateway-hint name for each and sends both to Anthropic.

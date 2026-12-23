@@ -61,7 +61,7 @@ base_url = "http://localhost:11434/v1"
 
 [profiles.work]
 account = "claude"
-model   = "claude-opus-5-5"
+model   = "claude-opus-5-6"
 
 [profiles.fast]
 account        = "claude"
@@ -277,7 +277,7 @@ says so.
 
 The model identifier to send to the provider, forwarded verbatim. Optional in the file, but a session cannot run without one: a profile that names no model is refused by name when a session tries to run on it. Meka does not gate which strings are valid, so an OpenAI-compatible endpoint accepts whatever that server exposes. `google-ai-subscription` is the exception: it reads the account's roster before a profile's first request and refuses an id the roster does not list, naming the ones it does.
 
-`meka profile add` suggests `claude-opus-5-5` for a profile on a Claude account, `gpt-6-astra` for one on an OpenAI account, `gemini-4-neon` on `gemini-interactions` and `gemini-4-neon-high` on `google-ai-subscription`. For the current line-ups, see [Anthropic's models overview](https://docs.claude.com/en/docs/about-claude/models/overview) and [OpenAI's models overview](https://platform.openai.com/docs/models); naming them here would go stale on someone else's schedule.
+`meka profile add` suggests `claude-opus-5-6` for a profile on a Claude account, `gpt-6.3-astra` for one on an OpenAI account, `gemini-4-neon` on `gemini-interactions` and `gemini-4-neon-high` on `google-ai-subscription`: each is the model its vendor's own agent client (Claude Code, Codex, the Antigravity CLI) starts a subscriber on. For the current line-ups, see [Anthropic's models overview](https://docs.claude.com/en/docs/about-claude/models/overview) and [OpenAI's models overview](https://platform.openai.com/docs/models); naming them here would go stale on someone else's schedule.
 
 Change it with `meka profile set <name> model <value>`.
 
@@ -292,12 +292,12 @@ Each entry must name another configured profile, once. `meka profile remove` ref
 ```toml
 [profiles.main]
 account   = "anthropic"
-model     = "claude-opus-5-5"
+model     = "claude-opus-5-6"
 fallbacks = ["backup"]
 
 [profiles.backup]
 account = "openrouter"
-model   = "anthropic/claude-sonnet-4-5"
+model   = "anthropic/claude-sonnet-4.5"
 ```
 
 Change it with `meka profile set <name> fallbacks backup,last-resort` (comma-separated), or `--unset` to remove it. `meka profile add` takes `--fallback <name>`, repeatable.
@@ -329,7 +329,7 @@ Override the per-request output (completion) token cap. When unset, each backend
 | `google-ai-subscription` | the cap the account's roster states for the model |
 | Every other backend | the endpoint's own |
 
-The Claude figures are Meka's own defaults for the two Anthropic backends. The adaptive one is what Claude Code 2.1.334 sends for Opus 5.5, the model `meka profile add` suggests, and the most any model that takes adaptive thinking accepts; Claude Code's per-model catalog says the same for Sonnet 5.5, Haiku 5.5, Fable 5.2 and Mythos 5.2 and 64000 for the rest of the line-up, and stating a figure here replaces the default. The OpenAI backends and `gemini-interactions` send no cap unless the profile states one, because each reaches whatever `base_url` names and the endpoint's default is that endpoint's fact. `google-ai-subscription` sends the cap the account's roster states for the model, as the Antigravity CLI does on every request, and a figure stated here replaces it.
+The Claude figures are Meka's own defaults for the two Anthropic backends. The adaptive one is what Claude Code 2.1.357 sends for Opus 5.6, the model `meka profile add` suggests, and the most any model that takes adaptive thinking accepts; it sends the same for Sonnet 5.6, and its per-model catalog says the same for the 5.5 line, Fable 5.2 and Mythos 5.2 and 64000 for the rest of the line-up, and stating a figure here replaces the default. The OpenAI backends and `gemini-interactions` send no cap unless the profile states one, because each reaches whatever `base_url` names and the endpoint's default is that endpoint's fact. `google-ai-subscription` sends the cap the account's roster states for the model, as the Antigravity CLI does on every request, and a figure stated here replaces it.
 
 Some endpoints hold the cap back from the context window on every request and reject one whose input and cap together exceed it: OpenRouter does, and so do Claude models before 4.5. A cap near the window's size leaves the conversation little room there, so on such an endpoint a model catalog's maximum output, which is the most it accepts beside an empty prompt, does not belong here; leave the key unset unless replies are cut short. When an endpoint rejects a request as too long while the conversation is under [`context_ceiling_percent`](#sessioncontext_ceiling_percent) and the cap is what takes it past `context_window`, the turn fails naming this key instead of compacting.
 
@@ -369,7 +369,7 @@ max_request_bytes = 8388608
 
 One knob for reasoning effort across every backend that has a field for one: Claude sends it as `output_config.effort` (`claude-subscription` under the `effort-2025-11-24` beta, `anthropic-messages` directly), `openai-chat-completions` as `reasoning_effort` (with `max_completion_tokens` for the output cap), the two Responses backends as `reasoning.effort` (with `max_output_tokens`), and `gemini-interactions` as `generation_config.thinking_level` (with `generation_config.max_output_tokens`). `google-ai-subscription` has none: a model id there carries its tier (`gemini-4-neon-high`), so `meka profile add` and `meka profile set` refuse the key on such a profile, and one written by hand is reported at startup and never sent.
 
-**When unset the field is omitted, and the provider applies its own default. `claude-subscription` is the exception: it sends `medium`, Claude Code's default for Opus 5.5.** That is the point of leaving it unset: effort is a request parameter the provider owns, and omitting it is how you ask for whatever that provider considers right. Meka picks no tier of its own, because it cannot know which tiers a given endpoint implements: `anthropic-messages` and `openai-chat-completions` reach any compatible server, including local ones serving weights that never had a reasoning knob, and a tier the backend doesn't implement is a rejected request rather than a graceful ignore.
+**When unset the field is omitted, and the provider applies its own default. `claude-subscription` is the exception: it sends `medium`, Claude Code's default for Opus 5.6.** That is the point of leaving it unset: effort is a request parameter the provider owns, and omitting it is how you ask for whatever that provider considers right. Meka picks no tier of its own, because it cannot know which tiers a given endpoint implements: `anthropic-messages` and `openai-chat-completions` reach any compatible server, including local ones serving weights that never had a reasoning knob, and a tier the backend doesn't implement is a rejected request rather than a graceful ignore.
 
 An explicit value is absolute: sent verbatim (trimmed and lowercased), with no validation or clamping, whatever model it is aimed at. You own correctness for your model and endpoint; an invalid value is rejected by the API. A blank value reads as unset.
 
@@ -444,7 +444,7 @@ setting that decides which tools are deferred at all.
 ```toml
 [profiles.claude-via-openrouter]
 account        = "openrouter"
-model          = "anthropic/claude-opus-5-5"
+model          = "anthropic/claude-opus-5.6"
 deferred_tools = "native"
 
 [profiles.local]

@@ -55,15 +55,15 @@ Add an account with `meka account add`, then a profile on it with `meka profile 
 
 ```bash
 meka account add claude --backend claude-subscription
-meka profile add work --account claude --model claude-opus-5-5
+meka profile add work --account claude --model claude-opus-5-6
 ```
 
 An account is a backend, an endpoint and a login. A profile is an account plus a model, so one login can serve several models. Add several and switch with `meka profile use <name>` or `--profile <name>`. For an OpenAI-compatible endpoint like OpenRouter, set `--base-url` on the account:
 
 ```bash
 meka account add openrouter --backend openai-chat-completions --base-url https://openrouter.ai/api/v1
-meka profile add opus --account openrouter --model anthropic/claude-opus-5.5
-meka profile add astra --account openrouter --model openai/gpt-6-astra
+meka profile add opus --account openrouter --model anthropic/claude-opus-5.6
+meka profile add astra --account openrouter --model openai/gpt-6.3-astra
 ```
 
 Run `meka` and start typing. Press Shift+Tab to cycle permissions (none, read, workspace, unrestricted).

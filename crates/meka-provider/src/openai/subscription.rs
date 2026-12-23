@@ -42,7 +42,7 @@ pub const ORIGINATOR: &str = "codex_cli_rs";
 
 /// The Codex CLI release whose user agent Meka's requests carry, moved to the current release at
 /// each parity check against the reference client.
-const CODEX_VERSION: &str = "0.173.0";
+const CODEX_VERSION: &str = "0.180.0";
 
 /// Codex CLI's user agent for this machine, worked out once as Codex works it out, since reading
 /// the operating system can start a process.
@@ -264,7 +264,7 @@ impl ChatGptSubscriptionProvider {
     /// GET one of the account endpoints (usage, profile) as text, with the one retry after a 401
     /// that a completion gets. `what` names the call in a transport error and in a refused status.
     ///
-    /// Not `apply_headers`: Codex 0.173.0 makes these reads through its backend client, which
+    /// Not `apply_headers`: Codex 0.180.0 makes these reads through its backend client, which
     /// names the user agent, the token and the account, in that order, and nothing else, the
     /// originator a completion carries included.
     async fn fetch_json_endpoint(&self, url: String, what: &str) -> Result<String> {
@@ -327,7 +327,7 @@ impl ChatGptSubscriptionProvider {
     ) -> Result<AuthCredential> {
         tracing::info!("refreshing Codex OAuth token");
 
-        /// The refresh's body as Codex 0.173.0 sends it: its members in name order, with why the
+        /// The refresh's body as Codex 0.180.0 sends it: its members in name order, with why the
         /// client refreshes.
         #[derive(serde::Serialize)]
         struct RefreshRequest<'a> {

@@ -331,6 +331,7 @@ async fn a_closed_input_parks_the_paste_while_a_listener_may_answer() {
         authorization_url: String::new(),
         code_verifier: String::new(),
         state: "s".to_string(),
+        url_carries_state: true,
         client_id: String::new(),
         token_url: String::new(),
         redirect_uri: String::new(),
@@ -786,8 +787,8 @@ fn token_response_without_account_is_none() {
 fn build_authorize_url_contains_params() {
     let url = build_authorize_url("cid", "challenge", "state").unwrap();
     assert!(url.starts_with(AUTHORIZE_URL));
-    // The scope set as Claude Code 2.1.334 sends it, read off its own sign-in link: the same
-    // names in the same order, so a login is indistinguishable from the first-party client's.
+    // The scope set as Claude Code 2.1.357's long sign-in link lists it: the same names in the
+    // same order.
     assert!(
         url.contains(
             "scope=org%3Acreate_api_key+user%3Aprofile+user%3Ainference+user%3Asessions%3Aclaude_code+user%3Amcp_servers+user%3Afile_upload+user%3Aplugins+user%3Aprivacy_consents%3Awrite+org%3Adesktop_config&"
@@ -798,6 +799,97 @@ fn build_authorize_url_contains_params() {
     assert!(url.contains("code_challenge=challenge"));
     assert!(url.contains("state=state"));
     assert!(url.contains("code_challenge_method=S256"));
+}
+
+/// The short sign-in link is the one Claude Code 2.1.357 printed in a sandboxed login, for the
+/// challenge it printed it with: two base-64 digits, the high one first, with the bit of each
+/// scope Meka asks for set and the bits of the two the table names between them clear.
+#[test]
+fn the_short_sign_in_link_is_the_one_claude_code_prints() {
+    assert_eq!(
+        build_short_authorize_url("sjPFWNH8ixNouYbbL3mHf9-mysulEtpTpLgg4o3bUh4"),
+        "https://claude.ai/oauth/authorize?z-sjPFWNH8ixNouYbbL3mHf9-mysulEtpTpLgg4o3bUh4"
+    );
+}
+
+/// A Claude login's paste is read as Claude Code reads one: the two halves of `code#state`, and
+/// what a person pastes by mistake refused with what to paste, so it is never spent on the
+/// exchange. Anything after a second `#` is no part of either half.
+#[test]
+fn a_claude_paste_is_the_code_and_the_state_or_refused_with_what_to_paste() {
+    let login = BrowserLogin::begin(&terms_of(config::Backend::ClaudeSubscription))
+        .expect("the login begins");
+    for pasted in ["  abc#xyz \n", "abc#xyz#more"] {
+        assert_eq!(
+            login.parse_pasted(pasted).expect("both halves"),
+            ("abc".to_string(), Some("xyz".to_string())),
+            "{pasted}"
+        );
+    }
+    const WEB: &str = "that is a web address, not the code; paste the code the sign-in page shows";
+    const VERIFICATION: &str = "that looks like a verification code; enter it in the browser, \
+                                then paste the code its last page shows";
+    const PARTIAL: &str =
+        "that is not the whole code; copy all of it, the '#' in the middle included";
+    for (pasted, refusal) in [
+        ("https://claude.ai/oauth/authorize?z-abc", WEB),
+        ("HTTP://localhost:1455/callback?code=a#b", WEB),
+        ("claude.ai/magic-link#token", WEB),
+        ("1234", VERIFICATION),
+        ("123 456", VERIFICATION),
+        ("1234-5678-90", VERIFICATION),
+        ("abc", PARTIAL),
+        ("abc#", PARTIAL),
+        ("#xyz", PARTIAL),
+        ("123", PARTIAL),
+        ("12345678901", PARTIAL),
+    ] {
+        assert_eq!(
+            login.parse_pasted(pasted).expect_err("refused").to_string(),
+            refusal,
+            "{pasted}"
+        );
+    }
+}
+
+/// A login holds the state the browser brings back against its own wherever its link carried
+/// one, which is every link but the short one. A Claude login opens that on Claude Code's own
+/// client, whether the account states that client or leaves it out, and there the state
+/// Anthropic's page shows beside the code is the server's own, so the code is taken under any. An
+/// account with another `client_id` gets the long link, which carries the login's state.
+#[test]
+fn a_login_holds_a_state_against_its_own_wherever_its_link_carried_one() {
+    let claude = config::Backend::ClaudeSubscription;
+    for (backend, client_id, carries_state) in [
+        (claude, None, false),
+        (claude, Some(DEFAULT_CLAUDE_SUBSCRIPTION_CLIENT_ID), false),
+        (claude, Some("cid-test"), true),
+        (config::Backend::ChatGptSubscription, None, true),
+        (config::Backend::GoogleAiSubscription, None, true),
+    ] {
+        let login = BrowserLogin::begin(
+            &LoginTerms::of(&config::AccountConfig {
+                backend: backend.name().to_string(),
+                client_id: client_id.map(str::to_string),
+                ..config::AccountConfig::default()
+            })
+            .expect("a backend"),
+        )
+        .expect("the login begins");
+        let url = login.authorization_url.as_str();
+        let case = format!("{backend} {client_id:?}: {url}");
+        assert_eq!(
+            url.contains(&format!("state={}", login.state)),
+            carries_state,
+            "{case}"
+        );
+        assert!(login.state_matches(&login.state), "{case}");
+        assert_eq!(
+            login.state_matches("another-login-s"),
+            !carries_state,
+            "{case}"
+        );
+    }
 }
 
 /// A callback under another login's state, a stale tab or another login's browser, is
@@ -903,7 +995,7 @@ async fn the_loopback_listener_waits_past_an_idle_connection_and_a_stateless_err
     assert_eq!(code, "c2");
 }
 
-/// The sign-in link is Codex 0.173.0's own, its parameters in the order the client lists them.
+/// The sign-in link is Codex 0.180.0's own, its parameters in the order the client lists them.
 #[test]
 fn the_codex_authorize_url_is_the_clients_own() {
     let url = build_codex_authorize_url(
@@ -923,7 +1015,7 @@ fn the_codex_authorize_url_is_the_clients_own() {
     );
 }
 
-/// A Codex login's code exchange is the form Codex 0.173.0 posts, as its capture shows it: the
+/// A Codex login's code exchange is the form Codex 0.180.0 posts, as its capture shows it: the
 /// members in the client's order, encoded as a form encodes them.
 #[tokio::test]
 async fn a_codex_code_exchange_is_worded_as_codex_words_it() {
@@ -1192,7 +1284,7 @@ async fn a_claude_login_records_the_scopes_it_was_granted() {
     }
 }
 
-/// A login's code exchange is the request Claude Code 2.1.334 sends its token endpoint, as its
+/// A login's code exchange is the request Claude Code 2.1.357 sends its token endpoint, as its
 /// capture shows it: the body's members in the client's order, under the headers of the HTTP
 /// library the client reaches that endpoint with, its encodings less the `compress` Meka does not
 /// decode.

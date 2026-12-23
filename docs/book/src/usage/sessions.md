@@ -185,7 +185,7 @@ other profiles to serve a turn from when it cannot, in order, with
 ```toml
 [profiles.main]
 account   = "anthropic"
-model     = "claude-opus-5-5"
+model     = "claude-opus-5-6"
 fallbacks = ["backup"]
 ```
 

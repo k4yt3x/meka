@@ -40,7 +40,7 @@ login.
 
 | Command | Action |
 |---|---|
-| `meka profile add <name> [--account A] [--model M] [...]` | Add a profile. Prompts for the account and model when not flagged (a sole account is offered as the default; the model prompt offers `claude-opus-5-5` on a Claude account, `gpt-6-astra` on an OpenAI one, `gemini-4-neon` on `gemini-interactions` and `gemini-4-neon-high` on `google-ai-subscription`), then offers an optional advanced step covering thinking, context window and effort, each where the backend reads it, plus the thinking budget if you answer `budgeted`. Every other [profile field](../configuration/config-file.md#profile-fields) has a flag writing the key of the same name: `--context-window`, `--max-output-tokens`, `--max-request-bytes`, `--effort`, `--vision`, `--deferred-tools`, `--thinking`, `--thinking-budget`, `--cache-control`, `--thinking-display <DISPLAY>`, `--encrypted-reasoning`, `--reasoning-summary` and `--cyber-access-program`; `--fallback <name>`, repeatable, adds to `fallbacks`, and `--parameter <field>=<value>`, repeatable, writes one of the [`parameters`](../configuration/config-file.md#parameters), so one non-interactive command can create a profile of any shape. An unflagged setting is left out of the profile so its documented default applies. Writes `default_profile` only when a second profile joins a sole one, naming the one that was alone. |
+| `meka profile add <name> [--account A] [--model M] [...]` | Add a profile. Prompts for the account and model when not flagged (a sole account is offered as the default; the model prompt offers `claude-opus-5-6` on a Claude account, `gpt-6.3-astra` on an OpenAI one, `gemini-4-neon` on `gemini-interactions` and `gemini-4-neon-high` on `google-ai-subscription`), then offers an optional advanced step covering thinking, context window and effort, each where the backend reads it, plus the thinking budget if you answer `budgeted`. Every other [profile field](../configuration/config-file.md#profile-fields) has a flag writing the key of the same name: `--context-window`, `--max-output-tokens`, `--max-request-bytes`, `--effort`, `--vision`, `--deferred-tools`, `--thinking`, `--thinking-budget`, `--cache-control`, `--thinking-display <DISPLAY>`, `--encrypted-reasoning`, `--reasoning-summary` and `--cyber-access-program`; `--fallback <name>`, repeatable, adds to `fallbacks`, and `--parameter <field>=<value>`, repeatable, writes one of the [`parameters`](../configuration/config-file.md#parameters), so one non-interactive command can create a profile of any shape. An unflagged setting is left out of the profile so its documented default applies. Writes `default_profile` only when a second profile joins a sole one, naming the one that was alone. |
 | `meka profile list` | List configured profiles with account, backend, model and the default marker; `--format json` prints the same as one document. Names any profile whose account is not configured. |
 | `meka profile set <name> <key> <value>` | Change one setting on an existing profile, in place. `--unset` in place of the value removes the key instead. See [Changing one setting](#changing-one-setting). |
 | `meka profile use <name>` | Set `default_profile` to this profile. |
@@ -64,7 +64,7 @@ and there is one shape to read rather than one per history. Comments move with t
 annotated profile stays annotated.
 
 ```console
-$ meka profile set work model claude-opus-5-5
+$ meka profile set work model claude-opus-5-6
 $ meka profile set work context_window 200000
 $ meka profile set work effort --unset
 ```
@@ -199,7 +199,7 @@ names the model.
 ```console
 $ meka account add anthropic --backend claude-subscription
 # Prints the OAuth login URL for you to open, then stores the token in the store.
-$ meka profile add work --account anthropic --model claude-opus-5-5
+$ meka profile add work --account anthropic --model claude-opus-5-6
 ```
 
 ### `anthropic-messages`
@@ -207,7 +207,7 @@ $ meka profile add work --account anthropic --model claude-opus-5-5
 ```console
 $ meka account add anthropic --backend anthropic-messages
 # Prompts for your Anthropic API key (sk-ant-api03-...).
-$ meka profile add work --account anthropic --model claude-opus-5-5
+$ meka profile add work --account anthropic --model claude-opus-5-6
 ```
 
 ### `openai-chat-completions`
@@ -215,7 +215,7 @@ $ meka profile add work --account anthropic --model claude-opus-5-5
 ```console
 $ meka account add openai --backend openai-chat-completions
 # Prompts for your OpenAI API key (sk-...).
-$ meka profile add work --account openai --model gpt-6-astra
+$ meka profile add work --account openai --model gpt-6.3-astra
 ```
 
 ### `openai-responses`
@@ -224,7 +224,7 @@ $ meka profile add work --account openai --model gpt-6-astra
 $ meka account add openai --backend openai-responses
 # Prompts for your OpenAI API key (sk-...). Same key as openai-chat-completions,
 # newer protocol; also reaches Ollama, vLLM, LM Studio and OpenRouter.
-$ meka profile add work --account openai --model gpt-6-astra
+$ meka profile add work --account openai --model gpt-6.3-astra
 ```
 
 ### `chatgpt-subscription`
@@ -232,7 +232,7 @@ $ meka profile add work --account openai --model gpt-6-astra
 ```console
 $ meka account add chatgpt --backend chatgpt-subscription
 # Prints the ChatGPT OAuth login URL for you to open.
-$ meka profile add work --account chatgpt --model gpt-6-astra
+$ meka profile add work --account chatgpt --model gpt-6.3-astra
 ```
 
 ### `gemini-interactions`
@@ -268,5 +268,5 @@ $ meka account add openrouter --backend openai-chat-completions \
     --base-url https://openrouter.ai/api/v1
 # Prompts for your OpenRouter key (sk-or-...).
 $ meka profile add sonnet --account openrouter --model anthropic/claude-sonnet-5.5
-$ meka profile add gpt --account openrouter --model openai/gpt-6-astra
+$ meka profile add gpt --account openrouter --model openai/gpt-6.3-astra
 ```

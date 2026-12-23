@@ -895,7 +895,7 @@ async fn what_the_codex_token_endpoint_answered_decides_whether_a_refresh_is_ret
     }
 }
 
-/// A refresh is the request Codex 0.173.0 sends its token endpoint, as its capture shows it: under
+/// A refresh is the request Codex 0.180.0 sends its token endpoint, as its capture shows it: under
 /// the client's originator and user agent, the body's members in name order with why the client
 /// refreshes, which is an expiry coming due or, after a 401, the recovery from it. It names no
 /// scope, as Codex names none.
@@ -963,7 +963,7 @@ async fn a_refresh_is_worded_as_codex_words_it() {
     }
 }
 
-/// An account read is the request Codex 0.173.0's backend client makes: the user agent, the
+/// An account read is the request Codex 0.180.0's backend client makes: the user agent, the
 /// token and the account, in the client's order, and nothing a completion adds.
 #[tokio::test]
 async fn an_account_read_is_worded_as_codex_words_it() {

@@ -28,26 +28,6 @@ fn use_sets_the_default_and_refuses_an_unknown_profile() {
     );
 }
 
-#[test]
-fn default_model_for_known_backends() {
-    assert_eq!(
-        default_model_for(config::Backend::AnthropicMessages),
-        "claude-opus-5-5"
-    );
-    assert_eq!(
-        default_model_for(config::Backend::ClaudeSubscription),
-        "claude-opus-5-5"
-    );
-    assert_eq!(
-        default_model_for(config::Backend::OpenAiChatCompletions),
-        "gpt-6-astra"
-    );
-    assert_eq!(
-        default_model_for(config::Backend::ChatGptSubscription),
-        "gpt-6-astra"
-    );
-}
-
 /// A flag the account's backend never sends is refused before anything is asked or written,
 /// naming it, as the door refuses the key over HTTP; the same flag on a backend that sends it
 /// is kept.

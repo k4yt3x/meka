@@ -50,7 +50,7 @@ const CC_IDENTITY_NOTE: &str = "The identity line above is what this API require
 /// The window at which a profile asks for the 1M-context beta.
 const CONTEXT_1M_TOKENS: u64 = 1_000_000;
 
-/// The scopes Claude Code 2.1.334 names on every refresh, in its order.
+/// The scopes Claude Code 2.1.357 names on every refresh, in its order.
 const REFRESH_SCOPES: [&str; 6] = [
     "user:profile",
     "user:inference",
@@ -67,7 +67,7 @@ const REFRESH_SCOPES_WHEN_HELD: [&str; 3] = [
 ];
 
 /// The scope each request of a refresh names, in turn, for a token recorded as carrying `held`:
-/// what Claude Code 2.1.334 asks for, then what to ask for when the issuer refuses that.
+/// what Claude Code 2.1.357 asks for, then what to ask for when the issuer refuses that.
 ///
 /// A token issued to the client's own id asks for the client's set whatever it carries, as the
 /// client does for every credential it refreshes: [`REFRESH_SCOPES`], then those of
@@ -259,8 +259,8 @@ impl ClaudeSubscriptionProvider {
         self.resolved_effort.is_some()
     }
 
-    /// Mirrors Claude Code 2.1.334's beta assembly for a first-party OAuth turn, validated against
-    /// captures of its interactive CLI on Opus 5.5 with tools and thinking on: fourteen betas in
+    /// Mirrors Claude Code 2.1.357's beta assembly for a first-party OAuth turn, validated against
+    /// captures of its interactive CLI on Opus 5.6 with tools and thinking on: fourteen betas in
     /// this order on a turn, the same less one and plus one on a compaction, a worker's request
     /// without the hour-long cache's.
     ///
@@ -570,6 +570,7 @@ impl ClaudeSubscriptionProvider {
             "device_id": self.device_id,
             "account_uuid": self.account_uuid,
             "session_id": session_id_of(attribution),
+            "cc_entrypoint": attestation::CC_ENTRYPOINT,
         })
         .to_string();
 

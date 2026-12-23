@@ -192,16 +192,19 @@ fn prompt_account(config_file: &config::ConfigFile) -> anyhow::Result<String> {
     }
 }
 
-/// Default model offered at the `profile add` prompt for a given backend. The user can override it
-/// by typing a different name; an empty entry accepts the default.
+/// The model the `profile add` prompt offers on `backend`, which an empty entry takes: the one the
+/// vendor's own agent client starts a paying subscriber on, under the id the backend's endpoint
+/// knows it by. Read again at each parity check: the model Claude Code runs when none is chosen,
+/// the first entry of Codex's bundled catalog, and the `defaultAgentModelId` of the roster the
+/// Antigravity CLI is handed.
 fn default_model_for(backend: config::Backend) -> &'static str {
     match backend {
         config::Backend::AnthropicMessages | config::Backend::ClaudeSubscription => {
-            "claude-opus-5-5"
+            "claude-opus-5-6"
         }
         config::Backend::OpenAiChatCompletions
         | config::Backend::OpenAiResponses
-        | config::Backend::ChatGptSubscription => "gpt-6-astra",
+        | config::Backend::ChatGptSubscription => "gpt-6.3-astra",
         config::Backend::GeminiInteractions => "gemini-4-neon",
         config::Backend::GoogleAiSubscription => "gemini-4-neon-high",
     }

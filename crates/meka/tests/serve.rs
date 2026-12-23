@@ -25955,6 +25955,101 @@ fn an_account_login_is_not_begun_on_an_unusable_base_url() {
     assert!(body.get("authorization_url").is_none(), "{body}");
 }
 
+/// A `claude-subscription` login on Claude Code's own client is begun with the short sign-in link
+/// Claude Code prints, which carries the challenge and no state. The page then shows a state the
+/// server made beside the code, so the paste is taken whatever state it ends in, and the code is
+/// exchanged under the state the login minted and the verifier the link's challenge is the hash
+/// of, which is all that ties the code to this login. A paste that is no code, the link itself,
+/// is refused ahead of the exchange and leaves the login pending.
+#[test]
+fn a_claude_login_on_the_default_client_opens_the_short_link() {
+    use base64::Engine as _;
+    use sha2::Digest as _;
+
+    let (token_url, exchanges) = spawn_token_endpoint(
+        r#"{"access_token":"at-1","refresh_token":"rt-1","expires_in":3600,"account":{"uuid":"acct-uuid"}}"#,
+    );
+    let harness = ServeTestHarness::spawn_bare("", "", mock_simple_turn(), "sk_test_token", &[
+        "config:r", "config:w",
+    ]);
+    let send = |method, path: &str, body| installation_send(&harness, method, path, body);
+    let (status, body) = send(
+        reqwest::Method::POST,
+        "/v1/accounts",
+        Some(
+            serde_json::json!({"name": "claude", "backend": "claude-subscription", "oauth_token_url": token_url}),
+        ),
+    );
+    assert_eq!(status, 201, "{body}");
+    let (status, started) = send(
+        reqwest::Method::POST,
+        "/v1/accounts/claude/login",
+        Some(serde_json::json!({})),
+    );
+    assert_eq!(status, 202, "{started}");
+    assert_eq!(started["completes_with"], "code");
+    let url = started["authorization_url"].as_str().expect("a URL");
+    let challenge = url
+        .strip_prefix("https://claude.ai/oauth/authorize?z-")
+        .unwrap_or_else(|| panic!("not the short link: {url}"));
+    assert_eq!(
+        challenge.len(),
+        43,
+        "the challenge and nothing after it: {url}"
+    );
+
+    let login_id = started["login_id"].as_str().unwrap();
+    let login_path = format!("/v1/accounts/claude/login/{login_id}");
+    let (status, body) = send(
+        reqwest::Method::POST,
+        &login_path,
+        Some(serde_json::json!({"code": url})),
+    );
+    assert_eq!(status, 422, "{body}");
+    assert_eq!(
+        body["detail"],
+        "that is a web address, not the code; paste the code the sign-in page shows"
+    );
+    let (_, login) = send(reqwest::Method::GET, &login_path, None);
+    assert_eq!(login["status"], "pending", "{login}");
+
+    let (status, body) = send(
+        reqwest::Method::POST,
+        &login_path,
+        Some(serde_json::json!({"code": "abc#the-page-s-own-state"})),
+    );
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["authenticated"], "yes");
+    let exchange = exchanges
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the exchange reached the endpoint");
+    assert!(
+        exchanges.try_recv().is_err(),
+        "the refused paste reached the endpoint"
+    );
+    let sent: serde_json::Value = serde_json::from_str(
+        exchange
+            .split_once('\n')
+            .expect("a request line, then the body")
+            .1,
+    )
+    .expect("a JSON body");
+    assert_eq!(sent["code"], "abc");
+    assert_eq!(sent["client_id"], "9d1c250a-e61b-44d9-88ed-5944d1962f5e");
+    let state = sent["state"].as_str().expect("a state");
+    assert!(
+        state.len() == 43 && state != challenge && !url.contains(state),
+        "the login's own state, which the link never carried: {state}"
+    );
+    let verifier = sent["code_verifier"].as_str().expect("a verifier");
+    assert_eq!(
+        base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .encode(sha2::Sha256::digest(verifier.as_bytes())),
+        challenge,
+        "the link's challenge is the hash of the verifier the exchange names"
+    );
+}
+
 /// A browser login commits only while the file states the account as the login began on it:
 /// one whose client moved meanwhile, by hand, is refused at the completion and stores nothing,
 /// and one renamed meanwhile is ended with the rename, so no credential lands under a name no
@@ -29258,12 +29353,12 @@ fn an_unreachable_token_endpoint_is_a_bad_gateway_not_a_refused_code() {
         Some(serde_json::json!({})),
     );
     assert_eq!(status, 202, "{started}");
-    let state = query_parameter(started["authorization_url"].as_str().unwrap(), "state");
     let login_id = started["login_id"].as_str().unwrap();
+    // The short link this account's login opens carries no state, so the page's is its own.
     let (status, body) = send(
         reqwest::Method::POST,
         &format!("/v1/accounts/claude/login/{login_id}"),
-        Some(serde_json::json!({"code": format!("abc#{state}")})),
+        Some(serde_json::json!({"code": "abc#the-page-s-own-state"})),
     );
     assert_eq!(status, 502, "{body}");
     assert_eq!(body["type"], "https://meka.bot/errors/provider", "{body}");
@@ -29298,12 +29393,12 @@ fn a_login_s_ending_reads_in_this_api_s_words() {
     };
 
     let started = begin("claude");
-    let state = query_parameter(started["authorization_url"].as_str().unwrap(), "state");
     let login_id = started["login_id"].as_str().unwrap();
+    // The short link this account's login opens carries no state, so the page's is its own.
     let (status, body) = send(
         reqwest::Method::POST,
         &format!("/v1/accounts/claude/login/{login_id}"),
-        Some(serde_json::json!({"code": format!("abc#{state}")})),
+        Some(serde_json::json!({"code": "abc#the-page-s-own-state"})),
     );
     assert_eq!(status, 502, "{body}");
     assert_eq!(
