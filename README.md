@@ -25,7 +25,7 @@ A general-purpose AI agent harness.
 - **OpenAI Chat Completions**: the industry standard. Supported by almost every provider.
 - **OpenAI Responses**: OpenAI's agent-oriented interface, recommended for new projects.
 - **Gemini Interactions**: Google's Interactions API, for Gemini models with an API key.
-- **Claude subscription** / **ChatGPT subscription** / **Google AI subscription**: sign in with your subscription plan.
+- **Claude** / **ChatGPT** / **Google AI** subscriptions: sign in with your subscription plan.
 
 ## Interfaces
 
