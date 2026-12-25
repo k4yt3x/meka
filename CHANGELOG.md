@@ -13,14 +13,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Breaking:** `openai-chat-completions` runs a tool call only when it states `type: "function"`.
 - ACP sends reasoning as `agent_thought_chunk`s while it streams, not whole when a thought ends.
-- A session loaded over ACP replays the reasoning of a reply that was cut short.
+- A session loaded over ACP replays its whole history, not its newest 2,000 entries.
+- A session loaded over ACP replays a cut-short reply's reasoning and the calls it had written.
+- A session loaded over ACP warns when its history cannot be read to the end.
 - `openai-chat-completions` shows a tool call, and sends `tool_call.composing`, as it is written.
 - A command's output shows when the command goes quiet, not only when it prints again or ends.
 
 ### Fixed
 
 - The `Thinking` row on `claude-subscription` counts the whole thought, not its largest step.
+- `openai-chat-completions` records a call of a stream that broke off as unfinished, not as whole.
 - `openai-responses` and `chatgpt-subscription` show `Thinking` from the start of the reasoning.
 
 ## [0.98.0] - 2026-12-23

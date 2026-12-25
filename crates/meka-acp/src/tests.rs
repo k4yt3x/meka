@@ -19,19 +19,18 @@ use meka_base::{
 };
 use meka_provider::mock::{MockEvent, MockProvider, MockStopReason, text_round};
 use meka_runtime::{
-    event::{Event, SessionSettings, Snapshot},
+    event::{Event, RowPosition, SessionSettings, Snapshot},
     handle::{NewInboxItem, NewTurn, SettingChange, TurnInput, TurnOrigin},
-    history::HistoryEdge,
     observer::{Observer, Subscription},
     process::{NewSession, Opened, RuntimeSettings, RuntimeSetup, Serves, WriteRow},
     prompt::ClientAnswers,
-    tree::TaskFilter,
 };
 use tokio::sync::Notify;
 use uuid::Uuid;
 
 use super::{
-    updates::{Said, Stored, TurnAnswer, Updates},
+    sessions::{REPLAY_PAGE_ENTRIES, ReplayPages},
+    updates::{Said, TurnAnswer, Updates},
     *,
 };
 use crate::{cards::EditorThread, client::SharedClientState};
@@ -416,49 +415,33 @@ pub(super) fn update_line(update: &agent_client_protocol::v1::schema::SessionUpd
     }
 }
 
-/// The session's history read back, drawn as `session/load` replays it to an editor that
-/// advertised `client`: with the bytes of its images and the session's tasks.
+/// The session's whole history read back, drawn as `session/load` replays it to an editor that
+/// advertised `client`: a page at a time, then the replay's end.
 pub(super) async fn replayed(
     runtime: &Runtime,
     snapshot: &Snapshot,
     client: SharedClientState,
 ) -> Vec<Said> {
-    let id = snapshot.session.id().expect("the session's row");
-    let page = within(
-        runtime
-            .catalog()
-            .history(id, HistoryEdge::Before(None), 2_000),
-    )
-    .await
-    .expect("the history reads");
-    let tasks = within(runtime.tasks().list(TaskFilter {
-        session: Some(id),
-        status: None,
-    }))
-    .await
-    .expect("the tasks read");
-    let mut images = HashMap::new();
-    for recorded in &page.entries {
-        let meka_runtime::event::Row::Message { body, .. } = &recorded.row else {
-            continue;
-        };
-        for block in &body.content {
-            if let meka_base::conversation::ContentBlock::Image {
-                source: meka_base::image::ImageSource::Blob { hash, .. },
-            } = block
-            {
-                let blob = within(runtime.catalog().blob(id, hash))
-                    .await
-                    .expect("the image's bytes");
-                images.insert(hash.clone(), blob);
-            }
-        }
-    }
     let mut updates = Updates::new(snapshot, EditorThread::Empty, client, false);
-    updates.replay(&page.entries, &Stored {
-        images: &images,
-        tasks: &tasks,
-    })
+    let id = snapshot.session.id().expect("the session's row");
+    let mut said = replayed_pages(runtime, id, RowPosition(i64::MAX), &mut updates).await;
+    said.extend(updates.replay_ended());
+    said
+}
+
+/// What `updates` says of the pages of the history of `session` up to `through`.
+pub(super) async fn replayed_pages(
+    runtime: &Runtime,
+    session: Uuid,
+    through: RowPosition,
+    updates: &mut Updates,
+) -> Vec<Said> {
+    let mut pages = ReplayPages::new(runtime, session, through);
+    let mut said = Vec::new();
+    while let Some(page) = within(pages.next()).await.expect("the history reads") {
+        said.extend(updates.replay(&page.entries, &pages.stored(&page)));
+    }
+    said
 }
 
 /// What a replay draws of a live transcript: what the editor's thread shows of the turn, without
@@ -588,6 +571,84 @@ async fn thinking_a_call_and_an_answer_are_drawn_alike_live_and_stored() {
     let mut expected = vec!["user go".to_string()];
     expected.extend(live);
     assert_eq!(stored, expected);
+}
+
+/// A call whose reply ends one page of a replay and whose result begins the next is drawn as the
+/// live run drew it: its card opened and then completed, never closed between the two as a call no
+/// result followed.
+#[tokio::test(start_paused = true)]
+async fn a_call_and_its_result_on_two_pages_of_a_replay_are_drawn_as_live() {
+    let fixture = Fixture::new(vec![build(false) as Arc<dyn meka_tools::Tool>]).await;
+    let session = fixture
+        .session(Permission::Read, vec![
+            tool_round(vec![call("t1", "build", serde_json::json!({}))]),
+            text_round("One."),
+            tool_round(vec![call("t2", "build", serde_json::json!({}))]),
+            text_round("Two."),
+        ])
+        .await;
+    let mut reader = Reader::attach(&session, editor(), SharedClientState::default()).await;
+    for prompt in ["first", "second"] {
+        within(session.start(says(prompt))).await.expect("admitted");
+        reader.until_ended().await;
+    }
+    // Four rows a turn: its prompt, the reply that calls, the result, the answer. The second
+    // turn's call is the sixth row.
+    assert_eq!(6 % REPLAY_PAGE_ENTRIES, 0, "the call's reply ends a page");
+    let stored = lines(
+        &replayed(
+            &fixture.runtime,
+            &reader.snapshot,
+            SharedClientState::default(),
+        )
+        .await,
+    );
+    assert_eq!(stored, [
+        "user first",
+        "card t1 in_progress build: ",
+        "update t1 completed: built",
+        "says One.",
+        "user second",
+        "card t2 in_progress build: ",
+        "update t2 completed: built",
+        "says Two.",
+    ]);
+}
+
+/// A replay reads the history up to the position it is given and no row above it, wherever in a
+/// page that position falls: a row above it reaches the editor as an event.
+#[tokio::test(start_paused = true)]
+async fn a_replay_reads_no_row_above_the_position_it_is_given() {
+    let fixture = Fixture::new(Vec::new()).await;
+    let rounds = (0..REPLAY_PAGE_ENTRIES)
+        .map(|turn| text_round(&format!("r{turn}")))
+        .collect();
+    let session = fixture.session(Permission::Read, rounds).await;
+    let mut reader = Reader::attach(&session, editor(), SharedClientState::default()).await;
+    for turn in 0..REPLAY_PAGE_ENTRIES {
+        within(session.start(says(&format!("p{turn}"))))
+            .await
+            .expect("admitted");
+        reader.until_ended().await;
+    }
+    let id = session.id().expect("its row");
+    let read = async |through: RowPosition| {
+        let mut pages = ReplayPages::new(&fixture.runtime, id, through);
+        let mut positions = Vec::new();
+        while let Some(page) = within(pages.next()).await.expect("the history reads") {
+            positions.extend(page.entries.iter().map(|recorded| recorded.position));
+        }
+        positions
+    };
+    let whole = read(RowPosition(i64::MAX)).await;
+    assert_eq!(whole.len(), REPLAY_PAGE_ENTRIES * 2);
+    for rows in 0..=whole.len() {
+        let through = match rows {
+            0 => RowPosition(0),
+            rows => whole[rows - 1],
+        };
+        assert_eq!(read(through).await, whole[..rows], "through row {rows}");
+    }
 }
 
 /// A turn that fails answers the prompt with the error, and one stopped by the host answers
@@ -1218,18 +1279,8 @@ async fn a_load_mid_turn_draws_the_history_then_the_turn_in_flight() {
         false,
     );
     let id = session.id().expect("its row");
-    let page = within(
-        fixture
-            .runtime
-            .catalog()
-            .history(id, HistoryEdge::Before(None), 2_000),
-    )
-    .await
-    .expect("the history reads");
-    let mut said = updates.replay(&page.entries, &Stored {
-        images: &HashMap::new(),
-        tasks: &[],
-    });
+    let mut said = replayed_pages(&fixture.runtime, id, snapshot.position, &mut updates).await;
+    said.extend(updates.replay_ended());
     said.extend(updates.in_flight());
     assert_eq!(lines(&said), ["user go", "card t1 in_progress build: "]);
 

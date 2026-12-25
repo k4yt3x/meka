@@ -90,6 +90,8 @@ model   = "llama3"
 }
 ```
 
+**Tool calls:** A call in a reply is read as the API defines a function call: `type: "function"`, an `id`, and the function's `name`. One that lacks any of the three, or states another type, is kept in the session as it came and is never run.
+
 **Tool results:** Sent back as messages with `role: "tool"` and the corresponding `tool_call_id`.
 
 **Deferred tools:** Chat Completions has no way to load a tool but the `tools` array, so a profile's [`deferred_tools`](../configuration/config-file.md#deferred_tools) takes `append`, the default, under which a loaded tool joins the array and the next request rewrites the endpoint's prompt cache, or `indirect`, under which the array never changes and the agent calls a loaded tool through `tool_call`. `native` is refused.

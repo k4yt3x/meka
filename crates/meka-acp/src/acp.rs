@@ -212,7 +212,6 @@ impl Latch {
     }
 
     /// Whether the connection is gone.
-    #[cfg(test)]
     pub(crate) fn is_tripped(&self) -> bool {
         self.0.load(Ordering::SeqCst)
     }

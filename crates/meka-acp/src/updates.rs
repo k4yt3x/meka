@@ -245,7 +245,8 @@ impl Updates {
     /// The translator of a session the editor has just been attached to, from its snapshot: what
     /// its client already shows (`thread`), what it advertised (`client`), and whether a
     /// provider's own words reach it (`relay_provider_errors`). It says nothing yet: a load's
-    /// history comes first ([`Self::replay`]), then what the snapshot holds live
+    /// history comes first ([`Self::replay`] for each page, [`Self::replay_failed`] for one that
+    /// cannot be read, then [`Self::replay_ended`]), then what the snapshot holds live
     /// ([`Self::in_flight`]), and then each event.
     pub(crate) fn new(
         snapshot: &Snapshot,
@@ -417,16 +418,33 @@ impl Updates {
     }
 
     /// A page of the session's history, oldest first, drawn as a replay: through the functions
-    /// the live run is drawn by, with what the rows do not hold from `stored`.
+    /// the live run is drawn by, with what the rows do not hold from `stored`. The pages of one
+    /// replay are drawn in order, and [`Self::replay_ended`] after the last.
     pub(crate) fn replay(&mut self, entries: &[Recorded], stored: &Stored<'_>) -> Vec<Said> {
         let mut said = Vec::new();
         for recorded in entries {
             self.row(recorded, Drawn::Stored(stored), &mut said);
         }
-        // A call no result followed: closed, so the client's indicator does not spin and a live
-        // call after the load is not reported as one of them. A call still running is in no row,
-        // since a round's reply is written with its results: the snapshot's parts open its card,
-        // after this.
+        said
+    }
+
+    /// A page of the history could not be read, so the replay stops short of the history's end:
+    /// the editor is told, since the thread it shows looks whole.
+    pub(crate) fn replay_failed(&mut self) -> Vec<Said> {
+        let mut said = Vec::new();
+        let notice = meka_base::ports::Notice::warn(
+            "The session's history could not be read to its end; the detail is in the Meka log.",
+        );
+        self.say_notice(notice, &mut said);
+        said
+    }
+
+    /// The replay has drawn its last page. A call no result followed is closed, so the client's
+    /// indicator does not spin and a live call after the load is not reported as one of them. A
+    /// call still running is in no row, since a round's reply is written with its results: the
+    /// snapshot's parts open its card, after this.
+    pub(crate) fn replay_ended(&mut self) -> Vec<Said> {
+        let mut said = Vec::new();
         self.close_unrun(false, &mut said);
         said
     }
@@ -641,12 +659,20 @@ impl Updates {
     /// itself (`quietly`), let their views go.
     fn close_unrun(&mut self, quietly: bool, said: &mut Vec<Said>) {
         for card in self.call_ids.abandon_running() {
-            self.tools.remove(&card);
-            let terminal = self.live.remove(&card).map(|view| view.mode);
-            if !quietly {
-                self.say(unrun_update(card, terminal), said);
+            if quietly {
+                self.tools.remove(&card);
+                self.live.remove(&card);
+            } else {
+                self.say_unrun(card, said);
             }
         }
+    }
+
+    /// Let go of what the card of a call that never ran was drawn with, and close it as failed.
+    fn say_unrun(&mut self, card: String, said: &mut Vec<Said>) {
+        self.tools.remove(&card);
+        let terminal = self.live.remove(&card).map(|view| view.mode);
+        self.say(unrun_update(card, terminal), said);
     }
 
     // Parts.
@@ -729,9 +755,7 @@ impl Updates {
                 if let Some(call) = self.calls.remove(part)
                     && let Some(card) = self.call_ids.close_running(&call)
                 {
-                    self.tools.remove(&card);
-                    let terminal = self.live.remove(&card).map(|view| view.mode);
-                    self.say(unrun_update(card, terminal), said);
+                    self.say_unrun(card, said);
                 }
             }
         }
@@ -823,7 +847,7 @@ impl Updates {
     }
 
     /// A call's card, as it starts: live, with its terminal claimed up front, since a terminal has
-    /// to be announced before any output names it.
+    /// to be announced before any output names it. What the card was sent as.
     fn call_opened(
         &mut self,
         id: &str,
@@ -832,7 +856,7 @@ impl Updates {
         display_summary: Option<&str>,
         live: bool,
         said: &mut Vec<Said>,
-    ) {
+    ) -> String {
         let card = self.call_ids.open(id);
         self.tools.insert(card.clone(), name.to_string());
         let mut call = ToolCall::new(card.clone(), tool_call_title(name, display_summary))
@@ -854,9 +878,10 @@ impl Updates {
                         serde_json::json!({ "terminal_id": card, "cwd": self.cwd.get() }),
                     ));
             }
-            self.live.insert(card, LiveOutput::new(mode));
+            self.live.insert(card.clone(), LiveOutput::new(mode));
         }
         self.say(SessionUpdate::ToolCall(call), said);
+        card
     }
 
     /// A call's result, closing its card: what a live view showed, and the live run's metadata,
@@ -1035,11 +1060,15 @@ impl Updates {
         }
     }
 
-    /// A reply as a replay says it, or as a live row no part drew: of a reply cut before it ended,
-    /// its words and its reasoning, and not its calls, which never ran.
+    /// A reply as a replay says it, or as a live row no part drew. A call of a reply cut before it
+    /// ended never ran, and no result follows it: its card opens and closes as failed here.
     fn reply_row(&mut self, body: &Message, cut: bool, said: &mut Vec<Said>) {
-        // A call no result followed before this answer never got one.
-        self.close_unrun(false, said);
+        // A call no result followed before this answer never got one. A reply cut for what came
+        // in is written ahead of the results its turn took back to join with that, so the calls
+        // open at one are not closed by it: their results follow.
+        if !cut {
+            self.close_unrun(false, said);
+        }
         self.after_thought = false;
         for block in &body.content {
             let mut after_thought = self.after_thought;
@@ -1047,14 +1076,28 @@ impl Updates {
                 self.say(update, said);
                 continue;
             }
-            if !cut
-                && let MekaBlock::ToolUse {
+            match block {
+                // The call a cut found unfinished was never shown, a card opening once its call is
+                // written. It is recorded as one whose arguments Meka could not read, and the
+                // record does not tell it from a call written whole with such arguments, so
+                // neither is replayed.
+                MekaBlock::ToolUse {
+                    unparsed: Some(_), ..
+                } if cut => {}
+                MekaBlock::ToolUse {
                     id, name, input, ..
-                } = block
-            {
-                // The live card's title, read off the call alone.
-                let summary = meka_runtime::event::resolve_primary_param(name, input);
-                self.call_opened(id, name, input, summary.as_deref(), false, said);
+                } => {
+                    // The live card's title, read off the call alone.
+                    let summary = meka_runtime::event::resolve_primary_param(name, input);
+                    let card = self.call_opened(id, name, input, summary.as_deref(), false, said);
+                    // Closed where it opened, and by its card: under the provider's id an earlier
+                    // call may still await its result.
+                    if cut {
+                        self.call_ids.close_card(id, &card);
+                        self.say_unrun(card, said);
+                    }
+                }
+                _ => {}
             }
         }
     }

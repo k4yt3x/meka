@@ -85,6 +85,14 @@ fn translator() -> Updates {
     )
 }
 
+/// What [`translator`] says of a replay of `entries` in one page, to its end.
+fn replayed(entries: &[Recorded], stored: &Stored<'_>) -> Vec<Said> {
+    let mut updates = translator();
+    let mut said = updates.replay(entries, stored);
+    said.extend(updates.replay_ended());
+    said
+}
+
 fn turn() -> Uuid {
     Uuid::from_u128(1)
 }
@@ -743,7 +751,7 @@ fn a_replay_of_rows_says_a_compaction_where_it_happened() {
             provider_fields: None,
         }]),
     ];
-    let said = lines(&translator().replay(&entries, &Stored {
+    let said = lines(&replayed(&entries, &Stored {
         images: &HashMap::new(),
         tasks: &[],
     }));
@@ -776,7 +784,7 @@ fn a_replay_says_a_rewind_where_it_was_and_the_live_run_says_nothing_of_it() {
             provider_fields: None,
         }]),
     ];
-    let said = lines(&translator().replay(&entries, &Stored {
+    let said = lines(&replayed(&entries, &Stored {
         images: &HashMap::new(),
         tasks: &[],
     }));
@@ -814,7 +822,7 @@ fn a_replay_of_a_reply_row_sends_what_it_holds_as_the_live_turn_did() {
             provider_fields: None,
         },
     ]);
-    let said = lines(&translator().replay(&[reply], &Stored {
+    let said = lines(&replayed(&[reply], &Stored {
         images: &HashMap::new(),
         tasks: &[],
     }));
@@ -849,7 +857,7 @@ fn a_replay_shows_the_images_of_prompts_and_results_from_their_bytes() {
             display: None,
         }]),
     ];
-    let said = lines(&translator().replay(&entries, &Stored {
+    let said = lines(&replayed(&entries, &Stored {
         images: &images,
         tasks: &[],
     }));
@@ -1139,7 +1147,7 @@ fn a_replay_says_invocations_by_their_commands_and_mentions_as_links() {
             text: "<resource>".to_string(),
         },
     ])];
-    let said = lines(&translator().replay(&entries, &Stored {
+    let said = lines(&replayed(&entries, &Stored {
         images: &HashMap::new(),
         tasks: &[],
     }));
@@ -1151,10 +1159,11 @@ fn a_replay_says_invocations_by_their_commands_and_mentions_as_links() {
     ]);
 }
 
-/// A reply cut before it ended replays its reasoning, a withheld thought included, and its words,
-/// and not its calls, which never ran.
+/// A reply cut before it ended replays its reasoning, a withheld thought included, its words, and
+/// the call it had written, which never ran and closes as failed where it opened. The call the cut
+/// found unfinished was never shown, and is not replayed.
 #[test]
-fn a_cut_reply_replays_its_words_and_reasoning_and_none_of_its_calls() {
+fn a_cut_reply_replays_the_call_it_had_written_and_closes_it_as_failed() {
     let mut reply = row(1, Role::Assistant, Vec::new());
     reply.row = Row::Message {
         body: Arc::new(Message {
@@ -1174,20 +1183,88 @@ fn a_cut_reply_replays_its_words_and_reasoning_and_none_of_its_calls() {
                     provider_fields: None,
                 },
                 tool_use("t1", "build"),
+                MekaBlock::ToolUse {
+                    id: "t2".to_string(),
+                    name: "build".to_string(),
+                    input: serde_json::json!({}),
+                    unparsed: Some(meka_base::conversation::UnparsedArguments {
+                        text: Some("{\"target\":".to_string()),
+                        error: "the reply ended before the call's arguments did".to_string(),
+                    }),
+                    provider_fields: None,
+                },
             ],
             provider_fields: None,
         }),
         reply: Some(cut_record(meka_base::conversation::ReplyCut::Stopped)),
     };
-    let said = lines(&translator().replay(&[reply], &Stored {
+    let said = lines(&replayed(&[reply], &Stored {
         images: &HashMap::new(),
         tasks: &[],
     }));
     assert_eq!(said, [
         "thinks Weighing it.",
         "says Half",
-        "thinks [redacted thinking]"
+        "thinks [redacted thinking]",
+        "card t1 in_progress build: ",
+        "update t1 failed: ",
     ]);
+}
+
+/// A reply cut for what came in is written ahead of the results its turn took back to join with
+/// that. Its own call closes where it opened, and the call before it still takes its result,
+/// though the provider numbered the two alike.
+#[test]
+fn a_cut_reply_between_a_call_and_its_result_leaves_that_call_to_its_result() {
+    let mut cut = row(2, Role::Assistant, vec![tool_use("c0", "build")]);
+    let Row::Message { reply, .. } = &mut cut.row else {
+        unreachable!("a message row");
+    };
+    *reply = Some(cut_record(meka_base::conversation::ReplyCut::Interrupted));
+    let entries = [
+        row(1, Role::Assistant, vec![tool_use("c0", "build")]),
+        cut,
+        row(3, Role::User, vec![result("c0", "built")]),
+    ];
+    let said = lines(&replayed(&entries, &Stored {
+        images: &HashMap::new(),
+        tasks: &[],
+    }));
+    let [first, opened, closed, answered] = said.as_slice() else {
+        panic!("{said:?}");
+    };
+    assert_eq!(first, "card c0 in_progress build: ");
+    let card = opened
+        .strip_prefix("card ")
+        .and_then(|opened| opened.strip_suffix(" in_progress build: "))
+        .expect("the cut reply's card opens");
+    assert_ne!(card, "c0", "under an id of its own");
+    assert_eq!(closed, &format!("update {card} failed: "));
+    assert_eq!(answered, "update c0 completed: built");
+}
+
+/// A page of the history that cannot be read leaves the replay short of the history's end: the
+/// editor is warned, and the replay ends as any does, the call no result followed closed.
+#[test]
+fn a_replay_that_cannot_read_on_warns_and_ends() {
+    let mut updates = translator();
+    let entries = [row(1, Role::Assistant, vec![tool_use("t1", "build")])];
+    let mut said = updates.replay(&entries, &Stored {
+        images: &HashMap::new(),
+        tasks: &[],
+    });
+    said.extend(updates.replay_failed());
+    said.extend(updates.replay_ended());
+    let said = lines(&said);
+    let [opened, warned, closed] = said.as_slice() else {
+        panic!("{said:?}");
+    };
+    assert_eq!(opened, "card t1 in_progress build: ");
+    assert!(
+        warned.contains("history could not be read to its end"),
+        "{warned}"
+    );
+    assert_eq!(closed, "update t1 failed: ");
 }
 
 /// A thought is said as it streams, a chunk for each run of its words: nothing while it has no
@@ -1249,7 +1326,7 @@ fn a_replay_closes_a_call_no_result_followed() {
         row(1, Role::Assistant, vec![tool_use("t1", "build")]),
         row(2, Role::Assistant, vec![tool_use("t2", "build")]),
     ];
-    let said = lines(&translator().replay(&entries, &Stored {
+    let said = lines(&replayed(&entries, &Stored {
         images: &HashMap::new(),
         tasks: &[],
     }));

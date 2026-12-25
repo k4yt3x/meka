@@ -130,18 +130,20 @@ impl CallIds {
     /// End the oldest call running under the provider's `id`, if one is, and say what it was sent
     /// as.
     pub(super) fn close_running(&mut self, id: &str) -> Option<String> {
-        let closed = self
-            .running
-            .get_mut(id)
-            .and_then(std::collections::VecDeque::pop_front);
-        if self
-            .running
-            .get(id)
-            .is_some_and(std::collections::VecDeque::is_empty)
-        {
+        let card = self.running(id)?;
+        self.close_card(id, &card);
+        Some(card)
+    }
+
+    /// End the call running under the provider's `id` that was sent as `card`.
+    pub(super) fn close_card(&mut self, id: &str, card: &str) {
+        let Some(calls) = self.running.get_mut(id) else {
+            return;
+        };
+        calls.retain(|sent| sent != card);
+        if calls.is_empty() {
             self.running.remove(id);
         }
-        closed
     }
 
     /// End every call still running, and say what each was sent as.

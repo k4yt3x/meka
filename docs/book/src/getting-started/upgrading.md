@@ -10,6 +10,15 @@ takes `meka.db` alone can therefore carry a schema version its tables have not c
 Meka checks for that on open and refuses the store rather than running against it. Copy the `-wal`
 and `-shm` companions with the file.
 
+## 0.98 to 0.99
+
+**A Chat Completions tool call without its `type`.** `openai-chat-completions` runs a tool call
+only when it states `type: "function"`, which the API requires of every call and 0.98 did not
+read. A call that omits the field, or states another type, is recorded as an `unrecognized` block
+and not run. An endpoint that sends one deviates from the protocol: use one that follows it.
+
+Nothing in `config.toml` changes shape, and the store is not migrated.
+
 ## 0.97 to 0.98
 
 The store moves forward on its first open, behind the automatic backup, so that a thinking block

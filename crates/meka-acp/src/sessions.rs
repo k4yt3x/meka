@@ -58,9 +58,9 @@ use super::{
     updates::{AskedBy, HostStop, Said, Stored, TurnAnswer, Updates},
 };
 
-/// How many entries of history `session/load` replays: an editor renders what it is handed whole,
-/// with no paging back for more.
-const REPLAY_ENTRIES: usize = 2_000;
+/// How many entries of history a replay reads at a time. A test's page is a few entries, so that
+/// the short histories tests make take several reads.
+pub(super) const REPLAY_PAGE_ENTRIES: usize = if cfg!(test) { 3 } else { 2_000 };
 
 /// Who answers the prompts of a session the editor has open: the editor, which shows approvals,
 /// elicitations and reasoning, and does not come back to answer once it has left.
@@ -530,9 +530,8 @@ impl Host {
     /// shutdown's, as nobody is left to show it to, rather than left to spend on a reply nobody
     /// reads; what each was opened on waits for whoever serves its session next. The translators of
     /// the sessions whose turn it stops are told nothing, which is no loss, since no editor is left
-    /// to answer. It is not the way out: a request the editor answered with an error trips the
-    /// latch too, the editor still connected, so the process leaves as ever, on standard input
-    /// closing or a signal.
+    /// to answer. It is not the way out: the process leaves as ever, on standard input closing or
+    /// a signal.
     fn trip(&self) {
         let stopped = self.runtime.stop_for_leaving();
         tokio::spawn(async move {
@@ -804,6 +803,150 @@ struct Changed {
 
 type Arriving = Pin<Box<dyn Future<Output = Arrived> + Send>>;
 
+/// A session's history up to a position, read for a replay a page at a time, so the rows of a long
+/// history and the bytes of their images are never all read at once.
+pub(super) struct ReplayPages {
+    runtime: Runtime,
+    session: Uuid,
+    /// The last row to replay: one above it arrives as an event.
+    through: RowPosition,
+    /// The position the next page begins after; none when no page is left to read.
+    after: Option<RowPosition>,
+    /// The session's task rows, which a report names by id: read for the first page that has a
+    /// report to say, not on every load.
+    tasks: Option<Vec<meka_base::task::BackgroundTask>>,
+}
+
+/// One page of a session's history, oldest entry first, with the bytes behind its image blocks,
+/// prompts' and tool results', by hash.
+pub(super) struct ReplayPage {
+    pub(super) entries: Vec<Recorded>,
+    images: HashMap<String, Blob>,
+}
+
+impl ReplayPages {
+    pub(super) fn new(runtime: &Runtime, session: Uuid, through: RowPosition) -> Self {
+        Self {
+            runtime: runtime.clone(),
+            session,
+            through,
+            after: Some(RowPosition(0)),
+            tasks: None,
+        }
+    }
+
+    /// The next page, or none once the history has been read through. A page that cannot be read
+    /// is the last asked for.
+    pub(super) async fn next(&mut self) -> meka_base::error::Result<Option<ReplayPage>> {
+        let Some(after) = self.after.take() else {
+            return Ok(None);
+        };
+        let page = self.runtime.catalog().history(
+            self.session,
+            HistoryEdge::After(after),
+            REPLAY_PAGE_ENTRIES,
+        );
+        let page = page.await?;
+        let Some(last) = page.entries.last().map(|recorded| recorded.position) else {
+            return Ok(None);
+        };
+        if page.more && last < self.through {
+            self.after = Some(last);
+        }
+        let entries: Vec<Recorded> = page
+            .entries
+            .into_iter()
+            .filter(|recorded| recorded.position <= self.through)
+            .collect();
+        if entries.is_empty() {
+            return Ok(None);
+        }
+        let images = self.images_of(&entries).await;
+        if self.tasks.is_none() && holds_a_report(&entries) {
+            self.tasks = Some(self.read_tasks().await);
+        }
+        Ok(Some(ReplayPage { entries, images }))
+    }
+
+    /// What a replay draws `page` with that its rows do not hold.
+    pub(super) fn stored<'a>(&'a self, page: &'a ReplayPage) -> Stored<'a> {
+        Stored {
+            images: &page.images,
+            tasks: self.tasks.as_deref().unwrap_or_default(),
+        }
+    }
+
+    /// The bytes of the images `entries` hold, by hash; one that cannot be read is replayed
+    /// without them.
+    async fn images_of(&self, entries: &[Recorded]) -> HashMap<String, Blob> {
+        let mut images = HashMap::new();
+        for hash in entries.iter().flat_map(image_hashes) {
+            if images.contains_key(hash) {
+                continue;
+            }
+            match self.runtime.catalog().blob(self.session, hash).await {
+                Ok(blob) => {
+                    images.insert(hash.clone(), blob);
+                }
+                Err(error) => tracing::warn!("failed to read an image for the replay: {error}"),
+            }
+        }
+        images
+    }
+
+    /// The session's task rows: none when they cannot be read, and a report is replayed without
+    /// them.
+    async fn read_tasks(&self) -> Vec<meka_base::task::BackgroundTask> {
+        let filter = TaskFilter {
+            session: Some(self.session),
+            status: None,
+        };
+        match self.runtime.tasks().list(filter).await {
+            Ok(tasks) => tasks,
+            Err(error) => {
+                tracing::warn!("failed to read the background tasks for the replay: {error}");
+                Vec::new()
+            }
+        }
+    }
+}
+
+/// The hashes of the images `recorded` holds in its blocks and in its tool results.
+fn image_hashes(recorded: &Recorded) -> Vec<&String> {
+    let Row::Message { body, .. } = &recorded.row else {
+        return Vec::new();
+    };
+    let mut hashes = Vec::new();
+    for block in &body.content {
+        match block {
+            ContentBlock::Image {
+                source: ImageSource::Blob { hash, .. },
+            } => hashes.push(hash),
+            ContentBlock::ToolResult { content, .. } => {
+                hashes.extend(content.iter().filter_map(|part| match part {
+                    ToolResultContent::Image {
+                        source: ImageSource::Blob { hash, .. },
+                    } => Some(hash),
+                    _ => None,
+                }));
+            }
+            _ => {}
+        }
+    }
+    hashes
+}
+
+/// Whether one of `entries` holds a background report.
+fn holds_a_report(entries: &[Recorded]) -> bool {
+    entries.iter().any(|recorded| match &recorded.row {
+        Row::Message { body, .. } => body
+            .content
+            .iter()
+            .any(|block| matches!(block, ContentBlock::BackgroundReport { .. })),
+        _ => false,
+    })
+}
+
 /// The reader of one session the editor has open.
 struct Reader {
     host: Arc<Host>,
@@ -895,9 +1038,9 @@ impl Reader {
         self.answered(answered);
     }
 
-    /// What the opening says before the reader reads on, in this order against its response:
-    /// computed first, then sent with nothing awaited between, so a request the editor sends once
-    /// it has the response is answered after all of it.
+    /// What the opening says before the reader reads on, in this order against its response.
+    /// Whatever must be read is read ahead of the response, so nothing is waited on behind it and
+    /// a request the editor sends once it has the response is answered after all of it.
     async fn say_opening(&mut self, opening: Opening, snapshot: &Snapshot) {
         let gauge = self.session.handle.live().gauge;
         let seed = || {
@@ -929,18 +1072,10 @@ impl Reader {
                 self.say_in_flight().await;
             }
             (Opening::Load(responder), Some((modes, options))) => {
-                let history = self.history(snapshot).await;
                 let plan = self.with(|updates| updates.plan_now().into_iter().collect());
                 self.say(plan).await;
                 self.say(seed()).await;
-                if let Some((entries, images, tasks)) = history {
-                    let stored = Stored {
-                        images: &images,
-                        tasks: &tasks,
-                    };
-                    let replayed = self.with(|updates| updates.replay(&entries, &stored));
-                    self.say(replayed).await;
-                }
+                self.replay_history(snapshot).await;
                 self.say_in_flight().await;
                 let title = self.with(Updates::title_now);
                 self.say(title).await;
@@ -997,89 +1132,27 @@ impl Reader {
         self.say(said).await;
     }
 
-    /// The newest entries of history up to the snapshot's position, the bytes of their images and
-    /// the session's tasks: none when the history cannot be read, and the load replays nothing,
-    /// the session having opened.
-    async fn history(
-        &mut self,
-        snapshot: &Snapshot,
-    ) -> Option<(
-        Vec<Recorded>,
-        HashMap<String, Blob>,
-        Vec<meka_base::task::BackgroundTask>,
-    )> {
-        let catalog = self.host.runtime.catalog();
-        let edge = HistoryEdge::Before(Some(RowPosition(snapshot.position.0 + 1)));
-        let entries = match catalog.history(self.id, edge, REPLAY_ENTRIES).await {
-            Ok(page) => page.entries,
-            Err(error) => {
-                tracing::warn!("failed to read the history for the replay: {error}");
-                return None;
-            }
-        };
-        let mut images = HashMap::new();
-        let mut reports = false;
-        for recorded in &entries {
-            let Row::Message { body, .. } = &recorded.row else {
-                continue;
-            };
-            for block in &body.content {
-                let hash = match block {
-                    ContentBlock::Image {
-                        source: ImageSource::Blob { hash, .. },
-                    } => Some(hash),
-                    ContentBlock::ToolResult { content, .. } => {
-                        for part in content {
-                            if let ToolResultContent::Image {
-                                source: ImageSource::Blob { hash, .. },
-                            } = part
-                                && !images.contains_key(hash)
-                            {
-                                self.read_image(hash, &mut images).await;
-                            }
-                        }
-                        None
-                    }
-                    ContentBlock::BackgroundReport { .. } => {
-                        reports = true;
-                        None
-                    }
-                    _ => None,
-                };
-                if let Some(hash) = hash
-                    && !images.contains_key(hash)
-                {
-                    self.read_image(hash, &mut images).await;
+    /// Replay the session's history up to the snapshot's position, the whole of it, each page said
+    /// as it is read.
+    async fn replay_history(&mut self, snapshot: &Snapshot) {
+        let mut pages = ReplayPages::new(&self.host.runtime, self.id, snapshot.position);
+        // Read no further once the editor is gone: nobody is left to replay to.
+        while !self.session.wire.latch.is_tripped() {
+            let replayed = match pages.next().await {
+                Ok(Some(page)) => {
+                    self.with(|updates| updates.replay(&page.entries, &pages.stored(&page)))
                 }
-            }
-        }
-        // Read for a history with a report to say, not on every load.
-        let tasks = if reports {
-            let filter = TaskFilter {
-                session: Some(self.id),
-                status: None,
-            };
-            match self.host.runtime.tasks().list(filter).await {
-                Ok(tasks) => tasks,
+                Ok(None) => break,
+                // The read after a failed one finds no page left.
                 Err(error) => {
-                    tracing::warn!("failed to read the background tasks for the replay: {error}");
-                    Vec::new()
+                    tracing::warn!("failed to read the history for the replay: {error}");
+                    self.with(Updates::replay_failed)
                 }
-            }
-        } else {
-            Vec::new()
-        };
-        Some((entries, images, tasks))
-    }
-
-    /// The bytes of image `hash` into `images`; one that cannot be read is replayed without them.
-    async fn read_image(&mut self, hash: &str, images: &mut HashMap<String, Blob>) {
-        match self.host.runtime.catalog().blob(self.id, hash).await {
-            Ok(blob) => {
-                images.insert(hash.to_string(), blob);
-            }
-            Err(error) => tracing::warn!("failed to read an image for the replay: {error}"),
+            };
+            self.say(replayed).await;
         }
+        let closed = self.with(Updates::replay_ended);
+        self.say(closed).await;
     }
 
     /// Read the session's events until it has closed. What a request handed over is taken ahead of

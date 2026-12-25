@@ -398,25 +398,21 @@ impl OpenAiChatCompletionsProvider {
             .and_then(|tool_calls| tool_calls.as_array())
         {
             for tool_call in tool_calls {
-                // A call in a shape the spec does not define, without an id or a name, is kept as
-                // it came and never run; an empty string names nothing.
-                let (Some(id), Some(name)) = (
-                    tool_call
-                        .get("id")
-                        .and_then(|id| id.as_str())
-                        .filter(|id| !id.is_empty()),
-                    tool_call
-                        .get("function")
-                        .and_then(|function| function.get("name"))
-                        .and_then(|name| name.as_str())
-                        .filter(|name| !name.is_empty()),
+                // A call [`call_identity`] does not read is kept as it came and never run.
+                let Some((id, name)) = call_identity(
+                    stated(tool_call.get("type")),
+                    stated(tool_call.get("id")),
+                    stated(
+                        tool_call
+                            .get("function")
+                            .and_then(|function| function.get("name")),
+                    ),
                 ) else {
                     content_blocks.push(ContentBlock::Unrecognized {
                         parts: vec![tool_call.clone()],
                     });
                     continue;
                 };
-                let (id, name) = (id.to_string(), name.to_string());
                 let arguments = tool_call
                     .get("function")
                     .and_then(|function| function.get("arguments"));
@@ -635,7 +631,8 @@ async fn conclude_stream(
     mut protocol: ChatCompletionsStream,
     event_sender: &mpsc::Sender<StreamEvent>,
 ) -> Result<()> {
-    if matches!(end, End::Ended) && protocol.final_stop.is_none() {
+    protocol.saw_done = matches!(end, End::Finished);
+    if matches!(end, End::Ended) && !protocol.saw_reply_end() {
         let message = "OpenAI stream ended before a terminal event".to_string();
         tracing::warn!("{message}");
         let error = crate::sse::stream_error(event_sender, message).await;
@@ -713,6 +710,8 @@ struct ChatCompletionsStream {
     /// usage chunk (emitted by `stream_options.include_usage`) is captured; finalization and the
     /// single MessageEnd run once the stream ends.
     final_stop: Option<Stop>,
+    /// Whether the read ended at the stream's terminal frame, `[DONE]`.
+    saw_done: bool,
     /// A reasoning block is open: its deltas have streamed and nothing has followed them yet. The
     /// wire marks no end of reasoning, so the first content or tool-call delta closes it, and the
     /// stream's end closes one that nothing followed.
@@ -736,9 +735,10 @@ struct ChatCompletionsStream {
 /// One call of the message's `tool_calls`, as its fragments have assembled it.
 #[derive(Default)]
 struct ToolCallAccumulator {
-    /// The call's fragments as they came, which are what is kept of a call that never names the
-    /// id or the name the spec requires.
+    /// The call's fragments as they came, which are what is kept of one that never states what
+    /// the spec requires of a call ([`call_identity`]).
     fragments: Vec<serde_json::Value>,
+    call_type: Option<String>,
     id: Option<String>,
     name: Option<String>,
     arguments: String,
@@ -755,19 +755,45 @@ struct ToolCallAccumulator {
 }
 
 impl ToolCallAccumulator {
-    /// The call's start, once: the first time it is asked with the id and the name the spec
-    /// requires both known.
+    /// The call's id and name, once its fragments have stated what the spec requires of a call.
+    fn call_identity(&self) -> Option<(String, String)> {
+        call_identity(
+            self.call_type.as_deref(),
+            self.id.as_deref(),
+            self.name.as_deref(),
+        )
+    }
+
+    /// The call's start, once: the first time it is asked with what the spec requires of a call
+    /// known.
     fn announce(&mut self) -> Option<StreamEvent> {
         if self.announced {
             return None;
         }
-        let start = StreamEvent::ToolUseStart {
-            id: self.id.clone()?,
-            name: self.name.clone()?,
-        };
+        let (id, name) = self.call_identity()?;
         self.announced = true;
-        Some(start)
+        Some(StreamEvent::ToolUseStart { id, name })
     }
+}
+
+/// What a field of a call states: its string, or nothing when the string is empty or the field is
+/// absent or holds something else.
+fn stated(field: Option<&serde_json::Value>) -> Option<&str> {
+    field
+        .and_then(serde_json::Value::as_str)
+        .filter(|stated| !stated.is_empty())
+}
+
+/// The id and the name of a call of a function, the one kind of tool Meka declares, when the call
+/// states the `type`, the `id` and the function's `name` the spec requires of one. A call of
+/// another type, as of none, is a shape Meka has no reading for.
+fn call_identity(
+    call_type: Option<&str>,
+    id: Option<&str>,
+    name: Option<&str>,
+) -> Option<(String, String)> {
+    (call_type? == "function").then_some(())?;
+    Some((id?.to_string(), name?.to_string()))
 }
 
 /// The place of the reply's reasoning and words. The message holds its words as one `content`,
@@ -782,6 +808,12 @@ fn call_place(index: u64) -> u64 {
 }
 
 impl ChatCompletionsStream {
+    /// Whether the stream said the reply ended, with a `finish_reason` or with its terminal frame,
+    /// rather than simply stopping.
+    fn saw_reply_end(&self) -> bool {
+        self.final_stop.is_some() || self.saw_done
+    }
+
     /// Send `events`, of the part at `place`, saying first which place they are of when the events
     /// before them were another's. `false` once the receiver is gone.
     async fn send(
@@ -795,11 +827,15 @@ impl ChatCompletionsStream {
         crate::sse::send_all(placed, event_sender).await
     }
 
-    /// Hand over each call the fragments assembled, in index order and each at its place, read as
-    /// a whole reply's call is read: one without the id or the name the spec requires is kept as
-    /// its fragments came and never run, and one whose fragments carried no arguments is refused
-    /// for it. Whether any call was made.
+    /// Hand over each call the fragments assembled, in index order and each at its place. One that
+    /// is no call ([`call_identity`]) is kept as its fragments came and never run. When the stream
+    /// said the reply ended ([`Self::saw_reply_end`]), a call is read as a whole reply's is, and
+    /// one whose fragments carried no arguments is refused for it. When it did not, no call is
+    /// known to be whole, since this wire ends a call only where the reply ends: each is refused as
+    /// one the reply ended inside of, with the arguments it had been sent. Whether any call was
+    /// made.
     async fn finalize_tool_calls(&mut self, event_sender: &mpsc::Sender<StreamEvent>) -> bool {
+        let ended = self.saw_reply_end();
         let mut has_calls = false;
         let mut indices: Vec<u64> = self.tool_call_accumulators.keys().copied().collect();
         indices.sort();
@@ -807,17 +843,23 @@ impl ChatCompletionsStream {
             let Some(accumulator) = self.tool_call_accumulators.remove(&index) else {
                 continue;
             };
-            let events = match (accumulator.id, accumulator.name) {
-                (Some(id), Some(name)) => {
+            let events = match accumulator.call_identity() {
+                Some((id, name)) => {
                     has_calls = true;
-                    let arguments =
+                    let arguments = if ended {
                         match (&accumulator.unread_arguments, accumulator.carried_arguments) {
                             (Some(unread), _) => crate::arguments_from_reply(&name, Some(unread)),
                             (None, true) => {
                                 crate::finalize_tool_arguments(&name, &accumulator.arguments)
                             }
                             (None, false) => crate::arguments_from_reply(&name, None),
-                        };
+                        }
+                    } else {
+                        Err(crate::unfinished_call(match accumulator.unread_arguments {
+                            Some(unread) => unread.to_string(),
+                            None => accumulator.arguments,
+                        }))
+                    };
                     vec![crate::call_event(
                         id,
                         name,
@@ -825,7 +867,7 @@ impl ChatCompletionsStream {
                         accumulator.provider_fields,
                     )]
                 }
-                _ => accumulator
+                None => accumulator
                     .fragments
                     .into_iter()
                     .map(StreamEvent::Unrecognized)
@@ -1243,16 +1285,11 @@ async fn handle_stream_chunk(
             continue;
         };
 
-        // An empty string names nothing, so the fragment that names the call fills it in.
-        let name = tool_call
-            .get("function")
-            .and_then(|function| function.get("name"))
-            .and_then(|name| name.as_str())
-            .filter(|name| !name.is_empty());
-
-        // Keyed on the index alone. The id is filled in by whichever fragment carries it, so an
-        // endpoint that sends the name and the first arguments before the id still assembles one
-        // call; a call no fragment names is kept as its fragments came.
+        // Keyed on the index alone. The type, the id and the name are each filled in by the first
+        // fragment that states one, so an endpoint that sends the name and the first arguments
+        // before the id still assembles one call, and an empty string, which states nothing,
+        // leaves the field to a fragment that fills it in; a call that never states all three is
+        // kept as its fragments came.
         let accumulator = stream.tool_call_accumulators.entry(index).or_default();
         accumulator.fragments.push(tool_call.clone());
         // Whatever else a fragment carries is the provider's, kept as it came (Gemini's
@@ -1268,23 +1305,20 @@ async fn handle_stream_chunk(
                 &fields,
             );
         }
-        if let Some(id) = tool_call
-            .get("id")
-            .and_then(|id| id.as_str())
-            .filter(|id| !id.is_empty())
-            && accumulator.id.is_none()
-        {
-            accumulator.id = Some(id.to_string());
+        let function = tool_call.get("function");
+        for (held, field) in [
+            (&mut accumulator.call_type, tool_call.get("type")),
+            (&mut accumulator.id, tool_call.get("id")),
+            (
+                &mut accumulator.name,
+                function.and_then(|function| function.get("name")),
+            ),
+        ] {
+            if held.is_none() {
+                *held = stated(field).map(str::to_string);
+            }
         }
-        if let Some(name) = name
-            && accumulator.name.is_none()
-        {
-            accumulator.name = Some(name.to_string());
-        }
-        match tool_call
-            .get("function")
-            .and_then(|function| function.get("arguments"))
-        {
+        match function.and_then(|function| function.get("arguments")) {
             Some(serde_json::Value::String(args)) => {
                 accumulator.carried_arguments = true;
                 accumulator.arguments.push_str(args);

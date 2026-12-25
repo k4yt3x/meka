@@ -1523,3 +1523,240 @@ async fn a_session_loaded_while_it_compacts_is_shown_the_compaction_open_before_
     })
     .await;
 }
+
+/// What a load of `session` replays to the editor, once the session is closed and what the editor
+/// was told of it before is set aside.
+async fn reloaded(
+    fixture: &Fixture,
+    editor: &mut Editor,
+    session: &SessionId,
+) -> Vec<SessionUpdate> {
+    within(
+        editor
+            .connection
+            .send_request(CloseSessionRequest::new(session.clone()))
+            .block_task(),
+    )
+    .await
+    .expect("closed");
+    while editor.updates.try_recv().is_ok() {}
+    within(
+        editor
+            .connection
+            .send_request(LoadSessionRequest::new(session.clone(), fixture.work()))
+            .block_task(),
+    )
+    .await
+    .expect("loaded");
+    let mut replayed = Vec::new();
+    while let Ok(notification) = editor.updates.try_recv() {
+        replayed.push(notification.update);
+    }
+    replayed
+}
+
+/// `session/load` replays the whole of a history that takes more than one read, whether or not its
+/// last read is a full one: every prompt and every reply, once and in the order they were said.
+#[tokio::test(start_paused = true)]
+async fn a_load_replays_the_whole_of_a_history_longer_than_one_read() {
+    let fixture = Fixture::new(Vec::new()).await;
+    let host = Host::new(fixture.runtime.clone(), serving());
+    with_editor(Arc::clone(&host), async |mut editor| {
+        for turns in [REPLAY_PAGE_ENTRIES * 2, REPLAY_PAGE_ENTRIES * 2 + 1] {
+            fixture.scripts.give(
+                (0..turns)
+                    .map(|turn| text_round(&format!("r{turn}")))
+                    .collect(),
+            );
+            fixture.scripts.give(Vec::new());
+            let created = within(
+                editor
+                    .connection
+                    .send_request(NewSessionRequest::new(fixture.work()))
+                    .block_task(),
+            )
+            .await
+            .expect("created");
+            let session = created.session_id;
+            for turn in 0..turns {
+                within(
+                    editor
+                        .connection
+                        .send_request(prompt(&session, &format!("p{turn}")))
+                        .block_task(),
+                )
+                .await
+                .expect("answered");
+            }
+            let mut replayed = Vec::new();
+            for update in reloaded(&fixture, &mut editor, &session).await {
+                let (SessionUpdate::UserMessageChunk(chunk)
+                | SessionUpdate::AgentMessageChunk(chunk)) = update
+                else {
+                    continue;
+                };
+                if let ContentBlock::Text(text) = chunk.content {
+                    replayed.push(text.text);
+                }
+            }
+            let said: Vec<String> = (0..turns)
+                .flat_map(|turn| [format!("p{turn}"), format!("r{turn}")])
+                .collect();
+            assert_eq!(replayed, said, "{turns} turns");
+        }
+    })
+    .await;
+}
+
+/// A load replays a prompt's image with the bytes the store holds for it.
+#[tokio::test(start_paused = true)]
+async fn a_load_replays_a_prompt_s_image_with_its_bytes() {
+    let fixture = Fixture::new(Vec::new()).await;
+    let host = Host::new(fixture.runtime.clone(), serving());
+    fixture.scripts.give(vec![text_round("Seen.")]);
+    fixture.scripts.give(Vec::new());
+    with_editor(Arc::clone(&host), async |mut editor| {
+        let created = within(
+            editor
+                .connection
+                .send_request(NewSessionRequest::new(fixture.work()))
+                .block_task(),
+        )
+        .await
+        .expect("created");
+        let session = created.session_id;
+        within(
+            editor
+                .connection
+                .send_request(image_prompt(&session))
+                .block_task(),
+        )
+        .await
+        .expect("answered");
+        let images: Vec<ImageContent> = reloaded(&fixture, &mut editor, &session)
+            .await
+            .into_iter()
+            .filter_map(|update| match update {
+                SessionUpdate::UserMessageChunk(chunk) => match chunk.content {
+                    ContentBlock::Image(image) => Some(image),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect();
+        let [image] = images.as_slice() else {
+            panic!("one image replayed: {images:?}");
+        };
+        assert_eq!(image.mime_type, "image/png");
+        assert_eq!(image.data, PNG);
+    })
+    .await;
+}
+
+/// A load replays the call a reply had written before a stop cut it: its card opens and, since
+/// the call never ran, closes as failed. The call the reply was still writing, which the editor
+/// was never shown, is not replayed.
+#[tokio::test(start_paused = true)]
+async fn a_load_replays_the_call_a_reply_cut_short_had_written_and_closes_it_as_failed() {
+    use agent_client_protocol::v1::schema::ToolCallStatus;
+    let fixture = Fixture::new(Vec::new()).await;
+    let host = Host::new(fixture.runtime.clone(), serving());
+    let gate = tokio_util::sync::CancellationToken::new();
+    fixture.scripts.give(vec![vec![
+        MockEvent::Text {
+            text: "Reading".to_string(),
+        },
+        MockEvent::ToolUseStart {
+            id: "t1".to_string(),
+            name: "file_read".to_string(),
+        },
+        MockEvent::ToolUseEnd {
+            input: serde_json::json!({"path": "a"}),
+        },
+        MockEvent::Place { place: 1 },
+        MockEvent::ToolUseStart {
+            id: "t2".to_string(),
+            name: "file_read".to_string(),
+        },
+        MockEvent::Hold { gate: gate.clone() },
+        MockEvent::MessageEnd {
+            stop_reason: MockStopReason::ToolUse,
+        },
+    ]]);
+    fixture.scripts.give(Vec::new());
+    with_editor(Arc::clone(&host), async |mut editor| {
+        let created = within(
+            editor
+                .connection
+                .send_request(NewSessionRequest::new(fixture.work()))
+                .block_task(),
+        )
+        .await
+        .expect("created");
+        let session = created.session_id;
+        let prompting = editor.connection.send_request(prompt(&session, "go"));
+        // The reply has written its call once the editor is shown the call's card.
+        within(async {
+            loop {
+                let notification = editor.updates.recv().await.expect("the editor is told");
+                if matches!(notification.update, SessionUpdate::ToolCall(_)) {
+                    break;
+                }
+            }
+        })
+        .await;
+        editor
+            .connection
+            .send_notification(CancelNotification::new(session.clone()))
+            .expect("sent");
+        let answered = within(prompting.block_task()).await.expect("answered");
+        assert_eq!(answered.stop_reason, StopReason::Cancelled);
+        while let Ok(notification) = editor.updates.try_recv() {
+            assert!(
+                !matches!(notification.update, SessionUpdate::ToolCall(_)),
+                "the call the stop found unfinished is not shown: {notification:?}"
+            );
+        }
+        let id = Uuid::parse_str(session.0.as_ref()).expect("an id");
+        let history = within(
+            fixture
+                .runtime
+                .catalog()
+                .history(id, HistoryEdge::Before(None), 8),
+        )
+        .await
+        .expect("the history reads");
+        assert!(
+            history.entries.iter().any(|recorded| matches!(
+                &recorded.row,
+                Row::Message { reply: Some(reply), .. }
+                    if reply.cut == Some(meka_base::conversation::ReplyCut::Stopped)
+            )),
+            "the stop cut the reply"
+        );
+        assert!(
+            history.entries.iter().any(|recorded| matches!(
+                &recorded.row,
+                Row::Message { body, .. } if body.tool_uses().len() == 2
+            )),
+            "the reply records both calls"
+        );
+        let mut cards = Vec::new();
+        for update in reloaded(&fixture, &mut editor, &session).await {
+            match update {
+                SessionUpdate::ToolCall(call) => {
+                    cards.push((call.tool_call_id.0.to_string(), Some(call.status)));
+                }
+                SessionUpdate::ToolCallUpdate(update) => {
+                    cards.push((update.tool_call_id.0.to_string(), update.fields.status));
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(cards, [
+            ("t1".to_string(), Some(ToolCallStatus::InProgress)),
+            ("t1".to_string(), Some(ToolCallStatus::Failed)),
+        ]);
+    })
+    .await;
+}

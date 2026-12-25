@@ -491,29 +491,31 @@ async fn a_null_usage_on_a_later_chunk_keeps_the_stated_one() {
     assert_eq!(completion["usage"]["prompt_tokens"], 9);
 }
 
-/// A call is the one its first chunk names: an id or a name restated by a later chunk does
-/// not rename it.
+/// A call is the one its first chunk states: a type, an id or a name restated by a later chunk
+/// does not change it.
 #[tokio::test]
-async fn a_call_keeps_the_id_and_name_its_first_chunk_names() {
-    let call = |id: &str, name: &str, arguments: &str| {
+async fn a_call_keeps_the_type_the_id_and_the_name_its_first_chunk_states() {
+    let call = |call_type: &str, id: &str, name: &str, arguments: &str| {
         delta_chunk(&[(
             "tool_calls",
-            serde_json::json!([{"index": 0, "id": id, "type": "function",
+            serde_json::json!([{"index": 0, "id": id, "type": call_type,
                 "function": {"name": name, "arguments": arguments}}]),
         )])
     };
     let (_, accumulators, _) = drive_chunks(&[
-        call("call_1", "file_read", "{\"path\":"),
-        call("call_2", "file_write", "\"a\"}"),
+        call("function", "call_1", "file_read", "{\"path\":"),
+        call("custom", "call_2", "file_write", "\"a\"}"),
     ])
     .await;
     let call = accumulators.get(&0).expect("the call");
+    assert_eq!(call.call_type.as_deref(), Some("function"));
     assert_eq!(call.id.as_deref(), Some("call_1"));
     assert_eq!(call.name.as_deref(), Some("file_read"));
     assert_eq!(call.arguments, "{\"path\":\"a\"}");
 }
 
-/// One streamed call fragment, with the id and the name it carries.
+/// One streamed call fragment, with the id and the name it carries; one that names the function
+/// states the call's type, as the fragment that opens a call does.
 fn call_fragment(
     index: u64,
     id: Option<&str>,
@@ -525,6 +527,7 @@ fn call_fragment(
         call["id"] = serde_json::json!(id);
     }
     if let Some(name) = name {
+        call["type"] = serde_json::json!("function");
         call["function"]["name"] = serde_json::json!(name);
     }
     delta_chunk(&[("tool_calls", serde_json::json!([call]))])
@@ -543,9 +546,10 @@ fn calls_said(events: &[StreamEvent]) -> Vec<String> {
         .collect()
 }
 
-/// What the stream's end hands over of the calls `stream` holds.
+/// What `stream` hands over of the calls it holds once its terminal frame has arrived.
 async fn handed_over(mut stream: ChatCompletionsStream) -> Vec<StreamEvent> {
     let (sender, mut receiver) = mpsc::channel::<StreamEvent>(16);
+    stream.saw_done = true;
     assert!(stream.finalize_tool_calls(&sender).await);
     drop(sender);
     let mut events = Vec::new();
@@ -555,32 +559,46 @@ async fn handed_over(mut stream: ChatCompletionsStream) -> Vec<StreamEvent> {
     events
 }
 
-/// A call is announced when a fragment first leaves it with its id and its name, while its
-/// arguments still stream, at its own place and once: no later fragment announces it again, and the
-/// stream's end hands it over without another start. A call a fragment names before its id arrives
-/// is announced when the id does.
+/// A call is announced when a fragment first leaves it with the type, the id and the name the spec
+/// requires of one, while its arguments still stream, at its own place and once: no later fragment
+/// announces it again, and the stream's end hands it over without another start. A call a fragment
+/// names before its id arrives is announced when the id does, and one whose type arrives last when
+/// the type does.
 #[tokio::test]
-async fn a_call_is_announced_once_it_has_its_id_and_its_name() {
+async fn a_call_is_announced_once_it_states_what_the_spec_requires_of_one() {
+    let untyped = serde_json::json!({"index": 2, "id": "call_3",
+        "function": {"name": "file_find", "arguments": "{}"}});
     let (streamed, stream) = drive_stream(&[
         call_fragment(0, Some("call_1"), Some("file_write"), ""),
         call_fragment(0, Some("call_1"), Some("file_write"), "{\"path\":"),
         call_fragment(1, None, Some("file_read"), "{\"path\":\"b\"}"),
         call_fragment(0, None, None, "\"a\"}"),
         call_fragment(1, Some("call_2"), None, ""),
+        delta_chunk(&[("tool_calls", serde_json::json!([untyped]))]),
+        delta_chunk(&[("content", serde_json::json!("Reading."))]),
+        delta_chunk(&[(
+            "tool_calls",
+            serde_json::json!([{"index": 2, "type": "function"}]),
+        )]),
     ])
     .await;
-    assert_eq!(streamed.len(), 4, "{streamed:?}");
+    assert_eq!(streamed.len(), 8, "{streamed:?}");
     assert_eq!(calls_said(&streamed), [
         "place 1",
         "start call_1 file_write",
         "place 2",
-        "start call_2 file_read"
+        "start call_2 file_read",
+        "place 0",
+        "place 3",
+        "start call_3 file_find"
     ]);
     assert_eq!(calls_said(&handed_over(stream).await), [
         "place 1",
         "end call_1",
         "place 2",
-        "end call_2"
+        "end call_2",
+        "place 3",
+        "end call_3"
     ]);
 }
 
@@ -740,6 +758,7 @@ async fn a_tool_call_delta_closes_the_open_reasoning_block() {
             serde_json::json!([{
                 "index": 0,
                 "id": "call_1",
+                "type": "function",
                 "function": {"name": "file_read", "arguments": "{\"path\":\"a\"}"}
             }]),
         )]),
@@ -960,33 +979,50 @@ async fn a_call_s_arguments_and_an_unstated_stop_read_one_way_streamed_or_whole(
 }
 
 /// A stream read to its end with no `finish_reason` is truncated: the failure is said ahead of
-/// the calls it hands over, which a retry would otherwise find already run. A call the stream
-/// had announced was shown being written, as on a wire that marks a call's start, and no more.
+/// the calls it hands over. This wire ends a call only where the reply ends, so no call of a
+/// truncated stream is known to be whole: each is refused as one the reply ended inside of, with
+/// the arguments it had been sent, whether those are none yet, a whole object, part of one, or
+/// something a fragment stated in place of the string. A call the stream had announced was shown
+/// being written, as on a wire that marks a call's start, and no more.
 #[tokio::test]
-async fn a_truncated_stream_says_it_failed_ahead_of_the_calls_it_held() {
-    let (sender, mut receiver) = mpsc::channel::<StreamEvent>(64);
-    let mut protocol = ChatCompletionsStream::default();
-    let chunk = serde_json::json!({"choices": [{"index": 0, "delta": {"tool_calls": [{
-        "index": 0, "id": "call_1", "type": "function",
-        "function": {"name": "file_read", "arguments": "{}"}}]}}]});
-    handle_stream_chunk(&chunk, &mut protocol, &sender).await;
-    let ended = conclude_stream(End::Ended, protocol, &sender).await;
-    assert!(ended.is_err(), "a truncated stream fails");
-    drop(sender);
-    let mut kinds = Vec::new();
-    while let Some(event) = receiver.recv().await {
-        kinds.extend(match event {
-            StreamEvent::Error(_) => Some("error"),
-            StreamEvent::ToolUseStart { .. } => Some("start"),
-            StreamEvent::ToolUseEnd { .. } => Some("end"),
-            _ => None,
-        });
+async fn a_truncated_stream_says_it_failed_and_refuses_the_calls_it_held_as_unfinished() {
+    for (arguments, kept) in [
+        (serde_json::json!(""), ""),
+        (serde_json::json!("{}"), "{}"),
+        (serde_json::json!("{\"path\":"), "{\"path\":"),
+        (serde_json::json!({"path": "a"}), "{\"path\":\"a\"}"),
+    ] {
+        let (sender, mut receiver) = mpsc::channel::<StreamEvent>(64);
+        let mut protocol = ChatCompletionsStream::default();
+        let chunk = serde_json::json!({"choices": [{"index": 0, "delta": {"tool_calls": [{
+            "index": 0, "id": "call_1", "type": "function",
+            "function": {"name": "file_read", "arguments": arguments}}]}}]});
+        handle_stream_chunk(&chunk, &mut protocol, &sender).await;
+        let ended = conclude_stream(End::Ended, protocol, &sender).await;
+        assert!(ended.is_err(), "a truncated stream fails");
+        drop(sender);
+        let mut kinds = Vec::new();
+        while let Some(event) = receiver.recv().await {
+            kinds.extend(match event {
+                StreamEvent::Error(_) => Some("error".to_string()),
+                StreamEvent::ToolUseStart { .. } => Some("start".to_string()),
+                StreamEvent::ToolUseEnd { .. } => Some("end".to_string()),
+                StreamEvent::ToolCallRefused { unparsed, .. } => {
+                    Some(format!("refused {unparsed:?}"))
+                }
+                _ => None,
+            });
+        }
+        assert_eq!(kinds, [
+            "start".to_string(),
+            "error".to_string(),
+            format!("refused {:?}", crate::unfinished_call(kept.to_string())),
+        ]);
     }
-    assert_eq!(kinds, ["start", "error", "end"]);
 }
 
-/// A streamed call is read as the whole reply's call is: one no fragment names an id for is
-/// kept as its fragments came and not run, one no fragment carries arguments for is refused
+/// A streamed call is read as the whole reply's call is: one no fragment states an id or a type
+/// for is kept as its fragments came and not run, one no fragment carries arguments for is refused
 /// for it, and an empty id names nothing, so the fragment that names the call fills it in.
 #[tokio::test]
 async fn a_streamed_call_is_read_as_a_whole_reply_s_call_is() {
@@ -997,7 +1033,9 @@ async fn a_streamed_call_is_read_as_a_whole_reply_s_call_is() {
     let bare = serde_json::json!({"index": 1, "id": "", "type": "function",
         "function": {"name": "file_read"}});
     let named_later = serde_json::json!({"index": 1, "id": "call_2"});
-    for call in [&unnamed, &bare, &named_later] {
+    let untyped = serde_json::json!({"index": 2, "id": "call_3",
+        "function": {"name": "file_read", "arguments": "{}"}});
+    for call in [&unnamed, &bare, &named_later, &untyped] {
         let chunk = serde_json::json!({"choices": [{"index": 0, "delta": {"tool_calls": [call]}}]});
         handle_stream_chunk(&chunk, &mut protocol, &sender).await;
     }
@@ -1014,15 +1052,18 @@ async fn a_streamed_call_is_read_as_a_whole_reply_s_call_is() {
         ContentBlock::Unrecognized { parts },
         ContentBlock::ToolUse {
             id,
-            unparsed: Some(_),
+            unparsed: Some(unparsed),
             ..
         },
+        ContentBlock::Unrecognized { parts: kept },
     ] = completion.message.content.as_slice()
     else {
         panic!("{:?}", completion.message.content);
     };
     assert_eq!(parts, std::slice::from_ref(&unnamed));
     assert_eq!(id, "call_2");
+    assert_eq!(unparsed.text, None, "refused for carrying no arguments");
+    assert_eq!(kept, std::slice::from_ref(&untyped));
 }
 
 /// A provider on a local endpoint that records the body of each request it accepts and answers
@@ -1201,10 +1242,11 @@ fn a_reply_that_is_not_a_completion_goes_to_the_log_whole() {
     );
 }
 
-/// A stream that breaks off still delivers what arrived before the break, its calls among it,
-/// so a failed reply is recorded with them; the attempt fails all the same.
+/// A stream that breaks off still delivers what arrived before the break, so a failed reply is
+/// recorded with it: a call it held is recorded as one the reply ended inside of, with the
+/// arguments that had streamed. The attempt fails all the same.
 #[tokio::test]
-async fn a_stream_that_breaks_off_delivers_the_calls_that_arrived() {
+async fn a_stream_that_breaks_off_delivers_the_calls_that_arrived_as_unfinished() {
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
@@ -1280,7 +1322,7 @@ async fn a_stream_that_breaks_off_delivers_the_calls_that_arrived() {
     let mut accumulator = crate::MessageAccumulator::new();
     let mut said_failed = false;
     while let Some(event) = receiver.recv().await {
-        if matches!(event, StreamEvent::ToolUseEnd { .. }) {
+        if matches!(event, StreamEvent::ToolCallRefused { .. }) {
             assert!(
                 said_failed,
                 "the failure is said ahead of what the stream held"
@@ -1290,23 +1332,37 @@ async fn a_stream_that_breaks_off_delivers_the_calls_that_arrived() {
         accumulator.push(event);
     }
     let partial = accumulator.partial().expect("what arrived");
-    let [ContentBlock::ToolUse { id, input, .. }] = partial.message.content.as_slice() else {
+    let [
+        ContentBlock::ToolUse {
+            id,
+            unparsed: Some(unparsed),
+            ..
+        },
+    ] = partial.message.content.as_slice()
+    else {
         panic!("{:?}", partial.message.content);
     };
     assert_eq!(id, "call_1");
-    assert_eq!(input, &serde_json::json!({"path": "a"}));
+    assert_eq!(
+        unparsed,
+        &crate::unfinished_call("{\"path\":\"a\"}".to_string())
+    );
 }
 
 /// A gateway that ends the response after the final `finish_reason` chunk and never writes
-/// `[DONE]` has delivered a complete message; failing it would drop every tool call of the turn.
-/// A close with no `finish_reason` seen is still the truncation the check exists for.
+/// `[DONE]` has delivered a complete message, the call it made whole; failing it would drop every
+/// tool call of the turn. A close with no `finish_reason` seen is still the truncation the check
+/// exists for.
 #[tokio::test]
 async fn a_close_after_finish_reason_completes_the_message() {
     let (sender, mut receiver) = mpsc::channel::<StreamEvent>(8);
-    let protocol = ChatCompletionsStream {
-        final_stop: Some(Stop::of(StopReason::EndTurn)),
-        ..Default::default()
-    };
+    let mut protocol = ChatCompletionsStream::default();
+    for chunk in [
+        call_fragment(0, Some("call_1"), Some("file_read"), "{\"path\":\"a\"}"),
+        serde_json::json!({"choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]}),
+    ] {
+        handle_stream_chunk(&chunk, &mut protocol, &sender).await;
+    }
     conclude_stream(End::Ended, protocol, &sender)
         .await
         .expect("the stop reason was seen, so the message is whole");
@@ -1316,12 +1372,18 @@ async fn a_close_after_finish_reason_completes_the_message() {
         events.push(event);
     }
     assert!(
-        matches!(events.as_slice(), [StreamEvent::MessageEnd {
-            stop: crate::Stop {
-                reason: StopReason::EndTurn,
-                ..
+        matches!(events.as_slice(), [
+            StreamEvent::Place(1),
+            StreamEvent::ToolUseStart { .. },
+            StreamEvent::ToolUseEnd { input, .. },
+            ..,
+            StreamEvent::MessageEnd {
+                stop: crate::Stop {
+                    reason: StopReason::ToolUse,
+                    ..
+                },
             },
-        }]),
+        ] if input["path"] == "a"),
         "{events:?}"
     );
 
@@ -1517,6 +1579,7 @@ async fn stream_chunk_handles_finish_reason_in_its_own_chunk() {
                     "tool_calls": [{
                         "id": "call_abc",
                         "index": 0,
+                        "type": "function",
                         "function": {"name": "shell_execute", "arguments": "{\"command\":"}
                     }]
                 },
@@ -2205,15 +2268,18 @@ fn openai_parse_missing_message_in_choice() {
     assert!(result.is_err());
 }
 
-/// A call the spec does not allow, without its `id` or its `function.name`, or with the name
-/// and arguments beside `function` rather than in it, is kept as it came and never run, and the
-/// reply still parses.
+/// A call the spec does not allow, without its `id`, its `function.name` or its `type`, of a type
+/// Meka declares no tool of, or with the name and arguments beside `function` rather than in it, is
+/// kept as it came and never run, and the reply still parses.
 #[test]
 fn a_whole_call_the_spec_does_not_allow_is_kept_and_not_run() {
     let provider = provider_for_test();
     for call in [
         serde_json::json!({"type": "function", "function": {"name": "file_read", "arguments": "{}"}}),
         serde_json::json!({"id": "call_abc", "type": "function", "function": {"arguments": "{}"}}),
+        serde_json::json!({"id": "call_abc", "function": {"name": "file_read", "arguments": "{}"}}),
+        serde_json::json!({"id": "call_abc", "type": "custom",
+            "function": {"name": "file_read", "arguments": "{}"}}),
         serde_json::json!({"id": "call_abc", "type": "function", "name": "file_read",
             "arguments": "{\"path\":\"/tmp/test.txt\"}"}),
         serde_json::json!({"id": "call_abc", "type": "function", "arguments": "{}"}),
@@ -2337,7 +2403,8 @@ async fn an_error_frame_goes_to_the_log_whole() {
 async fn a_tool_call_is_accumulated_before_its_id_arrives() {
     let (_events, accumulators, _) = drive_chunks(&[
         serde_json::json!({"choices": [{"index": 0, "delta": {"tool_calls": [{
-            "index": 0, "function": {"name": "file_read", "arguments": "{\"path\":"}
+            "index": 0, "type": "function",
+            "function": {"name": "file_read", "arguments": "{\"path\":"}
         }]}}]}),
         serde_json::json!({"choices": [{"index": 0, "delta": {"tool_calls": [{
             "index": 0, "id": "call_1", "function": {"arguments": " \"a.txt\"}"}
@@ -2355,9 +2422,11 @@ async fn a_tool_call_is_accumulated_before_its_id_arrives() {
 #[tokio::test]
 async fn a_call_fragment_with_no_usable_index_is_kept_and_not_run() {
     let fragments = [
-        serde_json::json!({"id": "call_a", "function": {"name": "file_read", "arguments": "{\"a\":1}"}}),
-        serde_json::json!({"id": "call_b", "function": {"name": "file_read", "arguments": "{\"b\":2}"}}),
-        serde_json::json!({"index": -1, "id": "call_c",
+        serde_json::json!({"id": "call_a", "type": "function",
+            "function": {"name": "file_read", "arguments": "{\"a\":1}"}}),
+        serde_json::json!({"id": "call_b", "type": "function",
+            "function": {"name": "file_read", "arguments": "{\"b\":2}"}}),
+        serde_json::json!({"index": -1, "id": "call_c", "type": "function",
             "function": {"name": "file_read", "arguments": "{\"c\":3}"}}),
     ];
     let (events, accumulators, _) = drive_chunks(
