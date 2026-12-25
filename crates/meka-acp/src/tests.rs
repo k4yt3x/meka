@@ -298,17 +298,44 @@ pub(super) fn says(words: &str) -> NewTurn {
 /// What `said` tells the editor, a line an update, the chunks of one message joined: a
 /// transcript to compare, with the fields each kind is read by.
 pub(super) fn lines(said: &[Said]) -> Vec<String> {
-    joined(said.iter().map(said_line))
+    joined(said.iter())
 }
 
 /// What a replay draws of a live run: the thread's lines of what was said, with the gauge, the
 /// plan, the settings and the turn's end left out before chunks are joined.
 fn thread_of(said: &[Said]) -> Vec<String> {
-    joined(said.iter().map(said_line).filter(|line| {
+    joined(said.iter().filter(|said| {
+        let line = said_line(said);
         ["says ", "thinks ", "user ", "card ", "update ", "notice "]
             .iter()
             .any(|kind| line.starts_with(kind))
     }))
+}
+
+/// The chunks in `said`, each by its kind as [`lines`] names it and the `messageId` it carries.
+pub(super) fn message_ids(said: &[Said]) -> Vec<(&'static str, Option<String>)> {
+    said.iter()
+        .filter_map(|said| {
+            let line = said_line(said);
+            let kind = ["says", "thinks", "user", "notice"]
+                .into_iter()
+                .find(|kind| {
+                    line.strip_prefix(kind)
+                        .is_some_and(|rest| rest.starts_with(' '))
+                })?;
+            Some((kind, message_id(said)))
+        })
+        .collect()
+}
+
+/// The `messageId` the chunk `said` carries.
+fn message_id(said: &Said) -> Option<String> {
+    let Said::Update(update) = said else {
+        return None;
+    };
+    serde_json::to_value(update).expect("serializes")["messageId"]
+        .as_str()
+        .map(str::to_string)
 }
 
 /// One thing said as a line of [`lines`].
@@ -333,24 +360,33 @@ fn said_line(said: &Said) -> String {
     }
 }
 
-/// `said`, the chunks of one message joined into one line, as an editor joins chunks that carry no
-/// `messageId`.
-fn joined(said: impl Iterator<Item = String>) -> Vec<String> {
-    let mut lines: Vec<String> = Vec::new();
-    for line in said {
+/// `said`, a reply's words and its thoughts each joined into one line as an editor that reads
+/// `messageId` joins them: a chunk goes with the chunk of its kind before it, unless each carries
+/// an id and the two differ.
+fn joined<'a>(said: impl Iterator<Item = &'a Said>) -> Vec<String> {
+    let mut lines: Vec<(String, Option<String>)> = Vec::new();
+    for said in said {
+        let line = said_line(said);
+        let id = message_id(said);
         let joined = ["says ", "thinks "]
             .into_iter()
             .find(|kind| line.starts_with(kind))
             .and_then(|kind| {
-                let last = lines.last_mut()?;
-                last.starts_with(kind).then_some((last, kind))
+                let (last, held) = lines.last_mut()?;
+                let apart = matches!((&*held, &id), (Some(held), Some(id)) if held != id);
+                (last.starts_with(kind) && !apart).then_some((last, held, kind))
             });
         match joined {
-            Some((last, kind)) => last.push_str(&line[kind.len()..]),
-            None => lines.push(line),
+            Some((last, held, kind)) => {
+                last.push_str(&line[kind.len()..]);
+                if held.is_none() {
+                    *held = id;
+                }
+            }
+            None => lines.push((line, id)),
         }
     }
-    lines
+    lines.into_iter().map(|(line, _)| line).collect()
 }
 
 /// One update as a line of [`lines`].
@@ -571,6 +607,79 @@ async fn thinking_a_call_and_an_answer_are_drawn_alike_live_and_stored() {
     let mut expected = vec!["user go".to_string()];
     expected.extend(live);
     assert_eq!(stored, expected);
+}
+
+/// Each reply of a turn is one message to the editor, its thoughts and its words chunks of it and
+/// the next reply's chunks another's, live as on a replay, where the prompt is one more and a
+/// second replay tells each under the id the first did.
+#[tokio::test(start_paused = true)]
+async fn each_reply_of_a_turn_is_one_message_live_and_on_a_replay() {
+    let fixture = Fixture::new(vec![build(false) as Arc<dyn meka_tools::Tool>]).await;
+    let thought = |text: &str| {
+        vec![
+            MockEvent::ThinkingDelta {
+                text: text.to_string(),
+            },
+            MockEvent::ThinkingComplete { opaque: None },
+        ]
+    };
+    let mut first = thought("Weighing it.");
+    first.push(MockEvent::Text {
+        text: "Building.".to_string(),
+    });
+    first.extend(tool_round(vec![call("t1", "build", serde_json::json!({}))]));
+    let mut second = thought("Checking.");
+    second.extend(text_round("Done."));
+    let session = fixture.session(Permission::Read, vec![first, second]).await;
+    let mut reader = Reader::attach(&session, editor(), SharedClientState::default()).await;
+    within(session.start(says("go"))).await.expect("admitted");
+    reader.until_ended().await;
+    // A message's chunks of one kind, however many its words came in.
+    let messages = |said: &[Said]| {
+        let mut chunks = message_ids(said);
+        chunks.dedup();
+        chunks
+    };
+    let live = messages(&reader.said);
+    let [
+        ("thinks", Some(weighing)),
+        ("says", Some(building)),
+        ("thinks", Some(checking)),
+        ("says", Some(done)),
+    ] = live.as_slice()
+    else {
+        panic!("{live:?}");
+    };
+    assert_eq!(weighing, building, "one reply, one message");
+    assert_eq!(checking, done);
+    assert_ne!(building, checking, "the next reply is another");
+
+    let replay = async || {
+        messages(
+            &replayed(
+                &fixture.runtime,
+                &reader.snapshot,
+                SharedClientState::default(),
+            )
+            .await,
+        )
+    };
+    let stored = replay().await;
+    let [
+        ("user", Some(prompt)),
+        ("thinks", Some(first_thought)),
+        ("says", Some(first_words)),
+        ("thinks", Some(second_thought)),
+        ("says", Some(second_words)),
+    ] = stored.as_slice()
+    else {
+        panic!("{stored:?}");
+    };
+    assert_eq!(first_thought, first_words);
+    assert_eq!(second_thought, second_words);
+    assert_ne!(prompt, first_words);
+    assert_ne!(first_words, second_words);
+    assert_eq!(replay().await, stored);
 }
 
 /// A call whose reply ends one page of a replay and whose result begins the next is drawn as the

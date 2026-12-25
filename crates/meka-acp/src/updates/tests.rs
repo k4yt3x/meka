@@ -14,7 +14,10 @@ use meka_base::{
 };
 use meka_runtime::event::{EventId, Numbered, ProfileFit, RowPosition, TurnInFlight};
 
-use super::{super::tests::lines, *};
+use super::{
+    super::tests::{lines, message_ids},
+    *,
+};
 
 fn session_id() -> Uuid {
     Uuid::from_u128(7)
@@ -1316,6 +1319,129 @@ fn a_thought_is_said_as_it_streams_and_once() {
         vec![],
         vec![],
     ]);
+}
+
+/// A reply drawn from its parts tells its thoughts and its words, streamed or whole, as chunks of
+/// one message, under an id that is the reply's alone: the next reply's chunks carry another.
+#[test]
+fn a_streamed_reply_s_chunks_carry_one_message_id_and_the_next_reply_s_another() {
+    let mut updates = translator();
+    let delta = |part: PartRef, delta: PartDelta| Event::Part(PartEvent::Delta { part, delta });
+    let said: Vec<Said> = [
+        delta(part(1, 0), PartDelta::Reasoning("Weighing it.".to_string())),
+        delta(part(1, 1), PartDelta::Text("First.".to_string())),
+        completed(part(1, 2), MekaBlock::RedactedThinking {
+            data: "SEALED".to_string(),
+            provider_fields: None,
+        }),
+        delta(part(2, 0), PartDelta::Text("Second.".to_string())),
+    ]
+    .iter()
+    .flat_map(|event| updates.take(event))
+    .collect();
+    let chunks = message_ids(&said);
+    let [
+        ("thinks", Some(streamed)),
+        ("says", Some(words)),
+        ("thinks", Some(whole)),
+        ("says", Some(next)),
+    ] = chunks.as_slice()
+    else {
+        panic!("{chunks:?}");
+    };
+    assert_eq!(streamed, words);
+    assert_eq!(words, whole);
+    assert_ne!(words, next);
+    assert_eq!(lines(&said), [
+        "thinks Weighing it.",
+        "says First.",
+        "thinks [redacted thinking]",
+        "says Second.",
+    ]);
+}
+
+/// The words a load finds in flight and the words that follow them are chunks of one message: a
+/// reply told from the snapshot goes on under the id it was first told under.
+#[test]
+fn a_reply_in_flight_at_a_load_goes_on_under_one_message_id() {
+    let words = |text: &str| PartEvent::Delta {
+        part: part(1, 0),
+        delta: PartDelta::Text(text.to_string()),
+    };
+    let mut snapshot = snapshot(
+        record(Permission::Read, ""),
+        Some(opening(TurnSource::Client, OpenedOn::Nothing)),
+    );
+    snapshot.turn.as_mut().expect("a turn in flight").reply = vec![words("Half")];
+    let mut updates = Updates::new(
+        &snapshot,
+        EditorThread::Empty,
+        SharedClientState::default(),
+        false,
+    );
+    let mut said = updates.in_flight();
+    said.extend(updates.take(&Event::Part(words("way."))));
+    let chunks = message_ids(&said);
+    let [("says", Some(found)), ("says", Some(followed))] = chunks.as_slice() else {
+        panic!("{chunks:?}");
+    };
+    assert_eq!(found, followed);
+}
+
+/// A message drawn from its row tells its chunks under the row's position, on a replay as live: a
+/// user row's blocks, a reply's thoughts and words, the inbox block a live user row echoes and a
+/// live reply no part drew. Two replies with nothing between them are two messages to the editor.
+#[test]
+fn a_row_s_chunks_carry_its_position_as_their_message_id() {
+    let text = |text: &str| MekaBlock::Text {
+        text: text.to_string(),
+        provider_fields: None,
+    };
+    let entries = [
+        row(3, Role::User, vec![text("Look."), MekaBlock::Resource {
+            uri: "file:///work/a.rs".to_string(),
+            name: "a.rs".to_string(),
+            text: "<resource>".to_string(),
+        }]),
+        row(4, Role::Assistant, vec![
+            MekaBlock::Thinking {
+                parts: vec![ReasoningPart::reasoning("Weighing it.")],
+                opaque: None,
+                provider_fields: None,
+            },
+            text("Seen."),
+        ]),
+        row(7, Role::Assistant, vec![text("And more.")]),
+    ];
+    let said = replayed(&entries, &Stored {
+        images: &HashMap::new(),
+        tasks: &[],
+    });
+    let id = |position: &str| Some(position.to_string());
+    assert_eq!(message_ids(&said), [
+        ("user", id("3")),
+        ("user", id("3")),
+        ("thinks", id("4")),
+        ("says", id("4")),
+        ("says", id("7")),
+    ]);
+    assert_eq!(lines(&said), [
+        "user Look.",
+        "user link file:///work/a.rs",
+        "thinks Weighing it.",
+        "says Seen.",
+        "says And more.",
+    ]);
+
+    let mut updates = translator();
+    let echoed = updates.take(&Event::Recorded(row(9, Role::User, vec![inbox_block(
+        1, "steer it",
+    )])));
+    assert_eq!(message_ids(&echoed), [("user", id("9"))]);
+    let whole = updates.take(&Event::Recorded(row(10, Role::Assistant, vec![text(
+        "Steered.",
+    )])));
+    assert_eq!(message_ids(&whole), [("says", id("10"))]);
 }
 
 /// A call no result followed is closed as failed where the next reply begins, and at the replay's

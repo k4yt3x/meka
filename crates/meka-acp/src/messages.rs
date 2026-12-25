@@ -1,14 +1,27 @@
-//! What a session says outside a card: a reply's words and reasoning, a notice, a prompt that
-//! reached it from elsewhere than the editor, and the plan.
+//! What a session says outside a card: a reply's words and reasoning, a user message's blocks, a
+//! notice, and the plan.
 
 use agent_client_protocol::v1::schema::{
-    ContentBlock, ContentChunk, NoticeSeverity, PlanEntry, PlanEntryPriority, PlanEntryStatus,
-    SessionUpdate, TextContent,
+    ContentBlock, ContentChunk, MessageId, NoticeSeverity, PlanEntry, PlanEntryPriority,
+    PlanEntryStatus, SessionUpdate, TextContent,
 };
 use meka_base::{
     checklist::{ChecklistItem, ChecklistStatus},
     conversation::ContentBlock as MekaContentBlock,
 };
+use meka_runtime::event::RowPosition;
+
+/// The `messageId` the chunks of a message drawn from its row carry: the row's position.
+pub(super) fn row_message_id(position: RowPosition) -> MessageId {
+    MessageId::new(position.0.to_string())
+}
+
+/// The `messageId` the chunks of a reply drawn from its parts carry: one of the reply's own, since
+/// it has no row while it streams. A later load replays the reply under its row's, and the
+/// protocol does not ask that a message keep one id across loads.
+pub(super) fn stream_message_id() -> MessageId {
+    MessageId::new(uuid::Uuid::new_v4().to_string())
+}
 
 /// The update that says a notice: a `notice` for an advisory when the client renders one, else an
 /// assistant-message chunk. The chunk's `[Meka]` prefix (`[Meka warn]` for a
@@ -51,11 +64,11 @@ pub(super) fn notice_update(
     )))
 }
 
-/// `text` of Meka's own as a paragraph of the agent message the editor builds from chunks. No
-/// chunk Meka sends carries a `messageId`, the protocol's one mark of where a message's chunks
-/// end, and this one can land between two of a reply's, so it brings its own paragraph breaks:
-/// without them it reads as part of the sentence around it, and a fence that opens no line is no
-/// fence.
+/// `text` of Meka's own as a paragraph of the agent message the editor builds from chunks. It is
+/// no message of the conversation and carries no `messageId`, so an editor joins it to the agent
+/// message it lands beside, and it can land between two chunks of a reply. It brings its own
+/// paragraph breaks: without them it reads as part of the sentence around it, and a fence that
+/// opens no line is no fence.
 pub(super) fn own_paragraph(text: &str) -> SessionUpdate {
     SessionUpdate::AgentMessageChunk(ContentChunk::new(ContentBlock::Text(TextContent::new(
         format!("\n\n{text}\n\n"),
@@ -88,10 +101,12 @@ pub(super) fn checklist_to_plan(items: &[ChecklistItem]) -> Vec<PlanEntry> {
 }
 
 /// What a replay sends for a reply's `block` when it holds words or reasoning, as the live turn
-/// sent it: a refusal's words as the model's, nothing for a part with nothing to read.
-/// `after_thought` says whether the last update was a thought, and is kept up to date.
+/// sent it, a chunk of the message `message_id`: a refusal's words as the model's, nothing for a
+/// part with nothing to read. `after_thought` says whether the last update was a thought, and is
+/// kept up to date.
 pub(super) fn reply_update(
     block: &MekaContentBlock,
+    message_id: &MessageId,
     after_thought: &mut bool,
 ) -> Option<SessionUpdate> {
     let (update, thought) = match block {
@@ -99,20 +114,21 @@ pub(super) fn reply_update(
             if meka_base::text::is_blank(text) {
                 return None;
             }
-            let update = SessionUpdate::AgentMessageChunk(ContentChunk::new(ContentBlock::Text(
-                agent_client_protocol::v1::schema::TextContent::new(text.clone()),
-            )));
-            (update, false)
+            (words_chunk(text, message_id), false)
         }
         MekaContentBlock::Thinking { parts, .. } => {
             let reasoning = meka_base::conversation::reasoning_text(parts);
             if meka_base::text::is_blank(&reasoning) {
                 return None;
             }
-            (thought_chunk(&reasoning, *after_thought), true)
+            (thought_chunk(&reasoning, message_id, *after_thought), true)
         }
         MekaContentBlock::RedactedThinking { .. } => (
-            thought_chunk(meka_base::conversation::REDACTED_THINKING, *after_thought),
+            thought_chunk(
+                meka_base::conversation::REDACTED_THINKING,
+                message_id,
+                *after_thought,
+            ),
             true,
         ),
         _ => return None,
@@ -121,30 +137,49 @@ pub(super) fn reply_update(
     Some(update)
 }
 
-/// A thought's words as the chunk that carries them. The protocol tells one message's chunks from
-/// another's only by a `messageId`, which no chunk Meka sends carries, so a thought that follows
-/// another starts a paragraph of its own.
-pub(super) fn thought_chunk(text: &str, after_thought: bool) -> SessionUpdate {
+/// A reply's words as a chunk of the message `message_id`.
+pub(super) fn words_chunk(text: &str, message_id: &MessageId) -> SessionUpdate {
+    SessionUpdate::AgentMessageChunk(
+        ContentChunk::new(ContentBlock::Text(TextContent::new(text.to_string())))
+            .message_id(message_id.clone()),
+    )
+}
+
+/// A reply's thought as a chunk of the message `message_id`. An editor joins a thought to the one
+/// before it when both are one message's, or when it reads no `messageId`, so a thought that
+/// follows another starts a paragraph of its own.
+pub(super) fn thought_chunk(
+    text: &str,
+    message_id: &MessageId,
+    after_thought: bool,
+) -> SessionUpdate {
     let text = if after_thought {
         format!("\n\n{text}")
     } else {
         text.to_string()
     };
-    SessionUpdate::AgentThoughtChunk(ContentChunk::new(ContentBlock::Text(
-        agent_client_protocol::v1::schema::TextContent::new(text),
-    )))
+    SessionUpdate::AgentThoughtChunk(
+        ContentChunk::new(ContentBlock::Text(TextContent::new(text)))
+            .message_id(message_id.clone()),
+    )
+}
+
+/// A block of a user message as a chunk of the message `message_id`.
+pub(super) fn user_chunk(content: ContentBlock, message_id: &MessageId) -> SessionUpdate {
+    SessionUpdate::UserMessageChunk(ContentChunk::new(content).message_id(message_id.clone()))
 }
 
 /// Build the `session/update` that shows a schedule's prompt as the user turn that triggered the
-/// reply.
+/// reply, a chunk of the message `message_id`.
 ///
 /// Zed skips an echoed `UserMessageChunk` only when it matches a message it optimistically added
 /// itself before calling `session/prompt`. A scheduled turn has no such message, so this renders --
 /// and without it the editor would show an answer with nothing above it explaining the question.
-pub(super) fn out_of_band_prompt_update(prompt: &str) -> SessionUpdate {
-    SessionUpdate::UserMessageChunk(ContentChunk::new(ContentBlock::Text(TextContent::new(
-        prompt.to_string(),
-    ))))
+pub(super) fn out_of_band_prompt_update(prompt: &str, message_id: &MessageId) -> SessionUpdate {
+    user_chunk(
+        ContentBlock::Text(TextContent::new(prompt.to_string())),
+        message_id,
+    )
 }
 
 #[cfg(test)]

@@ -1,8 +1,9 @@
 use super::*;
 
-/// The nudge's stage direction arrives between two replies in one agent message, so it
-/// carries paragraph breaks and stays a chunk whatever the client renders; an advisory is a
-/// `notice` at its level's severity for a client that renders one, else its `[Meka]` line.
+/// The nudge's stage direction arrives between two replies as a chunk without a `messageId`,
+/// which an editor joins to the message beside it, so it carries paragraph breaks and stays a
+/// chunk whatever the client renders; an advisory is a `notice` at its level's severity for a
+/// client that renders one, else its `[Meka]` line, a chunk without a `messageId` either.
 #[test]
 fn a_stage_direction_is_a_paragraph_of_its_own_and_an_advisory_a_notice_where_rendered() {
     let update = |notice: &meka_base::ports::Notice, renders_notices: bool| {
@@ -15,12 +16,14 @@ fn a_stage_direction_is_a_paragraph_of_its_own_and_an_advisory_a_notice_where_re
         nudged["content"]["text"],
         "\n\n(Checklist: 1 open item, continuing, nudge 1 of 3)\n\n"
     );
+    assert_eq!(nudged.get("messageId"), None, "{nudged}");
     let chunk = update(
         &meka_base::ports::Notice::info("context is filling up"),
         false,
     );
     assert_eq!(chunk["sessionUpdate"], "agent_message_chunk", "{chunk}");
     assert_eq!(chunk["content"]["text"], "[Meka] context is filling up");
+    assert_eq!(chunk.get("messageId"), None, "{chunk}");
     let warned = update(
         &meka_base::ports::Notice::warn("the provider retried"),
         false,
@@ -89,9 +92,9 @@ fn checklist_to_plan_maps_status_and_priority() {
     );
 }
 
-/// A replay sends a reply's words and reasoning as the live turn sent them: a refusal's words
-/// as the model's, nothing for a part with nothing to read, and a thought that follows another
-/// starting apart from it.
+/// A replay sends a reply's words and reasoning as the live turn sent them, each a chunk of the
+/// reply's message: a refusal's words as the model's, nothing for a part with nothing to read,
+/// and a thought that follows another starting apart from it.
 #[test]
 fn a_replay_sends_what_a_reply_holds_as_the_live_turn_did() {
     use meka_base::conversation::{ContentBlock, ReasoningPart};
@@ -120,23 +123,25 @@ fn a_replay_sends_what_a_reply_holds_as_the_live_turn_did() {
         },
     ];
     let mut after_thought = false;
+    let message_id = MessageId::new("m1");
     let said: Vec<serde_json::Value> = blocks
         .iter()
-        .filter_map(|block| reply_update(block, &mut after_thought))
+        .filter_map(|block| reply_update(block, &message_id, &mut after_thought))
         .map(|update| serde_json::to_value(update).expect("serializes"))
         .collect();
-    let chunks: Vec<(&str, &str)> = said
+    let chunks: Vec<(&str, &str, &str)> = said
         .iter()
         .map(|update| {
             (
                 update["sessionUpdate"].as_str().expect("a kind"),
                 update["content"]["text"].as_str().expect("text"),
+                update["messageId"].as_str().expect("its message"),
             )
         })
         .collect();
     assert_eq!(chunks, [
-        ("agent_thought_chunk", "Weighing it."),
-        ("agent_thought_chunk", "\n\n[redacted thinking]"),
-        ("agent_message_chunk", "I can't help with that."),
+        ("agent_thought_chunk", "Weighing it.", "m1"),
+        ("agent_thought_chunk", "\n\n[redacted thinking]", "m1"),
+        ("agent_message_chunk", "I can't help with that.", "m1"),
     ]);
 }

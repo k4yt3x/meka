@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - Add the `thinking.progress` event to the HTTP API: the model is thinking, with its token count.
+- ACP message chunks carry a `messageId`, so an editor tells consecutive messages apart.
 
 ### Changed
 

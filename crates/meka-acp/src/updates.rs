@@ -8,9 +8,9 @@
 use std::collections::{HashMap, HashSet};
 
 use agent_client_protocol::v1::schema::{
-    ContentBlock, ContentChunk, CurrentModeUpdate, ImageContent, Plan, PromptResponse,
-    ResourceLink, SessionInfoUpdate, SessionUpdate, StopReason, Terminal, TextContent, ToolCall,
-    ToolCallContent, ToolCallStatus, ToolCallUpdate, ToolCallUpdateFields, Usage, UsageUpdate,
+    ContentBlock, CurrentModeUpdate, ImageContent, MessageId, Plan, PromptResponse, ResourceLink,
+    SessionInfoUpdate, SessionUpdate, StopReason, Terminal, TextContent, ToolCall, ToolCallContent,
+    ToolCallStatus, ToolCallUpdate, ToolCallUpdateFields, Usage, UsageUpdate,
 };
 use base64::Engine as _;
 use meka_base::{
@@ -49,7 +49,8 @@ use super::{
     client::SharedClientState,
     errors::{acp_error_for, acp_error_text, internal_error},
     messages::{
-        checklist_to_plan, notice_update, out_of_band_prompt_update, reply_update, thought_chunk,
+        checklist_to_plan, notice_update, out_of_band_prompt_update, reply_update, row_message_id,
+        stream_message_id, thought_chunk, user_chunk, words_chunk,
     },
     options::mode_id_for,
     prompt::{acp_stop_reason, usage_of},
@@ -203,8 +204,10 @@ pub(crate) struct Updates {
     tools: HashMap<String, String>,
     /// Each running command's live view, by its card.
     live: HashMap<String, LiveOutput>,
-    /// The messages drawn from their parts, which their rows need not draw again.
-    drawn: HashSet<MessageRef>,
+    /// The messages drawn from their parts, which their rows need not draw again, each with the
+    /// `messageId` its chunks carry. A message of results leaves its id unused: what its row
+    /// echoes goes under the row's position.
+    drawn: HashMap<MessageRef, MessageId>,
     after_thought: bool,
     thought: Option<Thought>,
     /// The checkpoint calls a prompt opened a card for, which the compaction's call completes.
@@ -261,7 +264,7 @@ impl Updates {
             calls: HashMap::new(),
             tools: HashMap::new(),
             live: HashMap::new(),
-            drawn: HashSet::new(),
+            drawn: HashMap::new(),
             after_thought: false,
             thought: None,
             prompted: HashSet::new(),
@@ -677,20 +680,29 @@ impl Updates {
 
     // Parts.
 
+    /// Mark `message` as drawn from its parts, and give the `messageId` a chunk of it carries,
+    /// minted at its first part.
+    fn drawing(&mut self, message: MessageRef) -> MessageId {
+        self.drawn
+            .entry(message)
+            .or_insert_with(stream_message_id)
+            .clone()
+    }
+
     fn part(&mut self, part: &PartEvent, said: &mut Vec<Said>) {
         match part {
             PartEvent::Started { part, kind } => {
-                self.drawn.insert(part.message);
+                self.drawing(part.message);
                 if let PartKind::ToolResult { call } = kind {
                     self.calls.insert(*part, call.clone());
                 }
             }
             PartEvent::Delta { part, delta } => {
-                self.drawn.insert(part.message);
-                self.delta(part, delta, said);
+                let message_id = self.drawing(part.message);
+                self.delta(part, delta, &message_id, said);
             }
             PartEvent::Completed { part, block, live } => {
-                self.drawn.insert(part.message);
+                let message_id = self.drawing(part.message);
                 match (&**block, live) {
                     (
                         MekaBlock::ToolUse {
@@ -739,7 +751,7 @@ impl Updates {
                     }
                     (block, _) => {
                         let mut after_thought = self.after_thought;
-                        if let Some(update) = reply_update(block, &mut after_thought) {
+                        if let Some(update) = reply_update(block, &message_id, &mut after_thought) {
                             self.say(update, said);
                         }
                     }
@@ -761,19 +773,22 @@ impl Updates {
         }
     }
 
-    fn delta(&mut self, part: &PartRef, delta: &PartDelta, said: &mut Vec<Said>) {
+    /// What `delta` of `part` tells the editor, its words and reasoning as chunks of the message
+    /// `message_id`.
+    fn delta(
+        &mut self,
+        part: &PartRef,
+        delta: &PartDelta,
+        message_id: &MessageId,
+        said: &mut Vec<Said>,
+    ) {
         match delta {
-            PartDelta::Text(text) => self.say(
-                SessionUpdate::AgentMessageChunk(ContentChunk::new(ContentBlock::Text(
-                    TextContent::new(text.clone()),
-                ))),
-                said,
-            ),
+            PartDelta::Text(text) => self.say(words_chunk(text, message_id), said),
             // A thought's first words start apart from a thought before it. What it opens with
             // that is blank waits for words to read and goes with them, so a thought with none
             // says nothing, as its replay does, and one with words says all it holds.
             PartDelta::Reasoning(text) if self.thought == Some(Thought::Said(*part)) => {
-                self.say(thought_chunk(text, false), said);
+                self.say(thought_chunk(text, message_id, false), said);
             }
             PartDelta::Reasoning(text) => {
                 let mut words = match self.thought.take() {
@@ -784,7 +799,7 @@ impl Updates {
                 self.thought = Some(if meka_base::text::is_blank(text) {
                     Thought::Blank(*part, words)
                 } else {
-                    let update = thought_chunk(&words, self.after_thought);
+                    let update = thought_chunk(&words, message_id, self.after_thought);
                     self.say(update, said);
                     Thought::Said(*part)
                 });
@@ -959,14 +974,14 @@ impl Updates {
                     });
                 }
                 let previewed = match &recorded.preview {
-                    Some(Preview::Message(message)) => self.drawn.remove(message),
+                    Some(Preview::Message(message)) => self.drawn.remove(message).is_some(),
                     _ => false,
                 };
                 match body.role {
                     Role::Assistant if previewed => {}
                     Role::Assistant => {
                         let cut = reply.as_ref().is_some_and(|reply| reply.cut.is_some());
-                        self.reply_row(body, cut, said);
+                        self.reply_row(body, &row_message_id(recorded.position), cut, said);
                     }
                     Role::User => {
                         let from = said.len();
@@ -1060,9 +1075,16 @@ impl Updates {
         }
     }
 
-    /// A reply as a replay says it, or as a live row no part drew. A call of a reply cut before it
-    /// ended never ran, and no result follows it: its card opens and closes as failed here.
-    fn reply_row(&mut self, body: &Message, cut: bool, said: &mut Vec<Said>) {
+    /// A reply as a replay says it, or as a live row no part drew, its words and thoughts as
+    /// chunks of the message `message_id`. A call of a reply cut before it ended never ran, and no
+    /// result follows it: its card opens and closes as failed here.
+    fn reply_row(
+        &mut self,
+        body: &Message,
+        message_id: &MessageId,
+        cut: bool,
+        said: &mut Vec<Said>,
+    ) {
         // A call no result followed before this answer never got one. A reply cut for what came
         // in is written ahead of the results its turn took back to join with that, so the calls
         // open at one are not closed by it: their results follow.
@@ -1072,7 +1094,7 @@ impl Updates {
         self.after_thought = false;
         for block in &body.content {
             let mut after_thought = self.after_thought;
-            if let Some(update) = reply_update(block, &mut after_thought) {
+            if let Some(update) = reply_update(block, message_id, &mut after_thought) {
                 self.say(update, said);
                 continue;
             }
@@ -1114,6 +1136,7 @@ impl Updates {
         said: &mut Vec<Said>,
     ) {
         let mut taken = std::mem::take(&mut self.taken);
+        let message_id = row_message_id(recorded.position);
         if let Drawn::Live = drawn {
             self.last_user_row = Some((recorded.position, body.content.clone()));
         }
@@ -1149,7 +1172,7 @@ impl Updates {
                     MekaBlock::Inbox { text, .. } | MekaBlock::Scheduled { text, .. },
                     Drawn::Live,
                 ) => {
-                    self.say(out_of_band_prompt_update(text), said);
+                    self.say(out_of_band_prompt_update(text, &message_id), said);
                 }
                 (
                     MekaBlock::ToolResult {
@@ -1173,19 +1196,25 @@ impl Updates {
                         said,
                     );
                 }
-                (block, Drawn::Stored(stored)) => self.stored_user_block(block, stored, said),
+                (block, Drawn::Stored(stored)) => {
+                    self.stored_user_block(block, &message_id, stored, said);
+                }
                 (_, Drawn::Live) => {}
             }
         }
     }
 
-    /// One block of a user row on a replay, other than a report or a result.
-    fn stored_user_block(&mut self, block: &MekaBlock, stored: &Stored<'_>, said: &mut Vec<Said>) {
-        let user_text = |text: String| {
-            SessionUpdate::UserMessageChunk(ContentChunk::new(ContentBlock::Text(
-                TextContent::new(text),
-            )))
-        };
+    /// One block of a user row on a replay, other than a report or a result: what it holds of the
+    /// user's as chunks of the message `message_id`.
+    fn stored_user_block(
+        &mut self,
+        block: &MekaBlock,
+        message_id: &MessageId,
+        stored: &Stored<'_>,
+        said: &mut Vec<Said>,
+    ) {
+        let user_text =
+            |text: String| user_chunk(ContentBlock::Text(TextContent::new(text)), message_id);
         match block {
             MekaBlock::Text { text, .. } => {
                 if !text.is_empty() {
@@ -1220,9 +1249,10 @@ impl Updates {
             }
             // The mention the editor sent, where it sent it, without the contents.
             MekaBlock::Resource { uri, name, .. } => self.say(
-                SessionUpdate::UserMessageChunk(ContentChunk::new(ContentBlock::ResourceLink(
-                    ResourceLink::new(name.clone(), uri.clone()),
-                ))),
+                user_chunk(
+                    ContentBlock::ResourceLink(ResourceLink::new(name.clone(), uri.clone())),
+                    message_id,
+                ),
                 said,
             ),
             MekaBlock::Inbox { text, .. } | MekaBlock::Scheduled { text, .. } => {
@@ -1233,9 +1263,10 @@ impl Updates {
             MekaBlock::Image { source } => {
                 if let ImageSource::Base64 { media_type, data } = inlined(source, stored.images) {
                     self.say(
-                        SessionUpdate::UserMessageChunk(ContentChunk::new(ContentBlock::Image(
-                            ImageContent::new(data, media_type),
-                        ))),
+                        user_chunk(
+                            ContentBlock::Image(ImageContent::new(data, media_type)),
+                            message_id,
+                        ),
                         said,
                     );
                 }

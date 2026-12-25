@@ -518,6 +518,14 @@ dropped unrun, or one still running when the turn ends, is closed `failed`, unle
 live, its call having returned: a command streams no output (`OutputRelay::for_call`) and a
 sub-agent rolls no activity into the card, both because `ToolContext::live_call_id` is `None`.
 
+ACP sends a message's chunks under one `messageId` (`crates/meka-acp/src/messages.rs`): a reply's
+words and thoughts, and a user row's blocks. Where a row is what is drawn (every replayed message,
+a live user row's echo, a live reply no part drew) the id is the row's position. A reply drawn from
+its parts has no row yet, so it goes under an id minted at its first part and kept in
+`Updates::drawn` until its row arrives; a later load replays it under its row's, which the
+protocol allows. A line of Meka's own sent as a chunk (`notice_update`, `own_paragraph`) is no
+message of the conversation and carries none, and an editor joins it to the message beside it.
+
 ## Building
 
 The root `Cargo.toml` is the workspace alone, and the `meka` package is `crates/meka`; every crate
