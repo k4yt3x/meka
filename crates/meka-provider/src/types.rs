@@ -411,8 +411,9 @@ impl ToolDefinition {
 pub enum StreamEvent {
     /// The part events that follow are of the part at this place in the reply, until the next
     /// `Place`: a Claude block's `index` or a Responses item's `output_index`, which number parts a
-    /// stream may open before an earlier one ends. A stream that sends none has every part at
-    /// place 0. Parts are laid out by place, and parts at one place in the order they arrive.
+    /// stream may open before an earlier one ends, or the place Meka gives a part where the wire
+    /// numbers none. A stream that sends none has every part at place 0. Parts are laid out by
+    /// place, and parts at one place in the order they arrive.
     Place(u64),
     TextDelta(String),
     /// The end of one part of the reply's text as the provider returned it (a Claude text block, a
@@ -441,9 +442,9 @@ pub enum StreamEvent {
         kind: meka_base::conversation::ReasoningKind,
         number: Option<u64>,
     },
-    /// The model has entered a thinking block, carrying the server's running estimate of the
-    /// thinking tokens spent so far when it offers one (`None` at the start of the block, before
-    /// any estimate has arrived).
+    /// The model has entered a thinking block, carrying the server's estimate of the thinking
+    /// tokens the block has spent so far, a running total, when it offers one (`None` at the start
+    /// of the block, before any estimate has arrived).
     ///
     /// Separate from [`Self::ThinkingDelta`] because thinking can be *silent*: under Claude's
     /// `redact-thinking` beta or display updates every delta carries an empty string, so a UI

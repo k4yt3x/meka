@@ -1634,8 +1634,8 @@ async fn blocks_fold_in_index_order_when_they_overlap() {
 }
 
 /// Under the `redact-thinking` beta a withheld block streams its progress as `thinking_delta`
-/// estimates with no words: each is shown as progress while the block runs, the block is
-/// handed over when it stops, ahead of the next, and the record holds the block alone.
+/// estimates with no words: each adds to the count shown while the block runs, the block is handed
+/// over when it stops, ahead of the next, and the record holds the block alone.
 #[tokio::test]
 async fn a_redacted_block_shows_its_progress_and_ends_when_it_stops() {
     let progress = |estimated: u64| {
@@ -1675,7 +1675,7 @@ async fn a_redacted_block_shows_its_progress_and_ends_when_it_stops() {
     assert_eq!(order, [
         "progress -",
         "progress 3",
-        "progress 9",
+        "progress 12",
         "redacted SEALED",
         "text answer"
     ]);
@@ -1688,6 +1688,59 @@ async fn a_redacted_block_shows_its_progress_and_ends_when_it_stops() {
         "{:?}",
         completion.message.content
     );
+}
+
+/// A thinking block's estimates each count the thinking since the one before, so the progress told
+/// is their sum from the block's start, as Claude Code keeps it: a delta that states none,
+/// as the one carrying the block's words does, adds nothing, and the next block counts from its own
+/// start.
+#[tokio::test]
+async fn a_thinking_blocks_progress_is_the_sum_of_its_estimates() {
+    let thought = |index: u64, thinking: &str, estimated: Option<u64>| {
+        serde_json::json!({"type": "content_block_delta", "index": index,
+            "delta": {"type": "thinking_delta", "thinking": thinking, "estimated_tokens": estimated}})
+    };
+    let events = claude_events(&[
+        serde_json::json!({"type": "message_start", "message": {"id": "msg_1",
+            "type": "message", "role": "assistant", "model": "m", "content": [],
+            "usage": {"input_tokens": 1, "output_tokens": 1}}}),
+        serde_json::json!({"type": "content_block_start", "index": 0,
+            "content_block": {"type": "thinking", "thinking": "", "signature": ""}}),
+        thought(0, "", Some(50)),
+        thought(0, "", Some(150)),
+        thought(0, "", Some(200)),
+        thought(0, "The summary.", None),
+        serde_json::json!({"type": "content_block_delta", "index": 0,
+            "delta": {"type": "signature_delta", "signature": "S"}}),
+        serde_json::json!({"type": "content_block_stop", "index": 0}),
+        serde_json::json!({"type": "content_block_start", "index": 1,
+            "content_block": {"type": "thinking", "thinking": "", "signature": ""}}),
+        thought(1, "", Some(100)),
+        serde_json::json!({"type": "content_block_stop", "index": 1}),
+        serde_json::json!({"type": "message_delta",
+            "delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": 9}}),
+    ])
+    .await;
+    let order: Vec<String> = events
+        .iter()
+        .filter_map(|event| match event {
+            StreamEvent::ThinkingProgress { estimated_tokens } => Some(format!(
+                "progress {}",
+                estimated_tokens.map_or("-".to_string(), |estimated| estimated.to_string())
+            )),
+            StreamEvent::ThinkingDelta(text) => Some(format!("words {text}")),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(order, [
+        "progress -",
+        "progress 50",
+        "progress 200",
+        "progress 400",
+        "words The summary.",
+        "progress -",
+        "progress 100",
+    ]);
 }
 
 /// A block whose opening event already carries content keeps it, as the reference client

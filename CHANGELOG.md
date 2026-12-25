@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Add the `thinking.progress` event to the HTTP API: the model is thinking, with its token count.
+
+### Changed
+
+- ACP sends reasoning as `agent_thought_chunk`s while it streams, not whole when a thought ends.
+- A session loaded over ACP replays the reasoning of a reply that was cut short.
+- `openai-chat-completions` shows a tool call, and sends `tool_call.composing`, as it is written.
+- A command's output shows when the command goes quiet, not only when it prints again or ends.
+
+### Fixed
+
+- The `Thinking` row on `claude-subscription` counts the whole thought, not its largest step.
+- `openai-responses` and `chatgpt-subscription` show `Thinking` from the start of the reasoning.
+
 ## [0.98.0] - 2026-12-23
 
 ### Added

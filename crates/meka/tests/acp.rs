@@ -3333,11 +3333,12 @@ model = "claude-sonnet-4-5"
 }
 
 /// A turn interrupted mid-stream persists the partial assistant text so it survives a resume, and
-/// the replay says of the cut reply what the live run sent: its words, and neither the thought
-/// nor the call the stream had not finished, which an editor only ever gets whole. Round 1 streams
-/// a partial answer, opens a thought and a call, then stalls in a `sleep`; the test fires
-/// `session/cancel` once the partial has streamed. Round 2 loads the session and asserts the
-/// replay carries the partial answer (and not the post-interrupt text, which never streamed).
+/// the replay says of the cut reply what the live run sent: its words and the thought that had
+/// streamed, and not the call the stream had not finished, which an editor only ever gets whole.
+/// Round 1 streams a partial answer, opens a thought and a call, then stalls in a `sleep`; the
+/// test fires `session/cancel` once the thought has streamed. Round 2 loads the session and asserts
+/// the replay carries the partial answer and the thought (and not the post-interrupt text, which
+/// never streamed).
 #[test]
 fn acp_interrupted_turn_persists_partial_assistant_text() {
     let install = Install::new();
@@ -3425,10 +3426,11 @@ model = "claude-sonnet-4-5"
         });
         writeln!(stdin, "{prompt_request}").expect("session/prompt");
 
-        // Wait until the partial answer has streamed so the agent has it buffered, then cancel.
+        // Wait until the thought behind the partial answer has streamed, so the agent has both
+        // buffered, then cancel.
         let start_deadline = Instant::now() + Duration::from_secs(5);
         let _ = read_until(&mut reader, start_deadline, |line| {
-            line.contains("partial answer before interrupt")
+            line.contains("UNFINISHED-THOUGHT")
         });
         let cancel_notif = serde_json::json!({
             "jsonrpc": "2.0",
@@ -3520,8 +3522,8 @@ model = "claude-sonnet-4-5"
         "post-interrupt text must not be persisted; stream:\n{replay}",
     );
     assert!(
-        !replay.contains("UNFINISHED-THOUGHT") && !replay.contains("file_write"),
-        "the replay sends nothing the live run did not; stream:\n{replay}",
+        replay.contains("UNFINISHED-THOUGHT") && !replay.contains("file_write"),
+        "the replay sends what the live run did and no more; stream:\n{replay}",
     );
 }
 
@@ -4848,12 +4850,13 @@ fn initialize_by_hand(params: serde_json::Value) -> serde_json::Value {
 // These tests round-trip features of the mock provider (`ThinkingDelta` / `ThinkingComplete` and
 // the `MaxTokens` stop reason) through the full ACP pipeline.
 
-/// A `ThinkingDelta` + `ThinkingComplete` pair from the provider maps to a `session/update`
-/// notification with `sessionUpdate: "agent_thought_chunk"` carrying the thinking text. The text
-/// body is the only thing the editor needs; the `signature` field is opaque pass-through and not
-/// currently surfaced in the notification.
+/// Each `ThinkingDelta` from the provider is a `session/update` notification with
+/// `sessionUpdate: "agent_thought_chunk"` carrying its words as they stream, and the
+/// `ThinkingComplete` that ends the block adds none. The text body is the only thing the editor
+/// needs; the `signature` field is opaque pass-through and not currently surfaced in the
+/// notification.
 #[test]
-fn acp_session_prompt_emits_agent_thought_chunk_for_thinking_block() {
+fn acp_session_prompt_streams_a_thought_as_agent_thought_chunks() {
     let script = serde_json::json!([[
         { "type": "thinking_delta", "text": "weighing options... " },
         { "type": "thinking_delta", "text": "considering safety" },
@@ -4866,16 +4869,15 @@ fn acp_session_prompt_emits_agent_thought_chunk_for_thinking_block() {
     let id = harness.prompt(&session_id, "think first");
     let (updates, response) = harness.collect_updates(&session_id, id);
 
-    let thought = updates
+    let thoughts: Vec<&str> = updates
         .iter()
-        .find(|u| u["params"]["update"]["sessionUpdate"] == "agent_thought_chunk")
-        .unwrap_or_else(|| panic!("missing agent_thought_chunk; updates: {updates:?}"));
-    let text = thought["params"]["update"]["content"]["text"]
-        .as_str()
-        .unwrap_or_else(|| panic!("thought chunk missing text body: {thought}"));
-    assert!(
-        text.contains("weighing options") || text.contains("considering safety"),
-        "agent_thought_chunk text should carry the scripted thinking content; got: {text}",
+        .filter(|u| u["params"]["update"]["sessionUpdate"] == "agent_thought_chunk")
+        .filter_map(|u| u["params"]["update"]["content"]["text"].as_str())
+        .collect();
+    assert_eq!(
+        thoughts,
+        ["weighing options... ", "considering safety"],
+        "a chunk for each delta and none for the block's end; updates: {updates:?}",
     );
     assert_eq!(response["result"]["stopReason"], "end_turn");
 }

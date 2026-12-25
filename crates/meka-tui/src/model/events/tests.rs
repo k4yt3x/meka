@@ -3360,16 +3360,17 @@ fn a_notice_lands_in_its_register() {
     );
 }
 
-/// The token estimate never runs backwards, a block that opens anew starts its own count, and one
-/// that ended with no words is let go, as a replay of the log draws none.
+/// The token estimate shown is the count a block was last told, under no rule of the screen's own,
+/// a block that opens anew starts its own count, and one that ended with no words is let go, as a
+/// replay of the log draws none.
 #[test]
-fn a_thinking_estimate_holds_its_peak() {
+fn a_thinking_estimate_is_the_count_its_block_was_last_told() {
     let mut transcript = transcript();
-    for estimate in [100, 150, 100] {
+    for estimate in [50, 400, 200] {
         transcript.take(&estimated(part_at(1, 0), estimate));
     }
     assert!(matches!(items(&transcript)[0], Item::Thinking {
-        estimate: Some(150),
+        estimate: Some(200),
         ..
     }));
     took(&mut transcript, &[

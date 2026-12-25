@@ -604,6 +604,15 @@ impl Reader {
                     (PartDelta::Text(text), _) => {
                         (SseEventType::AssistantTextDelta, json!({ "text": text }))
                     }
+                    // Told to every reader: it says the model is thinking and shows none of it.
+                    (PartDelta::ReasoningEstimate(estimated_tokens), _) => {
+                        (SseEventType::ThinkingProgress, match estimated_tokens {
+                            Some(estimated_tokens) => {
+                                json!({ "estimated_tokens": estimated_tokens })
+                            }
+                            None => json!({}),
+                        })
+                    }
                     (PartDelta::Reasoning(text), _) if self.terms.reasoning => {
                         (SseEventType::ThinkingDelta, json!({ "text": text }))
                     }

@@ -975,7 +975,15 @@ impl SseState {
                     arguments: String::new(),
                 }
             }
-            Some("reasoning") => ItemKind::Reasoning { showed: false },
+            Some("reasoning") => {
+                // The item's start is the one thing that says the model is reasoning: its summary
+                // comes later, or never, and its words may be sealed.
+                let progress = StreamEvent::ThinkingProgress {
+                    estimated_tokens: None,
+                };
+                self.place.at(index, vec![progress], out);
+                ItemKind::Reasoning { showed: false }
+            }
             Some("message") => ItemKind::Message,
             _ => ItemKind::Other,
         };

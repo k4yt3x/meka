@@ -51,10 +51,11 @@ pub(super) fn notice_update(
     )))
 }
 
-/// `text` of Meka's own as a paragraph of the agent message the editor builds from chunks. The
-/// protocol marks no boundary between chunks and one of Meka's can land between two of a reply's,
-/// so it brings its own paragraph breaks: without them it reads as part of the sentence around it,
-/// and a fence that opens no line is no fence.
+/// `text` of Meka's own as a paragraph of the agent message the editor builds from chunks. No
+/// chunk Meka sends carries a `messageId`, the protocol's one mark of where a message's chunks
+/// end, and this one can land between two of a reply's, so it brings its own paragraph breaks:
+/// without them it reads as part of the sentence around it, and a fence that opens no line is no
+/// fence.
 pub(super) fn own_paragraph(text: &str) -> SessionUpdate {
     SessionUpdate::AgentMessageChunk(ContentChunk::new(ContentBlock::Text(TextContent::new(
         format!("\n\n{text}\n\n"),
@@ -120,9 +121,10 @@ pub(super) fn reply_update(
     Some(update)
 }
 
-/// A thought as the chunk that carries it. The protocol marks no boundary between chunks, so one
-/// that follows another thought starts a paragraph of its own.
-fn thought_chunk(text: &str, after_thought: bool) -> SessionUpdate {
+/// A thought's words as the chunk that carries them. The protocol tells one message's chunks from
+/// another's only by a `messageId`, which no chunk Meka sends carries, so a thought that follows
+/// another starts a paragraph of its own.
+pub(super) fn thought_chunk(text: &str, after_thought: bool) -> SessionUpdate {
     let text = if after_thought {
         format!("\n\n{text}")
     } else {

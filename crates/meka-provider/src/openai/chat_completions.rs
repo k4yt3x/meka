@@ -22,8 +22,7 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    CompletionRequest, Provider, Stop, StopReason, StreamEvent, ToolCallAccumulator,
-    ToolDefinition, finalize_tool_call_accumulators,
+    CompletionRequest, Provider, Stop, StopReason, StreamEvent, ToolDefinition,
     sse::{End, Step},
 };
 
@@ -668,11 +667,9 @@ async fn settle_stream(
     event_sender: &mpsc::Sender<StreamEvent>,
 ) -> Option<bool> {
     if !protocol.close_reasoning(event_sender).await {
-        tracing::trace!("stream event receiver dropped");
         return None;
     }
-    let has_tools =
-        finalize_tool_call_accumulators(&mut protocol.tool_call_accumulators, event_sender).await;
+    let has_tools = protocol.finalize_tool_calls(event_sender).await;
     let followed = place_of(&protocol.completion, protocol.choice_index);
     let message_fields = followed
         .and_then(|followed| {
@@ -711,7 +708,7 @@ fn unstated_stop(has_calls: bool) -> Stop {
 /// The Chat Completions driver's state between frames.
 #[derive(Default)]
 struct ChatCompletionsStream {
-    tool_call_accumulators: std::collections::HashMap<i64, ToolCallAccumulator>,
+    tool_call_accumulators: std::collections::HashMap<u64, ToolCallAccumulator>,
     /// Set when a `finish_reason` chunk arrives. The read keeps going afterward so the trailing
     /// usage chunk (emitted by `stream_options.include_usage`) is captured; finalization and the
     /// single MessageEnd run once the stream ends.
@@ -731,9 +728,116 @@ struct ChatCompletionsStream {
     completion: serde_json::Map<String, serde_json::Value>,
     /// The field the followed choice's reasoning came under, which its blocks hold.
     reasoning_field: Option<&'static str>,
+    /// The place the part events sent so far are of: [`WORDS_PLACE`], or a call's
+    /// ([`call_place`]).
+    place: crate::CurrentPlace,
+}
+
+/// One call of the message's `tool_calls`, as its fragments have assembled it.
+#[derive(Default)]
+struct ToolCallAccumulator {
+    /// The call's fragments as they came, which are what is kept of a call that never names the
+    /// id or the name the spec requires.
+    fragments: Vec<serde_json::Value>,
+    id: Option<String>,
+    name: Option<String>,
+    arguments: String,
+    /// Whether a fragment carried `arguments` as the string the spec defines; a call none did
+    /// carried no arguments, which a whole reply's call may not either.
+    carried_arguments: bool,
+    /// Arguments a fragment carried as something other than the string the spec defines, which
+    /// refuse the call with what they were.
+    unread_arguments: Option<serde_json::Value>,
+    /// Every field the call's fragments carried beyond its index, id, type and function.
+    provider_fields: Option<meka_base::conversation::ProviderFields>,
+    /// Whether the call's start has been told.
+    announced: bool,
+}
+
+impl ToolCallAccumulator {
+    /// The call's start, once: the first time it is asked with the id and the name the spec
+    /// requires both known.
+    fn announce(&mut self) -> Option<StreamEvent> {
+        if self.announced {
+            return None;
+        }
+        let start = StreamEvent::ToolUseStart {
+            id: self.id.clone()?,
+            name: self.name.clone()?,
+        };
+        self.announced = true;
+        Some(start)
+    }
+}
+
+/// The place of the reply's reasoning and words. The message holds its words as one `content`,
+/// whatever they arrived between, so a call announced while words still stream stands at a place
+/// after them ([`call_place`]) and they are recorded whole ahead of it, as a whole reply's are.
+const WORDS_PLACE: u64 = 0;
+
+/// The place of the call at `index` of the message's `tool_calls`: after [`WORDS_PLACE`], in the
+/// list's order.
+fn call_place(index: u64) -> u64 {
+    index.saturating_add(WORDS_PLACE + 1)
 }
 
 impl ChatCompletionsStream {
+    /// Send `events`, of the part at `place`, saying first which place they are of when the events
+    /// before them were another's. `false` once the receiver is gone.
+    async fn send(
+        &mut self,
+        place: u64,
+        events: Vec<StreamEvent>,
+        event_sender: &mpsc::Sender<StreamEvent>,
+    ) -> bool {
+        let mut placed = Vec::new();
+        self.place.at(place, events, &mut placed);
+        crate::sse::send_all(placed, event_sender).await
+    }
+
+    /// Hand over each call the fragments assembled, in index order and each at its place, read as
+    /// a whole reply's call is read: one without the id or the name the spec requires is kept as
+    /// its fragments came and never run, and one whose fragments carried no arguments is refused
+    /// for it. Whether any call was made.
+    async fn finalize_tool_calls(&mut self, event_sender: &mpsc::Sender<StreamEvent>) -> bool {
+        let mut has_calls = false;
+        let mut indices: Vec<u64> = self.tool_call_accumulators.keys().copied().collect();
+        indices.sort();
+        for index in indices {
+            let Some(accumulator) = self.tool_call_accumulators.remove(&index) else {
+                continue;
+            };
+            let events = match (accumulator.id, accumulator.name) {
+                (Some(id), Some(name)) => {
+                    has_calls = true;
+                    let arguments =
+                        match (&accumulator.unread_arguments, accumulator.carried_arguments) {
+                            (Some(unread), _) => crate::arguments_from_reply(&name, Some(unread)),
+                            (None, true) => {
+                                crate::finalize_tool_arguments(&name, &accumulator.arguments)
+                            }
+                            (None, false) => crate::arguments_from_reply(&name, None),
+                        };
+                    vec![crate::call_event(
+                        id,
+                        name,
+                        arguments,
+                        accumulator.provider_fields,
+                    )]
+                }
+                _ => accumulator
+                    .fragments
+                    .into_iter()
+                    .map(StreamEvent::Unrecognized)
+                    .collect(),
+            };
+            if !self.send(call_place(index), events, event_sender).await {
+                return has_calls;
+            }
+        }
+        has_calls
+    }
+
     /// Close the open reasoning block, if any, so its text becomes a thinking block ahead of
     /// whatever comes next. `false` once the receiver is gone.
     async fn close_reasoning(&mut self, event_sender: &mpsc::Sender<StreamEvent>) -> bool {
@@ -741,13 +845,11 @@ impl ChatCompletionsStream {
             return true;
         }
         self.reasoning_open = false;
-        event_sender
-            .send(StreamEvent::ThinkingComplete {
-                opaque: Some(OpaqueReasoning::Verbatim),
-                provider_fields: None,
-            })
-            .await
-            .is_ok()
+        let closed = StreamEvent::ThinkingComplete {
+            opaque: Some(OpaqueReasoning::Verbatim),
+            provider_fields: None,
+        };
+        self.send(WORDS_PLACE, vec![closed], event_sender).await
     }
 }
 
@@ -1080,17 +1182,21 @@ async fn handle_stream_chunk(
             .filter(|_| stream.reasoning_open)
             .unwrap_or(meka_base::conversation::ReasoningKind::Reasoning);
         let kind = reasoning_kind(delta).unwrap_or(current);
+        // The wire marks no start of reasoning, so its first words are what say the model has
+        // begun to think, as a block's start says on the wires that have one.
+        let begins = (!stream.reasoning_open).then_some(StreamEvent::ThinkingProgress {
+            estimated_tokens: None,
+        });
         stream.reasoning_open = true;
         stream.reasoning_kind = Some(kind);
         let opens = (kind != current).then_some(StreamEvent::ThinkingPart { kind, number: None });
-        for event in opens
+        let events = begins
             .into_iter()
+            .chain(opens)
             .chain([StreamEvent::ThinkingDelta(reasoning.to_string())])
-        {
-            if event_sender.send(event).await.is_err() {
-                tracing::trace!("stream event receiver dropped");
-                return ChunkOutcome::Stop;
-            }
+            .collect();
+        if !stream.send(WORDS_PLACE, events, event_sender).await {
+            return ChunkOutcome::Stop;
         }
     }
 
@@ -1109,8 +1215,9 @@ async fn handle_stream_chunk(
         .filter(|refusal| !refusal.is_empty())
         .map(|refusal| StreamEvent::RefusalDelta(refusal.to_string()));
     for event in content.into_iter().chain(refusal) {
-        if !stream.close_reasoning(event_sender).await || event_sender.send(event).await.is_err() {
-            tracing::trace!("stream event receiver dropped");
+        if !stream.close_reasoning(event_sender).await
+            || !stream.send(WORDS_PLACE, vec![event], event_sender).await
+        {
             return ChunkOutcome::Stop;
         }
     }
@@ -1122,21 +1229,15 @@ async fn handle_stream_chunk(
         return ChunkOutcome::Continue;
     };
     if !tool_calls.is_empty() && !stream.close_reasoning(event_sender).await {
-        tracing::trace!("stream event receiver dropped");
         return ChunkOutcome::Stop;
     }
-    let accumulators = &mut stream.tool_call_accumulators;
 
     for tool_call in tool_calls {
-        // A fragment the spec places by its `index`; one without is a shape it does not define,
-        // kept as it came.
-        let Some(index) = tool_call.get("index").and_then(|index| index.as_i64()) else {
-            if event_sender
-                .send(StreamEvent::Unrecognized(tool_call.clone()))
-                .await
-                .is_err()
-            {
-                tracing::trace!("stream event receiver dropped");
+        // A fragment the spec places by its `index` in the message's `tool_calls`; one without,
+        // or with one that is no index of a list, is a shape it does not define, kept as it came.
+        let Some(index) = tool_call.get("index").and_then(serde_json::Value::as_u64) else {
+            let kept = vec![StreamEvent::Unrecognized(tool_call.clone())];
+            if !stream.send(WORDS_PLACE, kept, event_sender).await {
                 return ChunkOutcome::Stop;
             }
             continue;
@@ -1152,7 +1253,7 @@ async fn handle_stream_chunk(
         // Keyed on the index alone. The id is filled in by whichever fragment carries it, so an
         // endpoint that sends the name and the first arguments before the id still assembles one
         // call; a call no fragment names is kept as its fragments came.
-        let accumulator = accumulators.entry(index).or_default();
+        let accumulator = stream.tool_call_accumulators.entry(index).or_default();
         accumulator.fragments.push(tool_call.clone());
         // Whatever else a fragment carries is the provider's, kept as it came (Gemini's
         // `extra_content`).
@@ -1180,7 +1281,6 @@ async fn handle_stream_chunk(
         {
             accumulator.name = Some(name.to_string());
         }
-
         match tool_call
             .get("function")
             .and_then(|function| function.get("arguments"))
@@ -1193,6 +1293,16 @@ async fn handle_stream_chunk(
             // Arguments the spec defines as a string, sent as something else: the call is
             // refused with what was sent, never run on the arguments it did not give.
             Some(other) => accumulator.unread_arguments = Some(other.clone()),
+        }
+
+        // The call's start is told while its arguments still stream, so a surface shows the call
+        // being written as it does on the wires that mark a call's start.
+        if let Some(start) = accumulator.announce()
+            && !stream
+                .send(call_place(index), vec![start], event_sender)
+                .await
+        {
+            return ChunkOutcome::Stop;
         }
     }
 

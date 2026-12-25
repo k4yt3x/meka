@@ -1233,10 +1233,8 @@ impl Transcript {
             if let Some(delta) = delta {
                 text.push_str(&sanitize_stream_text(delta));
             }
-            // The server's figure is not monotonic, and a counter that runs backwards reads as a
-            // bug rather than as progress; real spend only accumulates, so the peak is kept.
-            if let Some(estimate) = estimate {
-                *shown = Some(shown.map_or(estimate, |peak| peak.max(estimate)));
+            if estimate.is_some() {
+                *shown = estimate;
             }
         }
         self.touch(index);

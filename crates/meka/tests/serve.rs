@@ -12673,8 +12673,8 @@ fn a_large_result_is_announced_as_the_history_holds_it() {
 
 /// A command run with `background: true` returns its task id at once and keeps writing for as long
 /// as it runs, into turns it has nothing to do with. That output is not streamed: it would be
-/// stamped with whatever turn is running then, or none, and its tail would never be flushed. It
-/// arrives with the task's outcome instead.
+/// stamped with whatever turn is running then, or none. It arrives with the task's outcome
+/// instead.
 #[cfg(unix)]
 #[test]
 fn a_detached_commands_output_is_not_streamed_after_its_turn() {

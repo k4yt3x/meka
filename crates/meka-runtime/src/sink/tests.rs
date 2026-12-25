@@ -2869,20 +2869,40 @@ fn outputs(reports: &[Report]) -> Vec<(String, Option<String>)> {
 }
 
 /// A running command's output is coalesced per call: its first chunk at once, then one event at
-/// most each interval, taken as a chunk arrives with everything held since; what is still held
-/// goes just ahead of the call's result. Each call is held apart.
+/// most each interval. What arrives inside an interval is held and told when the interval ends,
+/// whether or not the command prints again, since the last lines before a long silent step are the
+/// ones a person is waiting on, and so is what a later interval holds; what is still held when the
+/// call ends goes just ahead of its result. Each call is held apart.
 #[tokio::test(start_paused = true)]
-async fn a_command_s_output_is_coalesced_per_call_and_flushed_ahead_of_its_result() {
+async fn a_command_s_output_is_coalesced_per_call_and_told_as_each_interval_ends() {
     let (sink, mut reports) = Sink::for_test(store().await, Arc::new(AtomicBool::new(false)));
+    let moment = std::time::Duration::from_millis(1);
+    let mut seen: Vec<Report> = Vec::new();
+    let said = |call: &str, text: Option<&str>| (call.to_string(), text.map(str::to_string));
     sink.emit(command_started("one")).await;
     sink.emit(command_started("two")).await;
     sink.emit(output_of("one", "a")).await;
     sink.emit(output_of("one", "b")).await;
     sink.emit(output_of("two", "x")).await;
-    tokio::time::advance(OUTPUT_INTERVAL - std::time::Duration::from_millis(1)).await;
+    tokio::time::sleep(OUTPUT_INTERVAL - moment).await;
     sink.emit(output_of("one", "c")).await;
-    tokio::time::advance(std::time::Duration::from_millis(1)).await;
+    seen.extend(std::iter::from_fn(|| reports.try_recv().ok()));
+    assert_eq!(outputs(&seen), [
+        said("one", Some("a")),
+        said("two", Some("x"))
+    ]);
+
+    // The command prints nothing more: a moment past the interval's end, what it held was told.
+    tokio::time::sleep(moment * 2).await;
+    seen.extend(std::iter::from_fn(|| reports.try_recv().ok()));
+    assert_eq!(outputs(&seen).last(), Some(&said("one", Some("bc"))));
+
+    // And again for what the next interval holds.
     sink.emit(output_of("one", "d")).await;
+    tokio::time::sleep(OUTPUT_INTERVAL).await;
+    seen.extend(std::iter::from_fn(|| reports.try_recv().ok()));
+    assert_eq!(outputs(&seen).last(), Some(&said("one", Some("d"))));
+
     sink.emit(output_of("one", "e")).await;
     sink.emit(EngineEvent::ToolCallCompleted {
         id: "one".to_string(),
@@ -2893,21 +2913,74 @@ async fn a_command_s_output_is_coalesced_per_call_and_flushed_ahead_of_its_resul
         display: None,
     })
     .await;
-    let reports: Vec<Report> = std::iter::from_fn(|| reports.try_recv().ok()).collect();
-    let said = |call: &str, text: Option<&str>| (call.to_string(), text.map(str::to_string));
-    assert_eq!(outputs(&reports), [
+    tokio::time::sleep(OUTPUT_INTERVAL * 4).await;
+    seen.extend(std::iter::from_fn(|| reports.try_recv().ok()));
+    assert_eq!(outputs(&seen), [
         said("one", Some("a")),
         said("two", Some("x")),
-        said("one", Some("bcd")),
+        said("one", Some("bc")),
+        said("one", Some("d")),
         said("one", Some("e")),
         said("one", None),
     ]);
 }
 
-/// The output held for a call that is dropped is dropped with it: nothing of it is sent.
+/// No two events of one call's output are closer than the interval: while a send waits for the
+/// interval's end, every chunk is held for it, one that arrives as the interval ends included, and
+/// that send tells them together. A chunk held after it begins a wait of its own, and one that
+/// arrives with no interval running is told at once.
+#[test]
+fn output_is_held_for_the_send_that_waits_for_its_interval_s_end() {
+    let began = tokio::time::Instant::now();
+    let at = |millis: u64| began + std::time::Duration::from_millis(millis);
+    let interval = u64::try_from(OUTPUT_INTERVAL.as_millis()).expect("milliseconds");
+    let mut drafts = Drafts::default();
+    let texts = |reports: Vec<Report>| -> Vec<String> {
+        reports
+            .iter()
+            .filter_map(|report| match event_of(report) {
+                Some(Event::Part(PartEvent::Delta {
+                    delta: PartDelta::Output(text),
+                    ..
+                })) => Some(text.clone()),
+                _ => None,
+            })
+            .collect()
+    };
+    let output = |drafts: &mut Drafts, text: &str, millis: u64| {
+        let (reports, due) = drafts.translate(output_of("one", text), at(millis));
+        (texts(reports), due)
+    };
+    drafts.translate(command_started("one"), at(0));
+    assert_eq!(output(&mut drafts, "a", 0), (vec!["a".to_string()], None));
+    let waits_until = |millis: u64| Some(("one".to_string(), at(millis)));
+    assert_eq!(
+        output(&mut drafts, "b", 10),
+        (vec![], waits_until(interval))
+    );
+    assert_eq!(output(&mut drafts, "c", interval), (vec![], None));
+    let told = drafts.take_held_output("one", at(interval));
+    assert_eq!(texts(told.into_iter().collect()), ["bc"]);
+    assert!(drafts.take_held_output("one", at(interval)).is_none());
+
+    assert_eq!(
+        output(&mut drafts, "d", interval + 10),
+        (vec![], waits_until(interval * 2))
+    );
+    let told = drafts.take_held_output("one", at(interval * 2));
+    assert_eq!(texts(told.into_iter().collect()), ["d"]);
+    assert_eq!(
+        output(&mut drafts, "e", interval * 4),
+        (vec!["e".to_string()], None)
+    );
+}
+
+/// The output held for a call that is dropped is dropped with it: nothing of it is sent, then or
+/// when the interval it was held for ends.
 #[tokio::test(start_paused = true)]
 async fn a_dropped_call_drops_the_output_held_for_it() {
-    let reports = emitted(vec![
+    let (sink, mut reports) = Sink::for_test(store().await, Arc::new(AtomicBool::new(false)));
+    for event in [
         command_started("one"),
         output_of("one", "a"),
         output_of("one", "b"),
@@ -2915,8 +2988,11 @@ async fn a_dropped_call_drops_the_output_held_for_it() {
             id: "one".to_string(),
             started: true,
         },
-    ])
-    .await;
+    ] {
+        sink.emit(event).await;
+    }
+    tokio::time::sleep(OUTPUT_INTERVAL * 2).await;
+    let reports: Vec<Report> = std::iter::from_fn(|| reports.try_recv().ok()).collect();
     assert_eq!(outputs(&reports), [(
         "one".to_string(),
         Some("a".to_string())

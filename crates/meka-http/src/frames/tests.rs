@@ -711,6 +711,42 @@ fn translate_thinking_delta_emits_when_capability_enabled() {
     );
 }
 
+/// A thought's start and each count of it are told to every reader, whether or not it is shown
+/// reasoning, since the event shows none: `{}` when the provider has stated no count, the count
+/// when it has, and nothing of the estimate when the block ends.
+#[test]
+fn a_thought_s_progress_is_told_to_every_reader() {
+    let progress = |estimated_tokens: Option<u64>| {
+        Event::Part(PartEvent::Delta {
+            part: part(1, 0),
+            delta: PartDelta::ReasoningEstimate(estimated_tokens),
+        })
+    };
+    for terms in [terms(), ReaderTerms {
+        reasoning: true,
+        ..terms()
+    }] {
+        let frames = told(terms, vec![
+            progress(None),
+            progress(Some(1200)),
+            thought_whole(),
+        ]);
+        let said: Vec<(&str, Option<&serde_json::Value>)> = frames
+            .iter()
+            .map(|frame| {
+                (
+                    frame.event_type.as_str(),
+                    frame.data.get("estimated_tokens"),
+                )
+            })
+            .collect();
+        assert_eq!(said, [
+            ("thinking.progress", None),
+            ("thinking.progress", Some(&serde_json::json!(1200))),
+        ]);
+    }
+}
+
 /// The deltas already carried the block's text, so the block itself is never sent.
 #[test]
 fn translate_drops_the_whole_thinking_block_the_deltas_already_carried() {

@@ -456,7 +456,8 @@ pub enum EngineEvent {
     /// came; a surface that tells a person what happened says so in its own words, where one that
     /// relays the conversation relays what the reply held.
     NoAnswer,
-    /// The model is thinking, with the server's running token estimate when it offers one.
+    /// The model is thinking, with the server's estimate of the tokens its thinking block has spent
+    /// so far when it offers one.
     ///
     /// A transient indicator, not content: it is expected to be drawn in place and erased when
     /// anything else prints. Exists because thinking is frequently *silent* (under Claude's
@@ -485,9 +486,8 @@ pub enum EngineEvent {
     /// part of the reply overtakes it, after which the block's own end carries only what it showed
     /// since. Always preceded by the [`Self::ThinkingDelta`]s carrying the same text.
     ///
-    /// Still emitted for a consumer that wants reasoning whole -- ACP thought chunks, the blocking
-    /// HTTP response, the screen's collapsed thinking row -- and as the end-of-block marker for
-    /// one that streamed it.
+    /// Still emitted for a consumer that wants reasoning whole -- the blocking HTTP response, the
+    /// screen's collapsed thinking row -- and as the end-of-block marker for one that streamed it.
     ///
     /// Deliberately carries no opaque half. No `signature` against a future replay: replay reads
     /// the conversation log, where the block keeps its provider-tagged

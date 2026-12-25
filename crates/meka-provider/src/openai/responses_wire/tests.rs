@@ -925,13 +925,12 @@ fn process_event_text_delta_empty_emits_nothing() {
 #[test]
 fn process_event_reasoning_delta_emits_thinking() {
     let mut state = SseState::default();
-    let added = process_event(
+    process_event(
         "response.output_item.added",
         &serde_json::json!({"output_index": 0, "item": {"type": "reasoning", "id": "rs_1"}}),
         &mut state,
     )
     .expect("ok");
-    assert!(added.is_empty(), "{added:?}");
     let events = process_event(
         "response.reasoning_text.delta",
         &serde_json::json!({"output_index": 0, "content_index": 0, "delta": "hmm"}),
@@ -3014,6 +3013,39 @@ fn an_item_s_empty_or_unlisted_parts_are_kept_as_stated() {
     assert_eq!(reasoning["content"], serde_json::json!([]));
     assert_eq!(answer["content"], serde_json::Value::Null);
     assert!(answer.contains_key("content"), "{answer:?}");
+}
+
+/// A reasoning item's start says the model is reasoning, before any word of a summary and for an
+/// item that never states one, and no other item's start does.
+#[test]
+fn a_reasoning_item_s_start_says_the_model_is_reasoning() {
+    let (events, outcome) = run_events(&[
+        (
+            "response.output_item.added",
+            serde_json::json!({"output_index": 0,
+                "item": {"type": "reasoning", "id": "rs_1", "summary": []}}),
+        ),
+        (
+            "response.output_item.done",
+            serde_json::json!({"output_index": 0, "item": {"type": "reasoning", "id": "rs_1",
+                "summary": [], "encrypted_content": "OPAQUE"}}),
+        ),
+        (
+            "response.output_item.added",
+            serde_json::json!({"output_index": 1, "item": {"type": "message", "id": "msg_1",
+                "role": "assistant", "content": []}}),
+        ),
+    ]);
+    outcome.expect("ok");
+    assert!(
+        matches!(events.as_slice(), [
+            StreamEvent::ThinkingProgress {
+                estimated_tokens: None
+            },
+            StreamEvent::ThinkingComplete { .. },
+        ]),
+        "{events:?}"
+    );
 }
 
 /// `encrypted_content` arrives whether or not a summary was asked for, and gating its capture

@@ -422,15 +422,10 @@ fn a_streamed_request_asks_for_its_usage_unless_the_account_turns_it_off() {
     assert!(body.get("stream_options").is_none(), "{body}");
 }
 
-/// Drives [`handle_stream_chunk`] over a sequence of chunks and returns everything it produced,
-/// mirroring what the read loop in `stream_completion` does with a live SSE stream.
-async fn drive_chunks(
-    chunks: &[serde_json::Value],
-) -> (
-    Vec<StreamEvent>,
-    std::collections::HashMap<i64, ToolCallAccumulator>,
-    Option<Stop>,
-) {
+/// Drives [`handle_stream_chunk`] over a sequence of chunks, mirroring what the read loop in
+/// `stream_completion` does with a live SSE stream: everything it produced, and the stream as the
+/// chunks left it.
+async fn drive_stream(chunks: &[serde_json::Value]) -> (Vec<StreamEvent>, ChatCompletionsStream) {
     let (sender, mut receiver) = mpsc::channel::<StreamEvent>(64);
     let mut stream = ChatCompletionsStream::default();
 
@@ -443,6 +438,18 @@ async fn drive_chunks(
     while let Some(event) = receiver.recv().await {
         events.push(event);
     }
+    (events, stream)
+}
+
+/// [`drive_stream`], for a test that reads the calls and the stop the chunks left.
+async fn drive_chunks(
+    chunks: &[serde_json::Value],
+) -> (
+    Vec<StreamEvent>,
+    std::collections::HashMap<u64, ToolCallAccumulator>,
+    Option<Stop>,
+) {
+    let (events, stream) = drive_stream(chunks).await;
     (events, stream.tool_call_accumulators, stream.final_stop)
 }
 
@@ -506,9 +513,172 @@ async fn a_call_keeps_the_id_and_name_its_first_chunk_names() {
     assert_eq!(call.arguments, "{\"path\":\"a\"}");
 }
 
+/// One streamed call fragment, with the id and the name it carries.
+fn call_fragment(
+    index: u64,
+    id: Option<&str>,
+    name: Option<&str>,
+    arguments: &str,
+) -> serde_json::Value {
+    let mut call = serde_json::json!({"index": index, "function": {"arguments": arguments}});
+    if let Some(id) = id {
+        call["id"] = serde_json::json!(id);
+    }
+    if let Some(name) = name {
+        call["function"]["name"] = serde_json::json!(name);
+    }
+    delta_chunk(&[("tool_calls", serde_json::json!([call]))])
+}
+
+/// What `events` say of the calls: each place, start and handed-over call, briefly.
+fn calls_said(events: &[StreamEvent]) -> Vec<String> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            StreamEvent::Place(place) => Some(format!("place {place}")),
+            StreamEvent::ToolUseStart { id, name } => Some(format!("start {id} {name}")),
+            StreamEvent::ToolUseEnd { id, .. } => Some(format!("end {id}")),
+            _ => None,
+        })
+        .collect()
+}
+
+/// What the stream's end hands over of the calls `stream` holds.
+async fn handed_over(mut stream: ChatCompletionsStream) -> Vec<StreamEvent> {
+    let (sender, mut receiver) = mpsc::channel::<StreamEvent>(16);
+    assert!(stream.finalize_tool_calls(&sender).await);
+    drop(sender);
+    let mut events = Vec::new();
+    while let Some(event) = receiver.recv().await {
+        events.push(event);
+    }
+    events
+}
+
+/// A call is announced when a fragment first leaves it with its id and its name, while its
+/// arguments still stream, at its own place and once: no later fragment announces it again, and the
+/// stream's end hands it over without another start. A call a fragment names before its id arrives
+/// is announced when the id does.
+#[tokio::test]
+async fn a_call_is_announced_once_it_has_its_id_and_its_name() {
+    let (streamed, stream) = drive_stream(&[
+        call_fragment(0, Some("call_1"), Some("file_write"), ""),
+        call_fragment(0, Some("call_1"), Some("file_write"), "{\"path\":"),
+        call_fragment(1, None, Some("file_read"), "{\"path\":\"b\"}"),
+        call_fragment(0, None, None, "\"a\"}"),
+        call_fragment(1, Some("call_2"), None, ""),
+    ])
+    .await;
+    assert_eq!(streamed.len(), 4, "{streamed:?}");
+    assert_eq!(calls_said(&streamed), [
+        "place 1",
+        "start call_1 file_write",
+        "place 2",
+        "start call_2 file_read"
+    ]);
+    assert_eq!(calls_said(&handed_over(stream).await), [
+        "place 1",
+        "end call_1",
+        "place 2",
+        "end call_2"
+    ]);
+}
+
+/// A tool call with unparseable JSON arguments must be refused via
+/// [`StreamEvent::ToolCallRefused`] rather than replayed with an empty input object (which would
+/// run the tool on whatever defaults it happens to tolerate).
+#[tokio::test]
+async fn a_call_whose_arguments_are_not_json_is_refused_with_what_was_sent() {
+    let (_, stream) = drive_stream(&[call_fragment(
+        0,
+        Some("call-1"),
+        Some("file_read"),
+        "{not json",
+    )])
+    .await;
+    let events = handed_over(stream).await;
+    let [
+        StreamEvent::ToolCallRefused {
+            id, name, unparsed, ..
+        },
+    ] = events.as_slice()
+    else {
+        panic!("expected the call's refusal alone, got {events:?}");
+    };
+    assert_eq!(id, "call-1");
+    assert_eq!(name, "file_read");
+    assert!(unparsed.error.starts_with("invalid JSON arguments"));
+    assert_eq!(
+        unparsed.text.as_deref(),
+        Some("{not json"),
+        "what was sent is kept"
+    );
+}
+
+#[tokio::test]
+async fn a_call_whose_arguments_are_json_is_handed_over_parsed() {
+    let fragment = call_fragment(
+        0,
+        Some("call-2"),
+        Some("file_read"),
+        r#"{"path": "/tmp/x"}"#,
+    );
+    let (_, stream) = drive_stream(&[fragment]).await;
+    let events = handed_over(stream).await;
+    let [StreamEvent::ToolUseEnd { input, .. }] = events.as_slice() else {
+        panic!("expected the call's end alone, got {events:?}");
+    };
+    assert_eq!(input["path"], "/tmp/x");
+}
+
+/// The message holds its words as one `content`, so words that arrive after a call's first
+/// fragment, or between two calls, are recorded with the words before them and ahead of every call,
+/// as a whole reply's are.
+#[tokio::test]
+async fn words_that_arrive_while_a_call_is_written_are_recorded_ahead_of_it() {
+    let (sender, mut receiver) = mpsc::channel::<StreamEvent>(64);
+    let mut protocol = ChatCompletionsStream::default();
+    for chunk in [
+        delta_chunk(&[("content", serde_json::json!("Let me "))]),
+        call_fragment(0, Some("call_1"), Some("file_read"), "{\"path\":"),
+        delta_chunk(&[("content", serde_json::json!("check"))]),
+        call_fragment(1, Some("call_2"), Some("file_read"), "{\"path\":\"b\"}"),
+        delta_chunk(&[("content", serde_json::json!("."))]),
+        call_fragment(0, None, None, "\"a\"}"),
+        serde_json::json!({"choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]}),
+    ] {
+        handle_stream_chunk(&chunk, &mut protocol, &sender).await;
+    }
+    conclude_stream(End::Finished, protocol, &sender)
+        .await
+        .expect("the stream ended whole");
+    drop(sender);
+    let mut accumulator = crate::MessageAccumulator::new();
+    while let Some(event) = receiver.recv().await {
+        accumulator.push(event);
+    }
+    let recorded: Vec<String> = accumulator
+        .finish()
+        .message
+        .content
+        .iter()
+        .map(|block| match block {
+            ContentBlock::Text { text, .. } => format!("text {text}"),
+            ContentBlock::ToolUse { id, input, .. } => format!("call {id} {input}"),
+            other => format!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(recorded, [
+        "text Let me check.",
+        "call call_1 {\"path\":\"a\"}",
+        "call call_2 {\"path\":\"b\"}",
+    ]);
+}
+
 /// The reasoning an endpoint streams ahead of its answer, under either spelling of the field,
 /// becomes one thinking block that carries its own text for replay and closes when the answer
-/// begins, so the block lands ahead of the text.
+/// begins, so the block lands ahead of the text. Its first words say the model has begun to
+/// think, once.
 #[tokio::test]
 async fn streamed_reasoning_is_a_verbatim_thinking_block_ahead_of_the_text() {
     for field in ["reasoning_content", "reasoning"] {
@@ -529,6 +699,9 @@ async fn streamed_reasoning_is_a_verbatim_thinking_block_ahead_of_the_text() {
         let shape: Vec<String> = events
             .iter()
             .map(|event| match event {
+                StreamEvent::ThinkingProgress {
+                    estimated_tokens: None,
+                } => "begins".to_string(),
                 StreamEvent::ThinkingDelta(text) => format!("thinking:{text}"),
                 StreamEvent::ThinkingComplete { opaque, .. } => format!("complete:{opaque:?}"),
                 StreamEvent::TextDelta(text) => format!("text:{text}"),
@@ -538,6 +711,7 @@ async fn streamed_reasoning_is_a_verbatim_thinking_block_ahead_of_the_text() {
         assert_eq!(
             shape,
             vec![
+                "begins",
                 "thinking:let me",
                 "thinking: think",
                 "complete:Some(Verbatim)",
@@ -554,7 +728,9 @@ async fn streamed_reasoning_is_a_verbatim_thinking_block_ahead_of_the_text() {
 }
 
 /// A tool call ends the reasoning the same way text does: the block closes before the call's
-/// fragments are taken, so the thinking block precedes the call in the recorded message.
+/// fragments are taken, so the thinking block precedes the call in the recorded message and the
+/// call is announced after it. Reasoning that resumes while the call is written is a block of its
+/// own at the words' place, ahead of the call.
 #[tokio::test]
 async fn a_tool_call_delta_closes_the_open_reasoning_block() {
     let (events, accumulators, _) = drive_chunks(&[
@@ -567,16 +743,23 @@ async fn a_tool_call_delta_closes_the_open_reasoning_block() {
                 "function": {"name": "file_read", "arguments": "{\"path\":\"a\"}"}
             }]),
         )]),
+        delta_chunk(&[("reasoning_content", serde_json::json!("and then?"))]),
     ])
     .await;
     assert!(
         matches!(
             events.as_slice(),
             [
+                StreamEvent::ThinkingProgress { .. },
                 StreamEvent::ThinkingDelta(text),
                 StreamEvent::ThinkingComplete {
-                    opaque: Some(OpaqueReasoning::Verbatim), .. }
-            ] if text == "which file?"
+                    opaque: Some(OpaqueReasoning::Verbatim), .. },
+                StreamEvent::Place(1),
+                StreamEvent::ToolUseStart { .. },
+                StreamEvent::Place(0),
+                StreamEvent::ThinkingProgress { .. },
+                StreamEvent::ThinkingDelta(resumed),
+            ] if text == "which file?" && resumed == "and then?"
         ),
         "{events:?}"
     );
@@ -777,7 +960,8 @@ async fn a_call_s_arguments_and_an_unstated_stop_read_one_way_streamed_or_whole(
 }
 
 /// A stream read to its end with no `finish_reason` is truncated: the failure is said ahead of
-/// the calls it held, which a retry would otherwise find already shown.
+/// the calls it hands over, which a retry would otherwise find already run. A call the stream
+/// had announced was shown being written, as on a wire that marks a call's start, and no more.
 #[tokio::test]
 async fn a_truncated_stream_says_it_failed_ahead_of_the_calls_it_held() {
     let (sender, mut receiver) = mpsc::channel::<StreamEvent>(64);
@@ -798,7 +982,7 @@ async fn a_truncated_stream_says_it_failed_ahead_of_the_calls_it_held() {
             _ => None,
         });
     }
-    assert_eq!(kinds, ["error", "start", "end"]);
+    assert_eq!(kinds, ["start", "error", "end"]);
 }
 
 /// A streamed call is read as the whole reply's call is: one no fragment names an id for is
@@ -1096,7 +1280,7 @@ async fn a_stream_that_breaks_off_delivers_the_calls_that_arrived() {
     let mut accumulator = crate::MessageAccumulator::new();
     let mut said_failed = false;
     while let Some(event) = receiver.recv().await {
-        if matches!(event, StreamEvent::ToolUseStart { .. }) {
+        if matches!(event, StreamEvent::ToolUseEnd { .. }) {
             assert!(
                 said_failed,
                 "the failure is said ahead of what the stream held"
@@ -2166,13 +2350,15 @@ async fn a_tool_call_is_accumulated_before_its_id_arrives() {
     assert_eq!(accumulator.arguments, "{\"path\": \"a.txt\"}");
 }
 
-/// A call fragment without the `index` the spec places it by is kept as it came, each one
-/// whole, and opens no call to run.
+/// A call fragment without the `index` the spec places it by, or with one that is no index of a
+/// list, is kept as it came, each one whole, and opens no call to run.
 #[tokio::test]
-async fn an_index_less_call_fragment_is_kept_and_not_run() {
+async fn a_call_fragment_with_no_usable_index_is_kept_and_not_run() {
     let fragments = [
         serde_json::json!({"id": "call_a", "function": {"name": "file_read", "arguments": "{\"a\":1}"}}),
         serde_json::json!({"id": "call_b", "function": {"name": "file_read", "arguments": "{\"b\":2}"}}),
+        serde_json::json!({"index": -1, "id": "call_c",
+            "function": {"name": "file_read", "arguments": "{\"c\":3}"}}),
     ];
     let (events, accumulators, _) = drive_chunks(
         &fragments

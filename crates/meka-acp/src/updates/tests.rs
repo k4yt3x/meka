@@ -1151,10 +1151,10 @@ fn a_replay_says_invocations_by_their_commands_and_mentions_as_links() {
     ]);
 }
 
-/// A reply cut before it ended replays its words alone: its reasoning and its calls may never
-/// have reached the editor.
+/// A reply cut before it ended replays its reasoning, a withheld thought included, and its words,
+/// and not its calls, which never ran.
 #[test]
-fn a_cut_reply_replays_its_words_alone() {
+fn a_cut_reply_replays_its_words_and_reasoning_and_none_of_its_calls() {
     let mut reply = row(1, Role::Assistant, Vec::new());
     reply.row = Row::Message {
         body: Arc::new(Message {
@@ -1169,6 +1169,10 @@ fn a_cut_reply_replays_its_words_alone() {
                     text: "Half".to_string(),
                     provider_fields: None,
                 },
+                MekaBlock::RedactedThinking {
+                    data: "SEALED".to_string(),
+                    provider_fields: None,
+                },
                 tool_use("t1", "build"),
             ],
             provider_fields: None,
@@ -1179,7 +1183,62 @@ fn a_cut_reply_replays_its_words_alone() {
         images: &HashMap::new(),
         tasks: &[],
     }));
-    assert_eq!(said, ["says Half"]);
+    assert_eq!(said, [
+        "thinks Weighing it.",
+        "says Half",
+        "thinks [redacted thinking]"
+    ]);
+}
+
+/// A thought is said as it streams, a chunk for each run of its words: nothing while it has no
+/// word to read, then what it opened with and its first words together, every run after as it
+/// came, a blank one included, its first words apart from a thought before it, and nothing more
+/// when its block completes, which states the same words whole. A thought with no word to read
+/// says nothing.
+#[test]
+fn a_thought_is_said_as_it_streams_and_once() {
+    let mut updates = translator();
+    let reasoning = |part: PartRef, text: &str| {
+        Event::Part(PartEvent::Delta {
+            part,
+            delta: PartDelta::Reasoning(text.to_string()),
+        })
+    };
+    let thinking = |text: &str| MekaBlock::Thinking {
+        parts: vec![ReasoningPart::reasoning(text)],
+        opaque: None,
+        provider_fields: None,
+    };
+    let said: Vec<Vec<String>> = [
+        reasoning(part(1, 0), "\n"),
+        reasoning(part(1, 0), "Weigh"),
+        reasoning(part(1, 0), "ing it."),
+        reasoning(part(1, 0), "\n\n"),
+        completed(part(1, 0), thinking("Weighing it.\n\n")),
+        reasoning(part(1, 1), "Then this."),
+        completed(part(1, 1), thinking("Then this.")),
+        Event::Part(PartEvent::Delta {
+            part: part(1, 2),
+            delta: PartDelta::Text("Done.".to_string()),
+        }),
+        reasoning(part(1, 3), " \n"),
+        completed(part(1, 3), thinking(" \n")),
+    ]
+    .iter()
+    .map(|event| lines(&updates.take(event)))
+    .collect();
+    assert_eq!(said, [
+        vec![],
+        vec!["thinks \nWeigh".to_string()],
+        vec!["thinks ing it.".to_string()],
+        vec!["thinks \n\n".to_string()],
+        vec![],
+        vec!["thinks \n\nThen this.".to_string()],
+        vec![],
+        vec!["says Done.".to_string()],
+        vec![],
+        vec![],
+    ]);
 }
 
 /// A call no result followed is closed as failed where the next reply begins, and at the replay's

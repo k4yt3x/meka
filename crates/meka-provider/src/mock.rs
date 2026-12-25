@@ -51,11 +51,12 @@ pub enum MockEvent {
     ThinkingDelta {
         text: String,
     },
-    /// A running estimate of the block's size, as Claude's token-count beta reports it.
+    /// A running estimate of the block's size, as the Claude driver totals it under the token-count
+    /// beta.
     ///
-    /// Scriptable because the beta emits one of these from the *same* wire event that carries a
-    /// visible delta, so the two alternate for the whole block. Nothing else can produce that
-    /// interleaving, which is the shape the screen's thinking row counts under.
+    /// Scriptable because the driver tells these inside the block whose words it streams, so one
+    /// block holds both. Nothing else can produce that interleaving, which is the shape the
+    /// screen's thinking row counts under.
     ThinkingProgress {
         /// `None` is the count the backend reports before the beta has one, and is the shape a
         /// script wants for "the block is running but nothing can be said about its size yet".

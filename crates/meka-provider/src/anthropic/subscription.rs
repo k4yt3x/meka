@@ -107,7 +107,7 @@ fn refresh_scopes(held: Option<&[String]>, issued_to_claude_code: bool) -> Vec<O
 /// The two values `thinking.display` can carry on the wire; the `redacted` mode sends none.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum WireThinkingDisplay {
-    /// A running token count in place of the text, under the display-updates beta.
+    /// Token estimates in place of the text, under the display-updates beta.
     Updates,
     /// A short readable summary of the reasoning.
     Summarized,

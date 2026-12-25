@@ -518,9 +518,9 @@ display modes:
   thinking text (a dimmed preview row, the whole summary when expanded). Sent as
   `thinking.display = "summarized"`,
   which is what Claude Code sends with its `showThinkingSummaries` setting on.
-- `updates` (Claude Code's own default): the server streams a running token count in place of the
-  text, and the screen draws `• Thinking · 150 tokens` from it, redrawn as the count climbs and
-  left on screen when the phase ends. Sent as `thinking.display = "updates"` under the
+- `updates` (Claude Code's own default): the server streams token estimates in place of the
+  text, and the screen draws `• Thinking · 1.2k tokens` from their running total, redrawn as the
+  count climbs until the thought ends. Sent as `thinking.display = "updates"` under the
   `thinking-display-updates-2026-08-18` beta.
 - `redacted`: the server withholds the text and may return opaque `redacted_thinking` blocks. Sent
   as the `redact-thinking-2026-02-12` beta with no display field.
@@ -1332,7 +1332,7 @@ context_window = 200000
 
 The budget for extended thinking (`anthropic-messages` and `claude-subscription` backends). Whether thinking is on, and which wire encoding it uses, is the per-profile [`thinking`](#thinking) key, not a setting here.
 
-While the model is thinking, the screen draws a live `• Thinking` row so a long pause reads as work rather than as a hang. On `claude-subscription` it carries the server's own running estimate (`• Thinking · 150 tokens`), redrawn in place as the count climbs; `anthropic-messages` does not report one, so the row stays bare. The count is coarse: a progress signal, not an accounting figure.
+While the model is thinking, the screen draws a live `• Thinking` row so a long pause reads as work rather than as a hang. On `claude-subscription` it carries the running total of the server's own estimates (`• Thinking · 1.2k tokens`), redrawn in place as the count climbs; `anthropic-messages` reports no estimates, so the row stays bare. The count is coarse: a progress signal, not an accounting figure.
 
 Readable reasoning shows open while it streams, unless [`display.expand_streaming_thinking`](#displayexpand_streaming_thinking) is `false`. When the block ends its row stays, showing the first words of the reasoning; a row with no reasoning to show goes, as a resumed session draws none.
 

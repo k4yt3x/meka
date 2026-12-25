@@ -48,7 +48,9 @@ use super::{
     },
     client::SharedClientState,
     errors::{acp_error_for, acp_error_text, internal_error},
-    messages::{checklist_to_plan, notice_update, out_of_band_prompt_update, reply_update},
+    messages::{
+        checklist_to_plan, notice_update, out_of_band_prompt_update, reply_update, thought_chunk,
+    },
     options::mode_id_for,
     prompt::{acp_stop_reason, usage_of},
 };
@@ -181,6 +183,15 @@ struct Waiting {
     failure: Option<String>,
 }
 
+/// The reasoning part that is streaming, by what has been said of it.
+#[derive(PartialEq)]
+enum Thought {
+    /// Nothing: it has opened with blank words alone, held here, which wait for words to read.
+    Blank(PartRef, String),
+    /// Its words, as they streamed.
+    Said(PartRef),
+}
+
 /// One session as an editor is told it.
 pub(crate) struct Updates {
     client: SharedClientState,
@@ -195,6 +206,7 @@ pub(crate) struct Updates {
     /// The messages drawn from their parts, which their rows need not draw again.
     drawn: HashSet<MessageRef>,
     after_thought: bool,
+    thought: Option<Thought>,
     /// The checkpoint calls a prompt opened a card for, which the compaction's call completes.
     prompted: HashSet<String>,
     owned: HashMap<PromptId, Owned>,
@@ -250,6 +262,7 @@ impl Updates {
             live: HashMap::new(),
             drawn: HashSet::new(),
             after_thought: false,
+            thought: None,
             prompted: HashSet::new(),
             owned: HashMap::new(),
             tasks: HashMap::new(),
@@ -692,6 +705,12 @@ impl Updates {
                             said,
                         );
                     }
+                    // Its words were said as they streamed.
+                    (MekaBlock::Thinking { .. }, _)
+                        if self.thought == Some(Thought::Said(*part)) =>
+                    {
+                        self.thought = None;
+                    }
                     (block, _) => {
                         let mut after_thought = self.after_thought;
                         if let Some(update) = reply_update(block, &mut after_thought) {
@@ -726,9 +745,29 @@ impl Updates {
                 ))),
                 said,
             ),
-            // ACP takes reasoning whole, as each part completes, and a running estimate drawn over
-            // and replaced would leave a trail of stale figures in a thread of chunks.
-            PartDelta::Reasoning(_) | PartDelta::ReasoningEstimate(_) => {}
+            // A thought's first words start apart from a thought before it. What it opens with
+            // that is blank waits for words to read and goes with them, so a thought with none
+            // says nothing, as its replay does, and one with words says all it holds.
+            PartDelta::Reasoning(text) if self.thought == Some(Thought::Said(*part)) => {
+                self.say(thought_chunk(text, false), said);
+            }
+            PartDelta::Reasoning(text) => {
+                let mut words = match self.thought.take() {
+                    Some(Thought::Blank(held, blank)) if held == *part => blank,
+                    _ => String::new(),
+                };
+                words.push_str(text);
+                self.thought = Some(if meka_base::text::is_blank(text) {
+                    Thought::Blank(*part, words)
+                } else {
+                    let update = thought_chunk(&words, self.after_thought);
+                    self.say(update, said);
+                    Thought::Said(*part)
+                });
+            }
+            // A running estimate drawn over and replaced would leave a trail of stale figures in a
+            // thread of chunks.
+            PartDelta::ReasoningEstimate(_) => {}
             PartDelta::Output(chunk) => {
                 let Some(card) = self
                     .calls
@@ -997,24 +1036,21 @@ impl Updates {
     }
 
     /// A reply as a replay says it, or as a live row no part drew: of a reply cut before it ended,
-    /// its words alone, since its reasoning may never have reached the editor and its calls never
-    /// ran.
+    /// its words and its reasoning, and not its calls, which never ran.
     fn reply_row(&mut self, body: &Message, cut: bool, said: &mut Vec<Said>) {
         // A call no result followed before this answer never got one.
         self.close_unrun(false, said);
         self.after_thought = false;
         for block in &body.content {
-            if cut && !matches!(block, MekaBlock::Text { .. } | MekaBlock::Refusal { .. }) {
-                continue;
-            }
             let mut after_thought = self.after_thought;
             if let Some(update) = reply_update(block, &mut after_thought) {
                 self.say(update, said);
                 continue;
             }
-            if let MekaBlock::ToolUse {
-                id, name, input, ..
-            } = block
+            if !cut
+                && let MekaBlock::ToolUse {
+                    id, name, input, ..
+                } = block
             {
                 // The live card's title, read off the call alone.
                 let summary = meka_runtime::event::resolve_primary_param(name, input);

@@ -31,6 +31,7 @@ pub(crate) struct ContextCompacted {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SseEventType {
     AssistantTextDelta,
+    ThinkingProgress,
     ThinkingDelta,
     ThinkingRedacted,
     ToolCallComposing,
@@ -82,6 +83,7 @@ impl SseEventType {
     pub(crate) const fn as_str(self) -> &'static str {
         match self {
             Self::AssistantTextDelta => "assistant_text.delta",
+            Self::ThinkingProgress => "thinking.progress",
             Self::ThinkingDelta => "thinking.delta",
             Self::ThinkingRedacted => "thinking.redacted",
             Self::ToolCallComposing => "tool_call.composing",

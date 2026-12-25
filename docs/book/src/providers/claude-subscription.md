@@ -64,8 +64,8 @@ How the model's thinking is presented, one of Claude Code's three display modes.
 the default, sends `thinking.display = "summarized"` and streams a short readable summary, which
 is what Claude Code sends with its `showThinkingSummaries` setting on. `updates`, Claude Code's
 own default since 2.1.263, sends `thinking.display = "updates"` under the
-`thinking-display-updates-2026-08-18` beta: the server streams a running token count instead of
-the text, which the screen draws as `Thinking · 150 tokens`. `redacted` sends the
+`thinking-display-updates-2026-08-18` beta: the server streams token estimates instead of the
+text, whose running total the screen draws as `Thinking · 1.2k tokens`. `redacted` sends the
 `redact-thinking-2026-02-12` beta and no display field, and the server may answer with opaque
 `redacted_thinking` blocks. In every mode the `thinking` blocks come back signed, and Meka stores
 and replays them verbatim, so multi-turn reasoning continuity is maintained. With thinking off

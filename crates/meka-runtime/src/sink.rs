@@ -60,10 +60,11 @@ const SINK_BUFFER_REPORTS: usize = 1024;
 const READ_BACK_ENTRIES: usize = 64;
 
 /// The shortest time between two events of one call's running command's output. The first chunk
-/// goes at once; what arrives within this of the last event sent is held, and goes with the next
-/// chunk that arrives after it or just ahead of the call's result. A chatty command writes
-/// thousands of small chunks a second, and an event each would fill an observer's queue and push
-/// out of it the numbered events it holds.
+/// goes at once; what arrives within this of the last event sent is held, and goes when it ends,
+/// or just ahead of the call's result when that comes first. A chatty command writes thousands of
+/// small chunks a second, and an event each would fill an observer's queue and push out of it the
+/// numbered events it holds; a command that prints and goes quiet has printed what a person is
+/// waiting on, so what is held never waits for the command to speak again.
 const OUTPUT_INTERVAL: std::time::Duration = std::time::Duration::from_millis(150);
 
 // What the channel carries.
@@ -183,6 +184,8 @@ struct WrittenRow {
 /// translation and each write's report to the session's side, and waits only when the channel is
 /// full.
 pub(crate) struct Sink {
+    /// The sink, for the task that sends a quiet command's held output ([`OUTPUT_INTERVAL`]).
+    itself: std::sync::Weak<Self>,
     journal: StoreJournal,
     store: Store,
     /// The write order: held across each write the store answers with the inbox items it changed
@@ -232,7 +235,8 @@ impl Sink {
         reports: mpsc::Sender<Report>,
         shows_reasoning: Arc<AtomicBool>,
     ) -> Arc<Self> {
-        Arc::new(Self {
+        Arc::new_cyclic(|itself| Self {
+            itself: itself.clone(),
             journal: StoreJournal::new(store.clone()),
             store,
             order: Arc::default(),
@@ -312,6 +316,25 @@ impl Sink {
         *meka_base::sync::lock(&self.wait) = Some(wait);
     }
 
+    /// Send what the output of `call` holds once its interval ends, at `due`. Until then every
+    /// chunk of it is held for this send, so no two events of one call's output are closer than the
+    /// interval; a call that has ended by then has nothing left to send.
+    fn send_held_output(&self, call: String, due: tokio::time::Instant) {
+        let itself = self.itself.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep_until(due).await;
+            if let Some(sink) = itself.upgrade() {
+                sink.send(|drafts| {
+                    drafts
+                        .take_held_output(&call, tokio::time::Instant::now())
+                        .into_iter()
+                        .collect()
+                })
+                .await;
+            }
+        });
+    }
+
     /// Work out what to send under the lock, then send it, in order. A session's side that is gone
     /// takes nothing more: the engine goes on, and what it says is lost to nobody.
     async fn send(&self, translate: impl FnOnce(&mut Drafts) -> Vec<Report>) {
@@ -331,8 +354,16 @@ impl Sink {
 #[async_trait]
 impl meka_base::ports::Events for Sink {
     async fn emit(&self, event: EngineEvent) {
-        self.send(|drafts| drafts.translate(event, tokio::time::Instant::now()))
-            .await;
+        let mut output_due = None;
+        self.send(|drafts| {
+            let (reports, due) = drafts.translate(event, tokio::time::Instant::now());
+            output_due = due;
+            reports
+        })
+        .await;
+        if let Some((call, due)) = output_due {
+            self.send_held_output(call, due);
+        }
     }
 
     /// Not while an observer attached is shown reasoning as it streams, since it keeps what it was
@@ -598,6 +629,28 @@ struct HeldOutput {
     held: String,
     /// None until the first event of it is sent, so the first chunk is never held.
     sent_at: Option<tokio::time::Instant>,
+    /// Whether a task waits for the interval's end to send what is held; every chunk is held for
+    /// it meanwhile.
+    awaited: bool,
+}
+
+impl HeldOutput {
+    /// When the interval of the last event sent ends, while it still runs at `now`: `None` once it
+    /// has ended, and before any event was sent.
+    fn interval_end(&self, now: tokio::time::Instant) -> Option<tokio::time::Instant> {
+        self.sent_at
+            .map(|sent| sent + OUTPUT_INTERVAL)
+            .filter(|end| now < *end)
+    }
+
+    /// What is held, as the event of `part` that tells it at `now`.
+    fn release(&mut self, part: PartRef, now: tokio::time::Instant) -> Report {
+        self.sent_at = Some(now);
+        part_event(PartEvent::Delta {
+            part,
+            delta: PartDelta::Output(std::mem::take(&mut self.held)),
+        })
+    }
 }
 
 /// What kind of part the reply is streaming into.
@@ -703,9 +756,15 @@ impl Drafts {
     }
 
     /// What the engine's `event` becomes, under what the turn's side knows by now, `now` being
-    /// when it arrived.
-    fn translate(&mut self, event: EngineEvent, now: tokio::time::Instant) -> Vec<Report> {
+    /// when it arrived; and, when it is a command's output that began to be held, the call and when
+    /// the interval it is held for ends ([`OUTPUT_INTERVAL`]).
+    fn translate(
+        &mut self,
+        event: EngineEvent,
+        now: tokio::time::Instant,
+    ) -> (Vec<Report>, Option<(String, tokio::time::Instant)>) {
         let mut out = Vec::new();
+        let mut output_due = None;
         match event {
             EngineEvent::SessionStarted { id } => {
                 out.push(Report::Fact(EngineFact::SessionStarted { id }));
@@ -846,17 +905,15 @@ impl Drafts {
             }
             EngineEvent::ToolCallOutputDelta { id, chunk } => {
                 if let Some(part) = self.result_of(&id) {
-                    let output = self.output.entry(id).or_default();
+                    let output = self.output.entry(id.clone()).or_default();
                     output.held.push_str(&chunk);
-                    let held = output
-                        .sent_at
-                        .is_some_and(|sent| now.duration_since(sent) < OUTPUT_INTERVAL);
-                    if !held {
-                        output.sent_at = Some(now);
-                        out.push(part_event(PartEvent::Delta {
-                            part,
-                            delta: PartDelta::Output(std::mem::take(&mut output.held)),
-                        }));
+                    if output.awaited {
+                        // Held for the send that waits for the interval's end.
+                    } else if let Some(end) = output.interval_end(now) {
+                        output.awaited = true;
+                        output_due = Some((id, end));
+                    } else {
+                        out.push(output.release(part, now));
                     }
                 }
             }
@@ -986,12 +1043,22 @@ impl Drafts {
                 }
             }
         }
-        out
+        (out, output_due)
     }
 
     /// The part of the result of call `id`, while its call can still be shown.
     fn result_of(&self, id: &str) -> Option<PartRef> {
         self.calls.get(id).and_then(|(_, result)| *result)
+    }
+
+    /// What the output of `call` holds, as the event that tells it at `now`, the end of the
+    /// interval it was held for. Nothing for a call that holds nothing, or that has ended or was
+    /// dropped since.
+    fn take_held_output(&mut self, call: &str, now: tokio::time::Instant) -> Option<Report> {
+        let part = self.result_of(call)?;
+        let output = self.output.get_mut(call)?;
+        output.awaited = false;
+        (!output.held.is_empty()).then(|| output.release(part, now))
     }
 
     /// What a write of `rows` at `positions` reports: each row with what was published ahead of

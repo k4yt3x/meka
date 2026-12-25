@@ -325,6 +325,8 @@ pub enum PartKind {
 pub enum PartDelta {
     Text(String),
     Reasoning(String),
+    /// The server's estimate of the tokens the reasoning has spent so far, or `None` for reasoning
+    /// that has begun with no count stated; each replaces the one before.
     ReasoningEstimate(Option<u64>),
     /// A running command's output: not numbered and not kept ([`Event::is_numbered`]).
     Output(String),

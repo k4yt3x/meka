@@ -946,7 +946,7 @@ struct OpenBlock {
     unread: Vec<serde_json::Value>,
 }
 
-/// What an open block is, with what its stop needs.
+/// What an open block is, with what its deltas and its stop need.
 enum BlockKind {
     /// A block of a type Meka has no block for, or one without what the spec requires of its
     /// type: the frames that start it and carry its deltas, whole, as they came, each naming the
@@ -958,12 +958,16 @@ enum BlockKind {
         signature: Option<String>,
         /// The block's fields beyond its type, thinking and signature.
         fields: Option<meka_base::conversation::ProviderFields>,
+        /// The thinking tokens the block's deltas have counted so far.
+        counted: u64,
     },
     /// A `redacted_thinking` block, with the opaque `data` its start carried whole and its fields
     /// beyond its type and data.
     Redacted {
         data: String,
         fields: Option<meka_base::conversation::ProviderFields>,
+        /// The thinking tokens the block's deltas have counted so far.
+        counted: u64,
     },
     Call {
         id: String,
@@ -1159,6 +1163,7 @@ impl ClaudeStream {
                 BlockKind::Thinking {
                     signature: field("signature").map(str::to_string),
                     fields: fields_beyond(&["type", "thinking", "signature"]),
+                    counted: 0,
                 }
             }
             // The opaque `data` arrives whole in the start event and is handed over when the block
@@ -1171,6 +1176,7 @@ impl ClaudeStream {
                 BlockKind::Redacted {
                     data: data.to_string(),
                     fields: fields_beyond(&["type", "data"]),
+                    counted: 0,
                 }
             }
             (Some("tool_use"), _, Some((id, name))) => {
@@ -1230,22 +1236,20 @@ impl ClaudeStream {
                 .and_then(|delta| delta.get(name))
                 .and_then(serde_json::Value::as_str)
         };
-        // `estimated_tokens` is the server's running count of thinking spent so far (the
-        // `thinking-token-count` beta). The final delta of a block carries `null`; skipping it
-        // leaves the last real figure on screen rather than blanking the display just before the
-        // block ends.
-        let progress = delta
+        // `estimated_tokens` counts the thinking since the count before it (the
+        // `thinking-token-count` beta), so the progress to tell is a sum of them: the block's, as
+        // Claude Code keeps it for the block it shows. A delta that carries words states `null`,
+        // and so does the final one of a block; skipping it leaves the last real figure on screen
+        // rather than blanking the display just before the block ends.
+        let estimated = delta
             .and_then(|delta| delta.get("estimated_tokens"))
-            .and_then(serde_json::Value::as_u64)
-            .map(|estimated| StreamEvent::ThinkingProgress {
-                estimated_tokens: Some(estimated),
-            });
+            .and_then(serde_json::Value::as_u64);
         let thinking = field("thinking").filter(|thinking| !thinking.is_empty());
         let mut events = Vec::new();
         match (&mut block.kind, field("type").unwrap_or("")) {
             (BlockKind::Unread(frames), _) => frames.push(frame.clone()),
-            (BlockKind::Thinking { .. }, "thinking_delta") => {
-                events.extend(progress);
+            (BlockKind::Thinking { counted, .. }, "thinking_delta") => {
+                events.extend(estimated.map(|estimated| thinking_progress(counted, estimated)));
                 events.extend(
                     thinking.map(|thinking| StreamEvent::ThinkingDelta(thinking.to_string())),
                 );
@@ -1253,8 +1257,8 @@ impl ClaudeStream {
             // Under the `redact-thinking` beta the server streams the withheld block's progress as
             // `thinking_delta` estimates with no words, which the reference client folds into
             // nothing; words there have no block to go on and are kept unread.
-            (BlockKind::Redacted { .. }, "thinking_delta") if thinking.is_none() => {
-                events.extend(progress);
+            (BlockKind::Redacted { counted, .. }, "thinking_delta") if thinking.is_none() => {
+                events.extend(estimated.map(|estimated| thinking_progress(counted, estimated)));
             }
             // The delta states the signature whole, and replaces what the start held, as the
             // reference client folds it.
@@ -1317,13 +1321,15 @@ impl ClaudeStream {
                 frames.into_iter().map(StreamEvent::Unrecognized).collect()
             }
             BlockKind::Text(provider_fields) => vec![StreamEvent::TextEnd { provider_fields }],
-            BlockKind::Thinking { signature, fields } => vec![StreamEvent::ThinkingComplete {
+            BlockKind::Thinking {
+                signature, fields, ..
+            } => vec![StreamEvent::ThinkingComplete {
                 opaque: signature
                     .filter(|_| finished)
                     .map(|signature| OpaqueReasoning::Signed { signature }),
                 provider_fields: fields,
             }],
-            BlockKind::Redacted { data, fields } => vec![StreamEvent::RedactedThinking {
+            BlockKind::Redacted { data, fields, .. } => vec![StreamEvent::RedactedThinking {
                 data,
                 provider_fields: fields,
             }],
@@ -1532,6 +1538,15 @@ impl ClaudeStream {
             }
         }
         Ok(Step::Continue)
+    }
+}
+
+/// Add what a `thinking_delta` estimated to what its block has `counted`, and tell the block's
+/// count so far.
+fn thinking_progress(counted: &mut u64, estimated: u64) -> StreamEvent {
+    *counted = counted.saturating_add(estimated);
+    StreamEvent::ThinkingProgress {
+        estimated_tokens: Some(*counted),
     }
 }
 

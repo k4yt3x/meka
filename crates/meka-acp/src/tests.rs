@@ -334,8 +334,8 @@ fn said_line(said: &Said) -> String {
     }
 }
 
-/// `said`, the chunks of one message joined into one line: the protocol marks no boundary
-/// between chunks.
+/// `said`, the chunks of one message joined into one line, as an editor joins chunks that carry no
+/// `messageId`.
 fn joined(said: impl Iterator<Item = String>) -> Vec<String> {
     let mut lines: Vec<String> = Vec::new();
     for line in said {
@@ -550,8 +550,8 @@ async fn a_reply_s_words_then_the_title_then_the_answer() {
     assert_eq!(stored, expected);
 }
 
-/// Thinking, a call and an answer: the thought whole as it completes, as
-/// `acp_session_prompt_emits_agent_thought_chunk_for_thinking_block` holds against the binary, the
+/// Thinking, a call and an answer: the thought as it streams, as
+/// `acp_session_prompt_streams_a_thought_as_agent_thought_chunks` holds against the binary, the
 /// call's card as its arguments are, its result closing it, then the answer; a replay draws the
 /// same.
 #[tokio::test(start_paused = true)]

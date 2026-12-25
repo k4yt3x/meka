@@ -680,24 +680,6 @@ pub trait Provider: Send + Sync {
     }
 }
 
-#[derive(Default)]
-struct ToolCallAccumulator {
-    /// The call's fragments as they came, which are what is kept of a call that never names the
-    /// id or the name the spec requires.
-    fragments: Vec<serde_json::Value>,
-    id: Option<String>,
-    name: Option<String>,
-    arguments: String,
-    /// Whether a fragment carried `arguments` as the string the spec defines; a call none did
-    /// carried no arguments, which a whole reply's call may not either.
-    carried_arguments: bool,
-    /// Arguments a fragment carried as something other than the string the spec defines, which
-    /// refuse the call with what they were.
-    unread_arguments: Option<serde_json::Value>,
-    /// Every field the call's fragments carried beyond its index, id, type and function.
-    provider_fields: Option<meka_base::conversation::ProviderFields>,
-}
-
 /// The response if it succeeded, else the classified HTTP error carrying whatever body could be
 /// read. Every driver refuses a non-success status the same way: the stream loop before it starts
 /// reading events, and each whole-reply path, a completion's or an auxiliary call's, before it
@@ -1673,62 +1655,6 @@ pub(crate) async fn forward_notice(
     {
         tracing::trace!("stream event receiver dropped");
     }
-}
-
-/// Hand over each call the fragments assembled, in index order, read as a whole reply's call is
-/// read: one without the id or the name the spec requires is kept as its fragments came and never
-/// run, and one whose fragments carried no arguments is refused for it. Whether any call was made.
-async fn finalize_tool_call_accumulators(
-    accumulators: &mut std::collections::HashMap<i64, ToolCallAccumulator>,
-    event_sender: &mpsc::Sender<StreamEvent>,
-) -> bool {
-    let mut has_calls = false;
-    let mut indices: Vec<i64> = accumulators.keys().copied().collect();
-    indices.sort();
-    for index in indices {
-        let Some(accumulator) = accumulators.remove(&index) else {
-            continue;
-        };
-        let (Some(id), Some(name)) = (accumulator.id, accumulator.name) else {
-            for fragment in accumulator.fragments {
-                if event_sender
-                    .send(StreamEvent::Unrecognized(fragment))
-                    .await
-                    .is_err()
-                {
-                    tracing::trace!("stream event receiver dropped");
-                    return has_calls;
-                }
-            }
-            continue;
-        };
-        has_calls = true;
-        if event_sender
-            .send(StreamEvent::ToolUseStart {
-                id: id.clone(),
-                name: name.clone(),
-            })
-            .await
-            .is_err()
-        {
-            tracing::trace!("stream event receiver dropped");
-            return has_calls;
-        }
-        let arguments = match (&accumulator.unread_arguments, accumulator.carried_arguments) {
-            (Some(unread), _) => arguments_from_reply(&name, Some(unread)),
-            (None, true) => finalize_tool_arguments(&name, &accumulator.arguments),
-            (None, false) => arguments_from_reply(&name, None),
-        };
-        if event_sender
-            .send(call_event(id, name, arguments, accumulator.provider_fields))
-            .await
-            .is_err()
-        {
-            tracing::trace!("stream event receiver dropped");
-            return has_calls;
-        }
-    }
-    has_calls
 }
 
 #[cfg(test)]
