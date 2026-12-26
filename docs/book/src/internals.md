@@ -146,7 +146,7 @@ below, never in `host`. A new module fails the test until it is given a rank.
 | `crates/meka-runtime/src/installation.rs`, `crates/meka-runtime/src/installation/` | The installation's doors, which the CLI calls and `Runtime::apply` runs: `account.rs` writes `[accounts.<name>]` under the config file lock and holds the browser login that acquires a credential; `profile.rs` writes `[profiles.<name>]` and takes a `ProfileChanges`; `mcp.rs` writes a `[[mcp.servers]]` entry, takes a `ServerChanges`, stores a server's secrets and runs its OAuth login behind a `LoginPrompt`. `Patch<T>` is the one tri-state every edit is spelled in: a key kept, removed or set. `instructions_target` says where a write of the standing instructions lands, and `write_instructions_file` writes or removes it. No prompt and no request body reaches it. |
 | `crates/meka-host/src/host.rs`, `crates/meka-host/src/` | What the hosts share: `wait_for_shutdown_signal`, `relay_provider_errors`, `build_skill_invocation` (the `--skill` block a run opens on), and `COMMANDS`, the slash-command table the screen offers and ACP advertises, beside the word shapes the two read alike (`CommandWords`). `terminal.rs` is the Ctrl+C ladder (`Ladder`, and `Hearing`, which sends each stop at once and reads its answer as it comes, so no press or bound waits on a session stuck in a call) and the `Interruptions` the screen and the one-shot hear presses and signals from. `render` and `relay` sit beside the root. |
 | `crates/meka/src/oneshot.rs` | The one-shot, the host the binary holds: one `Runtime` with what a one-shot is (`Serves::Nothing`, `one_shot`), one turn on the session it creates or opens, printed from the events, and the runtime shut down; `meka session compact` runs here too. |
-| `crates/meka-tui/src/tui.rs`, `crates/meka-tui/src/` | The screen: `held.rs` is the session it holds on the runtime, `model.rs` the transcript it draws from, `view.rs` how each item is drawn and the viewport, `panel.rs` the panel a command's answer, a picker or the approval prompt opens in, `screen.rs` the task that owns the terminal. |
+| `crates/meka-tui/src/tui.rs`, `crates/meka-tui/src/` | The screen: `held.rs` is the session it holds on the runtime, `model.rs` the transcript it draws from, `view.rs` how each item is drawn and the viewport, `panel.rs` the panel a command's answer, a picker or the approval prompt opens in, `sessions.rs` the sessions screen `/session` opens, `screen.rs` the task that owns the terminal. |
 | `crates/meka-acp/src/acp.rs`, `crates/meka-acp/src/` | `meka acp`: one `Runtime` for the process, the editor's requests sent to it as commands (`requests.rs`), each session the editor has open read by a task of its own (`sessions.rs`), what the editor is told of a session drawn from the runtime's events and stored rows (`updates.rs`, over `cards.rs`, `messages.rs` and `options.rs`), and the prompts and file calls relayed to the editor (`asks.rs`). |
 | `crates/meka-http/src/http.rs`, `crates/meka-http/src/` | `meka serve`: one `Runtime` for the process and the router over it (`http.rs`), each route in the file of its concern with its request and response shapes (`sessions.rs`, `conversation.rs`, `messages.rs`, `turn.rs`, `inbox.rs`, `responses.rs`, `schedules.rs`, `stores.rs`, `installation.rs`, `info.rs`), `feed.rs` the session feed and the server feed, `webhook.rs` the webhooks' delivery and what is delivered, and `frames.rs` the translation of the runtime's events into what a client is sent: a reader's frames and how it joins a turn, a held turn's answer, the server feed's frames and the webhooks' deliveries. |
 | `crates/meka-runtime/src/runtime.rs`, `crates/meka-runtime/src/` | The layer that owns sessions; most owners of "Who owns what" live here. Beside them: `observer.rs`, what an observer says of itself and the `Subscription` it is handed; `history.rs`, a session's rows read back as the `Recorded` values its events carry; `children.rs`, what building a worker takes (`build_worker`); `assembly.rs`, what the sessions of a process share (`Assembly`, `SharedDeps`) and how a session's agent is built (`build_session_agent`); `doors.rs`, what the process serves as the `Runtime` hands it out (`Installation`, `Mcp`, `Memories`, `Skills`, `Accounts`, `Recall`, `Runtime::builtin_tools`); `arrivals.rs`, the session's side of the engine's `Arrivals`. |
@@ -317,7 +317,7 @@ restating the rule. What "Who owns what" decides is not repeated here.
 | Whether a session is this process's to serve | `takes` in `crates/meka-runtime/src/watcher.rs`: one resident here, mid-turn or not; else, for a process that serves the sessions no other holds, one with no entry here in any phase whose lock is free | the schedule sweep and the watcher (`Watching::serve`), both in `crates/meka-runtime/src/watcher.rs`, for every host that serves |
 | Whether a turn opened on inbox items is a schedule's | `inbox::fired_schedules`: every item a fire | the source of a turn a session opens on its items (`crates/meka-runtime/src/session.rs`), the turn's origin (`TurnInput::inbox`), ACP's notice of a failed inbox turn (`crates/meka-acp/src/updates.rs`) |
 | Whether a fire's lateness is worth saying | `ports::FireLateness::of`: more than a minute late, or more than one occurrence | the fire's header (`prompt::render_fire`), the `late` of `InboxAppended` and `MessageAppended`, the screen's direction |
-| Whether the screen may move to another session | `what_a_switch_would_stop` in `crates/meka-tui/src/held.rs`, on the held session's status: no turn or other work running, no sub-agent at work, and no background task that no stop has reached (`RunTable::unstopped` in `crates/meka-runtime/src/tree.rs`) | `/resume`, `/fork`, ahead of every side effect |
+| Whether the screen may move to another session | `what_a_switch_would_stop` in `crates/meka-tui/src/held.rs`, on the held session's status: no turn or other work running, no sub-agent at work, and no background task that no stop has reached (`RunTable::unstopped` in `crates/meka-runtime/src/tree.rs`) | a resume on the sessions screen, its removal of the session on screen, `/fork`, ahead of every side effect |
 | Which schedule a typed id names, over the stored ids | `ScheduleStore::schedule_ids_matching`, through `ScheduleStore::resolve_schedule_id` | `Schedules` for every host (`/schedule`, `meka schedule`, HTTP), and the store's door `schedule_cancel` cancels through |
 | Whether an HTTP write outlives its client | `outlives_its_client` behind `run_writes_to_completion` in `crates/meka-http/src/http.rs`: every method that is not safe (RFC 9110), on every route `HELD_ON_THE_CONNECTION` does not name; `state::Writes` counts them for the shutdown drain | every write route but `POST /turns`, whose held turn reads its client's hang-up as the end of the client's presence |
 | The record a session is answered and announced with | `Catalog::show` in `crates/meka-runtime/src/catalog.rs`, worded by `session_response` in `crates/meka-http/src/frames.rs` | `GET`, create, fork, `PATCH`, the server feed's `session.created` and `session.updated` |
@@ -379,15 +379,15 @@ all, on either.
 ## What each host offers
 
 The hosts do not offer the same operations, and the gaps are recorded here rather than filled.
-"Run" is `meka` with `-p`, `-c`, `-r`, `--profile` and `--permission`; the one-shot is that run
+"Run" is `meka` with `-p`, `-r`, `--profile` and `--permission`; the one-shot is that run
 with `--oneshot`.
 
 | Operation | Screen | One-shot | ACP | HTTP | `meka session` |
 |-----------|------|----------|-----|------|----------------|
 | New session | at launch | at launch | `session/new` | `POST /v1/sessions` | no |
-| Resume | `-c`, `-r` at launch; `/resume` | `-c`, `-r` at launch | `session/load`, `session/resume` | implicit re-attach of a dormant id on any request | no |
+| Resume | `-r` at launch; the sessions screen | `-r` at launch | `session/load`, `session/resume` | implicit re-attach of a dormant id on any request | no |
 | Fork | `/fork` | no | `session/fork` | `POST /{id}/fork` | `fork` |
-| Delete | `/remove`, not the session on screen | no | `session/delete` | `DELETE /{id}` | `remove` |
+| Delete | the sessions screen, the session on screen once the screen has moved to a new one | no | `session/delete` | `DELETE /{id}` | `remove` |
 | Rewind | `/rewind` | no | `/rewind` | `POST /{id}/rewind` | `rewind` |
 | Compact | `/compact` | automatic only | `/compact` | `POST /{id}/compact` | `compact` |
 | Export | `/export` (Markdown) | no | `/export` (Markdown) | `GET /{id}/export` | `export` |
@@ -395,7 +395,7 @@ with `--oneshot`.
 | Profile switch | `/profile` | `--profile` at launch | `session/set_config_option` | `PATCH` `profile` | no; `meka -r --profile` repins |
 | Level switch | `/permission`, Shift+Tab | `--permission` at launch | `session/set_mode`, config option | `PATCH` `permission`, live | no |
 | Approvals | `/approvals` | config only | `session/set_config_option` | `PATCH` `approvals`, live | no |
-| List, show | `/session`, `/status` | no | `session/list` | `GET`, `GET /{id}` | `list`, `show` |
+| List, show | the sessions screen, `/status` | no | `session/list` | `GET`, `GET /{id}` | `list`, `show` |
 | Cancel a turn | Esc, Ctrl+C | Ctrl+C | `session/cancel` | `POST /{id}/cancel` | no |
 | Background tasks | `/task`, `show`, `cancel`; a second Ctrl+C stops them | waited for at exit, outcomes on stderr; a second Ctrl+C stops them | `/task`, `show`, `cancel` | `GET /v1/tasks`, `DELETE /v1/tasks/{task_id}` | `meka task list`, `show` |
 | Schedules | `/schedule`, `show`, `cancel` | no | `/schedule`, `show`, `cancel` | `GET`, `POST /v1/schedules`, `DELETE /v1/schedules/{schedule_id}` | `meka schedule list`, `show`, `cancel` |
@@ -409,7 +409,7 @@ and the word shapes beside it (`TaskWords`, `ScheduleWords`, `RewindWords`), whi
 
 Whatever host a request arrives through, the session's task decides what it takes while a turn holds
 the session; the host only words the answer. The screen alone refuses two of its own acts while a
-turn runs, a switch of session and an invocation (`Screen::is_refused_now`), since either would
+turn runs, a switch of session and an invocation (`Screen::refusal_while_busy`), since either would
 hold the words typed meanwhile from the turn.
 
 - **What waits for idle is refused.** A change of the profile, the project or the working directory

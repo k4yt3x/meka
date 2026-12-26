@@ -522,12 +522,6 @@ impl Agent {
         }
     }
 
-    /// How many pieces the standing instructions this session runs under were read as, the
-    /// files `[instructions].files` names included; zero for none.
-    pub fn user_instructions_count(&self) -> usize {
-        self.options.user_instructions_count
-    }
-
     /// What this agent runs on, for a host that has to report it.
     ///
     /// The session's own profile, which is not the process default once a resume or a switch has
@@ -601,7 +595,6 @@ impl Agent {
             // worker writes its system prompt (`build_subagent_system_prompt`), and skills are the
             // reusable worker-instruction unit.
             user_instructions: None,
-            user_instructions_count: 0,
             // Follows the parent because the flag is the one lever a user has for an endpoint that
             // lacks SSE, and a sub-agent on that endpoint would fail streaming where its parent
             // does not. Nothing of the sub-agent's output is rendered either way, so the choice is
@@ -1144,7 +1137,6 @@ pub mod testing {
             compact_checkpoint: false,
             turn_retention: None,
             user_instructions: None,
-            user_instructions_count: 0,
             mcp_grace: std::time::Duration::from_secs(0),
             system_prompt_override: Some("test".to_string()),
         };

@@ -265,7 +265,7 @@ the `set` commands read alike, and a rename's first positional is "Current name"
 
 Order: positionals, then the required option, then options grouped by what they govern, `--format`
 last; a command that writes config follows its config struct's field order. The run's flags go input
-(`-p`, `--skill`), session (`-c`, `-r`), bindings (`--profile`, `--project`, `--permission`,
+(`-p`, `--skill`), session (`-r`), bindings (`--profile`, `--project`, `--permission`,
 `--instructions`), confinement, tools, output, verbosity.
 
 Long-form prose goes after a blank `///` line so it appears only under `--help`; when that prose is
@@ -439,6 +439,9 @@ One word per concept, everywhere it is written or read:
   singular (`account`, `profile`, `session`, `skill`, `memory`, `schedule`, `tool`, the screen's
   `/task`); a command over one thing keeps the concept's own word (`recall`, `instructions`).
   `mcp tools <name>` lists a server's tools and is a verb, not a noun.
+- **Where the screen opens.** The interactive screen opens only from `meka` with no subcommand. A
+  root flag chooses the session it opens on and never a view of it, and a subcommand never opens
+  it: a subcommand is plain CLI.
 - **`--format`** is the one output-format flag, on the run and on every `list`, `show` and `export`:
   `plain` by default, `json` where a command offers it, value sets documented per command. Never a
   `--json` switch.

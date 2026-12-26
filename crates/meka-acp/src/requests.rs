@@ -883,6 +883,7 @@ async fn status_shown(
     let body = meka_host::render::format_session_status(
         &status.spend,
         &meka_host::render::ModelStatus {
+            session: status.record.id(),
             model: settings
                 .as_ref()
                 .and_then(|settings| settings.model.as_deref()),

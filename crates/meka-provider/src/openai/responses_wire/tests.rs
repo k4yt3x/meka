@@ -4078,7 +4078,7 @@ fn reasoning_precedes_the_output_it_produced_across_two_thinking_rounds() {
     assert_eq!(input[4]["encrypted_content"], "TWO");
 }
 
-/// A session is not bound to the provider that recorded it: `meka -c -p other` resumes one
+/// A session is not bound to the provider that recorded it: `meka -r --profile other` resumes one
 /// under anything. Reasoning another wire recorded goes back here as the reasoning it reads as,
 /// and what only its own endpoint can open stays behind: a Claude signature is a MAC from
 /// another cryptosystem, never sent as `encrypted_content`.

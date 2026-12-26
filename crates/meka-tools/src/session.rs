@@ -589,9 +589,6 @@ pub struct AgentOptions {
     /// `--instructions` overrides the config-file value; a session's copy carries the files
     /// `[instructions].files` names after it.
     pub user_instructions: Option<String>,
-    /// How many pieces [`Self::user_instructions`] was read as, by
-    /// [`meka_base::instructions::Instructions::count`]; what the screen's banner counts.
-    pub user_instructions_count: usize,
     /// Max time to wait for still-`Pending` MCP servers to settle before the readiness gate
     /// decides. Which servers actually gate is per-server (`[[mcp.servers]].required`), so there
     /// is no strictness flag here.
@@ -716,7 +713,6 @@ impl AgentOptions {
             compact_checkpoint: config.compact_checkpoint,
             turn_retention: config.turn_retention,
             user_instructions,
-            user_instructions_count: 0,
             mcp_grace: config.mcp_grace,
             system_prompt_override: None,
         }
@@ -735,7 +731,6 @@ impl AgentOptions {
             compact_checkpoint: false,
             turn_retention: None,
             user_instructions: None,
-            user_instructions_count: 0,
             mcp_grace: std::time::Duration::ZERO,
             system_prompt_override: None,
         }

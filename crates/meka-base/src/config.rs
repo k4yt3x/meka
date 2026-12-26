@@ -2133,36 +2133,20 @@ impl From<PromptPadding> for String {
     }
 }
 
-/// Which session a run should pick up, resolved from the mutually exclusive `--continue` and
-/// `--resume` flags.
-///
-/// A real type rather than an `Option<String>` with a `"last"` sentinel: the sentinel makes `-c`
-/// take an optional value, which would make it the only flag on the root command that can swallow
-/// the following argument. `meka -c "fix the bug"` would read the prompt as a session prefix and
-/// fail with either a confusing lookup error or, under `--oneshot`, a claim that no prompt was
-/// given. Splitting the two intents into a boolean and a value-taking flag puts both in line with
-/// every other root flag and removes the ambiguity at the parser rather than guessing at it
-/// afterwards.
+/// Which session a run should pick up, as `--resume` asks.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SessionResume {
-    /// `--continue`: the most recently updated session.
+    /// `--resume` with nothing after it: the most recently updated session.
     Last,
     /// `--resume <SESSION>`: a specific UUID, or a leading prefix of one.
     Id(String),
-    /// `--resume` with nothing after it: the screen asks which, from a list.
-    Pick,
 }
 
 impl SessionResume {
-    /// `None` when neither flag was given. Clap enforces that they are mutually exclusive, so the
-    /// order of these checks is not load-bearing. The outer `Option` is whether `-r` was given at
-    /// all, the inner whether it named a session.
-    pub fn from_flags(resume: Option<Option<String>>, continue_last: bool) -> Option<Self> {
-        match resume {
-            Some(Some(id)) => Some(Self::Id(id)),
-            Some(None) => Some(Self::Pick),
-            None => continue_last.then_some(Self::Last),
-        }
+    /// `None` when the flag was not given. The outer `Option` is whether `-r` was given at all,
+    /// the inner whether it named a session.
+    pub fn from_flag(resume: Option<Option<String>>) -> Option<Self> {
+        resume.map(|session| session.map_or(Self::Last, Self::Id))
     }
 }
 
@@ -2244,7 +2228,6 @@ pub struct CliOverrides {
     pub additional_readable_directories: Vec<std::path::PathBuf>,
     pub no_stream: bool,
     pub resume: Option<Option<String>>,
-    pub continue_last: bool,
     pub prompt: Option<String>,
     pub oneshot: bool,
     /// `meka serve`, the host whose sessions each name their profile.
@@ -2324,8 +2307,8 @@ pub struct RunRequest {
     /// runs on the profile it recorded, and only an explicit request rewrites that.
     pub requested_profile: Option<String>,
     /// The project the user named on the command line with `--project`, if any: what a new
-    /// session opens on, what `-c` and a bare `-r` select among, and where `-r <id>` moves the
-    /// session it names.
+    /// session opens on, what a bare `-r` selects among, and where `-r <id>` moves the session it
+    /// names.
     pub requested_project: Option<String>,
     /// The workspace beyond the working directory, from `--additional-workspace-directory`, each
     /// pinned where the command line named it: joined with the cwd (and, under ACP, the client's
@@ -3666,10 +3649,7 @@ impl ResolvedConfig {
                 requested_permission,
                 requested_profile: overrides.profile,
                 requested_project: overrides.project,
-                session_resume: SessionResume::from_flags(
-                    overrides.resume,
-                    overrides.continue_last,
-                ),
+                session_resume: SessionResume::from_flag(overrides.resume),
                 prompt: overrides.prompt,
                 oneshot: overrides.oneshot,
                 output_format: overrides.output_format,

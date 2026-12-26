@@ -1320,14 +1320,10 @@ async fn the_banner_goes_when_the_conversation_starts_through_the_runtime() {
     let fixture = Fixture::new().await;
     fixture.write(None, vec![said("older")]).await;
     let banner = |transcript: &mut Transcript| {
-        transcript.push(Item::Banner {
+        transcript.open_on(Item::Banner {
             version: "0.1.0".into(),
             revision: None,
             debug: false,
-            mcp_servers: 0,
-            skills: 0,
-            memories: 0,
-            instructions: 0,
         });
     };
     let read = fixture.drawing(transcript, banner, &WHOLE).await;

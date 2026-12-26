@@ -225,7 +225,7 @@ for what the classes and states mean.
 
 ### `acp`
 
-Run Meka as an [ACP](../usage/acp.md) agent over stdio. Takes no flags of its own; `-c`, `-r` and
+Run Meka as an [ACP](../usage/acp.md) agent over stdio. Takes no flags of its own; `-r` and
 `--project` are refused, and `--profile` selects the profile a new session starts on.
 
 ```bash
@@ -237,7 +237,7 @@ meka acp
 Run Meka as a long-lived [HTTP service](../usage/http-api.md). `--bind <ADDR>` overrides
 `[serve].bind`. `--exit-on-stdin-close` shuts the server down when its standard input reaches end
 of file, for [a parent process that manages it](../usage/http-api.md#graceful-shutdown). Like
-`acp`, it refuses `-c`, `-r` and `--project`: the host creates a session per request.
+`acp`, it refuses `-r` and `--project`: the host creates a session per request.
 
 ```bash
 meka serve
@@ -270,39 +270,32 @@ meka --skill download-videos --oneshot -p "https://example.com/video"   # first 
 
 Errors out with a clean message if the skill name is unknown.
 
-### `-c`, `--continue`
-
-Continue the most recent session. Takes no value.
-
-```bash
-meka -c                        # pick up where you left off
-meka -c -p "and now add tests" # …with an opening prompt
-```
-
-Starting fresh when there is no session yet is not an error; Meka just begins a new one. With
-`--project <name>`, the most recent session on that project, or a new one on it.
-
 ### `-r`, `--resume [SESSION]`
 
-Resume a specific session, or pick one. The value is the full id or any unique leading prefix;
-with nothing after it, the screen opens on a picker: the fifty newest sessions, filtered after `/`,
-Enter resuming the pick and Esc leaving you in a new session.
+Resume a session: the most recent one, or the one named. The value is the full id or any unique
+leading prefix.
 
 ```bash
-meka -r                                          # pick from a list
+meka -r                                          # pick up where you left off
+meka -r -p "and now add tests"                   # …with an opening prompt
 meka -r 550e8400-e29b-41d4-a716-446655440000     # full id
 meka -r 550e                                     # prefix; works if unique
-meka -r 550e -p "and now add tests"              # …with an opening prompt
+meka -r 550e -p "and now add tests"              # a named session, with an opening prompt
 ```
 
 The value can be left off because nothing on the root command is positional: the prompt is `-p`,
-so `meka -r -p "fix it"` reads as a pick with an opening prompt. A scripted run has no screen to
-pick on, so `--oneshot -r` needs the session named. With `--project <name>`, a bare `-r` picks among
-that project's sessions, and `-r <id>` moves the named session onto the project.
+so `meka -r -p "fix it"` resumes the most recent session with an opening prompt. A bare `-r` with
+no session to resume is not an error; Meka begins a new one. With `--project <name>`, a bare `-r`
+resumes the most recent session on that project, or begins one on it, and `-r <id>` moves the
+named session onto the project.
 
-Errors if the session does not exist, the prefix matches multiple sessions (with the matching ids listed for disambiguation), or the session is locked by another Meka instance.
+To choose among the stored sessions, list them with `meka session list` and name one, or type
+`/session` once the screen is up, which opens the
+[sessions screen](../usage/interactive-mode.md#the-sessions-screen).
 
-`-c` and `-r` are mutually exclusive. Both work with `--oneshot`, which runs a single turn against the session and exits:
+Errors if the named session does not exist, the prefix matches multiple sessions (with the matching ids listed for disambiguation), or the session is locked by another Meka instance.
+
+`-r` works with `--oneshot`, which runs a single turn against the session and exits:
 
 ```bash
 meka --oneshot -r 550e -p "summarize what we decided"
@@ -320,8 +313,8 @@ meka --profile work
 
 The value is a profile name (e.g. `work`, `personal`), not an account or a backend. List configured profiles with `meka profile list`. There is no short form: `-p` is the prompt.
 
-A new session records the profile it runs on, so `meka -c` later comes back on it rather than on
-`default_profile`. Passing `--profile` alongside `-c` / `-r` **repins** the session: the row is
+A new session records the profile it runs on, so `meka -r` later comes back on it rather than on
+`default_profile`. Passing `--profile` alongside `-r` **repins** the session: the row is
 rewritten and it keeps that profile from then on. See
 [what a resume restores](../usage/sessions.md#what-a-resume-restores).
 
@@ -339,12 +332,11 @@ sees the project's memories beside the global ones.
 
 ```bash
 meka --project webdev
-meka -c --project webdev          # the latest session on webdev, or a new one there
-meka -r --project webdev          # the picker over webdev's sessions
+meka -r --project webdev          # the latest session on webdev, or a new one there
 meka -r 550e --project webdev     # moves session 550e onto webdev
 ```
 
-Beside `-c` and a bare `-r`, the flag **filters** the session Meka selects; beside `-r <SESSION>`
+Beside a bare `-r`, the flag **filters** the session Meka selects; beside `-r <SESSION>`
 it **moves** the session you named, rewriting its row. A name no project has is refused before
 anything is touched. There is no value for "no project": a session with nothing named is
 on none, and `/project close` takes a session off one.
@@ -362,7 +354,7 @@ There is no flag for [approvals](../usage/permissions.md#approvals): a new sessi
 Default: `read`.
 
 Recorded on the session, so a resume comes back at the level the session was last at rather than at
-the default. Passing `--permission` alongside `-c` / `-r` repins it, the way `--profile` does. A
+the default. Passing `--permission` alongside `-r` repins it, the way `--profile` does. A
 level that is no longer in `[permissions].enabled` is not granted on resume: the session drops to
 the configured default with a warning.
 

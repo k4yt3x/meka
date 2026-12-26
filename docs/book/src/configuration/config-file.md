@@ -84,7 +84,7 @@ For each run Meka picks one profile using this precedence:
 If none of these resolve (no profiles configured, or more than one with no `default_profile` /
 `--profile`), Meka errors and points you at `meka profile add` / `meka profile use`. Resuming a
 session is the exception: it runs on the profile it recorded and never consults this, so an
-ambiguous default does not block `meka -c`. `meka serve` is the other: it starts, and refuses the
+ambiguous default does not block `meka -r`. `meka serve` is the other: it starts, and refuses the
 `POST /v1/sessions` that names no profile with the same sentence, since each of its sessions may
 name its own. There is no environment-variable tier for profile selection; the config file (plus
 the per-run CLI flag) is the source of truth.
@@ -1132,7 +1132,7 @@ Where the standing instructions are read from beyond the conventional path. See 
 files = ["AGENTS.md", "~/notes/meka-site.md"]
 ```
 
-A relative entry resolves against the session's working directory, which is how `AGENTS.md` names whichever project the session opens in; an absolute one is read as given, and a leading `~` is expanded. The text follows the standing instructions under the same heading. It is read when the session opens rather than at startup, so a `meka -c` or a new `serve` session sees an edit. An entry that is not there is skipped without a word; one that cannot be read is skipped with a warning.
+A relative entry resolves against the session's working directory, which is how `AGENTS.md` names whichever project the session opens in; an absolute one is read as given, and a leading `~` is expanded. The text follows the standing instructions under the same heading. It is read when the session opens rather than at startup, so a `meka -r` or a new `serve` session sees an edit. An entry that is not there is skipped without a word; one that cannot be read is skipped with a warning.
 
 Empty by default, and deliberately so: a relative entry lets whatever sits in a session's directory speak with the operator's authority, and under `meka serve` the client chooses the directory. Name one only where every directory a session may open in is yours to trust.
 
@@ -1556,7 +1556,8 @@ Default: `false`
 
 ### `display.show_session_id_on_resume`
 
-Whether the screen shows the session id when a session is resumed with `-c`, `-r` or `/resume`.
+Whether the screen shows the session id when a session is resumed, with `-r` or from the
+[sessions screen](../usage/interactive-mode.md#the-sessions-screen).
 
 Default: `false`
 

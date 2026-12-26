@@ -81,13 +81,12 @@ pub fn read_archive(path: &std::path::Path) -> anyhow::Result<String> {
         .map_err(|error| anyhow::anyhow!("failed to read '{}': {error}", path.display()))
 }
 
-/// What an import says it did: how many sessions it wrote, and the command that resumes its root,
-/// `resume` followed by the root's id, each surface giving its own.
+/// What an import says it did: how many sessions it wrote, and `resume`, how its root is resumed,
+/// which each surface says of its own.
 pub fn imported_sentence(imported: &Imported, resume: &str) -> String {
     format!(
-        "Imported {count} session(s); resume the root with `{resume} {root}`",
-        count = imported.written,
-        root = imported.root
+        "Imported {count} session(s); {resume}",
+        count = imported.written
     )
 }
 

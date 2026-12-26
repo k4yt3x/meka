@@ -461,7 +461,7 @@ fn gate_runs(log: &Path) -> usize {
 
 /// A session is locked from the instant its row exists, not from the end of its first turn.
 ///
-/// Unlocked during a first turn, a second `meka -c` started in that window would attach to the
+/// Unlocked during a first turn, a second `meka -r` started in that window would attach to the
 /// same session and write into it, with rc=0 and no warning on either side. What comes out is
 /// `user, user, assistant, assistant`, which the Anthropic Messages API rejects for non-alternating
 /// roles -- so the session is left permanently unusable, and nothing says so.
@@ -480,7 +480,7 @@ fn a_session_is_locked_while_its_first_turn_runs() {
     );
 
     // A second invocation, mid-turn, continuing the same session.
-    let second = cluster.run(&["-c", "--oneshot", "-p", "the second prompt"]);
+    let second = cluster.run(&["-r", "--oneshot", "-p", "the second prompt"]);
     let refusal = String::from_utf8_lossy(&second.stderr).to_string();
 
     let status = first.wait().expect("the first process exits");
@@ -550,7 +550,7 @@ fn a_second_process_cannot_delete_a_session_in_use() {
 /// The consequence of an unlocked first turn that costs work rather than coherence.
 ///
 /// A `--oneshot` run that detaches a command stays alive waiting for it, and must hold the lock the
-/// whole time. Without it a second `meka -c --oneshot` opens the same session, sweeps the
+/// whole time. Without it a second `meka -r --oneshot` opens the same session, sweeps the
 /// genuinely-running task to `interrupted`, and tells its own model the work had died; and when the
 /// command really finishes, `finish_background_task`'s `AND status = 'running'` guard throws the
 /// real outcome away. Both halves would be silent: two rc=0 processes, no warning either side.
@@ -578,7 +578,7 @@ fn a_second_process_cannot_sweep_a_running_background_task() {
         cluster.task_statuses() == vec!["running".to_string()]
     });
 
-    let second = cluster.run(&["-c", "--oneshot", "-p", "anything"]);
+    let second = cluster.run(&["-r", "--oneshot", "-p", "anything"]);
     assert!(
         !second.status.success(),
         "the second process must be refused while the first still owns the session"
@@ -977,7 +977,7 @@ fn a_second_process_resumes_on_the_profile_the_first_one_used() {
     // No `--profile`: everything this process knows about the session comes off its row.
     let resumed = turn_reaches(&cluster, &[
         "--oneshot",
-        "-c",
+        "-r",
         "--permission",
         "read",
         "-p",
@@ -1014,7 +1014,7 @@ fn a_second_process_refuses_a_profile_that_is_no_longer_configured() {
 
     let refused = turn_reaches(&cluster, &[
         "--oneshot",
-        "-c",
+        "-r",
         "--permission",
         "read",
         "-p",
@@ -1033,7 +1033,7 @@ fn a_second_process_refuses_a_profile_that_is_no_longer_configured() {
 /// A resume must not be blocked by a *default* it does not use.
 ///
 /// `meka profile remove <the default>` drops `default_profile` with two profiles still
-/// configured, and a check of the default would stop every later `meka -c` there -- on a session
+/// configured, and a check of the default would stop every later `meka -r` there -- on a session
 /// whose row names a profile that is still perfectly configured, and which `meka session list`
 /// prints correctly.
 #[test]
@@ -1063,7 +1063,7 @@ fn a_resume_is_not_blocked_by_an_ambiguous_default_it_does_not_use() {
 
     let resumed = turn_reaches(&cluster, &[
         "--oneshot",
-        "-c",
+        "-r",
         "--permission",
         "read",
         "-p",

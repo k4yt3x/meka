@@ -6,13 +6,10 @@ Start Meka without `--oneshot` to open the interactive screen:
 meka
 ```
 
-The screen takes over the terminal, the way an editor does. A new session opens on Meka's mark,
-the `M` of its icon in the terminal's cyan, two columns in, beside three lines: the version, with
-the commit the binary was built from (`-dirty` for a tree with uncommitted changes) and `debug`
-for an unoptimized build beside it when they say more than the version does; then what the agent
-carries for the session, the MCP servers and skills on one line, the memories it sees and the
-standing instructions in effect on the next, each file counted once and a flag or variable as
-one. It stands while nothing but a warning
+The screen takes over the terminal, the way an editor does. A session with nothing in it yet
+opens on one line, two columns in: Meka's name and its version, with the commit the binary was
+built from (`-dirty` for a tree with uncommitted changes) and `debug` for an unoptimized build
+beside it when they say more than the version does. It stands while nothing but a warning
 stands with it, and goes with the first prompt. The
 conversation fills the screen from the top;
 the composer sits at the bottom, a gray block with a bar of the permission level's color down its
@@ -314,6 +311,7 @@ the terminal losing focus only with `set -g focus-events on`.
 | Tab | Fill in the picked completion and keep typing; open the list again after Esc |
 | Up, Down | Move the pick while the completion list is open; otherwise move the cursor a row, and from the composer's first and last row recall what you sent before |
 | Ctrl+R | Search what you sent before; Ctrl+R again steps to the next match |
+| Ctrl+S | Open the [sessions screen](#the-sessions-screen); Ctrl+S again closes it |
 | Ctrl+V | Attach the image on the clipboard to the next prompt |
 | Ctrl+T, Ctrl+O | Show or hide every thinking block; expand or collapse every tool call and run |
 | Alt+Up, Alt+Down | Pick a block; Enter or Space toggles it, Esc lets go |
@@ -325,14 +323,17 @@ the terminal losing focus only with `set -g focus-events on`.
 
 The composer takes the usual editing keys: Ctrl+A and Ctrl+E for the ends of the line, Ctrl+K and
 Ctrl+U to kill to either end, Ctrl+W to kill a word, Alt+F and Alt+B to move by word, and the arrow
-keys. It grows as you type, up to a third of the screen, and scrolls inside after that: a thumb in
-its right margin shows where its rows stand in the text, and the wheel over it scrolls the text. The
-cursor stays in view, so it comes along when the scroll would leave it behind.
+keys. A field of one line (the recall search, an MCP form's field, the filter and the title on the
+[sessions screen](#the-sessions-screen)) is typed at its end: Backspace takes a character back, Ctrl+W a word and
+Ctrl+U all of it. The composer grows as you type, up to a third of the screen, and scrolls inside
+after that: a thumb in its right margin shows where its rows stand in the text, and the wheel over
+it scrolls the text. The cursor stays in view, so it comes along when the scroll would leave it
+behind.
 
 ### Recall
 
 What you send is saved to the store as a recall entry, so Up, Down and Ctrl+R recall what you typed
-in **any previous run**. A brand-new `meka`, a resumed `meka -c`, and the current session all share
+in **any previous run**. A brand-new `meka`, a resumed `meka -r`, and the current session all share
 one recall. Multi-line prompts are kept whole, and only the most recent entries are kept (older ones
 are pruned). Recall is separate from the conversation itself; [`meka recall`](sessions.md#recall)
 lists and clears it.
@@ -356,47 +357,46 @@ PgDn and the wheel scroll it, its footer says how many rows are above and below,
 **Enter** closes it, and nothing of it stays on the transcript. What the screen holds the answer to
 works at any time, a turn running or not: the
 listings and pickers (`/skill`, `/memory`, `/schedule`, `/task`, `/session`, `/help`, `/log`), the
-settings (`/permission`, `/approvals`, `/title`, `/pin`), `/task cancel` and `/schedule cancel`, and `/exit`.
-A change of level, approvals, title or pin takes effect once the session has served it, a moment after the
+settings (`/permission`, `/approvals`), `/task cancel` and `/schedule cancel`, and `/exit`.
+A change of level or approvals takes effect once the session has served it, a moment after the
 key, and is refused when the session's row cannot record it.
-`/status`, `/usage`, `/import`, `/remove`, `/mcp` and its verbs work while a turn runs too, but
+`/status`, `/usage`, `/import`, `/mcp` and its verbs work while a turn runs too, but
 not while the screen still waits on an answer of its own (a slow `/usage`, an `/mcp login` waiting
 on the browser, a switch, a reload): they are refused then, in a panel naming what it waits on. A
 command that needs the agent's turn to be over (`/compact`, `/rewind`, `/export`, `/cd`,
 `/profile <name>`, `/project open <name>` and `/project close`), and one that leaves the session or
-opens a turn of its own (`/resume <id>`, `/fork`, `/skill <name>` and an MCP prompt), is refused
+opens a turn of its own (`/fork`, `/skill <name>` and an MCP prompt), is refused
 while a turn runs, in a panel naming it: stop the turn with Esc first, or wait for it to end.
-`/resume` and `/fork` are refused as well while the session
+`/fork` is refused as well while the session
 still runs a background task or a sub-agent, which reports to the session it started in; the panel
-says how to stop them. What a command *does* (set a level, change directory,
+says how to stop them. A resume on the [sessions screen](#the-sessions-screen), and the removal there
+of the session the screen is on, are refused in both cases too, on that screen, and `/session` itself
+while a `/fork` is under way. What a command *does* (set a level, change directory,
 cancel a schedule) is one dimmed `•` row on the transcript. What a command has to *say back* instead, a
 refusal, a failure or an empty list, is a panel as well, closed with Esc, and leaves no row.
 `/log` opens the last few hundred log lines at every level, newest last, whatever `-v` lets onto
 the transcript: a warning is a row as it happens, and the debug lines around it are there to read
 without restarting.
 
-A bare `/permission`, `/approvals`, `/pin`, `/profile`, `/project` or `/resume` is a **picker**: the choices in a panel with the
-cursor on the current one, Up and Down (or **j** and **k**) to move it, PgUp and PgDn to move it by
-a page, Ctrl+Home and Ctrl+End to the ends, **Enter** to apply, **Esc** to leave it as it was. In `/resume`'s list, **/** starts typing a filter that keeps only the rows
-matching the text; **Esc** stops typing and keeps the filter, and a second **Esc** closes the list. With an argument each sets the value directly. A bare `/skill`, `/memory`, `/task` or
-`/schedule` is a picker too: the skills and memories by name and description, the tasks and schedules by
-id with what each is doing (a schedule that cannot fire is marked `held`), and **Enter** runs the picked
-skill or shows the picked memory, task or schedule in full. A bare `/mcp` lists the configured servers
-with their state, and **Enter** offers reconnect, login and logout for the picked one.
+A bare `/permission`, `/approvals`, `/profile` or `/project` is a **picker**: the choices in
+a panel with the cursor on the current one, Up and Down (or **j** and **k**) to move it, PgUp and
+PgDn to move it by a page, Ctrl+Home and Ctrl+End to the ends, **Enter** to apply, **Esc** to leave
+it as it was. With an argument each sets the value directly. `/session` opens the [sessions
+screen](#the-sessions-screen). A bare `/skill`, `/memory`, `/task` or `/schedule` is a picker too: the skills and
+memories by name and description, the tasks and schedules by id with what each is doing (a schedule
+that cannot fire is marked `held`), and **Enter** runs the picked skill or shows the picked memory,
+task or schedule in full. A bare `/mcp` lists the configured servers with their state, and **Enter**
+offers reconnect, login and logout for the picked one.
 
 | Command | Description |
 |---------|-------------|
 | `/help` (or `/?`) | Show this help message |
 | `/exit` (or `/quit`) | Leave |
-| `/session` | Show the current session id |
-| `/title [text]` | Show this session's title, or set it |
-| `/pin [on\|off]` | Pick or set whether this session is [pinned](./sessions.md#pinning-a-session) |
+| `/session` | Resume, rename, pin or remove a stored session, on the [sessions screen](#the-sessions-screen) |
 | `/permission [level]` | Pick or set the permission level |
 | `/approvals [on\|off]` | Pick or set whether calls above the level are submitted for approval |
 | `/profile [name]` | Pick or set the profile this session runs on |
 | `/project [open <name>\|close]` | Pick, open or close the [project](./projects.md) this session is on |
-| `/resume [session]` | Pick a session to switch to, or switch to one by id or unique prefix |
-| `/remove <session>` | Remove a stored session |
 | `/compact [instructions]` | Summarize and compact the session, optionally saying what to keep |
 | `/rewind [N]` | Drop the last N turns from the conversation (default 1) |
 | `/export` | Export the current session as Markdown |
@@ -413,7 +413,7 @@ with their state, and **Enter** offers reconnect, login and logout for the picke
 | `/mcp login <server>` | Run the OAuth flow for a server |
 | `/mcp logout <server>` | Clear stored credentials for a server |
 | `/mcp <server>:<prompt> [args]` | Render an MCP prompt as the next turn |
-| `/status` | Show the profile, model, context use and cumulative session stats |
+| `/status` | Show the session id, profile, model, context use and cumulative session stats |
 | `/log` | Show the recent log lines, at every level |
 | `/usage` | Show account rate-limit usage (subscription backends) |
 
@@ -422,15 +422,13 @@ server the session's MCP client holds with its live state (`pending` / `connecte
 `disabled`), and a reconnect of one still pending says its state; `/task cancel all` is
 accepted for `--all`, and cancelling a task that has already finished says so; a schedule's row in
 the `/schedule` picker says `held` when its gate says it cannot fire; `/schedule cancel`,
-`/task cancel` and the two `show`s take an id or any unique prefix; `/remove <session>` takes a
-session's id or unique prefix as `/resume` does, and refuses the session the screen is on; `/cd ~`
+`/task cancel` and the two `show`s take an id or any unique prefix; `/cd ~`
 still goes home; `/export` writes `session-<id>.md` in the directory Meka was started in, not the
 one `/cd` moved to, and prints its full path; `/import <file>` reads a relative path from the
 session's working directory, the one `/cd` moved to, and `~` as
 home, as `/cd` does, imports the [archive](./sessions.md#importing-a-session) as
-`meka session import` does without `--profile`, and names the root it wrote for `/resume`, leaving
-the screen on the session it is on; `/title` and `/pin` before the first turn say there is no
-session yet; `/skill <name>` prepends anything typed after the name to the skill body,
+`meka session import` does without `--profile`, and names the root it wrote, which `/session`
+lists, leaving the screen on the session it is on; `/skill <name>` prepends anything typed after the name to the skill body,
 and the transcript shows `Running skill '<name>'` with those words under it, live and on a resume,
 as it does `Running prompt '<server>:<prompt>'` for an MCP prompt;
 `/memory` lists memories most important first; `/mcp login <server>` puts the authorization URL
@@ -441,17 +439,19 @@ Typing `/` opens the list of commands above the composer, each with its descript
 narrows as you type. **Up** and **Down** move the pick, **Enter** runs the picked command, **Tab**
 fills it in so you can go on to an argument, and **Esc** closes the list until you type again. An
 argument's list opens the same way: permission levels for `/permission`, `on`/`off` for
-`/approvals` and `/pin`, configured profile names for `/profile`, `open` and `close` then the project names
+`/approvals`, configured profile names for `/profile`, `open` and `close` then the project names
 for `/project`, installed skill names for `/skill`, the
 subcommands and configured servers for `/mcp`, and directory paths for `/cd` (Tab after a completed
 directory drills into its subdirectories).
 
 ### `/status`
 
-Shows the session's resolved model parameters followed by its cumulative counters, in a panel:
+Shows the session's id and its resolved model parameters, followed by its cumulative counters, in
+a panel:
 
 ```
 /status
+  Session:         550e8400-e29b-41d4-a716-446655440000
   Profile:         work
   Account:         claude (claude-subscription)
   Model:           claude-opus-5-6
@@ -466,7 +466,8 @@ Shows the session's resolved model parameters followed by its cumulative counter
   Messages:        47
 ```
 
-The top block reports what the session actually resolved to, in the order
+`Session` is the id `meka -r` and `meka session` take; a session nothing has been said in has none
+yet. The block under it reports what the session actually resolved to, in the order
 [`[profiles.<name>]`](../configuration/config-file.md#accounts-and-profiles) declares the same
 fields, so the two can be read side by side: the `Profile` with its account and backend, the `Model`, the
 `Context` window, the reasoning `Effort` sent on the wire (omitted when nothing is sent, so the
@@ -475,7 +476,7 @@ and the `Thinking` mode. The rest are cumulative counters for the session.
 
 `Context` is the live context-window occupancy: the total tokens of the most recent exchange (all input tiers plus output, i.e. what the next request re-sends minus your new prompt), against the active model's context window, with the percent used and tokens remaining. Use it to decide whether to `/compact` before continuing; after `/compact` it drops to the compacted size immediately. It reflects this session only; sub-agents spawned via `agent_spawn` have their own context and are not counted (a sub-agent's returned result is counted only once it lands in this session as a tool result). It is shown from the start, at `0 / <window>` before the first turn, since the window is your `context_window` setting (or the documented default) and this is where you confirm it took effect; it is omitted only when the window is unknown. The status row shows the same gauge at its right edge; [`display.status_row`](../configuration/config-file.md#displaystatus_row) drops it or moves it among the readings there.
 
-`Input tokens` (and the other cumulative counters) is the total billed across every turn of the whole session. These totals are persisted, so resuming a session with `meka -c` continues them rather than restarting at zero.
+`Input tokens` (and the other cumulative counters) is the total billed across every turn of the whole session. These totals are persisted, so resuming a session with `meka -r` continues them rather than restarting at zero.
 
 `Compactions` is how many times the conversation has been summarized, whether automatically, by `/compact` or at the agent's request. It is counted from the session's history, so it survives a resume, and each one puts the earliest detail one more summary away from the original.
 
@@ -528,6 +529,45 @@ One failure is not retried, because the next attempt is known not to be worth ma
 Retrying is bounded by time as well as by count, and the time bound is the one that usually decides. A failure that takes the full idle timeout to arrive costs five minutes, which spends the whole budget, so a stream that hung is reported rather than tried again: retrying is for a failure that was cheap, and a provider that went silent for five minutes has already taken more of your turn than a second silence is worth. Without the bound at all, three slow failures would be fifteen minutes of waiting on a turn that fails anyway.
 
 The bound stops a *new* attempt starting rather than capping the total, so the worst case is a failure arriving just under the five minutes and permitting one more full-length attempt after it, for about ten in total.
+
+### The sessions screen
+
+`/session`, or Ctrl+S from the composer, opens the **sessions screen**: every stored root session, in place of the transcript and the composer until it is closed. It is where the screen resumes, renames, pins and removes sessions; from the shell, [`meka -r`](../configuration/cli-options.md) and [`meka session`](./sessions.md) do the same.
+
+The sessions stand in groups. The [pinned](./sessions.md#pinning-a-session) ones come first, newest pin on top; then each [project](./projects.md)'s under the project's name, the project used last first; then the sessions on no project, as `No project`. Inside a group the sessions stand newest first, by when each was last changed, and the group's heading counts them. Every group lists all its sessions, and the list scrolls with the cursor.
+
+A row is a session's title, then its working directory, its profile and how long ago it was last changed, in columns that follow the longest title; a narrow terminal drops the directory column, then the profile. A green `●` marks the session the screen is on, which is where the cursor stands as the sessions screen opens. Under the list, the row above the keys says the rest of the session under the cursor: its id, as `meka -r` and `meka session` take it, its project, its turns and when it was created. What the sessions screen has to say back, a refusal above all, stands over that row until the next key, click or turn of the wheel, on as many rows as its words take.
+
+| Key | What it does |
+|-----|--------------|
+| **j** / **k**, **Down** / **Up** | Move the cursor |
+| **Ctrl+D** / **Ctrl+U** | Move it half a page |
+| **PgDn** / **PgUp**, **Ctrl+F** / **Ctrl+B** | Move it a page |
+| **g** / **G**, **Home** / **End** | To the first row, or the last |
+| **]** / **[**, **Tab** / **Shift+Tab** | To the next group, or back to the head of this one and then of the one before |
+| **Enter** | Resume the session under the cursor |
+| **r** | Rename it |
+| **p** | Pin or unpin it |
+| **Space** | Mark it for removal, or unmark it, and move on |
+| **d** | Remove the marked sessions, or the one under the cursor when none is marked |
+| **/** | Filter the list |
+| **Esc** | Back out: of the filter, then of the marks, then of the sessions screen |
+| **Ctrl+C** | Leave the field or the question; from the list, close the sessions screen, unless a turn runs or a `/` command is still being answered behind it: then it is the stop it is on the transcript |
+| **q**, **Ctrl+S** | Close the sessions screen; Ctrl+S from the filter too |
+
+The wheel moves the cursor, and a click puts it on a row.
+
+**Enter** switches the screen to the session: the lock moves with you, and the session you left stays as it was. It is refused while a turn runs, while the session on screen still runs a background task or a sub-agent, and for a session another Meka process holds. The refusal is said on the sessions screen, which stays, with its marks and its place. On the session the screen is already on, Enter closes the sessions screen. A session another process removed since it was listed leaves the list when Enter, **r** or **p** finds it gone.
+
+**r** opens a field on the last row: type the [title](./sessions.md#titling-a-session), **Enter** saves it, and **Esc** leaves it as it was. The field starts from the title a person set, and empty for a session labeled by its first words; an empty title labels the session by its first words again. It takes as many characters as a title may have. A title moves no session. A pin moves one into the pinned group, or out of it to its project's, and the cursor stays in its place, on the session after it, or on the one before when it was the last of the list. A removal leaves the cursor the same way.
+
+**Space** marks sessions, each with a `+` and drawn in yellow, and **d** asks once about all of them, or about the session under the cursor when none is marked: **y** removes them with their sub-agents, and any other key keeps them. The sessions being removed are dimmed and take no key until the store has answered for all of them, and the last row counts them. Leaving Meka meanwhile, by Ctrl+D or `/exit`, waits for the removal and says so, and stays if a session could not be removed; leaving a second time does not wait, nor does the third Ctrl+C, and the sessions not yet removed stay. A session another Meka process holds is refused and stays listed, as [`meka session remove`](./sessions.md#removing-sessions) refuses it.
+
+Removing the session the screen is on moves the screen to a new session first, as Meka opens one when started without `-r`: in the directory it was started in, under the `--profile`, `--project` and `--permission` it was started with, if any. The sessions screen stays open to go on from. Like a resume, it is refused while a turn runs or while that session still runs a background task or a sub-agent, and the session stays.
+
+**/** starts typing a filter on the last row. The list keeps the sessions whose title, directory, profile or project holds the text, whatever the case, and **Enter** resumes the first, or the one the arrows moved to. **Esc** stops the typing and keeps the filter, so the other keys act on what it shows; **Esc** again clears it, the cursor staying on its session.
+
+While a turn runs behind the sessions screen, a question from the agent's side (an approval prompt, a server's form) takes its place, as it takes a picker's. An answer to a command typed before it opened does not: it is said on the sessions screen, its first line alone.
 
 ### `/fork`
 
@@ -583,7 +623,7 @@ it. On Windows, Ctrl+Break and closing the console window end Meka as those do.
 
 The screen hands the terminal back as it found it. The session's id is printed on the way out
 when [`display.show_session_id_on_exit`](../configuration/config-file.md#displayshow_session_id_on_exit)
-says so; the conversation itself stays in the store, and `meka -c` reopens it.
+says so; the conversation itself stays in the store, and `meka -r` reopens it.
 
 ## Interrupting the agent
 

@@ -103,13 +103,13 @@ same flag and values, and `meka session export --format` takes `markdown` or `js
 
 ## Session behavior
 
-One-shot mode creates a new session for each invocation, unless you point it at an existing one with `-c` (most recent) or `-r <SESSION>` (specific). Those run a single turn against that conversation and exit, which is the usual shape for scripting against a session built up earlier.
+One-shot mode creates a new session for each invocation, unless you point it at an existing one with `-r` (most recent) or `-r <SESSION>` (specific). Those run a single turn against that conversation and exit, which is the usual shape for scripting against a session built up earlier.
 
-No session id is printed. `--format json` carries it as `session_id`, `-v` logs it, and `-c`
-resumes the most recent session without naming it:
+No session id is printed. `--format json` carries it as `session_id`, `-v` logs it, and a bare
+`-r` resumes the most recent session without naming it:
 
 ```bash
-meka -c
+meka -r
 ```
 
 ## Piping

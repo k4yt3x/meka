@@ -11,22 +11,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Add the `thinking.progress` event to the HTTP API: the model is thinking, with its token count.
 - ACP message chunks carry a `messageId`, so an editor tells consecutive messages apart.
+- Add the sessions screen on `/session`: every stored session, grouped by project.
+- The sessions screen resumes, renames, pins and removes sessions, with vim-style keys.
+- Ctrl+S opens the sessions screen, and closes it.
+- `/status` shows the session id, on the screen and in an editor.
 
 ### Changed
 
 - **Breaking:** `openai-chat-completions` runs a tool call only when it states `type: "function"`.
+- **Breaking:** `meka -r` with no session named resumes the latest session; it opened a picker.
+- **Breaking:** `/session` opens the sessions screen; it printed the session id.
+- The screen's banner is one line, the name and the build, without the mark or the counts.
 - ACP sends reasoning as `agent_thought_chunk`s while it streams, not whole when a thought ends.
 - A session loaded over ACP replays its whole history, not its newest 2,000 entries.
 - A session loaded over ACP replays a cut-short reply's reasoning and the calls it had written.
 - A session loaded over ACP warns when its history cannot be read to the end.
 - `openai-chat-completions` shows a tool call, and sends `tool_call.composing`, as it is written.
 - A command's output shows when the command goes quiet, not only when it prints again or ends.
+- Ctrl+W takes back a word, and Ctrl+U the line, in the recall search and an MCP form's field.
+
+### Removed
+
+- **Breaking:** Remove `-c` and `--continue`: `meka -r` with no session named does the same.
+- **Breaking:** Remove `/resume`, `/remove`, `/title` and `/pin`: the sessions screen does each.
 
 ### Fixed
 
 - The `Thinking` row on `claude-subscription` counts the whole thought, not its largest step.
 - `openai-chat-completions` records a call of a stream that broke off as unfinished, not as whole.
 - `openai-responses` and `chatgpt-subscription` show `Thinking` from the start of the reasoning.
+- A paste into an MCP form's field reaches the server whole, combining marks and emoji included.
 
 ## [0.98.0] - 2026-12-23
 

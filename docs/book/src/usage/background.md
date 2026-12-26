@@ -138,7 +138,7 @@ round boundary of a running turn, or at the top of whichever turn the session ta
 one a schedule's fire opened), as part of that message rather than as one of its own. Canceling several tasks
 costs no turns at all.
 
-A task reports to the session it started in, so the screen's `/resume` and `/fork` are refused
+A task reports to the session it started in, so on the screen a resume and `/fork` are refused
 while one of the session's tasks still runs: stop them with `/task cancel --all`, or wait for them
 to end.
 

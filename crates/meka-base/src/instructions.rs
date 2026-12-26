@@ -82,17 +82,6 @@ pub struct Instructions {
     pub source: InstructionsSource,
 }
 
-impl Instructions {
-    /// How many pieces the set was read as: each file that contributed, or one for a flag or a
-    /// variable, whose text arrives whole.
-    pub fn count(&self) -> usize {
-        match &self.source {
-            InstructionsSource::Flag | InstructionsSource::Env => 1,
-            InstructionsSource::Files(paths) => paths.len(),
-        }
-    }
-}
-
 /// The split form, when it is in charge: `<config>/instructions/` with markdown in it. An empty
 /// directory stands aside for the file, so this is the one answer to whether a write to the file
 /// would reach a session.

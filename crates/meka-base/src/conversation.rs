@@ -668,8 +668,8 @@ impl From<ReplyCut> for String {
 }
 
 /// Characters a session title keeps on every wire before it is cut, and the most a user may set,
-/// so a surface that fits one fits the other; the screen's session picker, which lays the title
-/// out itself, asks for as many as its row holds.
+/// so a surface that fits one fits the other; the sessions screen, which lays the title out
+/// itself, asks for more than its rows hold.
 pub const TITLE_CHARS: usize = 200;
 
 /// Append-only conversation: an event log, plus the materialized message view derived from it.
@@ -732,8 +732,8 @@ impl Conversation {
     /// The session's title, the same on every surface that labels one: the first words a user said,
     /// their whitespace collapsed to single spaces, cut to `chars` characters, an ellipsis the last
     /// of them. Empty until a user has said something. A wire carries [`TITLE_CHARS`]; a surface
-    /// that lays the title out itself and has more room asks for more, as the screen's session
-    /// picker does on a wide terminal.
+    /// that lays the title out itself and has more room asks for more, as the sessions screen
+    /// does.
     ///
     /// Read from the log rather than the view, because a compaction replaces the view's first user
     /// message with its summary and a label that changed when the session was reopened would name

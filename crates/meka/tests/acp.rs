@@ -8080,6 +8080,32 @@ model = "model-from-beta"
     );
 }
 
+/// `/status` names the session by its id, the one `meka -r` and `meka session` take.
+#[test]
+fn an_acp_status_names_the_session_by_its_id() {
+    let config_toml = r#"
+[accounts.alpha]
+backend = "anthropic-messages"
+
+[profiles.alpha]
+account = "alpha"
+model = "model-from-alpha"
+"#;
+    let mut harness = AcpTestHarness::spawn(config_toml, None);
+    let session_id = harness.new_session();
+    let id = harness.prompt(&session_id, "/status");
+    let (updates, _response) = harness.collect_updates(&session_id, id);
+    let text = agent_text(&updates);
+    assert!(
+        text.lines().any(|line| {
+            line.trim_start()
+                .strip_prefix("Session:")
+                .is_some_and(|rest| rest.trim() == session_id)
+        }),
+        "{updates:?}"
+    );
+}
+
 /// A blank text block ahead of a local command is nothing typed: the command runs, as it does
 /// when the editor sends it alone.
 #[test]

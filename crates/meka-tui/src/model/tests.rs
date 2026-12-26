@@ -174,13 +174,9 @@ fn the_banner_goes_when_the_conversation_starts() {
         version: "0.1.0".into(),
         revision: None,
         debug: false,
-        mcp_servers: 0,
-        skills: 0,
-        memories: 0,
-        instructions: 0,
     };
     let mut transcript = transcript();
-    transcript.push(banner());
+    transcript.open_on(banner());
     transcript.push(Item::note("sandbox: bubblewrap not found"));
     transcript.push(Item::Log {
         target: "meka::sandbox".into(),
@@ -199,6 +195,43 @@ fn the_banner_goes_when_the_conversation_starts() {
     assert!(matches!(shown[0], Item::Notice { .. }));
     assert!(matches!(shown[1], Item::Log { .. }));
     assert!(matches!(shown[2], Item::Prompt { .. }));
+}
+
+/// A session with nothing in its log opens on the banner ahead of what opening it said, which a
+/// switch may have drawn first, so the first prompt takes it down as it does at launch. A switch
+/// lets the banner go with the session left: the session moved to opens on its own, or on none.
+#[test]
+fn a_session_opens_on_its_banner_ahead_of_what_opening_it_said() {
+    let banner = || Item::Banner {
+        version: "0.1.0".into(),
+        revision: None,
+        debug: false,
+    };
+    let mut transcript = transcript();
+    transcript.push(Item::note("sandbox: bubblewrap not found"));
+    transcript.open_on(banner());
+    let shown = items(&transcript);
+    assert!(
+        matches!(shown[..], [Item::Banner { .. }, Item::Notice { .. }]),
+        "{shown:#?}"
+    );
+    transcript.push(Item::Prompt {
+        text: "hi".into(),
+        class: None,
+        inbox_id: None,
+        delivered: true,
+        ran_under: RanUnder::Level(meka_base::permission::Permission::Read),
+    });
+    let shown = items(&transcript);
+    assert!(
+        matches!(shown[..], [Item::Notice { .. }, Item::Prompt { .. }]),
+        "{shown:#?}"
+    );
+
+    let mut transcript = self::transcript();
+    transcript.open_on(banner());
+    transcript.forget_session();
+    assert!(items(&transcript).is_empty(), "{:?}", items(&transcript));
 }
 
 /// A background task that runs a worker, a sub-agent spawned or followed up in the background,

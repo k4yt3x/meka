@@ -110,6 +110,19 @@ pub(crate) enum UiEvent {
         run: u64,
         output: Result<ShellOutput, String>,
     },
+    /// A page of the listing the sessions screen reads, past its first.
+    SessionsPage {
+        /// The sessions screen it was read for; the screen drops a page for one since closed.
+        generation: u64,
+        page: meka_base::error::Result<meka_runtime::catalog::SessionPage>,
+    },
+    /// A session the sessions screen renamed or pinned, as it is after.
+    SessionChanged(Box<meka_runtime::event::SessionRecord>),
+    /// What removing `ids` from the sessions screen came to.
+    SessionsRemoved {
+        ids: Vec<uuid::Uuid>,
+        removed: meka_base::error::Result<meka_runtime::catalog::Deletions>,
+    },
 }
 
 /// What a `!command` printed, each stream cut to its tail, and how it ended.

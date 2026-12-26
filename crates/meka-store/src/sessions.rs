@@ -734,6 +734,20 @@ pub struct SessionSummary {
     /// What those turns spent, each its rounds and the compactions it ran.
     pub usage: meka_base::turn::TurnUsage,
 }
+
+impl SessionSummary {
+    /// Where [`Store::list_sessions`] puts the row, the greatest first: the pinned ahead of the
+    /// rest, newest pin on top, then the rest by when they last changed, a tie going to the
+    /// greater id. The listing's `ORDER BY`, for its cursor and for a reader that keeps the rows
+    /// it has read in the listing's order.
+    pub fn listing_key(&self) -> (bool, &str, Uuid) {
+        (
+            self.pinned_at.is_some(),
+            self.pinned_at.as_deref().unwrap_or(&self.updated_at),
+            self.id,
+        )
+    }
+}
 /// What a sweep over many sessions did, so its caller can say what it left behind.
 ///
 /// A bare count reads as "everything that matched was deleted", which makes the retention sweep
@@ -929,8 +943,8 @@ impl SessionPatch {
 
     /// Whether the patch names a field that changes what the session runs as.
     ///
-    /// Only those move `updated_at`: the listing's order and `meka -c` key on it, so renaming or
-    /// pinning a session from months ago must not make it the one `-c` continues.
+    /// Only those move `updated_at`: the listing's order and `meka -r` key on it, so renaming or
+    /// pinning a session from months ago must not make it the one a bare `-r` resumes.
     pub(crate) fn moves_updated_at(&self) -> bool {
         self.permission.is_some()
             || self.approvals.is_some()
@@ -1753,13 +1767,11 @@ pub(super) struct ListSessionsCursor {
 /// A page's last row, in the listing's own order, as the opaque token a client hands back.
 pub(super) fn encode_list_cursor(row: &SessionSummary) -> String {
     use base64::Engine;
+    let (pinned, key, id) = row.listing_key();
     let payload = ListSessionsCursor {
-        pinned: row.pinned_at.is_some(),
-        key: row
-            .pinned_at
-            .clone()
-            .unwrap_or_else(|| row.updated_at.clone()),
-        id: row.id.to_string(),
+        pinned,
+        key: key.to_string(),
+        id: id.to_string(),
     };
     #[allow(
         clippy::expect_used,
@@ -2450,9 +2462,9 @@ impl Store {
     /// outside the archive, and `import_sessions` resolves that to `NULL` while copying
     /// `subagent_spec_json` faithfully: a real row that is a sub-agent's conversation with no
     /// parent in this store. `meka_runtime::assembly::refuse_a_spawned_session` reads it that way
-    /// and refuses it, so every rule *around* that refusal has to agree, or `meka -c` selects an
-    /// orphan it cannot then drive, `session import` prints a `meka -r` that is already
-    /// illegal, and `POST /v1/schedules` accepts a schedule that fails on every fire.
+    /// and refuses it, so every rule *around* that refusal has to agree, or a bare `meka -r`
+    /// selects an orphan it cannot then drive, `session import` prints a `meka -r <id>` that is
+    /// already illegal, and `POST /v1/schedules` accepts a schedule that fails on every fire.
     pub async fn spawn_terms(&self, session_id: Uuid) -> Result<Option<SpawnTerms>> {
         self.connection
             .call(move |connection| -> rusqlite::Result<_> {
@@ -4591,21 +4603,22 @@ impl Store {
             .map_err(|error| MekaError::Database(format!("failed to count compactions: {error}")))
     }
 
-    /// The session `meka -c` resumes: the most recently touched one a host can actually drive.
+    /// The session a bare `meka -r` resumes: the most recently touched one a host can actually
+    /// drive.
     ///
     /// Root sessions only, like [`Self::list_sessions`]'s default, and for a sharper reason than
     /// tidiness. A sub-agent's row is touched by its own turns, so a sub-agent still running when
     /// its parent's turn ends (which `agent_spawn`'s `background` parameter makes ordinary) sorts
     /// above the session the user was actually in.
     /// `meka_runtime::assembly::refuse_a_spawned_session` refuses a sub-agent, so picking one would
-    /// dead-end `-c` on a session the user never named, with no way to ask for the next one down.
+    /// dead-end `-r` on a session the user never named, with no way to ask for the next one down.
     ///
     /// [`spawned_session_sql`] rather than `parent_session_id IS NULL`, so the filter answers the
     /// same question the refusal does. An imported sub-agent has no parent link and is refused all
-    /// the same, so keying on the link alone would let `-c` select one and then decline it:
+    /// the same, so keying on the link alone would let `-r` select one and then decline it:
     /// exactly the dead-end above, and permanent, because nothing newer can outrank it.
     ///
-    /// With a project, the most recent root session on it: `-c --project <name>` continues the
+    /// With a project, the most recent root session on it: `-r --project <name>` resumes the
     /// user's latest work there rather than wherever they were last.
     pub async fn last_session_id(&self, project: Option<&str>) -> Result<Option<Uuid>> {
         let project = project.map(str::to_string);
@@ -4792,7 +4805,7 @@ impl Store {
 
     /// [`Self::list_sessions`] with each derived title cut to `title_chars` rather than the
     /// [`meka_base::conversation::TITLE_CHARS`] every wire carries, for a surface that lays the
-    /// title out itself and has the room, as the screen's session picker does.
+    /// title out itself and has the room, as the sessions screen does.
     pub async fn list_sessions_titled_within(
         &self,
         limit: u32,

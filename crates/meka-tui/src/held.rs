@@ -1,8 +1,8 @@
 //! The session the screen holds: opened or created at launch, attached to and read, moved to
-//! another by `/resume` and `/fork`, driven by what the person types and presses, and let go on the
-//! way out. Each command it sends is awaited on a task of its own, which posts the answer to the
-//! screen; what the session tells, a reader posts under the generation of the session it reads, so
-//! that what a session let go of says late is dropped.
+//! another from the sessions screen and by `/fork`, driven by what the person types and presses,
+//! and let go on the way out. Each command it sends is awaited on a task of its own, which posts
+//! the answer to the screen; what the session tells, a reader posts under the generation of the
+//! session it reads, so that what a session let go of says late is dropped.
 
 use std::{
     future::Future,
@@ -37,7 +37,7 @@ use tokio::{sync::oneshot, time::Instant};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use super::{commands::SlashCommand, model::Item};
+use super::{commands::Request, model::Item};
 
 /// Who the inbox items the screen leaves say sent them.
 const TERMINAL_SOURCE: &str = "terminal";
@@ -64,6 +64,10 @@ const AN_EDIT: &str = "a rewind, fork or export";
 /// What the screen says of an answer to a prompt that had closed, whatever closed it: the turn's
 /// stop, the end of the run that asked, or the deadline of a form.
 const ANSWER_DISCARDED: &str = "The question had already closed";
+
+/// What the sessions screen says of a session another process holds, which it can neither move
+/// to nor remove. Without a capital, since it also follows a count of the sessions not removed.
+const OPEN_ELSEWHERE: &str = "open in another Meka process";
 
 /// What the holder posts to the screen, in the order it happened.
 pub(crate) enum Posted {
@@ -94,6 +98,9 @@ pub(crate) enum Posted {
     /// A switch has ended: on the session it moved to, which the screen hands to
     /// [`Held::switch_ended`], or, refused, on the session held.
     SwitchEnded(Option<Box<Switched>>),
+    /// A session the sessions screen lists is no longer stored: what was asked of it found it
+    /// gone.
+    Gone(Uuid),
     /// An invocation's render has ended: what it opens a turn on, which the screen hands to
     /// [`Held::rendered`], or, refused, nothing.
     Rendered(Option<Box<Typed>>),
@@ -122,19 +129,33 @@ pub(crate) struct Switched {
 }
 
 /// What a switch is asked to move to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SwitchTo {
-    /// The session an id or its prefix names: `/resume <id>`.
-    Resume(String),
+    /// A stored session, which the sessions screen asks for.
+    Resume(Uuid),
     /// A copy of the session held: `/fork`.
     Fork,
+    /// The removal of the session held, which the sessions screen asks for: a new session, as a
+    /// run that names none opens one, takes its place, and the screen removes the one left once
+    /// it is off it.
+    Remove,
 }
 
 impl SwitchTo {
-    /// The command that asks for it, which a refusal of it names.
-    fn command(&self) -> &'static str {
+    /// What asks for it, as a refusal says it.
+    pub(crate) fn request(self) -> Request<'static> {
         match self {
-            Self::Resume(_) => "/resume",
-            Self::Fork => "/fork",
+            Self::Resume(_) => Request::Resume,
+            Self::Fork => Request::Command("/fork"),
+            Self::Remove => Request::Remove,
+        }
+    }
+
+    /// What it does, as a refusal that says what to stop first names it.
+    fn doing(self) -> &'static str {
+        match self {
+            Self::Resume(_) | Self::Fork => "switching sessions",
+            Self::Remove => "removing the active session",
         }
     }
 }
@@ -179,32 +200,26 @@ impl CannotWait {
         match (self, waited_on) {
             (Self::Image, waited_on) => an_image_waits(waited_on),
             (Self::Invocation(line), Some(waited_on)) => {
-                SlashCommand::refusal_while(line, waited_on)
+                Request::Command(line).refusal_while(waited_on)
             }
-            (Self::Invocation(line), None) => SlashCommand::busy_refusal(line),
+            (Self::Invocation(line), None) => Request::Command(line).busy_refusal(),
         }
     }
 }
 
-/// A switch or an invocation's render under way: the word of the command that asked for it, and
-/// the words said meanwhile, for the session the switch ends on, or for the turn behind the
-/// invocation.
+/// A switch or an invocation's render under way: what a refusal calls it, and the words said
+/// meanwhile, for the session the switch ends on, or for the turn behind the invocation.
 struct Switching {
-    command: String,
+    named: String,
     said: Vec<String>,
 }
 
 impl Switching {
-    fn new(command: &str) -> Self {
+    fn new(request: Request<'_>) -> Self {
         Self {
-            command: super::commands::command_word(command).to_string(),
+            named: request.named(),
             said: Vec::new(),
         }
-    }
-
-    /// The switch or render, as a refusal names what is under way.
-    fn named(&self) -> String {
-        format!("`{}`", self.command)
     }
 }
 
@@ -377,7 +392,7 @@ impl Held {
                 IfBusy::Queue(words) => switching.said.push(words),
                 IfBusy::Refuse(refused) => {
                     (self.post)(Posted::StartRefused);
-                    (self.post)(Posted::Reply(refused.sentence(Some(&switching.named()))));
+                    (self.post)(Posted::Reply(refused.sentence(Some(&switching.named))));
                     (self.post)(Posted::Done);
                 }
             }
@@ -415,7 +430,7 @@ impl Held {
                 }
                 Err(error) => {
                     post(Posted::StartRefused);
-                    if let Some(sentence) = refusal(&error, "") {
+                    if let Some(sentence) = refusal(&error) {
                         post(Posted::Item(Box::new(Item::Error(sentence))));
                     }
                 }
@@ -468,7 +483,7 @@ impl Held {
                     post(Posted::Hint(ANSWER_DISCARDED.to_string()))
                 }
                 Err(error) => {
-                    if let Some(sentence) = refusal(&error, "") {
+                    if let Some(sentence) = refusal(&error) {
                         post(Posted::Reply(sentence));
                     }
                 }
@@ -485,7 +500,7 @@ impl Held {
             match answered.await {
                 Ok(()) | Err(MekaError::PromptGone { .. }) => {}
                 Err(error) => {
-                    if let Some(sentence) = refusal(&error, "") {
+                    if let Some(sentence) = refusal(&error) {
                         post(Posted::Reply(sentence));
                     }
                 }
@@ -518,14 +533,13 @@ impl Held {
         render: impl Future<Output = std::result::Result<TurnInput, Option<String>>> + Send + 'static,
     ) {
         if let Some(switching) = &self.switching {
-            (self.post)(Posted::Reply(SlashCommand::refusal_while(
-                &line,
-                &switching.named(),
-            )));
+            (self.post)(Posted::Reply(
+                Request::Command(&line).refusal_while(&switching.named),
+            ));
             (self.post)(Posted::Done);
             return;
         }
-        self.switching = Some(Switching::new(&line));
+        self.switching = Some(Switching::new(Request::Command(&line)));
         let stop = CancellationToken::new();
         self.rendering = Some((Uuid::new_v4(), stop.clone()));
         let post = Arc::clone(&self.post);
@@ -596,22 +610,20 @@ impl Held {
         true
     }
 
-    /// Move the screen to another session, as `/resume <id>` and `/fork` ask, on a task of its own:
-    /// the session moved to is opened first and the one held let go after, and a switch refused
-    /// anywhere leaves the session held as it was. Posts what refused it, [`Posted::SwitchEnded`],
-    /// the row that names the session moved to, then [`Posted::Done`] once the one left is let go.
-    /// Words said meanwhile wait for the session the switch ends on; a second switch asked
-    /// meanwhile is refused.
+    /// Move the screen to another session, as the sessions screen and `/fork` ask, on a task of its
+    /// own: the session moved to is opened first and the one held let go after, and a switch
+    /// refused anywhere leaves the session held as it was. Posts what refused it, or
+    /// [`Posted::Gone`] for a stored session that is gone, [`Posted::SwitchEnded`], the row that
+    /// names the session moved to, then [`Posted::Done`] once the one left is let go. Words said
+    /// meanwhile wait for the session the switch ends on; a second switch asked meanwhile is
+    /// refused.
     pub(crate) fn switch(&mut self, to: SwitchTo) {
         if let Some(switching) = &self.switching {
-            (self.post)(Posted::Reply(SlashCommand::refusal_while(
-                to.command(),
-                &switching.named(),
-            )));
+            (self.post)(Posted::Reply(to.request().refusal_while(&switching.named)));
             (self.post)(Posted::Done);
             return;
         }
-        self.switching = Some(Switching::new(to.command()));
+        self.switching = Some(Switching::new(to.request()));
         let runtime = self.runtime.clone();
         let held = self.session.clone();
         let asked = Arc::clone(&self.asked);
@@ -621,11 +633,12 @@ impl Held {
         tokio::spawn(async move {
             let mut owed = Owed::ending(&post, Posted::SwitchEnded(None));
             match moved_to(&runtime, &held, to, &asked).await {
-                Err(reply) => {
+                Err(NotMoved::Refused(reply)) => {
                     if let Some(reply) = reply {
                         post(Posted::Reply(reply));
                     }
                 }
+                Err(NotMoved::Gone(id)) => post(Posted::Gone(id)),
                 Ok(Moved {
                     session,
                     subscription,
@@ -910,43 +923,60 @@ struct Moved {
     said: Option<Item>,
 }
 
+/// Why a switch did not move.
+enum NotMoved {
+    /// What refuses the move, said as the screen says it; none for what it says nothing of.
+    Refused(Option<String>),
+    /// The stored session a resume names is no longer stored.
+    Gone(Uuid),
+}
+
+impl From<Option<String>> for NotMoved {
+    fn from(said: Option<String>) -> Self {
+        Self::Refused(said)
+    }
+}
+
 /// Open the session `to` names, once the session held stops nothing by being let go: the session
-/// opened and attached to, or what refuses the move, said as the screen says it (none for what it
-/// says nothing of).
+/// opened and attached to, or why the switch does not move.
 async fn moved_to(
     runtime: &Runtime,
     held: &SessionHandle,
     to: SwitchTo,
     asked: &Asked,
-) -> std::result::Result<Moved, Option<String>> {
-    let command = to.command();
+) -> std::result::Result<Moved, NotMoved> {
     let options = asked.opening.options(&asked.launch_directory);
-    let (id, forked) = match to {
-        SwitchTo::Resume(prefix) => {
-            let id = runtime
-                .resolve(&prefix)
-                .await
-                .map_err(|error| refusal(&error, command))?;
+    match to {
+        SwitchTo::Resume(id) => {
             if held.id() == Some(id) {
-                return Err(Some("Already on this session".to_string()));
+                return Err(Some("Already on this session".to_string()).into());
             }
-            what_a_switch_would_stop(held, command).await?;
-            (id, false)
+            what_a_switch_would_stop(held, to).await?;
+            let said = asked
+                .announce_resume
+                .then(|| session_row("Resuming session", id));
+            attached(runtime.session_with(id, options), said)
+                .await
+                .map_err(|error| match error {
+                    MekaError::SessionNotFound(_) => NotMoved::Gone(id),
+                    error => refusal_about_listed(&error).into(),
+                })
         }
         SwitchTo::Fork => {
             let Some(source) = held.id() else {
-                return Err(Some("No active session to fork".to_string()));
+                return Err(Some("No active session to fork".to_string()).into());
             };
-            what_a_switch_would_stop(held, command).await?;
+            what_a_switch_would_stop(held, to).await?;
             let opened = runtime
                 .catalog()
                 .fork_and_open(source, Fork::default(), options.clone())
                 .await
                 .map_err(|error| match error {
-                    // A turn the session opened since it was asked is the busy refusal.
-                    MekaError::ChildrenAtWork { .. } | MekaError::TurnInFlight { .. } => {
-                        refusal(&error, command)
+                    // Sub-agents the session started, or a turn it opened, since it was asked.
+                    MekaError::ChildrenAtWork { children } => {
+                        Some(subagents_still_running(children, to))
                     }
+                    MekaError::TurnInFlight { .. } => Some(to.request().busy_refusal()),
                     error => Some(format!("Failed to fork session: {error}")),
                 })?;
             // A copy that cannot be opened is the runtime's to take back: the refusal names none.
@@ -957,63 +987,66 @@ async fn moved_to(
                     MekaError::SessionNotStored
                 ))
             })?;
-            (id, true)
+            let said = Some(session_row("Forked session", id));
+            // The copy opened, so it stays whatever the attach says: it is named so it can be
+            // found.
+            attached(runtime.session_with(id, options), said)
+                .await
+                .map_err(|error| {
+                    Some(format!(
+                        "{error}\nStaying in the original. The copy exists: {id}"
+                    ))
+                    .into()
+                })
         }
-    };
-    let session = runtime.session_with(id, options);
-    match attach(&session).await {
-        Ok((subscription, snapshot)) => Ok(Moved {
-            session,
-            subscription,
-            snapshot,
-            said: match forked {
-                true => Some(session_row("Forked session", id)),
-                false => asked
-                    .announce_resume
-                    .then(|| session_row("Resuming session", id)),
-            },
-        }),
-        // The copy opened, so it stays whatever the attach says: it is named so it can be found.
-        Err(error) if forked => Err(Some(format!(
-            "{error}\nStaying in the original. The copy exists: {id}"
-        ))),
-        Err(error) => Err(refusal(&error, command)),
+        SwitchTo::Remove => {
+            what_a_switch_would_stop(held, to).await?;
+            let (session, _) = asked
+                .opening
+                .open(runtime, None, asked.launch_directory.clone())
+                .await
+                .map_err(|error| Some(format!("Failed to open a new session: {error}")))?;
+            attached(session, None)
+                .await
+                .map_err(|error| refusal(&error).into())
+        }
     }
 }
 
-/// What of the session held a switch would stop by letting it go, refused, as `status()` says it
-/// behind every command sent before it: a turn in flight or another work, then its sub-agents at
-/// work, then its background tasks. The one place a switch's reach is read. `command` is the
-/// switch's, which the refusal while the session is busy names.
+/// What of the session held the switch `to` would stop by letting it go, refused, as `status()`
+/// says it behind every command sent before it: a turn in flight or another work, then its
+/// sub-agents at work, then its background tasks. The one place a switch's reach is read.
 async fn what_a_switch_would_stop(
     held: &SessionHandle,
-    command: &str,
+    to: SwitchTo,
 ) -> std::result::Result<(), Option<String>> {
+    let request = to.request();
     let status = held
         .status()
         .await
-        .map_err(|error| refusal(&error, command))?;
+        .map_err(|error| refusal_of(request, &error))?;
     if matches!(status.state, SessionState::Busy(_)) {
-        return Err(Some(SlashCommand::busy_refusal(command)));
+        return Err(Some(request.busy_refusal()));
     }
     if status.children_at_work > 0 {
-        return Err(Some(subagents_still_running(status.children_at_work)));
+        return Err(Some(subagents_still_running(status.children_at_work, to)));
     }
     if status.tasks_running > 0 {
         return Err(Some(format!(
             "{running} background task(s) still running; stop them with `/task cancel --all` \
-             before switching sessions",
-            running = status.tasks_running
+             before {doing}",
+            running = status.tasks_running,
+            doing = to.doing()
         )));
     }
     Ok(())
 }
 
-/// The refusal of a switch while sub-agents run.
-fn subagents_still_running(running: usize) -> String {
+/// The refusal of the switch `to` while sub-agents run.
+fn subagents_still_running(running: usize, to: SwitchTo) -> String {
     format!(
-        "{running} sub-agent(s) still running; press Ctrl+C twice to stop them before switching \
-         sessions"
+        "{running} sub-agent(s) still running; press Ctrl+C twice to stop them before {doing}",
+        doing = to.doing()
     )
 }
 
@@ -1037,6 +1070,18 @@ fn the_screen() -> Observer {
         misses_nothing: true,
         ..Observer::default()
     }
+}
+
+/// [`attach`] to `session`, which a switch opened: what the switch moved to, with `said`, the row
+/// that says where the screen went.
+async fn attached(session: SessionHandle, said: Option<Item>) -> Result<Moved> {
+    let (subscription, snapshot) = attach(&session).await?;
+    Ok(Moved {
+        session,
+        subscription,
+        snapshot,
+        said,
+    })
 }
 
 /// Attach to `session` as the screen, and take the snapshot every subscription opens with.
@@ -1105,7 +1150,7 @@ fn say_queued(queued: Result<Enqueued>, post: &Post) {
     match queued {
         Ok(enqueued) => post(Posted::Queued(Box::new(enqueued.item))),
         Err(error) => {
-            if let Some(sentence) = refusal(&error, "") {
+            if let Some(sentence) = refusal(&error) {
                 post(Posted::Reply(sentence));
             }
         }
@@ -1124,23 +1169,37 @@ fn say_tasks_stopped(stopped: &Result<usize>, post: &Post) {
     }
 }
 
-/// The sentence the screen says for a refusal the runtime answers one of its commands with, in
-/// the screen's own words; none for one it says nothing of. `line`
-/// is the command line refused, which the refusal of a command while a turn runs names.
-pub(crate) fn refusal(error: &MekaError, line: &str) -> Option<String> {
+/// The sentence the screen says for a refusal the runtime answers something it asked with, in the
+/// screen's own words; none for one it says nothing of.
+pub(crate) fn refusal(error: &MekaError) -> Option<String> {
     Some(match error {
-        MekaError::TurnInFlight { .. } => SlashCommand::busy_refusal(line),
         MekaError::SessionNotStored => "No active session yet".to_string(),
         MekaError::ScheduleNotFound { id } => format!("No schedule matching '{id}'"),
         MekaError::TaskNotFound { task } => format!("No background task matching '{task}'"),
         MekaError::UnknownMcpServer { known, .. } if known.is_empty() => {
             "No MCP servers".to_string()
         }
-        MekaError::ChildrenAtWork { children } => subagents_still_running(*children),
         // What the process refuses once it is leaving, the screen with it: nothing is said.
         MekaError::Leaving => return None,
         other => other.to_string(),
     })
+}
+
+/// [`refusal`] of `request`, which a refusal while a turn runs names.
+pub(crate) fn refusal_of(request: Request<'_>, error: &MekaError) -> Option<String> {
+    match error {
+        MekaError::TurnInFlight { .. } => Some(request.busy_refusal()),
+        other => refusal(other),
+    }
+}
+
+/// [`refusal`] of something the sessions screen asks of a session it lists, without the id the
+/// session's row shows: for where the row, or a count of such sessions, says which it is about.
+pub(crate) fn refusal_about_listed(error: &MekaError) -> Option<String> {
+    match error {
+        MekaError::SessionLocked(_) => Some(OPEN_ELSEWHERE.to_string()),
+        other => refusal(other),
+    }
 }
 
 #[cfg(test)]

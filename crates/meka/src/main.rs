@@ -415,17 +415,18 @@ fn run_on_runtime(
         ));
     }
 
-    // Refused rather than ignored. All three name *this run's session*, and a long-lived host has
-    // no such thing: it creates a session per `session/new` or `POST /v1/sessions`. Accepting them
-    // silently would be worse than it sounds, because `-c` / `-r` set `session_resume`, which
-    // switches off the default-profile check a host with no default needs most.
+    // Refused rather than ignored. `--resume` and `--project` name *this run's session*, and
+    // `--prompt`, `--skill` and `--oneshot` its first turn, and a long-lived host has neither: it
+    // creates a session per `session/new` or `POST /v1/sessions`, and a turn is a request of its
+    // client's. Accepting them silently would be worse than it sounds, because `-r` sets
+    // `session_resume`, which switches off the default-profile check a host with no default
+    // needs most.
     //
     // `--profile` is deliberately not in this list: it selects which configured profile the host
     // defaults to, which is a property of the host rather than of one session.
     if acp_mode || serve_mode {
         let host = if acp_mode { "acp" } else { "serve" };
         let offending = [
-            (cli.continue_last, "--continue"),
             (cli.resume.is_some(), "--resume"),
             (cli.project.is_some(), "--project"),
             (cli.prompt.is_some(), "--prompt"),
@@ -465,7 +466,7 @@ fn run_on_runtime(
                     "a session's directory is `working_directory` on `POST /v1/sessions`",
                 ),
                 (
-                    cli.continue_last || cli.resume.is_some(),
+                    cli.resume.is_some(),
                     if acp_mode {
                         "resume one with `session/load`"
                     } else {

@@ -11,7 +11,7 @@ use std::{
 use meka_base::{
     config::PromptPadding,
     conversation::InboxClass,
-    text::{display_width, wrap_to_width},
+    text::{counted, display_width, wrap_to_width},
 };
 use meka_host::render::{
     tui as draw,
@@ -37,55 +37,9 @@ const ITEM_GAP: usize = 1;
 const COMPACTION_ICON: &str = "→←";
 /// The words on a compaction's boundary row.
 const COMPACTION_LABEL: &str = "Context compacted";
-/// Meka's mark, the slanted `M` of its icon in quadrant-block pixels with a shadow one pixel to
-/// its right: three rows of runs, one beside each of the banner's lines.
-const BANNER_MARK: [&[(&str, MarkTone)]; 3] = [
-    &[
-        (" ██", MarkTone::Face),
-        ("▖", MarkTone::FaceOnShadow),
-        (" ▗██", MarkTone::Face),
-        ("▌", MarkTone::Shadow),
-    ],
-    &[
-        ("▐█", MarkTone::Face),
-        ("▝▙", MarkTone::FaceOnShadow),
-        ("▟", MarkTone::Face),
-        ("▘", MarkTone::FaceOnShadow),
-        ("█", MarkTone::Face),
-        ("▌", MarkTone::FaceOnShadow),
-    ],
-    &[
-        ("█", MarkTone::Face),
-        ("▌", MarkTone::FaceOnShadow),
-        (" ▀", MarkTone::Face),
-        ("▘", MarkTone::Shadow),
-        ("▐█", MarkTone::Face),
-        ("▌", MarkTone::Shadow),
-    ],
-];
-/// The mark's shadow, a deep blue that reads as depth beside the terminal's cyan.
-const BANNER_SHADOW: Color = Color::Indexed(24);
-
-/// How a run of the banner's mark is drawn: the letter's face, its shadow, or the face over the
-/// shadow where one cell holds both, since a cell has one foreground.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum MarkTone {
-    Face,
-    Shadow,
-    FaceOnShadow,
-}
-
-impl MarkTone {
-    fn style(self) -> Style {
-        match self {
-            Self::Face => Style::default().fg(Color::Cyan),
-            Self::Shadow => Style::default().fg(BANNER_SHADOW),
-            Self::FaceOnShadow => Style::default().fg(Color::Cyan).bg(BANNER_SHADOW),
-        }
-    }
-}
-/// The columns between the banner and the left edge of the screen; one row stands above it.
-const BANNER_GAP: usize = 2;
+/// The banner's version and build: a mid gray from the fixed palette, since the terminal's dark
+/// gray reads too dim beside the name and its plain white too close to it.
+const BANNER_BUILD: Color = Color::Indexed(245);
 
 /// The answer's text as rows, laid out as markdown, while it streams too.
 fn text_rows(text: &str, streaming: bool, width: usize, reasoning: bool) -> Vec<draw::Row> {
@@ -726,31 +680,17 @@ pub(crate) fn entry_lines(
             Some(rows) => draw::edge_rows(rows),
             None => draw::glyph_text_rows(ACT_GLYPH, gray(), &picture.label(), gray(), width),
         },
-        // The mark beside three lines, in no box: a box of the composer's gray is painted short
-        // by tmux under Alacritty, which drops the background of the spaces after a foreground
-        // reset, and a box with no padding is no box. For the same reason the shadow's
-        // background lies under a glyph only, never a space.
+        // One line at the text's edge under a blank row, in no box: a box of the composer's gray
+        // is painted short by tmux under Alacritty, which drops the background of the spaces
+        // after a foreground reset, and a box with no padding is no box.
         Item::Banner {
             version,
             revision,
             debug,
-            mcp_servers,
-            skills,
-            memories,
-            instructions,
         } => {
-            let mark_width = BANNER_MARK
-                .iter()
-                .map(|row| row.iter().map(|(run, _)| display_width(run)).sum::<usize>())
-                .max()
-                .unwrap_or(0);
-            let lead = BANNER_GAP + mark_width + 2;
-            let room = width.saturating_sub(lead).max(1);
-            // The name bold and white, so it is what the eye lands on, the version dimmed beside
-            // it; the facts a step down from the name, in the palette's plain white, which most
-            // themes set to a light gray, rather than the bright one.
-            // The build beside the version, dimmed with it: a release built from its tag says
-            // nothing more, since the version is the revision.
+            let room = width.saturating_sub(TEXT_EDGE).max(1);
+            // The build beside the version: a release built from its tag says nothing more,
+            // since the version is the revision.
             let build: Vec<&str> = revision
                 .iter()
                 .map(String::as_str)
@@ -761,6 +701,8 @@ pub(crate) fn entry_lines(
             } else {
                 format!(" ({})", build.join(", "))
             };
+            // The name bold and white, so it is what the eye lands on, the version and the build
+            // a step down beside it.
             let title = vec![
                 Span::styled(
                     "Meka".to_string(),
@@ -768,41 +710,14 @@ pub(crate) fn entry_lines(
                         .fg(draw::WHITE)
                         .add_modifier(Modifier::BOLD),
                 ),
-                Span::styled(format!(" v{version}{build}"), gray()),
+                Span::styled(
+                    format!(" v{version}{build}"),
+                    Style::default().fg(BANNER_BUILD),
+                ),
             ];
-            let fact = |text: &str| {
-                vec![Span::styled(
-                    draw::cut_text(text, room),
-                    Style::default().fg(Color::Gray),
-                )]
-            };
-            // What the agent can do on one line and what it knows on the next.
-            let rows = [
-                draw::cut_spans(title, room),
-                fact(&format!(
-                    "{} · {}",
-                    counted(*mcp_servers, "MCP server", "MCP servers"),
-                    counted(*skills, "skill", "skills")
-                )),
-                fact(&format!(
-                    "{} · {}",
-                    counted(*memories, "memory", "memories"),
-                    counted(*instructions, "instructions", "instructions")
-                )),
-            ];
-            let mut lines = vec![Line::default()];
-            lines.extend(BANNER_MARK.iter().zip(rows).map(|(mark, text)| {
-                let mut spans = vec![Span::raw(" ".repeat(BANNER_GAP))];
-                let mut drawn = 0;
-                for (run, tone) in mark.iter() {
-                    drawn += display_width(run);
-                    spans.push(Span::styled((*run).to_string(), tone.style()));
-                }
-                spans.push(Span::raw(" ".repeat(mark_width.saturating_sub(drawn) + 2)));
-                spans.extend(text);
-                Line::from(spans)
-            }));
-            lines
+            let mut spans = vec![Span::raw(" ".repeat(TEXT_EDGE))];
+            spans.extend(draw::cut_spans(title, room));
+            vec![Line::default(), Line::from(spans)]
         }
     }
 }
@@ -1930,12 +1845,6 @@ pub(crate) fn color(color: crossterm::style::Color) -> Color {
 /// What the status row says, alone and in red, while the composer is in its shell mode.
 pub(crate) const SHELL_MODE_LABEL: &str = "Run command in shell";
 
-/// `count` of a noun as the banner and the status row say it: `0 skills`, `1 skill`, `2 skills`.
-fn counted(count: usize, singular: &str, plural: &str) -> String {
-    let noun = if count == 1 { singular } else { plural };
-    format!("{count} {noun}")
-}
-
 /// The color of the bar down the composer's left edge: the permission level's, or red in the
 /// shell mode, so what Enter will do is never a surprise.
 pub(crate) fn composer_bar_color(facts: &StatusFacts<'_>) -> Color {
@@ -2014,13 +1923,16 @@ pub(crate) fn status_line(facts: &StatusFacts<'_>, width: usize) -> Line<'static
                     .map(|project| (Span::styled(project, gray()), false)),
             ),
             StatusFact::Context => readings.extend(facts.context.clone()),
-            StatusFact::Tasks => readings.extend(
-                (facts.work.tasks > 0)
-                    .then(|| counted(facts.work.tasks, "background task", "background tasks")),
-            ),
+            StatusFact::Tasks => readings.extend((facts.work.tasks > 0).then(|| {
+                counted(
+                    facts.work.tasks as u64,
+                    "background task",
+                    "background tasks",
+                )
+            })),
             StatusFact::Subagents => readings.extend(
                 (facts.work.subagents > 0)
-                    .then(|| counted(facts.work.subagents, "sub-agent", "sub-agents")),
+                    .then(|| counted(facts.work.subagents as u64, "sub-agent", "sub-agents")),
             ),
         }
     }
@@ -2434,25 +2346,9 @@ pub(crate) struct ListRow {
     pub(crate) description: Option<String>,
 }
 
-/// Where a row's description stands: in a column after the longest value, as the key beside a
-/// choice reads, or flush with the right edge, as facts read beside a title.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ListLayout {
-    /// Two columns after the longest value.
-    Column,
-    /// One column short of the right edge.
-    Edge,
-}
-
 /// The rows of a list `width` wide: values at the text edge, descriptions dim in a column after
-/// the longest value, a row too long cut a column short of the right edge, the picked row one
-/// reversed bar from edge to edge, nothing on it dimmed.
-pub(crate) fn list_lines(
-    rows: &[ListRow],
-    picked: usize,
-    width: usize,
-    layout: ListLayout,
-) -> Vec<Line<'static>> {
+/// the longest value, each row drawn as [`list_line`] draws one.
+pub(crate) fn list_lines(rows: &[ListRow], picked: usize, width: usize) -> Vec<Line<'static>> {
     let column = rows
         .iter()
         .map(|row| display_width(&row.value))
@@ -2461,39 +2357,31 @@ pub(crate) fn list_lines(
     rows.iter()
         .enumerate()
         .map(|(index, row)| {
-            let dim = if index == picked {
-                Style::default()
-            } else {
-                gray()
-            };
             let mut spans = vec![Span::raw(format!("{:TEXT_EDGE$}{}", "", row.value))];
             if let Some(description) = &row.description {
-                let pad = match layout {
-                    ListLayout::Column => column - display_width(&row.value) + 2,
-                    // One column short of the edge, and never closer than two to the value.
-                    ListLayout::Edge => width
-                        .saturating_sub(
-                            TEXT_EDGE
-                                + display_width(&row.value)
-                                + display_width(description)
-                                + draw::RIGHT_MARGIN,
-                        )
-                        .max(2),
-                };
-                spans.push(Span::styled(format!("{:pad$}{description}", ""), dim));
+                let gap = column - display_width(&row.value) + 2;
+                spans.push(Span::styled(format!("{:gap$}{description}", ""), gray()));
             }
-            let mut line =
-                draw::cut_line(Line::from(spans), width.saturating_sub(draw::RIGHT_MARGIN));
-            if index == picked {
-                let used = line.width();
-                line.spans
-                    .push(Span::raw(" ".repeat(width.saturating_sub(used))));
-                line.patch_style(Style::default().add_modifier(Modifier::REVERSED))
-            } else {
-                line
-            }
+            list_line(spans, index == picked, width)
         })
         .collect()
+}
+
+/// `spans` as one row of a list `width` wide: cut a column short of the right edge, and the
+/// picked row one reversed bar from edge to edge, of one color whatever its spans are drawn in.
+pub(crate) fn list_line(spans: Vec<Span<'static>>, picked: bool, width: usize) -> Line<'static> {
+    let mut line = draw::cut_line(Line::from(spans), width.saturating_sub(draw::RIGHT_MARGIN));
+    if !picked {
+        return line;
+    }
+    let used = line.width();
+    line.spans
+        .push(Span::raw(" ".repeat(width.saturating_sub(used))));
+    let bar = Style::default().add_modifier(Modifier::REVERSED);
+    for span in &mut line.spans {
+        span.style = bar;
+    }
+    line
 }
 
 /// The completion list, drawn flush above the composer, at most `COMPLETION_ROWS` of it with the
@@ -2516,13 +2404,12 @@ pub(crate) fn draw_completions(
         height: shown as u16,
     };
     frame.render_widget(Clear, area);
-    let lines: Vec<Line<'static>> =
-        list_lines(rows, picked, area.width as usize, ListLayout::Column)
-            .into_iter()
-            .skip(first)
-            .take(shown)
-            .map(draw::on_shade)
-            .collect();
+    let lines: Vec<Line<'static>> = list_lines(rows, picked, area.width as usize)
+        .into_iter()
+        .skip(first)
+        .take(shown)
+        .map(draw::on_shade)
+        .collect();
     frame.render_widget(
         Paragraph::new(Text::from(lines)).style(Style::default().bg(COMPOSER_BACKGROUND)),
         area,

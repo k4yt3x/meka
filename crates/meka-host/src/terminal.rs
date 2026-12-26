@@ -385,7 +385,7 @@ pub fn stopped(
     }
 }
 
-/// What a run asks of the session it opens, `-r` and `-c` aside, read off the configuration before
+/// What a run asks of the session it opens, `-r` aside, read off the configuration before
 /// the runtime takes it: what `--permission`, `--profile`, `--project` and the directories this run
 /// adds ask of it, and what a new session starts at.
 #[derive(Clone)]
@@ -429,9 +429,9 @@ impl Opening {
         }
     }
 
-    /// Open the session `resume` names, or the last one `-c` continues, or create one in
-    /// `launch_directory` whose row its first turn writes, as a pick does until it is made:
-    /// answers its handle, and the id of a session resumed.
+    /// Open the session `resume` names, or the most recent one a bare `-r` asks for, or create
+    /// one in `launch_directory` whose row its first turn writes: answers its handle, and the id
+    /// of a session resumed.
     pub async fn open(
         &self,
         runtime: &meka_runtime::process::Runtime,
@@ -443,7 +443,8 @@ impl Opening {
         if project == Some("") {
             anyhow::bail!("`--project` needs a project name; leave it out for a session on none");
         }
-        // `-r` names the session and `--project` moves it; with `-c` the project chose it.
+        // `-r <SESSION>` names the session and `--project` moves it; a bare `-r` has the project
+        // choose it.
         let resumed = match resume {
             Some(SessionResume::Id(prefix)) => Some((runtime.resolve(prefix).await?, true)),
             Some(SessionResume::Last) => runtime
@@ -451,7 +452,7 @@ impl Opening {
                 .latest(project)
                 .await?
                 .map(|id| (id, false)),
-            Some(SessionResume::Pick) | None => None,
+            None => None,
         };
         let session = match resumed {
             Some((id, named)) => runtime.session_with(id, meka_runtime::process::OpenOptions {

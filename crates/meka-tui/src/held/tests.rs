@@ -15,7 +15,7 @@ use meka_runtime::{
 use tokio::sync::{Notify, mpsc};
 use tokio_util::sync::CancellationToken;
 
-use super::*;
+use super::{super::commands::SlashCommand, *};
 
 /// How long the runtime's watcher waits between its passes over the store, in this installation.
 const POLL_INTERVAL: Duration = Duration::from_secs(30 * 60);
@@ -352,6 +352,7 @@ fn describe(posted: &Posted) -> String {
         },
         Posted::SwitchEnded(Some(_)) => "moved".to_string(),
         Posted::SwitchEnded(None) => "stayed".to_string(),
+        Posted::Gone(id) => format!("gone: {id}"),
         Posted::Rendered(Some(_)) => "rendered".to_string(),
         Posted::Rendered(None) => "render refused".to_string(),
     }
@@ -457,7 +458,7 @@ async fn a_switch_opens_the_session_moved_to_before_it_lets_go_of_the_one_held()
     let fixture = Fixture::new(Vec::new(), true).await;
     let other = fixture.stored().await;
     let (mut held, mut screen) = fixture.hold(None).await;
-    held.switch(SwitchTo::Resume(other.to_string()));
+    held.switch(SwitchTo::Resume(other));
     let moved = screen.switch_ended().await.expect("moved");
     assert_eq!(moved.snapshot.session.id(), Some(other));
     let moved_at = screen.seen.len() - 1;
@@ -478,14 +479,14 @@ async fn a_refused_open_leaves_the_session_held_as_it_was() {
     // Held as another process holds it.
     let _lock = fixture.store().lock_session(other).expect("locked");
     let (mut held, mut screen) = fixture.hold(Some(first)).await;
-    held.switch(SwitchTo::Resume(other.to_string()));
+    held.switch(SwitchTo::Resume(other));
     assert!(screen.switch_ended().await.is_none());
     screen.saw("done").await;
     assert!(
         screen
             .seen
-            .contains(&format!("reply: {}", MekaError::SessionLocked(other))),
-        "{:#?}",
+            .contains(&"reply: open in another Meka process".to_string()),
+        "said without the id its row shows: {:#?}",
         screen.seen
     );
     assert!(!held.switch_ended(None));
@@ -497,13 +498,13 @@ async fn a_refused_open_leaves_the_session_held_as_it_was() {
     screen.saw("0: ended Succeeded").await;
 }
 
-/// `/resume` of the session held is answered so, and the session stays held and answering.
+/// A resume of the session held is answered so, and the session stays held and answering.
 #[tokio::test(start_paused = true)]
 async fn a_resume_of_the_session_held_is_already_on_it() {
     let fixture = Fixture::new(Vec::new(), true).await;
     let first = fixture.stored().await;
     let (mut held, mut screen) = fixture.hold(Some(first)).await;
-    held.switch(SwitchTo::Resume(first.to_string()));
+    held.switch(SwitchTo::Resume(first));
     assert!(screen.switch_ended().await.is_none());
     screen.saw("done").await;
     assert!(
@@ -515,6 +516,72 @@ async fn a_resume_of_the_session_held_is_already_on_it() {
     );
     assert!(!held.switch_ended(None));
     within(held.session().status()).await.expect("it answers");
+}
+
+/// A resume of a session another process removed since the sessions screen listed it is posted
+/// as the session gone, ahead of the switch's end, and in no sentence of the holder's: the
+/// screen takes it off its list. The session held stays held.
+#[tokio::test(start_paused = true)]
+async fn a_resume_of_a_session_no_longer_stored_posts_it_as_gone() {
+    let fixture = Fixture::new(Vec::new(), true).await;
+    let (first, other) = (fixture.stored().await, fixture.stored().await);
+    within(fixture.runtime.catalog().delete(other))
+        .await
+        .expect("removed elsewhere");
+    let (mut held, mut screen) = fixture.hold(Some(first)).await;
+    held.switch(SwitchTo::Resume(other));
+    assert!(screen.switch_ended().await.is_none());
+    screen.saw("done").await;
+    let gone_at = screen.at(&format!("gone: {other}"));
+    assert!(
+        gone_at.is_some() && gone_at < screen.at("stayed"),
+        "{:#?}",
+        screen.seen
+    );
+    assert!(
+        !screen.seen.iter().any(|seen| seen.starts_with("reply")),
+        "{:#?}",
+        screen.seen
+    );
+    assert!(!held.switch_ended(None));
+    assert_eq!(held.session().id(), Some(first));
+}
+
+/// A switch for the removal of the session held moves the screen to a new session with no row
+/// yet, in the directory the screen was launched in, as a run that names no session opens one,
+/// and names it in no row. The session left is then the catalog's to remove, asked as the screen
+/// asks: once the switch has ended, while the holder may still be letting the session go.
+#[tokio::test(start_paused = true)]
+async fn a_switch_for_a_removal_leaves_the_session_held_to_be_removed() {
+    let fixture = Fixture::new(vec![text_round("On the new one.")], true).await;
+    let first = fixture.stored().await;
+    let (mut held, mut screen) = fixture.hold(Some(first)).await;
+    held.switch(SwitchTo::Remove);
+    let moved = screen.switch_ended().await.expect("moved");
+    assert_eq!(moved.snapshot.session.id(), None);
+    assert_eq!(
+        moved.snapshot.session.settings.directory,
+        fixture.root.path()
+    );
+    assert!(!held.switch_ended(Some(moved)));
+    assert_eq!(held.generation(), 1);
+    within(fixture.runtime.catalog().delete(first))
+        .await
+        .expect("removed");
+    screen.saw("done").await;
+    assert!(
+        !screen.seen.iter().any(|seen| seen.starts_with("row:")),
+        "{:#?}",
+        screen.seen
+    );
+    assert!(matches!(
+        within(fixture.runtime.catalog().delete(first)).await,
+        Err(MekaError::SessionNotFound(gone)) if gone == first
+    ));
+    held.start(words("hello"));
+    screen.saw("admitted").await;
+    screen.saw("1: ended Succeeded").await;
+    assert!(held.session().id().is_some_and(|id| id != first));
 }
 
 /// `/fork` of a session with no row yet has nothing to copy.
@@ -544,11 +611,11 @@ async fn a_switch_is_refused_while_the_session_held_is_busy() {
     let go_on = held.session().stall_for_test();
     // Served first once the session goes on: it opens a turn on it.
     let left = left_elsewhere(held.session(), "waiting");
-    held.switch(SwitchTo::Resume(other.to_string()));
+    held.switch(SwitchTo::Resume(other));
     go_on.send(()).expect("the session is stalled");
     within(left).await.expect("left");
     assert!(screen.switch_ended().await.is_none(), "{:#?}", screen.seen);
-    let refusal = format!("reply: {}", SlashCommand::busy_refusal("/resume"));
+    let refusal = format!("reply: {}", Request::Resume.busy_refusal());
     assert!(screen.seen.contains(&refusal), "{:#?}", screen.seen);
     assert_eq!(held.session().id(), Some(first));
 }
@@ -580,12 +647,12 @@ async fn a_command_that_meets_a_turn_in_flight_is_refused_by_its_name() {
         let posted = within(super::super::commands::answer(command, asked(&held))).await;
         assert_eq!(answered(posted), [format!(
             "reply: {}",
-            SlashCommand::busy_refusal(word)
+            Request::Command(word).busy_refusal()
         )]);
     }
     held.switch(SwitchTo::Fork);
     assert!(screen.switch_ended().await.is_none());
-    let refusal = format!("reply: {}", SlashCommand::busy_refusal("/fork"));
+    let refusal = format!("reply: {}", Request::Command("/fork").busy_refusal());
     assert!(screen.seen.contains(&refusal), "{:#?}", screen.seen);
     gate.cancel();
     let (new, _screen) = fixture.hold(None).await;
@@ -606,7 +673,7 @@ async fn a_switch_is_refused_while_a_background_task_runs() {
     let (mut held, mut screen) = fixture.hold(Some(first)).await;
     held.start(words("build"));
     screen.saw("0: ended Succeeded").await;
-    held.switch(SwitchTo::Resume(other.to_string()));
+    held.switch(SwitchTo::Resume(other));
     assert!(screen.switch_ended().await.is_none());
     assert!(
         screen.seen.contains(
@@ -617,7 +684,21 @@ async fn a_switch_is_refused_while_a_background_task_runs() {
         "{:#?}",
         screen.seen
     );
+    // The removal of the session held is a switch too, and says what the run holds up.
+    assert!(!held.switch_ended(None));
+    held.switch(SwitchTo::Remove);
+    assert!(screen.switch_ended().await.is_none());
+    assert!(
+        screen.seen.contains(
+            &"reply: 1 background task(s) still running; stop them with `/task cancel --all` \
+              before removing the active session"
+                .to_string()
+        ),
+        "{:#?}",
+        screen.seen
+    );
     assert_eq!(held.session().live().tasks_running, 1);
+    assert_eq!(held.session().id(), Some(first));
 }
 
 /// A second switch asked while one is under way is refused, and the first ends as it would have.
@@ -631,13 +712,11 @@ async fn a_second_switch_asked_during_one_is_refused() {
     );
     let (mut held, mut screen) = fixture.hold(Some(first)).await;
     let go_on = held.session().stall_for_test();
-    held.switch(SwitchTo::Resume(other.to_string()));
-    held.switch(SwitchTo::Resume(third.to_string()));
-    let refusal = format!(
-        "reply: {}",
-        SlashCommand::refusal_while("/resume", "`/resume`")
-    );
-    screen.saw(&refusal).await;
+    held.switch(SwitchTo::Resume(other));
+    held.switch(SwitchTo::Resume(third));
+    screen
+        .saw("reply: Cannot resume a session while the resume is under way")
+        .await;
     go_on.send(()).expect("the session is stalled");
     let moved = screen.switch_ended().await.expect("moved");
     assert_eq!(moved.snapshot.session.id(), Some(other));
@@ -655,7 +734,7 @@ async fn words_said_during_a_switch_start_on_the_session_it_ends_on() {
     let (mut held, mut screen) = fixture.hold(Some(first)).await;
     // The switch waits at the held session's status while the words are said.
     let go_on = held.session().stall_for_test();
-    held.switch(SwitchTo::Resume(other.to_string()));
+    held.switch(SwitchTo::Resume(other));
     held.start(words("say it there"));
     go_on.send(()).expect("the session is stalled");
     let moved = screen.switch_ended().await;
@@ -677,7 +756,7 @@ async fn words_left_during_a_switch_wait_for_the_session_it_ends_on() {
     let (first, other) = (fixture.stored().await, fixture.stored().await);
     let (mut held, mut screen) = fixture.hold(Some(first)).await;
     let go_on = held.session().stall_for_test();
-    held.switch(SwitchTo::Resume(other.to_string()));
+    held.switch(SwitchTo::Resume(other));
     held.enqueue(InboxClass::Steer, "left meanwhile".to_string());
     go_on.send(()).expect("the session is stalled");
     let moved = screen.switch_ended().await;
@@ -696,7 +775,7 @@ async fn words_said_during_a_refused_switch_start_on_the_session_held() {
     let _lock = fixture.store().lock_session(other).expect("locked");
     let (mut held, mut screen) = fixture.hold(Some(first)).await;
     let go_on = held.session().stall_for_test();
-    held.switch(SwitchTo::Resume(other.to_string()));
+    held.switch(SwitchTo::Resume(other));
     held.start(words("say it here"));
     go_on.send(()).expect("the session is stalled");
     assert!(screen.switch_ended().await.is_none());
@@ -716,7 +795,7 @@ async fn the_second_thing_said_during_a_switch_is_a_followup_of_the_first() {
     let (first, other) = (fixture.stored().await, fixture.stored().await);
     let (mut held, mut screen) = fixture.hold(Some(first)).await;
     let go_on = held.session().stall_for_test();
-    held.switch(SwitchTo::Resume(other.to_string()));
+    held.switch(SwitchTo::Resume(other));
     held.start(words("the first"));
     held.start(words("the second"));
     go_on.send(()).expect("the session is stalled");
@@ -897,7 +976,7 @@ async fn words_held_through_a_switch_keep_their_order() {
     let (mut held, mut screen) = fixture.hold(Some(first)).await;
     let go_on = held.session().stall_for_test();
     let left = left_elsewhere(held.session(), "waiting");
-    held.switch(SwitchTo::Resume(other.to_string()));
+    held.switch(SwitchTo::Resume(other));
     held.start(words("one"));
     held.start(words("two"));
     go_on.send(()).expect("the session is stalled");
@@ -926,7 +1005,7 @@ async fn a_switch_right_behind_a_cancel_of_the_tasks_is_made() {
     assert_eq!(held.session().live().tasks_running, 1);
     let go_on = held.session().stall_for_test();
     let canceled = fixture.runtime.tasks().cancel_every(first);
-    held.switch(SwitchTo::Resume(other.to_string()));
+    held.switch(SwitchTo::Resume(other));
     go_on.send(()).expect("the session is stalled");
     assert!(screen.switch_ended().await.is_some(), "{:#?}", screen.seen);
     assert_eq!(within(canceled).await.expect("canceled"), 1);
@@ -1018,7 +1097,7 @@ async fn the_row_naming_the_session_moved_to_comes_behind_the_switch() {
     asked.resume = Some(SessionResume::Id(first.to_string()));
     asked.announce_resume = true;
     let ((mut held, mut screen), _) = fixture.hold_as(asked).await;
-    held.switch(SwitchTo::Resume(other.to_string()));
+    held.switch(SwitchTo::Resume(other));
     let moved = screen.switch_ended().await;
     let row = format!("row: Resuming session: {other}");
     let named_at = screen.saw(&row).await;
@@ -1111,7 +1190,7 @@ async fn a_start_refused_says_why_and_is_done() {
     let (first, other) = (fixture.stored().await, fixture.stored().await);
     let (mut held, mut screen) = fixture.hold(Some(first)).await;
     let go_on = held.session().stall_for_test();
-    held.switch(SwitchTo::Resume(other.to_string()));
+    held.switch(SwitchTo::Resume(other));
     held.start(Typed::Images(sent("look")));
     held.start(Typed::Invocation {
         input: sent("a skill"),
@@ -1119,20 +1198,15 @@ async fn a_start_refused_says_why_and_is_done() {
     });
     screen.saw_times("done", 2).await;
     // Refused on the switch under way, which they would cross; no turn runs.
-    let image = format!("reply: {}", an_image_waits(Some("`/resume`")));
-    let crossing = format!(
-        "reply: {}",
-        SlashCommand::refusal_while("/skill demo", "`/resume`")
-    );
     assert_eq!(screen.seen, [
         "start refused",
-        image.as_str(),
+        "reply: An image goes with the next prompt; wait for the resume to end",
         "done",
         "start refused",
-        &crossing,
+        "reply: `/skill` cannot run while the resume is under way",
         "done"
     ]);
-    let invocation = format!("reply: {}", SlashCommand::busy_refusal("/skill demo"));
+    let invocation = format!("reply: {}", Request::Command("/skill demo").busy_refusal());
     go_on.send(()).expect("the session is stalled");
     let moved = screen.switch_ended().await;
     assert!(!held.switch_ended(moved));
@@ -1763,15 +1837,17 @@ async fn the_launch_sweeps_what_has_expired_and_spares_the_session_it_opens() {
 #[test]
 fn a_command_refused_while_a_turn_runs_is_worded_as_the_busy_refusal() {
     assert_eq!(
-        refusal(&MekaError::TurnInFlight { doing: "move" }, "/cd there"),
-        Some(SlashCommand::busy_refusal("/cd there"))
+        refusal_of(Request::Command("/cd there"), &MekaError::TurnInFlight {
+            doing: "move"
+        }),
+        Some(Request::Command("/cd there").busy_refusal())
     );
 }
 
 #[test]
 fn a_session_with_no_row_yet_is_no_active_session() {
     assert_eq!(
-        refusal(&MekaError::SessionNotStored, "").as_deref(),
+        refusal(&MekaError::SessionNotStored).as_deref(),
         Some("No active session yet")
     );
 }
@@ -1779,7 +1855,7 @@ fn a_session_with_no_row_yet_is_no_active_session() {
 #[test]
 fn a_schedule_not_found_is_worded_as_the_show_door_words_it() {
     assert_eq!(
-        refusal(&MekaError::ScheduleNotFound { id: "abc".into() }, "").as_deref(),
+        refusal(&MekaError::ScheduleNotFound { id: "abc".into() }).as_deref(),
         Some("No schedule matching 'abc'")
     );
 }
@@ -1788,12 +1864,9 @@ fn a_schedule_not_found_is_worded_as_the_show_door_words_it() {
 #[test]
 fn a_task_not_found_is_worded_as_the_task_doors_word_it() {
     assert_eq!(
-        refusal(
-            &MekaError::TaskNotFound {
-                task: "zzzzzzzz".into()
-            },
-            ""
-        )
+        refusal(&MekaError::TaskNotFound {
+            task: "zzzzzzzz".into()
+        })
         .as_deref(),
         Some("No background task matching 'zzzzzzzz'")
     );
@@ -1802,12 +1875,9 @@ fn a_task_not_found_is_worded_as_the_task_doors_word_it() {
 #[test]
 fn a_memory_not_found_is_worded_as_the_show_door_words_it() {
     assert_eq!(
-        refusal(
-            &MekaError::MemoryNotFound {
-                name: "gone".into()
-            },
-            ""
-        ),
+        refusal(&MekaError::MemoryNotFound {
+            name: "gone".into()
+        }),
         Some("no memory named 'gone'".to_string())
     );
 }
@@ -1818,38 +1888,42 @@ fn an_mcp_server_with_none_configured_is_no_mcp_servers() {
         name: "x".into(),
         known: Vec::new(),
     };
-    assert_eq!(refusal(&none, "").as_deref(), Some("No MCP servers"));
+    assert_eq!(refusal(&none).as_deref(), Some("No MCP servers"));
     let some = MekaError::UnknownMcpServer {
         name: "x".into(),
         known: vec!["a".into()],
     };
     assert_eq!(
-        refusal(&some, ""),
+        refusal(&some),
         Some(meka_base::text::unknown_name("MCP server", "x", ["a"]))
     );
 }
 
+/// The refusal while sub-agents run says what they hold up: a switch of session, or the removal
+/// of the session held.
 #[test]
-fn a_fork_refused_for_sub_agents_at_work_is_the_switch_refusal() {
+fn sub_agents_at_work_refuse_a_switch_by_what_it_is() {
     assert_eq!(
-        refusal(&MekaError::ChildrenAtWork { children: 2 }, "").as_deref(),
-        Some(
-            "2 sub-agent(s) still running; press Ctrl+C twice to stop them before switching \
-             sessions"
-        )
+        subagents_still_running(2, SwitchTo::Fork),
+        "2 sub-agent(s) still running; press Ctrl+C twice to stop them before switching sessions"
+    );
+    assert_eq!(
+        subagents_still_running(1, SwitchTo::Remove),
+        "1 sub-agent(s) still running; press Ctrl+C twice to stop them before removing the active \
+         session"
     );
 }
 
 #[test]
 fn a_refusal_while_leaving_says_nothing() {
-    assert_eq!(refusal(&MekaError::Leaving, ""), None);
+    assert_eq!(refusal(&MekaError::Leaving), None);
 }
 
 #[test]
 fn any_other_refusal_says_its_own_sentence() {
     let id = Uuid::new_v4();
     assert_eq!(
-        refusal(&MekaError::SessionNotFound(id), ""),
+        refusal(&MekaError::SessionNotFound(id)),
         Some(MekaError::SessionNotFound(id).to_string())
     );
 }

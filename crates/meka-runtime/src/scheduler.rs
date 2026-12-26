@@ -79,7 +79,7 @@ impl ResidentPermissions for ResidentAt {
 #[derive(Clone)]
 pub(crate) enum SchedulerScope {
     /// Schedules the predicate accepts, re-asked every sweep, so a host whose set of sessions
-    /// moves under it (the screen's `/resume`, ACP's open editors, serve's session locks) is never
+    /// moves under it (the screen's resume, ACP's open editors, serve's session locks) is never
     /// working from a snapshot.
     Schedules(std::sync::Arc<dyn Fn(&Schedule) -> bool + Send + Sync>),
 }

@@ -178,20 +178,8 @@ pub const COMMANDS: &[HostCommand] = &[
     },
     HostCommand {
         name: "session",
-        help: "Show the current session id",
+        help: "Resume, rename, pin or remove a stored session",
         arg_hint: "",
-        editor_help: None,
-    },
-    HostCommand {
-        name: "title",
-        help: "Show or set this session's title",
-        arg_hint: "[text]",
-        editor_help: None,
-    },
-    HostCommand {
-        name: "pin",
-        help: "Pick or set whether this session is pinned",
-        arg_hint: "[on|off]",
         editor_help: None,
     },
     HostCommand {
@@ -216,18 +204,6 @@ pub const COMMANDS: &[HostCommand] = &[
         name: "project",
         help: "Pick, open or close the project this session is on",
         arg_hint: "[open <name>|close]",
-        editor_help: None,
-    },
-    HostCommand {
-        name: "resume",
-        help: "Pick a session to switch to, or switch to one by id or unique prefix",
-        arg_hint: "[session]",
-        editor_help: None,
-    },
-    HostCommand {
-        name: "remove",
-        help: "Remove a stored session",
-        arg_hint: "<session>",
         editor_help: None,
     },
     HostCommand {
@@ -298,9 +274,11 @@ pub const COMMANDS: &[HostCommand] = &[
     },
     HostCommand {
         name: "status",
-        help: "Show the profile, model, context use and cumulative session stats",
+        help: "Show the session id, profile, model, context use and cumulative session stats",
         arg_hint: "",
-        editor_help: Some("Show the profile, model, context use and cumulative session stats"),
+        editor_help: Some(
+            "Show the session id, profile, model, context use and cumulative session stats",
+        ),
     },
     HostCommand {
         name: "usage",

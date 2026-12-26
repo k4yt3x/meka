@@ -1053,20 +1053,17 @@ fn the_long_lived_hosts_refuse_the_flags_that_belong_to_a_run() {
     }
 }
 
-/// `--continue` and `--resume` name *this run's session*, and neither long-lived host has one:
-/// each creates a session per `session/new` or `POST /v1/sessions`. Parsing and doing nothing would
-/// be worse than it sounds: `-c` / `-r` set `session_resume`, which switches off the
-/// default-profile check a host with no configured default needs most, so `meka -c acp` would write
-/// a session row naming the empty profile and fail its first turn complaining about a session it
-/// had created moments earlier.
+/// `--resume` names *this run's session*, and neither long-lived host has one: each creates a
+/// session per `session/new` or `POST /v1/sessions`. Parsing and doing nothing would be worse than
+/// it sounds: `-r` sets `session_resume`, which switches off the default-profile check a host with
+/// no configured default needs most, so `meka -r 0e5f acp` would write a session row naming the
+/// empty profile and fail its first turn complaining about a session it had created moments
+/// earlier.
 #[test]
 fn the_long_lived_hosts_refuse_the_flags_that_name_one_session() {
     let install = Install::new();
     for host in ["acp", "serve"] {
-        for flag in [vec!["--continue"], vec!["--resume", "0e5f"], vec![
-            "--project",
-            "webdev",
-        ]] {
+        for flag in [vec!["--resume", "0e5f"], vec!["--project", "webdev"]] {
             // Isolated, like every other CLI test. A regression in the guard would otherwise reach
             // the host's real startup, and `meka serve` would bind the port in the *developer's*
             // `config.toml` and run until the harness gave up -- a hang rather than a failure.
@@ -2513,7 +2510,7 @@ fn a_resumed_session_opens_in_the_directory_it_recorded() {
 
     let resumed = run_scripted_from(&install, &elsewhere, WRITE_A_MARKER, &[
         "--oneshot",
-        "-c",
+        "-r",
         "-p",
         "write the marker",
     ]);
@@ -2534,7 +2531,7 @@ fn a_resumed_session_opens_in_the_directory_it_recorded() {
     );
 }
 
-/// ...and resuming does not rewrite the column either. An unattended `--oneshot -c` from cron or a
+/// ...and resuming does not rewrite the column either. An unattended `--oneshot -r` from cron or a
 /// unit at `/` would otherwise repoint a long-lived session, taking every scheduled tool-gate --
 /// which is re-checked in this directory -- with it.
 #[test]
@@ -2555,7 +2552,17 @@ fn a_resumed_session_does_not_rewrite_its_recorded_directory() {
     ]);
     let before = only_session_cwd(&install).expect("the first run records a directory");
 
-    run_scripted_from(&install, &elsewhere, simple, &["--oneshot", "-c", "again"]);
+    let resumed = run_scripted_from(&install, &elsewhere, simple, &[
+        "--oneshot",
+        "-r",
+        "-p",
+        "again",
+    ]);
+    assert!(
+        resumed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&resumed.stderr)
+    );
     assert_eq!(
         only_session_cwd(&install),
         Some(before),
@@ -2586,7 +2593,7 @@ fn a_resumed_session_falls_back_when_its_recorded_directory_is_gone() {
     let resumed = run_scripted_from(&install, &elsewhere, WRITE_A_MARKER, &[
         "-v",
         "--oneshot",
-        "-c",
+        "-r",
         "-p",
         "write the marker",
     ]);
@@ -5266,10 +5273,11 @@ fn project_rename_moves_its_rows_and_remove_refuses_while_any_remain() {
     assert!(String::from_utf8_lossy(&listed.stderr).contains("No projects."));
 }
 
-/// `--project` filters the session `-c` continues and opens a new session on the project when none
-/// is there; a name in several projects is refused at the operator's doors until one is named.
+/// `--project` filters the session a bare `-r` resumes and opens a new session on the project when
+/// none is there; a name in several projects is refused at the operator's doors until one is
+/// named.
 #[test]
-fn the_project_flag_filters_continue_and_a_bare_name_in_two_projects_is_refused() {
+fn the_project_flag_filters_a_bare_resume_and_a_bare_name_in_two_projects_is_refused() {
     let install = Install::new();
     write_project_config(&install);
     add_projects(&install, &["alpha", "beta"]);
@@ -5279,10 +5287,10 @@ fn the_project_flag_filters_continue_and_a_bare_name_in_two_projects_is_refused(
         "{}",
         String::from_utf8_lossy(&first.stderr)
     );
-    // `-c --project alpha` with no session on alpha starts one there rather than continuing the
+    // `-r --project alpha` with no session on alpha starts one there rather than resuming the
     // session on none.
     let second = run_scripted(&install, &[
-        "-c",
+        "-r",
         "--project",
         "alpha",
         "-p",
@@ -5295,7 +5303,7 @@ fn the_project_flag_filters_continue_and_a_bare_name_in_two_projects_is_refused(
         String::from_utf8_lossy(&second.stderr)
     );
     let third = run_scripted(&install, &[
-        "-c",
+        "-r",
         "--project",
         "alpha",
         "-p",
@@ -6043,9 +6051,10 @@ fn what_a_oneshot_sends_the_model_with_and_without_an_mcp_server() {
     );
 }
 
-/// `-c` continues the session updated last, not the one a pin puts at the head of the listing.
+/// A bare `-r` resumes the session updated last, not the one a pin puts at the head of the
+/// listing.
 #[test]
-fn continue_takes_the_latest_session_past_a_pinned_one() {
+fn a_bare_resume_takes_the_latest_session_past_a_pinned_one() {
     let install = Install::new();
     write_provider_config(&install, "alpha", &["alpha"]);
     let older = run_scripted(&install, &["--oneshot", "-p", "older"]);
@@ -6083,7 +6092,7 @@ fn continue_takes_the_latest_session_past_a_pinned_one() {
         "the pin leads: {listed}"
     );
 
-    let continued = run_scripted(&install, &["-c", "--oneshot", "-p", "again"]);
+    let continued = run_scripted(&install, &["-r", "--oneshot", "-p", "again"]);
     assert!(
         continued.status.success(),
         "{}",
@@ -8096,7 +8105,8 @@ fn session_remove_by_age_counts_days_and_an_id_already_gone_fails_the_command() 
 }
 
 /// `meka --profile <name> session import` binds the archive's sessions to that profile, and
-/// without the flag they keep the profile the archive names.
+/// without the flag they keep the profile the archive names. Either way it says how to resume the
+/// root it wrote.
 #[test]
 fn session_import_binds_the_archive_to_the_profile_the_run_names() {
     let install = Install::new();
@@ -8130,6 +8140,13 @@ fn session_import_binds_the_archive_to_the_profile_the_run_names() {
             String::from_utf8_lossy(&imported.stderr)
         );
         let id = String::from_utf8_lossy(&imported.stdout).trim().to_string();
+        let said = String::from_utf8_lossy(&imported.stderr);
+        assert!(
+            said.contains(&format!(
+                "Imported 1 session(s); resume the root with `meka -r {id}`"
+            )),
+            "{said}"
+        );
         store(&install)
             .query_row("SELECT profile FROM sessions WHERE id = ?1", [&id], |row| {
                 row.get(0)

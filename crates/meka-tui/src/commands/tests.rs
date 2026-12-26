@@ -121,28 +121,10 @@ fn the_project_grammar_parses_every_shape_to_a_verb() {
     }
 }
 
-/// Every shape `/pin` and `/import` take parses to its verb: `/pin` bare or with any word, which
-/// the screen answers, and `/import` with the whole of what follows as its file, or with none,
-/// which the holder answers.
+/// Every shape `/import` takes parses to its verb, which the holder answers: the whole of what
+/// follows as its file, or none.
 #[test]
-fn the_pin_and_import_grammar_parses_every_shape_to_a_verb() {
-    for (line, word) in [
-        ("/pin", None),
-        ("/pin on", Some("on")),
-        ("/pin off", Some("off")),
-        ("/pin maybe", Some("maybe")),
-    ] {
-        let command = parse_slash_command(line);
-        assert!(
-            matches!(&command, Some(SlashCommand::Pin(parsed)) if parsed.as_deref() == word),
-            "{line}"
-        );
-        assert_eq!(
-            command.map(|command| command.answered_by()),
-            Some(Answerer::Screen),
-            "{line}"
-        );
-    }
+fn the_import_grammar_parses_every_shape_to_a_verb() {
     for (line, file) in [
         ("/import", None),
         ("/import   ", None),
@@ -152,32 +134,6 @@ fn the_pin_and_import_grammar_parses_every_shape_to_a_verb() {
         let command = parse_slash_command(line);
         assert!(
             matches!(&command, Some(SlashCommand::Import(parsed)) if parsed.as_deref() == file),
-            "{line}"
-        );
-        assert_eq!(
-            command.map(|command| command.answered_by()),
-            Some(Answerer::Host),
-            "{line}"
-        );
-    }
-}
-
-/// Every shape `/remove` takes parses to its verb, which the holder answers: the whole of what
-/// follows as the session, an id or a prefix, or none.
-#[test]
-fn the_remove_grammar_parses_every_shape_to_a_verb() {
-    for (line, session) in [
-        ("/remove", None),
-        ("/remove   ", None),
-        ("/remove 7f3a", Some("7f3a")),
-        (
-            "/remove 550e8400-e29b-41d4-a716-446655440000",
-            Some("550e8400-e29b-41d4-a716-446655440000"),
-        ),
-    ] {
-        let command = parse_slash_command(line);
-        assert!(
-            matches!(&command, Some(SlashCommand::Remove(parsed)) if parsed.as_deref() == session),
             "{line}"
         );
         assert_eq!(

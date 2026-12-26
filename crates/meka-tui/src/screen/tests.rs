@@ -180,55 +180,6 @@ fn a_paste_that_is_one_image_path_names_the_file() {
     assert_eq!(pasted_image_path(&notes.display().to_string()), None);
 }
 
-/// A picker's fact columns are as wide as their longest values, the directory capped at its
-/// share of the row and the profile at a name's width, and the title has the rest; a row too
-/// narrow for the title's floor drops the directory column, then the profile.
-#[test]
-fn a_picker_s_columns_fit_the_row() {
-    let columns = SessionColumns::fit(180, 20, 17, 6);
-    assert_eq!(
-        (columns.directory, columns.profile, columns.age),
-        (20, 17, 6)
-    );
-    assert_eq!(
-        columns.title,
-        180 - TEXT_EDGE - 2 - (20 + 2 + 17 + 2 + 6) - 1
-    );
-    assert_eq!(
-        SessionColumns::fit(180, 80, 17, 6).directory,
-        45,
-        "a long directory has a quarter of the row"
-    );
-    assert_eq!(
-        SessionColumns::fit(180, 20, 40, 6).profile,
-        meka_base::text::NAME_WIDTH
-    );
-    let narrow = SessionColumns::fit(60, 20, 17, 6);
-    assert_eq!(narrow.directory, 0, "too narrow for a directory column");
-    assert_eq!(narrow.title, 60 - TEXT_EDGE - 2 - (17 + 2 + 6) - 1);
-    let narrower = SessionColumns::fit(30, 20, 17, 6);
-    assert_eq!((narrower.directory, narrower.profile), (0, 0));
-    assert_eq!(narrower.title, 30 - TEXT_EDGE - 2 - 6 - 1);
-    assert_eq!(
-        columns.facts(
-            "~/.config/config/usr/local/bin/i3blocks",
-            "claude-opus-5-5",
-            "1w ago"
-        ),
-        "…/local/bin/i3blocks  claude-opus-5-5    1w ago"
-    );
-    assert_eq!(
-        narrow.facts("~/.config/config", "claude-opus-5-5", "1w ago"),
-        "claude-opus-5-5    1w ago",
-        "a dropped column leaves no blank behind"
-    );
-    assert_eq!(
-        columns.facts("", "default", "just now"),
-        format!("{:20}  {:17}  just now", "", "default"),
-        "a session without a directory keeps its column blank"
-    );
-}
-
 /// A selection copies the rows between its ends, the end rows cut at their columns, each from
 /// the text edge, without the gutter's marks or the blanks a row was padded with.
 #[test]
@@ -596,6 +547,7 @@ fn launch_for_test(
             opening: None,
             sandbox_state,
             launch_cwd: std::env::temp_dir(),
+            revision: None,
             status_row: Vec::new(),
             recall: None,
             completer: Completer {
@@ -608,8 +560,6 @@ fn launch_for_test(
             send_class: InboxClass::Steer,
             mouse: false,
             wheel_rows: 3,
-            pick_session: false,
-            pick_project: None,
         }
     }
 }
@@ -1588,6 +1538,22 @@ async fn run_until_settled(
     kept
 }
 
+/// A session with nothing recorded opens on the banner, which names the revision the binary was
+/// built from; one with a conversation to show opens on none.
+#[tokio::test]
+async fn only_a_session_with_nothing_recorded_opens_on_the_banner() {
+    let (_root, _held, new, ..) = held_on_for_test(false).await;
+    assert!(
+        matches!(
+            banner(&new, Some("a1b2c3d")),
+            Some(Item::Banner { revision: Some(revision), .. }) if revision == "a1b2c3d"
+        ),
+        "a new session"
+    );
+    let (_root, _held, stored, ..) = held_on_for_test(true).await;
+    assert!(banner(&stored, None).is_none(), "one with a prompt in it");
+}
+
 /// A switch that ends while the opening read is still on its way leaves behind what the session
 /// left said meanwhile: none of it is drawn on the session moved to.
 #[tokio::test]
@@ -1624,7 +1590,7 @@ async fn a_switch_ended_during_the_opening_read_draws_nothing_of_the_session_lef
         generation,
         read: Read::Note("SAID_BY_THE_SESSION_LEFT".to_string()),
     });
-    screen.switch(SwitchTo::Resume(other.to_string()));
+    screen.switch(SwitchTo::Resume(other));
     let opened = run_until_settled(&mut screen, &mut receiver, opening).await;
     if let Some(opened) = opened {
         screen.handle_ui(opened);
@@ -1849,7 +1815,8 @@ async fn a_command_the_holder_answers_keeps_the_screen_busy_until_its_done() {
 
 /// While a turn runs, a command the holder answers is asked of the session, which refuses what
 /// waits for it to be idle, and a change of session or an invocation is refused as it is typed;
-/// while the holder owes the screen an answer, every one of them is.
+/// while the holder owes the screen an answer, every one of them is. A command the screen
+/// answers is refused in neither.
 #[tokio::test]
 async fn a_turn_in_flight_refuses_a_switch_and_an_invocation_as_typed_and_nothing_else() {
     let (_root, mut held, snapshot, sandbox, _receiver, sender) = held_for_test().await;
@@ -1862,10 +1829,16 @@ async fn a_turn_in_flight_refuses_a_switch_and_an_invocation_as_typed_and_nothin
         sender,
         logs,
     );
-    let command = |line: &str| {
+    let answered_by = |line: &str, answerer| {
         let command = parse_slash_command(line).expect("a command");
-        assert_eq!(command.answered_by(), Answerer::Host, "{line}");
+        assert_eq!(command.answered_by(), answerer, "{line}");
         command
+    };
+    let command = |line: &str| answered_by(line, Answerer::Host);
+    let answered_here = ["/help", "/log", "/session", "/approvals on", "/task"];
+    let is_refused_here = |screen: &Screen<'_>, line: &str| {
+        let command = answered_by(line, Answerer::Screen);
+        screen.refusal_now(&command, line).is_some()
     };
     let asked = [
         "/status",
@@ -1874,24 +1847,31 @@ async fn a_turn_in_flight_refuses_a_switch_and_an_invocation_as_typed_and_nothin
         "/rewind",
         "/compact",
         "/export",
-        "/remove other",
         "/cd /",
         "/profile other",
     ];
-    let held_back = ["/resume other", "/fork", "/skill demo", "/mcp stub:greet"];
+    let held_back = ["/fork", "/skill demo", "/mcp stub:greet"];
+    let is_refused =
+        |screen: &Screen<'_>, line: &str| screen.refusal_now(&command(line), line).is_some();
     for line in asked.iter().chain(&held_back) {
-        assert!(!screen.is_refused_now(&command(line)), "idle: {line}");
+        assert!(!is_refused(&screen, line), "idle: {line}");
     }
     screen.waits.started(Uuid::new_v4());
     for line in asked {
-        assert!(!screen.is_refused_now(&command(line)), "mid-turn: {line}");
+        assert!(!is_refused(&screen, line), "mid-turn: {line}");
     }
     for line in held_back {
-        assert!(screen.is_refused_now(&command(line)), "mid-turn: {line}");
+        assert!(is_refused(&screen, line), "mid-turn: {line}");
+    }
+    for line in answered_here {
+        assert!(!is_refused_here(&screen, line), "mid-turn: {line}");
     }
     screen.waits.asked();
     for line in asked.iter().chain(&held_back) {
-        assert!(screen.is_refused_now(&command(line)), "owed a Done: {line}");
+        assert!(is_refused(&screen, line), "owed a Done: {line}");
+    }
+    for line in answered_here {
+        assert!(!is_refused_here(&screen, line), "owed a Done: {line}");
     }
 }
 
@@ -1962,21 +1942,22 @@ fn panel_shows(screen: &mut Screen<'_>) -> String {
         .collect()
 }
 
-/// The choice the cursor of the `/pin` picker open on `screen` is on; none with no such picker.
-fn pin_picked(screen: &Screen<'_>) -> Option<usize> {
+/// The choice the cursor of the `/approvals` picker open on `screen` is on; none with no such
+/// picker.
+fn approvals_picked(screen: &Screen<'_>) -> Option<usize> {
     match &screen.overlay {
         Some(Overlay::Panel {
             panel,
-            kind: PanelKind::Pin,
+            kind: PanelKind::Approvals,
         }) => panel.picked(),
         _ => None,
     }
 }
 
-/// `/pin` with a word sets the pin of the session held and says so, and a bare `/pin` is a picker
-/// whose cursor is on the pin as it stands; any other word is refused in `/approvals`'s sentence.
+/// A bare `/approvals` is a picker whose cursor is on the switch as it stands, and a word that
+/// is neither on nor off is refused.
 #[tokio::test]
-async fn a_pin_is_set_and_said_and_its_picker_opens_on_the_pin() {
+async fn the_approvals_picker_opens_on_the_switch_as_it_stands() {
     let (_root, mut held, snapshot, sandbox, mut receiver, sender) = held_on_for_test(true).await;
     let logs = meka_host::relay::RELAY.attach_screen(8);
     let mut screen = screen_for_test(
@@ -1988,51 +1969,39 @@ async fn a_pin_is_set_and_said_and_its_picker_opens_on_the_pin() {
         logs,
     );
     screen
-        .answer_locally(SlashCommand::Pin(Some("maybe".to_string())))
+        .answer_locally(SlashCommand::Approvals(Some("maybe".to_string())))
         .await;
     let shown = panel_shows(&mut screen);
     assert!(
-        shown.contains("'maybe' is not a setting: `/pin` takes on or off"),
+        shown.contains("'maybe' is not a setting: `/approvals` takes on or off"),
         "{shown}"
     );
     screen.close_overlay();
-    screen.answer_locally(SlashCommand::Pin(None)).await;
-    assert_eq!(pin_picked(&screen), Some(1), "off, as the pin stands");
+    screen.answer_locally(SlashCommand::Approvals(None)).await;
+    assert_eq!(
+        approvals_picked(&screen),
+        Some(1),
+        "off, as the switch stands"
+    );
     screen.close_overlay();
     screen
-        .answer_locally(SlashCommand::Pin(Some("on".to_string())))
+        .answer_locally(SlashCommand::Approvals(Some("on".to_string())))
         .await;
     loop {
-        let event = receiver.recv().await.expect("the pin is answered");
+        let event = receiver.recv().await.expect("the switch is answered");
         let answered = matches!(event, UiEvent::Posted(Posted::Item(_) | Posted::Reply(_)));
         screen.handle_ui(event);
         if answered {
             break;
         }
     }
-    assert_eq!(drawn_with(&screen, "Pin set to: on"), 1);
-    screen.answer_locally(SlashCommand::Pin(None)).await;
-    assert_eq!(pin_picked(&screen), Some(0), "on, as the pin now stands");
-}
-
-/// A pin asked of a session with no row yet is refused as a title is.
-#[tokio::test]
-async fn a_pin_before_the_session_has_a_row_is_refused_as_a_title_is() {
-    let (_root, mut held, snapshot, sandbox, _receiver, sender) = held_for_test().await;
-    let logs = meka_host::relay::RELAY.attach_screen(8);
-    let mut screen = screen_for_test(
-        &mut held,
-        snapshot,
-        sandbox,
-        receiver_for_test(),
-        sender,
-        logs,
+    assert_eq!(drawn_with(&screen, "Approvals set to: on"), 1);
+    screen.answer_locally(SlashCommand::Approvals(None)).await;
+    assert_eq!(
+        approvals_picked(&screen),
+        Some(0),
+        "on, as the switch now stands"
     );
-    screen
-        .answer_locally(SlashCommand::Pin(Some("on".to_string())))
-        .await;
-    let shown = panel_shows(&mut screen);
-    assert!(shown.contains("No active session yet"), "{shown}");
 }
 
 /// What the holder answers `/import` with, `file` read from `directory`: the words of each reply
@@ -2043,23 +2012,7 @@ async fn import_answered(
     directory: &Path,
     file: Option<&str>,
 ) -> Vec<String> {
-    holder_says(
-        held,
-        sender,
-        directory,
-        SlashCommand::Import(file.map(str::to_string)),
-    )
-    .await
-}
-
-/// What the holder answers `command` with on the session `held`, whose directory is `directory`:
-/// the words of each reply and each note.
-async fn holder_says(
-    held: &Held,
-    sender: &UiSender,
-    directory: &Path,
-    command: SlashCommand,
-) -> Vec<String> {
+    let command = SlashCommand::Import(file.map(str::to_string));
     super::super::commands::answer(command, super::super::commands::Asking {
         runtime: held.runtime().clone(),
         session: held.session().clone(),
@@ -2078,60 +2031,6 @@ async fn holder_says(
         _ => panic!("a command replies or notes"),
     })
     .collect()
-}
-
-/// `/remove <session>` removes another stored session, named by a prefix, says so with its whole
-/// id, and leaves the screen on its session. The session on screen is refused, by its whole id and
-/// by a prefix, and stays stored; an unknown prefix is refused as `/resume` refuses it, and a bare
-/// `/remove` says what it takes.
-#[tokio::test]
-async fn a_remove_takes_another_session_and_refuses_the_one_on_screen() {
-    let (root, held, _snapshot, _sandbox, _receiver, sender) = held_on_for_test(true).await;
-    let session = held.session().id().expect("a stored session");
-    let other = held
-        .runtime()
-        .store_for_test()
-        .create_session(None, "mock".to_string())
-        .await
-        .expect("another session");
-    let says = async |words: Option<String>| {
-        holder_says(&held, &sender, root.path(), SlashCommand::Remove(words)).await
-    };
-    let prefix = |id: Uuid| id.to_string()[..8].to_string();
-
-    assert_eq!(says(None).await, ["/remove takes a session"]);
-    let unknown = held
-        .runtime()
-        .resolve("zzzz")
-        .await
-        .expect_err("no session matches");
-    assert_eq!(says(Some("zzzz".to_string())).await, [
-        super::super::held::refusal(&unknown, "/resume").expect("a refusal said")
-    ]);
-    for own in [session.to_string(), prefix(session)] {
-        assert_eq!(
-            says(Some(own.clone())).await,
-            ["Cannot remove the active session"],
-            "{own}"
-        );
-    }
-    held.runtime()
-        .catalog()
-        .show(session)
-        .await
-        .expect("the session on screen is stored still");
-
-    assert_eq!(says(Some(prefix(other))).await, [format!(
-        "Removed session {other}"
-    )]);
-    assert!(
-        matches!(
-            held.runtime().catalog().show(other).await,
-            Err(meka_base::error::MekaError::SessionNotFound(id)) if id == other
-        ),
-        "the other session's row is gone"
-    );
-    assert_eq!(held.session().id(), Some(session), "the screen stays");
 }
 
 /// `/import <file>` reads the archive from the session's directory and imports it, saying how
@@ -2198,8 +2097,8 @@ async fn an_import_says_what_it_wrote_and_a_bad_file_is_refused_in_the_shell_s_w
     let said = answered(Some("archive.json")).await;
     let root_id = said
         .first()
-        .and_then(|said| said.strip_prefix("Imported 1 session(s); resume the root with `/resume "))
-        .and_then(|rest| rest.strip_suffix('`'))
+        .and_then(|said| said.strip_prefix("Imported 1 session(s); resume the root, "))
+        .and_then(|rest| rest.strip_suffix(", from `/session`"))
         .and_then(|id| Uuid::parse_str(id).ok());
     let Some(root_id) = root_id else {
         panic!("the import says what it wrote: {said:?}");
@@ -2305,4 +2204,1380 @@ async fn an_image_is_refused_as_it_is_attached_only_when_the_profile_reads_none(
     screen.record.profile.reads_images = None;
     screen.attach_image(ImageOrigin::File(shot), "shot.png".to_string());
     assert!(screen.composer.is_reading(), "attached, its read under way");
+}
+
+/// A stored session titled `title`, for the sessions screen to list, changed by `sql` where the
+/// test needs more of it than a title; `{id}` in `sql` stands for its id.
+async fn listed_session(store: &meka_store::Store, title: &str, sql: &str) -> Uuid {
+    let id = store
+        .create_session(None, "mock".to_string())
+        .await
+        .expect("a session");
+    store
+        .update_session(id, meka_store::SessionPatch {
+            title: Some(Some(title.to_string())),
+            ..meka_store::SessionPatch::default()
+        })
+        .await
+        .expect("titled");
+    if !sql.is_empty() {
+        store
+            .run_sql_for_test(&sql.replace("{id}", &id.to_string()))
+            .await;
+    }
+    id
+}
+
+/// The rows the whole screen draws on a terminal 100 columns by 20 rows, each without the blanks
+/// it ends in.
+fn screen_rows(screen: &mut Screen<'_>) -> Vec<String> {
+    let mut terminal =
+        ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 20)).expect("a terminal");
+    terminal
+        .draw(|frame| screen.draw(frame))
+        .expect("the screen is drawn");
+    crate::tests::rows_of(&terminal)
+}
+
+/// Hand `screen` what reaches its channel up to the first event `is_awaited` says is the one
+/// waited for, that one included. An event that never comes fails the test rather than holding
+/// it: the bound is far past what any answer takes.
+async fn pump_through(
+    screen: &mut Screen<'_>,
+    receiver: &mut tokio::sync::mpsc::UnboundedReceiver<UiEvent>,
+    is_awaited: fn(&UiEvent) -> bool,
+) {
+    loop {
+        let event = tokio::time::timeout(Duration::from_secs(60), receiver.recv())
+            .await
+            .expect("the screen is answered")
+            .expect("the screen's channel");
+        let awaited = is_awaited(&event);
+        screen.handle_ui(event);
+        if awaited {
+            return;
+        }
+    }
+}
+
+/// Open the sessions screen on `screen` and put its cursor on the first session listed: it opens
+/// on the session the screen is on, which every session listed after it here is newer than.
+async fn open_sessions_on_the_first(screen: &mut Screen<'_>) {
+    screen.open_sessions().await;
+    screen.act_on_sessions(SessionsAction::First);
+}
+
+/// The first row of the sessions screen open on `screen` once its cursor is on the first session
+/// listed: the heading of the first group, which counts the sessions the group holds.
+fn first_heading(screen: &mut Screen<'_>) -> String {
+    screen.act_on_sessions(SessionsAction::First);
+    screen_rows(screen).swap_remove(0)
+}
+
+/// Type `text` into the field of the sessions screen open on `screen`.
+fn type_into_sessions(screen: &mut Screen<'_>, text: &str) {
+    let Some(Overlay::Sessions(sessions)) = screen.overlay.as_mut() else {
+        panic!("the sessions screen is open");
+    };
+    for character in text.chars() {
+        sessions.type_key(KeyEvent::new(
+            KeyCode::Char(character),
+            crossterm::event::KeyModifiers::NONE,
+        ));
+    }
+}
+
+/// The sessions screen lists the stored sessions in the order the catalog lists them, which the
+/// rows the screen sorts for itself must agree with: the pinned by their pin, newest on top,
+/// whatever they were last changed; the rest by when they were last changed; a tie by the
+/// greater id.
+#[tokio::test]
+async fn the_sessions_screen_lists_the_sessions_in_the_catalog_s_order() {
+    let (_root, mut held, snapshot, sandbox, _receiver, sender) = held_on_for_test(true).await;
+    let store = held.runtime().store_for_test();
+    let changed = |at: &str| format!("UPDATE sessions SET updated_at = '{at}' WHERE id = '{{id}}'");
+    let pinned = |at: &str, changed: &str| {
+        format!(
+            "UPDATE sessions SET pinned_at = '{at}', updated_at = '{changed}' WHERE id = '{{id}}'"
+        )
+    };
+    let day = "2026-12-01T00:00:00.000000000+00:00";
+    for (title, sql) in [
+        ("tied one", changed(day)),
+        ("tied two", changed(day)),
+        ("tied three", changed(day)),
+        ("oldest", changed("2026-11-01T00:00:00.000000000+00:00")),
+        ("newest", changed("2026-12-20T00:00:00.000000000+00:00")),
+        (
+            "pinned early, changed late",
+            pinned(
+                "2026-12-02T00:00:00.000000000+00:00",
+                "2026-12-24T00:00:00.000000000+00:00",
+            ),
+        ),
+        (
+            "pinned late, changed early",
+            pinned(
+                "2026-12-03T00:00:00.000000000+00:00",
+                "2026-10-01T00:00:00.000000000+00:00",
+            ),
+        ),
+    ] {
+        listed_session(&store, title, &sql).await;
+    }
+    let catalog_s: Vec<String> = held
+        .runtime()
+        .catalog()
+        .list(Default::default(), Default::default())
+        .await
+        .expect("the listing")
+        .sessions
+        .into_iter()
+        .filter_map(|listed| listed.record.row)
+        .map(|row| row.title)
+        .collect();
+    assert_eq!(catalog_s.len(), 8, "{catalog_s:?}");
+    assert_eq!(catalog_s[0], "pinned late, changed early", "{catalog_s:?}");
+
+    let logs = meka_host::relay::RELAY.attach_screen(8);
+    let mut screen = screen_for_test(
+        &mut held,
+        snapshot,
+        sandbox,
+        receiver_for_test(),
+        sender,
+        logs,
+    );
+    screen.open_sessions().await;
+    let shown = screen_rows(&mut screen);
+    assert_eq!(shown[0], " Pinned  2", "{shown:#?}");
+    assert_eq!(shown[3], " No project  6", "{shown:#?}");
+    // A session's row is its mark and its title, three columns in, then its facts two columns on.
+    let titles: Vec<String> = shown
+        .iter()
+        .take(10)
+        .filter(|row| !row.starts_with(" Pinned") && !row.starts_with(" No project"))
+        .map(|row| row.chars().skip(3).collect::<String>())
+        .filter_map(|row| row.split("  ").next().map(str::to_string))
+        .collect();
+    assert_eq!(titles, catalog_s, "{shown:#?}");
+    assert!(
+        shown[4].starts_with(" ● SAID_BEFORE"),
+        "the session the screen is on is listed and marked: {shown:#?}"
+    );
+}
+
+/// The sessions screen renames, pins and removes a session through the catalog, and lists it as
+/// the catalog has it after each: the title on its row, the session among the pinned, and no row
+/// once it is gone, when the store holds it no more either.
+#[tokio::test]
+async fn the_sessions_screen_renames_pins_and_removes_through_the_catalog() {
+    let (_root, mut held, snapshot, sandbox, mut receiver, sender) = held_on_for_test(true).await;
+    let store = held.runtime().store_for_test();
+    let other = listed_session(&store, "the other", "").await;
+    let logs = meka_host::relay::RELAY.attach_screen(8);
+    let mut screen = screen_for_test(
+        &mut held,
+        snapshot,
+        sandbox,
+        receiver_for_test(),
+        sender,
+        logs,
+    );
+    screen.open_sessions().await;
+    assert_eq!(screen.focus(), Focus::Sessions);
+    let on_screen = screen.held.session().id().expect("a stored session");
+    let shown = screen_rows(&mut screen);
+    assert!(
+        shown[18].starts_with(&format!(" {on_screen} · ")),
+        "the cursor opens on the session the screen is on: {shown:#?}"
+    );
+    screen.act_on_sessions(SessionsAction::First);
+    let shown = screen_rows(&mut screen);
+    assert!(shown[18].starts_with(&format!(" {other} · ")), "{shown:#?}");
+
+    screen.act_on_sessions(SessionsAction::Rename);
+    assert_eq!(screen.focus(), Focus::SessionsTitle);
+    type_into_sessions(&mut screen, " renamed");
+    screen.act_on_sessions(SessionsAction::SaveTitle);
+    pump_through(&mut screen, &mut receiver, |event| {
+        matches!(event, UiEvent::SessionChanged(_))
+    })
+    .await;
+    let shown = screen_rows(&mut screen);
+    assert!(shown[1].starts_with("   the other renamed  "), "{shown:#?}");
+    let titled = |store: meka_store::Store| async move {
+        store
+            .session_info(other)
+            .await
+            .expect("the row is read")
+            .map(|row| (row.title, row.pinned_at.is_some()))
+    };
+    assert_eq!(
+        titled(store.clone()).await,
+        Some(("the other renamed".to_string(), false))
+    );
+
+    screen.act_on_sessions(SessionsAction::Pin);
+    pump_through(&mut screen, &mut receiver, |event| {
+        matches!(event, UiEvent::SessionChanged(_))
+    })
+    .await;
+    let shown = screen_rows(&mut screen);
+    assert_eq!(shown[0], " Pinned  1", "{shown:#?}");
+    assert!(shown[1].starts_with("   the other renamed  "), "{shown:#?}");
+    assert_eq!(
+        titled(store.clone()).await,
+        Some(("the other renamed".to_string(), true))
+    );
+
+    // The cursor went on to the session the screen is on.
+    screen.act_on_sessions(SessionsAction::First);
+    screen.act_on_sessions(SessionsAction::Remove);
+    assert_eq!(screen.focus(), Focus::SessionsQuestion);
+    screen.act_on_sessions(SessionsAction::Confirm);
+    pump_through(&mut screen, &mut receiver, |event| {
+        matches!(event, UiEvent::SessionsRemoved { .. })
+    })
+    .await;
+    let shown = screen_rows(&mut screen);
+    assert_eq!(shown[0], " No project  1", "{shown:#?}");
+    assert!(shown[1].starts_with(" ● SAID_BEFORE"), "{shown:#?}");
+    assert_eq!(titled(store).await, None, "the store holds it no more");
+}
+
+/// The sessions screen reads the listing a page at a time, each asked as the one before lands,
+/// so a store with more sessions than a page holds is listed whole; a page that lands for a
+/// sessions screen since closed is dropped, and never lists its sessions on the one open now.
+#[tokio::test]
+async fn the_sessions_screen_reads_every_page_and_drops_one_read_for_one_since_closed() {
+    let (_root, mut held, snapshot, sandbox, mut receiver, sender) = held_on_for_test(true).await;
+    let store = held.runtime().store_for_test();
+    for _ in 0..SESSIONS_PAGE_ROWS {
+        store
+            .create_session(None, "mock".to_string())
+            .await
+            .expect("a session");
+    }
+    let gone = listed_session(&store, "read before it went", "").await;
+    let stale = held
+        .runtime()
+        .catalog()
+        .list(Default::default(), Default::default())
+        .await
+        .expect("the listing");
+    let stale = || meka_runtime::catalog::SessionPage {
+        sessions: stale
+            .sessions
+            .iter()
+            .filter(|listed| listed.record.id() == Some(gone))
+            .cloned()
+            .collect(),
+        next: None,
+    };
+    held.runtime()
+        .catalog()
+        .delete(gone)
+        .await
+        .expect("the session is removed");
+
+    let logs = meka_host::relay::RELAY.attach_screen(8);
+    let mut screen = screen_for_test(
+        &mut held,
+        snapshot,
+        sandbox,
+        receiver_for_test(),
+        sender,
+        logs,
+    );
+    screen.open_sessions().await;
+    let shown = screen_rows(&mut screen);
+    assert_eq!(
+        shown[0],
+        format!(" No project  {SESSIONS_PAGE_ROWS}"),
+        "the first page alone: {shown:#?}"
+    );
+    pump_through(&mut screen, &mut receiver, |event| {
+        matches!(event, UiEvent::SessionsPage { .. })
+    })
+    .await;
+    let on_screen = screen.held.session().id().expect("a stored session");
+    let shown = screen_rows(&mut screen);
+    assert!(
+        shown[18].starts_with(&format!(" {on_screen} · ")),
+        "the cursor goes to the session the screen is on once a page lists it: {shown:#?}"
+    );
+    let whole = format!(" No project  {}", SESSIONS_PAGE_ROWS + 1);
+    assert_eq!(first_heading(&mut screen), whole);
+
+    let closed = screen.sessions_generation;
+    screen.close_overlay();
+    screen.open_sessions().await;
+    pump_through(&mut screen, &mut receiver, |event| {
+        matches!(event, UiEvent::SessionsPage { .. })
+    })
+    .await;
+    screen.handle_ui(UiEvent::SessionsPage {
+        generation: closed,
+        page: Ok(stale()),
+    });
+    assert_eq!(
+        first_heading(&mut screen),
+        whole,
+        "a page for the sessions screen closed is dropped"
+    );
+    screen.handle_ui(UiEvent::SessionsPage {
+        generation: screen.sessions_generation,
+        page: Ok(stale()),
+    });
+    assert_eq!(
+        first_heading(&mut screen),
+        format!(" No project  {}", SESSIONS_PAGE_ROWS + 2),
+        "one for the sessions screen open is taken"
+    );
+    screen.handle_ui(UiEvent::SessionsPage {
+        generation: screen.sessions_generation,
+        page: Err(meka_base::error::MekaError::Usage(
+            "the store went away".to_string(),
+        )),
+    });
+    let shown = screen_rows(&mut screen);
+    assert_eq!(
+        shown[18], " Failed to list sessions: the store went away",
+        "a page that fails to read is said, the pages read staying listed: {shown:#?}"
+    );
+}
+
+/// A store with no session to list opens no sessions screen, and one whose listing fails says
+/// why: either way the answer is a panel over the screen as it was.
+#[tokio::test]
+async fn a_listing_with_nothing_to_show_is_said_in_a_panel() {
+    let (_root, mut held, snapshot, sandbox, _receiver, sender) = held_for_test().await;
+    let store = held.runtime().store_for_test();
+    let logs = meka_host::relay::RELAY.attach_screen(8);
+    let mut screen = screen_for_test(
+        &mut held,
+        snapshot,
+        sandbox,
+        receiver_for_test(),
+        sender,
+        logs,
+    );
+    screen.open_sessions().await;
+    let shown = panel_shows(&mut screen);
+    assert!(shown.trim_start().starts_with("No sessions  "), "{shown}");
+    screen.close_overlay();
+    store
+        .run_sql_for_test("ALTER TABLE sessions RENAME COLUMN pinned_at TO pinned_once")
+        .await;
+    screen.open_sessions().await;
+    let shown = panel_shows(&mut screen);
+    assert!(shown.contains("Failed to list sessions: "), "{shown}");
+}
+
+/// Why a removal was refused is said on the sessions screen, the session staying listed and
+/// taking keys again, and in a panel when the sessions screen has closed before the answer.
+/// Several refused are counted, with what refused the first.
+#[tokio::test]
+async fn a_removal_refused_is_said_where_the_person_is_looking() {
+    let (_root, mut held, snapshot, sandbox, mut receiver, sender) = held_on_for_test(true).await;
+    let store = held.runtime().store_for_test();
+    listed_session(&store, "kept by the store", "").await;
+    listed_session(&store, "kept as well", "").await;
+    for (title, reason) in [
+        ("kept as well", "refused by the test"),
+        ("kept by the store", "refused for another reason"),
+    ] {
+        store
+            .run_sql_for_test(&format!(
+                "CREATE TRIGGER \"refuse {title}\" BEFORE DELETE ON sessions \
+                 WHEN OLD.title = '{title}' BEGIN SELECT RAISE(ABORT, '{reason}'); END"
+            ))
+            .await;
+    }
+    let logs = meka_host::relay::RELAY.attach_screen(8);
+    let mut screen = screen_for_test(
+        &mut held,
+        snapshot,
+        sandbox,
+        receiver_for_test(),
+        sender,
+        logs,
+    );
+    let removed: fn(&UiEvent) -> bool = |event| matches!(event, UiEvent::SessionsRemoved { .. });
+    open_sessions_on_the_first(&mut screen).await;
+    screen.act_on_sessions(SessionsAction::Remove);
+    screen.act_on_sessions(SessionsAction::Confirm);
+    assert_eq!(screen.removing.len(), 1, "the removal is under way");
+    pump_through(&mut screen, &mut receiver, removed).await;
+    assert!(screen.removing.is_empty(), "and answered");
+    let shown = screen_rows(&mut screen);
+    assert!(shown[1].starts_with("   kept as well"), "{shown:#?}");
+    assert!(
+        shown[18].starts_with(" Database error: ") && shown[18].contains("refused by the test"),
+        "{shown:#?}"
+    );
+
+    for action in [
+        SessionsAction::Mark,
+        SessionsAction::Mark,
+        SessionsAction::Remove,
+        SessionsAction::Confirm,
+    ] {
+        screen.act_on_sessions(action);
+    }
+    pump_through(&mut screen, &mut receiver, removed).await;
+    let shown = screen_rows(&mut screen);
+    assert!(
+        shown[18].starts_with(" 2 sessions not removed: database error: ")
+            && shown[18].contains("refused by the test"),
+        "what refused the first of them: {shown:#?}"
+    );
+    assert!(shown[2].starts_with("   kept by the store"), "{shown:#?}");
+
+    screen.act_on_sessions(SessionsAction::First);
+    screen.act_on_sessions(SessionsAction::Remove);
+    screen.act_on_sessions(SessionsAction::Confirm);
+    screen.close_overlay();
+    pump_through(&mut screen, &mut receiver, removed).await;
+    let shown = panel_shows(&mut screen);
+    assert!(shown.contains("refused by the test"), "{shown}");
+}
+
+/// A removal outlasts the sessions screen that asked for it, so what is being removed is the
+/// screen's to know: until the catalog has answered, a sessions screen opened meanwhile gives
+/// those sessions no key, Enter among them, since a resume would land on a session about to go.
+#[tokio::test]
+async fn a_session_being_removed_takes_no_key_on_a_sessions_screen_opened_meanwhile() {
+    let (_root, mut held, snapshot, sandbox, _receiver, sender) = held_on_for_test(true).await;
+    let store = held.runtime().store_for_test();
+    let going = listed_session(&store, "on its way out", "").await;
+    let logs = meka_host::relay::RELAY.attach_screen(8);
+    let mut screen = screen_for_test(
+        &mut held,
+        snapshot,
+        sandbox,
+        receiver_for_test(),
+        sender,
+        logs,
+    );
+    screen.removing.insert(going);
+    open_sessions_on_the_first(&mut screen).await;
+    for action in [
+        SessionsAction::Rename,
+        SessionsAction::Mark,
+        SessionsAction::Remove,
+    ] {
+        screen.act_on_sessions(action);
+        assert_eq!(screen.focus(), Focus::Sessions, "{action:?}");
+    }
+    screen.act_on_sessions(SessionsAction::Accept);
+    assert!(screen.switching.is_none(), "nor is it resumed");
+    let shown = screen_rows(&mut screen);
+    assert!(shown[1].starts_with("   on its way out"), "{shown:#?}");
+    assert!(
+        shown[19].starts_with(" 1 being removed  Enter resume · "),
+        "{shown:#?}"
+    );
+}
+
+/// A session removed behind the sessions screen's back, by another process, is gone all the
+/// same: removing it takes it off the list and says nothing.
+#[tokio::test]
+async fn a_session_already_gone_leaves_the_list_without_a_word() {
+    let (_root, mut held, snapshot, sandbox, mut receiver, sender) = held_on_for_test(true).await;
+    let store = held.runtime().store_for_test();
+    let gone = listed_session(&store, "gone meanwhile", "").await;
+    let logs = meka_host::relay::RELAY.attach_screen(8);
+    let mut screen = screen_for_test(
+        &mut held,
+        snapshot,
+        sandbox,
+        receiver_for_test(),
+        sender,
+        logs,
+    );
+    open_sessions_on_the_first(&mut screen).await;
+    screen
+        .held
+        .runtime()
+        .catalog()
+        .delete(gone)
+        .await
+        .expect("removed elsewhere");
+    screen.act_on_sessions(SessionsAction::Remove);
+    screen.act_on_sessions(SessionsAction::Confirm);
+    pump_through(&mut screen, &mut receiver, |event| {
+        matches!(event, UiEvent::SessionsRemoved { .. })
+    })
+    .await;
+    let shown = screen_rows(&mut screen);
+    assert_eq!(shown[0], " No project  1", "{shown:#?}");
+    assert!(
+        shown[18].starts_with(&format!(" {} · ", screen.held.session().id().expect("id"))),
+        "the row above the keys says the picked session's facts, and no refusal: {shown:#?}"
+    );
+}
+
+/// What reaches the screen while the sessions screen is open reaches the sessions screen: a
+/// paste lands in its field, a click and the wheel move its cursor, and a picker that lands late
+/// is said on its row, as an answer is, and does not take its place.
+#[tokio::test]
+async fn the_sessions_screen_takes_the_paste_the_pointer_and_what_lands_late() {
+    let (_root, mut held, snapshot, sandbox, _receiver, sender) = held_on_for_test(true).await;
+    let store = held.runtime().store_for_test();
+    let older = listed_session(&store, "older", "").await;
+    let newer = listed_session(&store, "newer", "").await;
+    let logs = meka_host::relay::RELAY.attach_screen(8);
+    let mut screen = screen_for_test(
+        &mut held,
+        snapshot,
+        sandbox,
+        receiver_for_test(),
+        sender,
+        logs,
+    );
+    screen.open_sessions().await;
+    // A click is mapped through the list as it was last drawn.
+    screen_rows(&mut screen);
+    screen.handle_mouse(MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: 6,
+        row: 2,
+        modifiers: crossterm::event::KeyModifiers::NONE,
+    });
+    let shown = screen_rows(&mut screen);
+    assert!(shown[2].starts_with("   older"), "{shown:#?}");
+    assert!(
+        shown[18].starts_with(&format!(" {older} · ")),
+        "the cursor is on the row clicked: {shown:#?}"
+    );
+    // Three rows a notch, as far as the list goes.
+    let on_screen = screen.held.session().id().expect("a stored session");
+    for (kind, lands_on) in [
+        (MouseEventKind::ScrollUp, newer),
+        (MouseEventKind::ScrollDown, on_screen),
+        (MouseEventKind::ScrollUp, newer),
+    ] {
+        screen.handle_mouse(MouseEvent {
+            kind,
+            column: 6,
+            row: 2,
+            modifiers: crossterm::event::KeyModifiers::NONE,
+        });
+        let shown = screen_rows(&mut screen);
+        assert!(
+            shown[18].starts_with(&format!(" {lands_on} · ")),
+            "the wheel moves the cursor its way: {kind:?} {shown:#?}"
+        );
+    }
+    screen.handle_ui(UiEvent::McpServers(vec![channel::McpServerRow {
+        name: "exa".to_string(),
+        state: "connected".to_string(),
+    }]));
+    let shown = screen_rows(&mut screen);
+    assert_eq!(shown[18], " MCP servers: exa (connected)", "{shown:#?}");
+    assert!(shown[1].starts_with("   newer"), "{shown:#?}");
+
+    screen.act_on_sessions(SessionsAction::Filter);
+    screen.paste("new\ner".to_string());
+    let shown = screen_rows(&mut screen);
+    assert_eq!(shown[19], " /new er  Enter resume · Esc stop filtering");
+}
+
+/// Enter on the sessions screen asks for the resume, and the sessions screen stays until the
+/// screen has moved: a resume refused, as one is while a turn runs, is said on it, with its marks
+/// and its place kept.
+#[tokio::test]
+async fn a_resume_refused_is_said_on_the_sessions_screen_which_stays() {
+    let (_root, mut held, snapshot, sandbox, _receiver, sender) = held_on_for_test(true).await;
+    let store = held.runtime().store_for_test();
+    listed_session(&store, "the other", "").await;
+    let logs = meka_host::relay::RELAY.attach_screen(8);
+    let mut screen = screen_for_test(
+        &mut held,
+        snapshot,
+        sandbox,
+        receiver_for_test(),
+        sender,
+        logs,
+    );
+    open_sessions_on_the_first(&mut screen).await;
+    screen.waits.started(Uuid::new_v4());
+    screen.act_on_sessions(SessionsAction::Accept);
+    assert!(screen.switching.is_none(), "no switch is asked");
+    let shown = screen_rows(&mut screen);
+    assert!(shown[1].starts_with("   the other"), "{shown:#?}");
+    assert_eq!(
+        shown[18], " Cannot resume a session while a turn is running",
+        "{shown:#?}"
+    );
+}
+
+/// The session the screen is on is removed once the screen is off it: `y` moves the screen to a
+/// new session, as a run that names none opens on, and the sessions screen stays open, no session
+/// of its list the one the screen is on. The session left then leaves the list and the store, as
+/// the one marked with it does, and the transcript is the new session's: the banner alone.
+#[tokio::test]
+async fn removing_the_session_the_screen_is_on_moves_the_screen_to_a_new_one_first() {
+    let (_root, mut held, snapshot, sandbox, mut receiver, sender) = held_on_for_test(true).await;
+    let store = held.runtime().store_for_test();
+    let other = listed_session(&store, "the other", "").await;
+    let kept = listed_session(&store, "kept", "").await;
+    let logs = meka_host::relay::RELAY.attach_screen(8);
+    let mut screen = screen_for_test(
+        &mut held,
+        snapshot,
+        sandbox,
+        receiver_for_test(),
+        sender,
+        logs,
+    );
+    let removed: fn(&UiEvent) -> bool = |event| matches!(event, UiEvent::SessionsRemoved { .. });
+    // The sessions screen opens on the session the screen is on, the last listed: marked, then
+    // the one above it.
+    screen.open_sessions().await;
+    let on_screen = screen.held.session().id().expect("a stored session");
+    for action in [
+        SessionsAction::Mark,
+        SessionsAction::Previous,
+        SessionsAction::Mark,
+        SessionsAction::Remove,
+    ] {
+        screen.act_on_sessions(action);
+    }
+    assert_eq!(screen.focus(), Focus::SessionsQuestion);
+    screen.act_on_sessions(SessionsAction::Confirm);
+    assert_eq!(screen.switching, Some(SwitchTo::Remove));
+    assert!(
+        !screen.removing.contains(&on_screen),
+        "its removal is not asked while the screen is on it"
+    );
+    // The other's removal, and the removal of the session left, asked once the screen has moved.
+    pump_through(&mut screen, &mut receiver, removed).await;
+    pump_through(&mut screen, &mut receiver, removed).await;
+    assert_eq!(screen.held.session().id(), None, "a session with no row");
+    assert!(screen.switching.is_none() && screen.removing.is_empty());
+    let shown = screen_rows(&mut screen);
+    assert_eq!(shown[0], " No project  1", "{shown:#?}");
+    assert!(
+        shown[1].starts_with("   kept  "),
+        "the sessions screen stays, on no session of its list: {shown:#?}"
+    );
+    for (id, stays) in [(on_screen, false), (other, false), (kept, true)] {
+        let stored = store.session_info(id).await.expect("the row is read");
+        assert_eq!(stored.is_some(), stays, "{id}");
+    }
+    screen.close_overlay();
+    let shown = screen_rows(&mut screen);
+    assert!(
+        !shown.iter().any(|row| row.contains("SAID_BEFORE")),
+        "{shown:#?}"
+    );
+    assert!(
+        shown[1].starts_with("  Meka v"),
+        "a session with nothing in it opens on the banner, as at launch: {shown:#?}"
+    );
+}
+
+/// The removal of the session the screen is on is refused while a turn runs, as a resume is, and
+/// said on the sessions screen: the session stays, the screen on it, and the one marked with it
+/// goes all the same.
+#[tokio::test]
+async fn the_session_the_screen_is_on_is_not_removed_while_a_turn_runs() {
+    let (_root, mut held, snapshot, sandbox, mut receiver, sender) = held_on_for_test(true).await;
+    let store = held.runtime().store_for_test();
+    let other = listed_session(&store, "the other", "").await;
+    let logs = meka_host::relay::RELAY.attach_screen(8);
+    let mut screen = screen_for_test(
+        &mut held,
+        snapshot,
+        sandbox,
+        receiver_for_test(),
+        sender,
+        logs,
+    );
+    screen.open_sessions().await;
+    let on_screen = screen.held.session().id();
+    screen.waits.started(Uuid::new_v4());
+    for action in [
+        SessionsAction::Mark,
+        SessionsAction::Previous,
+        SessionsAction::Mark,
+        SessionsAction::Remove,
+        SessionsAction::Confirm,
+    ] {
+        screen.act_on_sessions(action);
+    }
+    assert!(screen.switching.is_none(), "no switch is asked");
+    pump_through(&mut screen, &mut receiver, |event| {
+        matches!(event, UiEvent::SessionsRemoved { .. })
+    })
+    .await;
+    let shown = screen_rows(&mut screen);
+    assert_eq!(shown[0], " No project  1", "{shown:#?}");
+    assert!(shown[1].starts_with(" ● SAID_BEFORE"), "{shown:#?}");
+    assert_eq!(
+        shown[18], " Cannot remove the active session while a turn is running",
+        "{shown:#?}"
+    );
+    assert_eq!(screen.held.session().id(), on_screen);
+    let stored = store.session_info(other).await.expect("the row is read");
+    assert!(stored.is_none(), "the other is removed");
+}
+
+/// A session the screen has left to be removed, which the store then keeps, is listed as any
+/// other is: the screen is on the new session, no row is marked as the one it is on, and why the
+/// session stayed is said.
+#[tokio::test]
+async fn a_session_left_that_the_store_keeps_is_listed_as_any_other() {
+    let (_root, mut held, snapshot, sandbox, mut receiver, sender) = held_on_for_test(true).await;
+    let store = held.runtime().store_for_test();
+    store
+        .run_sql_for_test(
+            "CREATE TRIGGER refuse_removals BEFORE DELETE ON sessions \
+             BEGIN SELECT RAISE(ABORT, 'refused by the test'); END",
+        )
+        .await;
+    let logs = meka_host::relay::RELAY.attach_screen(8);
+    let mut screen = screen_for_test(
+        &mut held,
+        snapshot,
+        sandbox,
+        receiver_for_test(),
+        sender,
+        logs,
+    );
+    screen.open_sessions().await;
+    let shown = screen_rows(&mut screen);
+    assert!(shown[1].starts_with(" ● SAID_BEFORE"), "{shown:#?}");
+    screen.act_on_sessions(SessionsAction::Remove);
+    screen.act_on_sessions(SessionsAction::Confirm);
+    pump_through(&mut screen, &mut receiver, |event| {
+        matches!(event, UiEvent::SessionsRemoved { .. })
+    })
+    .await;
+    assert_eq!(screen.held.session().id(), None, "the screen has moved");
+    let shown = screen_rows(&mut screen);
+    assert!(shown[1].starts_with("   SAID_BEFORE"), "{shown:#?}");
+    assert!(
+        shown[18].starts_with(" Database error: ") && shown[18].contains("refused by the test"),
+        "{shown:#?}"
+    );
+}
+
+/// A session another process removed since the sessions screen listed it leaves the list when a
+/// pin, a rename or a resume finds it gone, and the sessions screen says so without its id while
+/// the cursor is on it. Once the cursor has moved on, nothing says which session that was, so
+/// the runtime's own sentence names it. The sessions screen stays, and the screen on its session.
+#[tokio::test]
+async fn a_session_no_longer_stored_leaves_the_list_and_is_said_so() {
+    let (_root, mut held, snapshot, sandbox, mut receiver, sender) = held_on_for_test(true).await;
+    let store = held.runtime().store_for_test();
+    let mut listed = Vec::new();
+    for title in ["resumed", "renamed", "pinned", "pinned and left"] {
+        listed.push(listed_session(&store, title, "").await);
+    }
+    let left = listed[3];
+    let logs = meka_host::relay::RELAY.attach_screen(8);
+    let mut screen = screen_for_test(
+        &mut held,
+        snapshot,
+        sandbox,
+        receiver_for_test(),
+        sender,
+        logs,
+    );
+    open_sessions_on_the_first(&mut screen).await;
+    let on_screen = screen.held.session().id();
+    for id in listed {
+        screen
+            .held
+            .runtime()
+            .catalog()
+            .delete(id)
+            .await
+            .expect("removed elsewhere");
+    }
+    let gone: fn(&UiEvent) -> bool = |event| matches!(event, UiEvent::Posted(Posted::Gone(_)));
+
+    // Pinned, and the cursor moved on before the answer.
+    screen.act_on_sessions(SessionsAction::Pin);
+    screen.act_on_sessions(SessionsAction::Next);
+    pump_through(&mut screen, &mut receiver, gone).await;
+    let shown = screen_rows(&mut screen);
+    assert_eq!(shown[0], " No project  4", "{shown:#?}");
+    assert_eq!(
+        shown[18],
+        format!(" Session '{left}' not found"),
+        "{shown:#?}"
+    );
+
+    screen.act_on_sessions(SessionsAction::First);
+    for (stay, actions) in [
+        (3, &[SessionsAction::Pin][..]),
+        (2, &[SessionsAction::Rename, SessionsAction::SaveTitle]),
+        (1, &[SessionsAction::Accept]),
+    ] {
+        for action in actions {
+            screen.act_on_sessions(*action);
+            if *action == SessionsAction::Rename {
+                type_into_sessions(&mut screen, " again");
+            }
+        }
+        pump_through(&mut screen, &mut receiver, gone).await;
+        let shown = screen_rows(&mut screen);
+        assert_eq!(
+            shown[0],
+            format!(" No project  {stay}"),
+            "{actions:?}: {shown:#?}"
+        );
+        assert_eq!(shown[18], " No longer stored", "{actions:?}: {shown:#?}");
+    }
+    // The resume's switch then ends on the session held, and what was said stands.
+    pump_through(&mut screen, &mut receiver, |event| {
+        matches!(event, UiEvent::Posted(Posted::SwitchEnded(None)))
+    })
+    .await;
+    let shown = screen_rows(&mut screen);
+    assert_eq!(shown[18], " No longer stored", "{shown:#?}");
+    assert!(matches!(screen.overlay, Some(Overlay::Sessions(_))));
+    assert!(screen.switching.is_none());
+    assert_eq!(screen.held.session().id(), on_screen);
+}
+
+/// What refuses a resume or a removal of a session another process holds is said without the id
+/// the session's row shows, alone while the cursor is on the one session asked about. Where the
+/// cursor has moved on, or several were asked about, the sessions that stay are counted ahead of
+/// it, one among them. The sessions held stay listed.
+#[tokio::test]
+async fn a_session_another_process_holds_is_refused_without_its_id() {
+    let (_root, mut held, snapshot, sandbox, mut receiver, sender) = held_on_for_test(true).await;
+    let store = held.runtime().store_for_test();
+    listed_session(&store, "free", "").await;
+    let one = listed_session(&store, "held elsewhere", "").await;
+    let two = listed_session(&store, "held as well", "").await;
+    // Held as another process holds them.
+    let _locks = [
+        store.lock_session(one).expect("locked"),
+        store.lock_session(two).expect("locked"),
+    ];
+    let logs = meka_host::relay::RELAY.attach_screen(8);
+    let mut screen = screen_for_test(
+        &mut held,
+        snapshot,
+        sandbox,
+        receiver_for_test(),
+        sender,
+        logs,
+    );
+    let removed: fn(&UiEvent) -> bool = |event| matches!(event, UiEvent::SessionsRemoved { .. });
+    open_sessions_on_the_first(&mut screen).await;
+    screen.act_on_sessions(SessionsAction::Accept);
+    pump_through(&mut screen, &mut receiver, |event| {
+        matches!(event, UiEvent::Posted(Posted::SwitchEnded(_)))
+    })
+    .await;
+    let shown = screen_rows(&mut screen);
+    assert_eq!(shown[18], " Open in another Meka process", "{shown:#?}");
+
+    screen.act_on_sessions(SessionsAction::Remove);
+    screen.act_on_sessions(SessionsAction::Confirm);
+    pump_through(&mut screen, &mut receiver, removed).await;
+    let shown = screen_rows(&mut screen);
+    assert_eq!(shown[18], " Open in another Meka process", "{shown:#?}");
+
+    // The cursor moves on before the answer.
+    for action in [
+        SessionsAction::Remove,
+        SessionsAction::Confirm,
+        SessionsAction::Next,
+    ] {
+        screen.act_on_sessions(action);
+    }
+    pump_through(&mut screen, &mut receiver, removed).await;
+    let shown = screen_rows(&mut screen);
+    assert_eq!(
+        shown[18], " 1 session not removed: open in another Meka process",
+        "{shown:#?}"
+    );
+
+    // Both held.
+    for action in [
+        SessionsAction::First,
+        SessionsAction::Mark,
+        SessionsAction::Mark,
+        SessionsAction::Remove,
+        SessionsAction::Confirm,
+    ] {
+        screen.act_on_sessions(action);
+    }
+    pump_through(&mut screen, &mut receiver, removed).await;
+    let shown = screen_rows(&mut screen);
+    assert_eq!(
+        shown[18], " 2 sessions not removed: open in another Meka process",
+        "{shown:#?}"
+    );
+    assert_eq!(shown[0], " No project  4", "{shown:#?}");
+
+    // One held and the free one, which goes.
+    for action in [
+        SessionsAction::First,
+        SessionsAction::Mark,
+        SessionsAction::Next,
+        SessionsAction::Mark,
+        SessionsAction::Remove,
+        SessionsAction::Confirm,
+    ] {
+        screen.act_on_sessions(action);
+    }
+    pump_through(&mut screen, &mut receiver, removed).await;
+    let shown = screen_rows(&mut screen);
+    assert_eq!(
+        shown[18], " 1 session not removed: open in another Meka process",
+        "{shown:#?}"
+    );
+    assert_eq!(shown[0], " No project  3", "{shown:#?}");
+    assert!(!shown.iter().any(|row| row.contains("free")), "{shown:#?}");
+}
+
+/// A question that opens over the sessions screen is laid out by the width the sessions screen
+/// was last drawn at, so a terminal resized behind it draws an approval's arguments as one that
+/// was not: wrapped under their own rows, not cut where a wider terminal ended.
+#[tokio::test]
+async fn a_question_over_the_sessions_screen_is_laid_out_at_the_width_it_is_drawn_at() {
+    let (_root, mut held, snapshot, sandbox, _receiver, sender) = held_on_for_test(true).await;
+    let session = held.session().id().expect("a stored session");
+    let logs = meka_host::relay::RELAY.attach_screen(8);
+    let mut screen = screen_for_test(
+        &mut held,
+        snapshot,
+        sandbox,
+        receiver_for_test(),
+        sender,
+        logs,
+    );
+    let rows_at = |screen: &mut Screen<'_>, columns: u16| -> Vec<String> {
+        let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(columns, 40))
+            .expect("a terminal");
+        terminal
+            .draw(|frame| screen.draw(frame))
+            .expect("the screen is drawn");
+        crate::tests::rows_of(&terminal)
+    };
+    rows_at(&mut screen, 140);
+    screen.open_sessions().await;
+    rows_at(&mut screen, 140);
+    rows_at(&mut screen, 60);
+    let input = serde_json::json!({
+        "path": "notes/kept/far/down/a/tree/of/them.txt",
+        "content": "a line of words long enough to fold more than once on a narrow terminal, \
+                    and not at all on a wide one",
+    });
+    let prompt = meka_runtime::event::Prompt {
+        id: PromptId(Uuid::new_v4()),
+        asked_by: session,
+        turn_id: None,
+        opened_at: chrono::Utc::now(),
+        expires_at: None,
+        kind: PromptKind::Approval {
+            tool_name: "file_write".to_string(),
+            input: input.clone(),
+            primary_param: None,
+            call: None,
+        },
+    };
+    let Question::Approval(request) = question_of(prompt, Some(session)) else {
+        panic!("the screen is asked an approval");
+    };
+    screen.open_approval(request);
+    let shown = rows_at(&mut screen, 60);
+    let laid_out = draw::approval_rows("file_write", &input, 60 - draw::RIGHT_MARGIN);
+    assert!(laid_out.len() > 3, "the premise: the arguments fold");
+    for row in laid_out {
+        let row: String = row.spans.iter().map(|span| span.content.as_ref()).collect();
+        assert!(
+            shown.iter().any(|drawn| *drawn == row.trim_end()),
+            "{row:?} is drawn as laid out for sixty columns: {shown:#?}"
+        );
+    }
+}
+
+/// While a switch is under way the sessions screen does not open, since it would take no key
+/// until the screen had moved: `/session` is refused as a command the switch would cross is.
+#[tokio::test]
+async fn the_sessions_screen_does_not_open_while_the_screen_moves() {
+    let (_root, mut held, snapshot, sandbox, _receiver, sender) = held_on_for_test(true).await;
+    let store = held.runtime().store_for_test();
+    listed_session(&store, "the other", "").await;
+    let logs = meka_host::relay::RELAY.attach_screen(8);
+    let mut screen = screen_for_test(
+        &mut held,
+        snapshot,
+        sandbox,
+        receiver_for_test(),
+        sender,
+        logs,
+    );
+    // As a `/fork` asked a moment ago leaves the screen.
+    screen.switching = Some(SwitchTo::Fork);
+    screen.waiting_on = Some(Request::Command("/fork").named());
+    screen.waits.asked();
+    screen.run_command_line("/session".to_string()).await;
+    assert!(
+        !matches!(screen.overlay, Some(Overlay::Sessions(_))),
+        "no sessions screen opens"
+    );
+    let shown = panel_shows(&mut screen);
+    assert!(
+        shown.contains("`/session` cannot run while `/fork` is under way"),
+        "{shown}"
+    );
+}
+
+/// While the screen moves to the session Enter asked for, the sessions screen takes no key: a
+/// removal asked then would be of the session the screen is about to be on. Nor does it take the
+/// pointer, since what the move says back is said of the session under the cursor.
+#[tokio::test]
+async fn the_sessions_screen_takes_neither_a_key_nor_the_pointer_while_the_screen_moves() {
+    let (_root, mut held, snapshot, sandbox, _receiver, sender) = held_on_for_test(true).await;
+    let store = held.runtime().store_for_test();
+    let other = listed_session(&store, "the other", "").await;
+    let logs = meka_host::relay::RELAY.attach_screen(8);
+    let mut screen = screen_for_test(
+        &mut held,
+        snapshot,
+        sandbox,
+        receiver_for_test(),
+        sender,
+        logs,
+    );
+    open_sessions_on_the_first(&mut screen).await;
+    let wheel_down = MouseEvent {
+        kind: MouseEventKind::ScrollDown,
+        column: 6,
+        row: 2,
+        modifiers: crossterm::event::KeyModifiers::NONE,
+    };
+    screen.switching = Some(SwitchTo::Fork);
+    screen.act_on_sessions(SessionsAction::Remove);
+    assert_eq!(screen.focus(), Focus::Sessions, "nothing is asked");
+    screen.handle_mouse(wheel_down);
+    let shown = screen_rows(&mut screen);
+    assert!(
+        shown[18].starts_with(&format!(" {other} · ")),
+        "the cursor stays where it was: {shown:#?}"
+    );
+    screen.switching = None;
+    screen.handle_mouse(wheel_down);
+    let shown = screen_rows(&mut screen);
+    assert!(
+        !shown[18].starts_with(&format!(" {other} · ")),
+        "{shown:#?}"
+    );
+    screen.act_on_sessions(SessionsAction::Remove);
+    assert_eq!(screen.focus(), Focus::SessionsQuestion);
+}
+
+/// Leaving waits for a removal under way, which the process going would cut short where it
+/// stands: the first ask says so where the person is looking, and the screen leaves once the
+/// removal is answered.
+#[tokio::test]
+async fn leaving_waits_for_a_removal_under_way() {
+    let (_root, mut held, snapshot, sandbox, mut receiver, sender) = held_on_for_test(true).await;
+    let store = held.runtime().store_for_test();
+    listed_session(&store, "on its way out", "").await;
+    let logs = meka_host::relay::RELAY.attach_screen(8);
+    let mut screen = screen_for_test(
+        &mut held,
+        snapshot,
+        sandbox,
+        receiver_for_test(),
+        sender,
+        logs,
+    );
+    open_sessions_on_the_first(&mut screen).await;
+    screen.act_on_sessions(SessionsAction::Remove);
+    screen.act_on_sessions(SessionsAction::Confirm);
+    screen.leave();
+    assert!(!screen.leaving, "the removal is waited for");
+    let shown = screen_rows(&mut screen);
+    assert_eq!(
+        shown[18], " Removing 1 session before leaving; ask again to leave now",
+        "{shown:#?}"
+    );
+    pump_through(&mut screen, &mut receiver, |event| {
+        matches!(event, UiEvent::SessionsRemoved { .. })
+    })
+    .await;
+    assert!(screen.leaving, "and the screen leaves once it is answered");
+}
+
+/// A removal refused calls the wait off: the screen stays to say which sessions stayed, and the
+/// next ask leaves. While a removal is waited for, a second ask leaves at once; the third Ctrl+C
+/// and a hangup never wait.
+#[tokio::test]
+async fn a_removal_refused_keeps_the_screen_and_a_second_ask_leaves_at_once() {
+    let (_root, mut held, snapshot, sandbox, mut receiver, sender) = held_on_for_test(true).await;
+    let store = held.runtime().store_for_test();
+    let kept = listed_session(&store, "kept by the store", "").await;
+    store
+        .run_sql_for_test(
+            "CREATE TRIGGER refuse_session_deletes BEFORE DELETE ON sessions \
+             BEGIN SELECT RAISE(ABORT, 'refused by the test'); END",
+        )
+        .await;
+    let logs = meka_host::relay::RELAY.attach_screen(8);
+    let mut screen = screen_for_test(
+        &mut held,
+        snapshot,
+        sandbox,
+        receiver_for_test(),
+        sender,
+        logs,
+    );
+    open_sessions_on_the_first(&mut screen).await;
+    screen.act_on_sessions(SessionsAction::Remove);
+    screen.act_on_sessions(SessionsAction::Confirm);
+    screen.close_overlay();
+    screen.leave();
+    assert!(!screen.leaving);
+    assert_eq!(
+        screen.hint.as_ref().map(|(hint, _)| hint.as_str()),
+        Some("Removing 1 session before leaving; ask again to leave now"),
+        "said above the composer, the sessions screen closed"
+    );
+    pump_through(&mut screen, &mut receiver, |event| {
+        matches!(event, UiEvent::SessionsRemoved { .. })
+    })
+    .await;
+    assert!(!screen.leaving, "the session stays, and the screen with it");
+    assert!(
+        screen.hint.is_none(),
+        "what was said of the wait goes with it: {:?}",
+        screen.hint
+    );
+    let shown = panel_shows(&mut screen);
+    assert!(shown.contains("refused by the test"), "{shown}");
+    screen.close_overlay();
+
+    // Waited for again: the second ask does not wait.
+    screen.removing.insert(kept);
+    screen.leave();
+    assert!(!screen.leaving, "the refusal ended the first wait");
+    screen.leave();
+    assert!(screen.leaving, "a second ask leaves at once");
+
+    // The last rung of the Ctrl+C ladder, whose way out the holder has bounded already, and a
+    // hangup wait for nothing.
+    for leave in [
+        (|screen| screen.climb_to(Escalation::Leave, None, false)) as fn(&mut Screen<'_>),
+        |screen| screen.hang_up(),
+    ] {
+        screen.leaving = false;
+        screen.waiting_to_leave = None;
+        leave(&mut screen);
+        assert!(screen.leaving);
+        assert!(screen.waiting_to_leave.is_none());
+    }
+}
+
+/// Removals asked one after the other are answered one at a time: the sessions of the one still
+/// under way stay the screen's to give no key when another is answered, and to wait for before
+/// it leaves.
+#[tokio::test]
+async fn a_removal_answered_leaves_the_others_under_way() {
+    let (_root, mut held, snapshot, sandbox, mut receiver, sender) = held_on_for_test(true).await;
+    let store = held.runtime().store_for_test();
+    let going = listed_session(&store, "asked first, still going", "").await;
+    listed_session(&store, "asked second", "").await;
+    let logs = meka_host::relay::RELAY.attach_screen(8);
+    let mut screen = screen_for_test(
+        &mut held,
+        snapshot,
+        sandbox,
+        receiver_for_test(),
+        sender,
+        logs,
+    );
+    screen.removing.insert(going);
+    open_sessions_on_the_first(&mut screen).await;
+    screen.act_on_sessions(SessionsAction::Remove);
+    screen.act_on_sessions(SessionsAction::Confirm);
+    assert_eq!(screen.removing.len(), 2);
+    screen.leave();
+    pump_through(&mut screen, &mut receiver, |event| {
+        matches!(event, UiEvent::SessionsRemoved { .. })
+    })
+    .await;
+    assert_eq!(
+        screen.removing,
+        std::collections::HashSet::from([going]),
+        "the one answered alone is under way no more"
+    );
+    assert!(
+        !screen.leaving,
+        "and a way out asked for meanwhile waits for the other"
+    );
+}
+
+/// Why a session the sessions screen lists was not renamed or pinned is said on it, by what
+/// failed.
+#[tokio::test]
+async fn a_change_refused_is_said_on_the_sessions_screen() {
+    let (_root, mut held, snapshot, sandbox, mut receiver, sender) = held_on_for_test(true).await;
+    let store = held.runtime().store_for_test();
+    listed_session(&store, "the other", "").await;
+    store
+        .run_sql_for_test(
+            "CREATE TRIGGER refuse_session_writes BEFORE UPDATE ON sessions \
+             BEGIN SELECT RAISE(ABORT, 'refused by the test'); END",
+        )
+        .await;
+    let logs = meka_host::relay::RELAY.attach_screen(8);
+    let mut screen = screen_for_test(
+        &mut held,
+        snapshot,
+        sandbox,
+        receiver_for_test(),
+        sender,
+        logs,
+    );
+    let said: fn(&UiEvent) -> bool = |event| matches!(event, UiEvent::Posted(Posted::Reply(_)));
+    open_sessions_on_the_first(&mut screen).await;
+    screen.act_on_sessions(SessionsAction::Rename);
+    type_into_sessions(&mut screen, " renamed");
+    screen.act_on_sessions(SessionsAction::SaveTitle);
+    pump_through(&mut screen, &mut receiver, said).await;
+    let shown = screen_rows(&mut screen);
+    assert!(
+        shown[18].starts_with(" Cannot set the title: ") && shown[18].contains("refused by"),
+        "{shown:#?}"
+    );
+    assert!(shown[1].starts_with("   the other  "), "{shown:#?}");
+
+    screen.act_on_sessions(SessionsAction::Pin);
+    pump_through(&mut screen, &mut receiver, said).await;
+    let shown = screen_rows(&mut screen);
+    assert!(
+        shown[18].starts_with(" Database error: ") && shown[18].contains("refused by"),
+        "{shown:#?}"
+    );
+    assert_eq!(shown[0], " No project  2", "nothing is pinned: {shown:#?}");
+}
+
+/// A form's answer is typed as any field of one line is: Ctrl+W takes a word back and Ctrl+U
+/// everything, and a paste lands as one line with every mark it came with, since the server reads
+/// the answer and not a row's measure of it.
+#[tokio::test]
+async fn a_form_s_answer_is_typed_and_pasted_as_any_one_line_field_is() {
+    let (_root, mut held, snapshot, sandbox, _receiver, sender) = held_for_test().await;
+    let logs = meka_host::relay::RELAY.attach_screen(8);
+    let mut screen = screen_for_test(
+        &mut held,
+        snapshot,
+        sandbox,
+        receiver_for_test(),
+        sender,
+        logs,
+    );
+    let (responder, _asker) = tokio::sync::oneshot::channel();
+    screen.handle_ui(UiEvent::LoginQuestion {
+        prompt: ElicitationPrompt {
+            server_name: "stub".to_string(),
+            kind: ElicitationKind::Form {
+                schema: serde_json::json!({"properties": {"name": {"type": "string"}}}),
+            },
+            message: "Your name?".to_string(),
+            deadline: tokio::time::Instant::now() + Duration::from_secs(60),
+            subagent_id: None,
+        },
+        responder,
+    });
+    let answer = |screen: &Screen<'_>| match &screen.overlay {
+        Some(Overlay::Elicitation(elicitation)) => elicitation.answer.clone(),
+        _ => panic!("the form is open"),
+    };
+    let none = crossterm::event::KeyModifiers::NONE;
+    let control = crossterm::event::KeyModifiers::CONTROL;
+    for character in "two words".chars() {
+        screen.edit_question(KeyEvent::new(KeyCode::Char(character), none));
+    }
+    screen.edit_question(KeyEvent::new(KeyCode::Char('w'), control));
+    assert_eq!(answer(&screen), "two ");
+    screen.edit_question(KeyEvent::new(KeyCode::Char('u'), control));
+    assert_eq!(answer(&screen), "");
+    screen.paste("हिन्दी\r\nपाठ ✔\u{fe0f}".to_string());
+    assert_eq!(answer(&screen), "हिन्दी पाठ ✔\u{fe0f}");
+}
+
+/// A removal that fails before any session is tried keeps them all, for the one reason, and
+/// calls a wait to leave off. Said above a question, as an answer is while one is open, the
+/// reason outlasts what was said of the wait, which goes.
+#[tokio::test]
+async fn a_removal_that_fails_whole_is_said_and_calls_the_wait_off() {
+    let (_root, mut held, snapshot, sandbox, _receiver, sender) = held_for_test().await;
+    let logs = meka_host::relay::RELAY.attach_screen(8);
+    let mut screen = screen_for_test(
+        &mut held,
+        snapshot,
+        sandbox,
+        receiver_for_test(),
+        sender,
+        logs,
+    );
+    let kept = vec![Uuid::new_v4(), Uuid::new_v4()];
+    screen.removing.extend(&kept);
+    screen.leave();
+    let (responder, _asker) = tokio::sync::oneshot::channel();
+    screen.handle_ui(UiEvent::LoginQuestion {
+        prompt: ElicitationPrompt {
+            server_name: "stub".to_string(),
+            kind: ElicitationKind::Form {
+                schema: serde_json::json!({"properties": {"name": {"type": "string"}}}),
+            },
+            message: "Your name?".to_string(),
+            deadline: tokio::time::Instant::now() + Duration::from_secs(60),
+            subagent_id: None,
+        },
+        responder,
+    });
+    screen.handle_ui(UiEvent::SessionsRemoved {
+        ids: kept,
+        removed: Err(meka_base::error::MekaError::Usage(
+            "the store went away".to_string(),
+        )),
+    });
+    assert!(screen.removing.is_empty());
+    assert!(
+        !screen.leaving,
+        "the sessions stay, and the screen with them"
+    );
+    assert_eq!(
+        screen.hint.as_ref().map(|(hint, _)| hint.as_str()),
+        Some("2 sessions not removed: the store went away")
+    );
+
+    // What stands above the composer for another reason is not the wait's to take, whether a
+    // wait is called off or none was.
+    for waits in [false, true] {
+        screen.close_overlay();
+        let kept = vec![Uuid::new_v4()];
+        screen.removing.extend(&kept);
+        if waits {
+            screen.leave();
+        }
+        screen.show_hint("Copied 3 rows");
+        screen.handle_ui(UiEvent::SessionsRemoved {
+            ids: kept,
+            removed: Err(meka_base::error::MekaError::Usage(
+                "the store went away".to_string(),
+            )),
+        });
+        assert_eq!(
+            screen.hint.as_ref().map(|(hint, _)| hint.as_str()),
+            Some("Copied 3 rows"),
+            "a wait called off: {waits}"
+        );
+    }
 }

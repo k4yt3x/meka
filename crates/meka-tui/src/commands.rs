@@ -21,7 +21,7 @@ use meka_runtime::{
 
 use super::{
     channel::{McpServerRow, UiEvent, UiSender},
-    held::{Posted, refusal},
+    held::{Posted, refusal_of},
     model::Item,
 };
 
@@ -44,7 +44,7 @@ fn note(text: impl Into<String>) -> Posted {
 
 /// What a refusal of `command` says, as the screen says it; nothing for one it says nothing of.
 fn refused(error: &MekaError, command: &str) -> Vec<Posted> {
-    refusal(error, command)
+    refusal_of(Request::Command(command), error)
         .map(Posted::Reply)
         .into_iter()
         .collect()
@@ -151,30 +151,10 @@ pub(crate) async fn answer(command: SlashCommand, asking: Asking) -> Vec<Posted>
                 .await
             {
                 Ok(imported) => vec![note(meka_host::render::export::imported_sentence(
-                    &imported, "/resume",
+                    &imported,
+                    &format!("resume the root, {}, from `/session`", imported.root),
                 ))],
                 Err(error) => refused(&error, "/import"),
-            }
-        }
-        SlashCommand::Remove(None) => {
-            vec![Posted::Reply("/remove takes a session".to_string())]
-        }
-        SlashCommand::Remove(Some(prefix)) => {
-            // Resolved and refused as `/resume <session>` is.
-            let id = match runtime.resolve(&prefix).await {
-                Ok(id) => id,
-                Err(error) => return refused(&error, "/remove"),
-            };
-            // The screen's rule, not the catalog's: another host deletes a session it has open,
-            // while this one would delete the conversation it shows.
-            if session.id() == Some(id) {
-                return vec![Posted::Reply(
-                    "Cannot remove the active session".to_string(),
-                )];
-            }
-            match runtime.catalog().delete(id).await {
-                Ok(()) => vec![note(format!("Removed session {id}"))],
-                Err(error) => refused(&error, "/remove"),
             }
         }
         SlashCommand::Cd(argument) => {
@@ -334,21 +314,17 @@ pub(crate) async fn answer(command: SlashCommand, asking: Asking) -> Vec<Posted>
             super::input::MCP_SUBCOMMANDS.join(", ")
         ))],
         // The holder runs these itself; the screen hands them to it rather than here.
-        SlashCommand::Resume(Some(_))
-        | SlashCommand::Fork
-        | SlashCommand::McpPrompt { .. }
-        | SlashCommand::SkillInvoke { .. } => Vec::new(),
+        SlashCommand::Fork | SlashCommand::McpPrompt { .. } | SlashCommand::SkillInvoke { .. } => {
+            Vec::new()
+        }
         // The screen answers these itself, listed rather than swept into a wildcard, so adding a
         // variant fails here until someone has decided which side owns it.
         SlashCommand::Exit
         | SlashCommand::Help
-        | SlashCommand::Title(_)
-        | SlashCommand::Pin(_)
         | SlashCommand::Permission(_)
         | SlashCommand::Approvals(_)
         | SlashCommand::Profile(None)
         | SlashCommand::Project(ProjectVerb::Picker)
-        | SlashCommand::Resume(None)
         | SlashCommand::Session
         | SlashCommand::SkillList
         | SlashCommand::Log
@@ -369,7 +345,7 @@ pub(crate) async fn answer(command: SlashCommand, asking: Asking) -> Vec<Posted>
     }
 }
 
-/// `/status`: the session's spend, its profile as it is served, and its context.
+/// `/status`: the session's id, its spend, its profile as it is served, and its context.
 async fn status(runtime: &Runtime, session: &SessionHandle) -> Vec<Posted> {
     let status = match session.status().await {
         Ok(status) => status,
@@ -399,6 +375,7 @@ async fn status(runtime: &Runtime, session: &SessionHandle) -> Vec<Posted> {
     vec![Posted::Show(meka_host::render::format_session_status(
         &status.spend,
         &meka_host::render::ModelStatus {
+            session: status.record.id(),
             model: served.as_ref().and_then(|served| served.model.as_deref()),
             profile: Some(settings.profile.as_str()),
             project: settings.project.as_deref(),
@@ -485,7 +462,7 @@ pub(crate) async fn render_mcp_prompt(
                 "'{server}:{prompt}' rendered an empty prompt"
             )));
         }
-        Err(error) => return Err(refusal(&error, "/mcp")),
+        Err(error) => return Err(refusal_of(Request::Command("/mcp"), &error)),
     };
     TurnInput::sent(vec![invocation], images).map_err(|_| Some("Nothing to send".to_string()))
 }
@@ -593,11 +570,8 @@ pub(crate) enum ProjectVerb {
 pub(crate) enum SlashCommand {
     Exit,
     Help,
+    /// `/session`: open the sessions screen.
     Session,
-    /// `/title [text]`: show this session's title, or set it.
-    Title(Option<String>),
-    /// `/pin [on|off]`: pick whether this session is pinned, or set it.
-    Pin(Option<String>),
     Permission(Option<String>),
     /// `/approvals [on|off]`: show or set whether calls above the level are submitted for
     /// approval.
@@ -607,12 +581,6 @@ pub(crate) enum SlashCommand {
     /// `/project`, `/project open <name>`, `/project close`: pick the project this session is on,
     /// move it onto one, or take it off its project.
     Project(ProjectVerb),
-    /// `/resume [session]`: pick a session to switch this screen to, or switch to one by id or
-    /// unique prefix.
-    Resume(Option<String>),
-    /// `/remove <session>`: remove a stored session by id or unique prefix; none when no session
-    /// was named.
-    Remove(Option<String>),
     /// `/compact [instructions]`: compact now, optionally saying what to keep or drop.
     Compact(Option<String>),
     Export,
@@ -688,7 +656,8 @@ pub(crate) enum SlashCommand {
 /// the command needs the live `Agent`, the conversation, or the session id `/fork` moves. A command
 /// the host answers is asked of the runtime while a turn runs, which serves it or refuses what
 /// waits for the session to be idle; the screen refuses it only while it waits on something of its
-/// own, and a change of session or an invocation while a turn runs as well.
+/// own, and a change of session or an invocation while a turn runs as well. A command the screen
+/// answers is answered whatever runs, but `/session` while the screen moves to another session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Answerer {
     Screen,
@@ -709,9 +678,6 @@ impl SlashCommand {
             SlashCommand::Profile(Some(_)) => Answerer::Host,
             SlashCommand::Project(ProjectVerb::Picker) => Answerer::Screen,
             SlashCommand::Project(_) => Answerer::Host,
-            SlashCommand::Resume(None) => Answerer::Screen,
-            SlashCommand::Resume(Some(_)) => Answerer::Host,
-            SlashCommand::Remove(_) => Answerer::Host,
             SlashCommand::Compact { .. } => Answerer::Host,
             SlashCommand::Export => Answerer::Host,
             SlashCommand::Import(_) => Answerer::Host,
@@ -726,8 +692,6 @@ impl SlashCommand {
             SlashCommand::MemoryList => Answerer::Screen,
             SlashCommand::MemoryShow { .. } => Answerer::Screen,
             SlashCommand::Rewind { .. } => Answerer::Host,
-            SlashCommand::Title { .. } => Answerer::Screen,
-            SlashCommand::Pin(_) => Answerer::Screen,
             SlashCommand::RewindInvalid(_) => Answerer::Host,
             SlashCommand::ScheduleCancel { .. } => Answerer::Screen,
             SlashCommand::ScheduleList => Answerer::Screen,
@@ -743,28 +707,51 @@ impl SlashCommand {
             SlashCommand::Log => Answerer::Screen,
         }
     }
+}
 
-    /// The refusal for a host-answered command typed while a turn runs: the command word alone,
-    /// since that is what the rule is about.
-    pub(crate) fn busy_refusal(line: &str) -> String {
-        format!(
-            "`{}` cannot run while a turn is running",
-            command_word(line)
-        )
+/// What the holder is asked for, as a refusal says it: a command, named by the word its line
+/// opens with, since that is what the rule is about, or what the sessions screen asks for, which
+/// no command names: the move to a session, or the removal of the one the screen is on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Request<'line> {
+    Command(&'line str),
+    Resume,
+    Remove,
+}
+
+impl Request<'_> {
+    /// What a refusal of something else calls it while it is under way.
+    pub(crate) fn named(self) -> String {
+        match self {
+            Self::Command(line) => format!("`{}`", command_word(line)),
+            Self::Resume => "the resume".to_string(),
+            Self::Remove => "the removal".to_string(),
+        }
     }
 
-    /// The refusal for a host-answered command typed while the screen waits on `waited_on`,
-    /// something of its own, and no turn runs.
-    pub(crate) fn refusal_while(line: &str, waited_on: &str) -> String {
-        format!(
-            "`{}` cannot run while {waited_on} is under way",
-            command_word(line)
-        )
+    /// The refusal of it while a turn runs.
+    pub(crate) fn busy_refusal(self) -> String {
+        format!("{} while a turn is running", self.cannot())
+    }
+
+    /// The refusal of it while the screen waits on `waited_on`, something of its own, and no turn
+    /// runs.
+    pub(crate) fn refusal_while(self, waited_on: &str) -> String {
+        format!("{} while {waited_on} is under way", self.cannot())
+    }
+
+    /// What a refusal of it opens with.
+    fn cannot(self) -> String {
+        match self {
+            Self::Command(line) => format!("`{}` cannot run", command_word(line)),
+            Self::Resume => "Cannot resume a session".to_string(),
+            Self::Remove => "Cannot remove the active session".to_string(),
+        }
     }
 }
 
-/// The command word `line` opens with, which a refusal names.
-pub(crate) fn command_word(line: &str) -> &str {
+/// The command word `line` opens with.
+fn command_word(line: &str) -> &str {
     line.split(char::is_whitespace).next().unwrap_or(line)
 }
 
@@ -779,10 +766,6 @@ pub(crate) fn parse_slash_command(input: &str) -> Option<SlashCommand> {
         "exit" | "quit" => Some(SlashCommand::Exit),
         "help" | "?" => Some(SlashCommand::Help),
         "session" => Some(SlashCommand::Session),
-        "title" => Some(SlashCommand::Title(
-            argument.filter(|text| !text.is_empty()),
-        )),
-        "pin" => Some(SlashCommand::Pin(argument)),
         "memory" => Some(parse_memory_slash(argument.as_deref().unwrap_or(""))),
         "schedule" => Some(parse_schedule_slash(argument.as_deref().unwrap_or(""))),
         "task" => Some(parse_task_slash(argument.as_deref().unwrap_or(""))),
@@ -790,10 +773,6 @@ pub(crate) fn parse_slash_command(input: &str) -> Option<SlashCommand> {
         "approvals" => Some(SlashCommand::Approvals(argument)),
         "profile" => Some(SlashCommand::Profile(argument)),
         "project" => Some(parse_project_slash(argument.as_deref().unwrap_or(""))),
-        "resume" => Some(SlashCommand::Resume(argument)),
-        "remove" => Some(SlashCommand::Remove(
-            argument.filter(|session| !session.is_empty()),
-        )),
         "compact" => Some(SlashCommand::Compact(argument)),
         "rewind" => {
             let words = argument.as_deref().unwrap_or_default();
@@ -1049,6 +1028,7 @@ pub(crate) fn help_text() -> String {
     out.push_str("  Alt+Up/Down    Pick a block; Enter or Space toggles it\n");
     out.push_str("  Alt+S          Cycle how Enter sends while a turn runs\n");
     out.push_str("  Ctrl+R         Search what you sent before\n");
+    out.push_str("  Ctrl+S         Open or close the sessions screen\n");
     out.push_str("  Ctrl+V         Attach the image on the clipboard to the next prompt\n");
     out.push_str("  PgUp/PgDn      Scroll the transcript; older turns load as you reach the top\n");
     out.push_str("  Ctrl+Home/End  The top of what is loaded; back to the end\n");

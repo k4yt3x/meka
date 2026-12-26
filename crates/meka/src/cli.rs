@@ -1255,10 +1255,9 @@ pub(crate) struct Cli {
     /// Skill to invoke on the first turn
     #[arg(long = "skill", value_name = "NAME")]
     pub(crate) skill: Option<String>,
-    /// Continue the most recent session
-    #[arg(short = 'c', long = "continue", conflicts_with = "resume")]
-    pub(crate) continue_last: bool,
-    /// Resume a session by id or unique prefix, or pick one from a list
+    /// Resume the latest session, or one by session id
+    ///
+    /// A unique prefix of the id names the session too.
     #[arg(short = 'r', long = "resume", value_name = "SESSION", num_args = 0..=1)]
     pub(crate) resume: Option<Option<String>>,
     /// Profile to use for this session
@@ -1269,7 +1268,7 @@ pub(crate) struct Cli {
     pub(crate) profile: Option<String>,
     /// Project this session belongs to
     ///
-    /// With `-c`, continues the latest session on that project, or starts one there. With
+    /// With a bare `-r`, resumes the latest session on that project, or starts one there. With
     /// `-r <SESSION>`, moves that session onto the project.
     #[arg(long = "project", value_name = "NAME")]
     pub(crate) project: Option<String>,
@@ -1363,7 +1362,6 @@ impl Cli {
             additional_readable_directories: pinned(&self.additional_readable_directory),
             no_stream: self.no_stream,
             resume: self.resume.clone(),
-            continue_last: self.continue_last,
             prompt: self.prompt.clone(),
             oneshot: self.oneshot,
             output_format: self.format,

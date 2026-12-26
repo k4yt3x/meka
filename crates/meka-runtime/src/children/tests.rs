@@ -62,7 +62,6 @@ fn params_for_test(
             compact_checkpoint: false,
             turn_retention: None,
             user_instructions: Some("never inherited by a worker".to_string()),
-            user_instructions_count: 1,
             mcp_grace: std::time::Duration::ZERO,
             system_prompt_override: None,
         },

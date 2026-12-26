@@ -191,27 +191,6 @@ fn a_listed_file_that_is_not_text_is_skipped() {
     assert!(read_files(&[PathBuf::from("AGENTS.md")], project.path()).is_none());
 }
 
-/// A set is counted by the pieces it was read as: every file a directory contributed, one
-/// for a flag or a variable, whose text arrives whole.
-#[test]
-fn a_set_counts_its_files_and_a_flag_as_one() {
-    let temp = tempfile::tempdir().expect("tempdir");
-    for name in ["00-style.md", "10-tools.md"] {
-        std::fs::write(temp.path().join(name), "rule\n").expect("write");
-    }
-    let directory = read_explicit(temp.path()).expect("a directory of two");
-    assert_eq!(directory.count(), 2);
-    let one = read_explicit(&temp.path().join("00-style.md")).expect("one file");
-    assert_eq!(one.count(), 1);
-    let flag = resolve(
-        &crate::config::StandingInstructions::Flag("be brief".to_string()),
-        &Directories::new(None, None),
-    )
-    .expect("resolves")
-    .expect("a flag is a set");
-    assert_eq!(flag.count(), 1);
-}
-
 #[test]
 fn join_puts_the_listed_files_after_the_standing_text() {
     let listed = || {

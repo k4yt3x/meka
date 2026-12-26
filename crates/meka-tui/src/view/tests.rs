@@ -393,10 +393,6 @@ fn no_item_lays_out_a_row_wider_than_its_width_or_holding_a_tab() {
             version: token.clone(),
             revision: Some(address.clone()),
             debug: true,
-            mcp_servers: 2,
-            skills: 12,
-            memories: 48,
-            instructions: 3,
         },
     ];
     let mut too_wide = Vec::new();
@@ -1907,57 +1903,22 @@ fn a_folded_run_opens_and_folds_again() {
     );
 }
 
-/// The banner is Meka's mark beside three lines, two columns in from the edge under a blank
-/// row: the letter in cyan with its shadow in a deep blue, which lies under a glyph where the
-/// two share a cell and never under a space; then the name bold and white with the version
-/// and the build dimmed beside it, then what the agent can do and what it knows a step down
-/// in the palette's plain white. A release built from its tag shows the version alone.
+/// The banner is one line, two columns in from the edge under a blank row: the name bold and
+/// white, then the version and the build a step down beside it, in the mid gray that neither
+/// fades beside the name nor reads as part of it. A release built from its tag shows the
+/// version alone.
 #[test]
-fn the_banner_is_the_mark_beside_three_lines() {
+fn the_banner_is_the_name_beside_the_build() {
     let item = Item::Banner {
         version: "0.72.0".into(),
         revision: Some("a1b2c3d-dirty".into()),
         debug: true,
-        mcp_servers: 2,
-        skills: 1,
-        memories: 48,
-        instructions: 3,
     };
     let lines = lines_at(&entry(item, false), 80);
     assert_eq!(plain(&lines), vec![
         "",
-        "   ██▖ ▗██▌  Meka v0.72.0 (a1b2c3d-dirty, debug)",
-        "  ▐█▝▙▟▘█▌   2 MCP servers · 1 skill",
-        "  █▌ ▀▘▐█▌   48 memories · 3 instructions",
+        "  Meka v0.72.0 (a1b2c3d-dirty, debug)"
     ]);
-    assert!(
-        lines
-            .iter()
-            .flat_map(|line| line.spans.iter())
-            .all(|span| span.style.bg.is_none() || !span.content.contains(' ')),
-        "no space has a background: {lines:?}"
-    );
-    let style_at = |line: &Line<'static>, column: usize| {
-        let mut start = 0;
-        line.spans.iter().find_map(|span| {
-            let width = display_width(&span.content);
-            let found = (column < start + width).then_some(span.style);
-            start += width;
-            found
-        })
-    };
-    let face = Style::default().fg(Color::Cyan);
-    assert_eq!(style_at(&lines[1], 3), Some(face), "the letter is cyan");
-    assert_eq!(
-        style_at(&lines[1], 10),
-        Some(Style::default().fg(BANNER_SHADOW)),
-        "a cell of shadow alone is drawn in the shadow's color"
-    );
-    assert_eq!(
-        style_at(&lines[1], 5),
-        Some(face.bg(BANNER_SHADOW)),
-        "a cell of both is the letter over the shadow"
-    );
     let spans = &lines[1].spans;
     let at = spans
         .iter()
@@ -1972,14 +1933,9 @@ fn the_banner_is_the_mark_beside_three_lines() {
     let version = &spans[at + 1];
     assert_eq!(version.content.as_ref(), " v0.72.0 (a1b2c3d-dirty, debug)");
     assert_eq!(
-        version.style.fg,
-        Some(Color::DarkGray),
-        "the version and the build are dimmed"
-    );
-    assert_eq!(
-        lines[2].spans.last().map(|span| span.style.fg),
-        Some(Some(Color::Gray)),
-        "the facts are the palette's plain white, a step down from the name"
+        version.style,
+        Style::default().fg(Color::Indexed(245)),
+        "the version and the build are a step down from the name"
     );
     let release = lines_at(
         &entry(
@@ -1987,20 +1943,12 @@ fn the_banner_is_the_mark_beside_three_lines() {
                 version: "0.72.0".into(),
                 revision: None,
                 debug: false,
-                mcp_servers: 0,
-                skills: 0,
-                memories: 1,
-                instructions: 0,
             },
             false,
         ),
         60,
     );
-    assert_eq!(plain(&release)[1..], [
-        "   ██▖ ▗██▌  Meka v0.72.0",
-        "  ▐█▝▙▟▘█▌   0 MCP servers · 0 skills",
-        "  █▌ ▀▘▐█▌   1 memory · 0 instructions",
-    ]);
+    assert_eq!(plain(&release)[1..], ["  Meka v0.72.0"]);
 }
 
 /// A prompt keeps the zero-width joiners of what the user typed, so a family emoji stays
@@ -2244,7 +2192,7 @@ fn a_list_row_and_a_question_stop_a_column_short_of_the_edge() {
         value: "/x".to_string(),
         description: Some("y".repeat(40)),
     }];
-    let lines = list_lines(&rows, 0, 30, ListLayout::Column);
+    let lines = list_lines(&rows, 0, 30);
     assert_eq!(plain(&lines), vec![format!("  /x  {}…", "y".repeat(22))]);
     assert_eq!(lines[0].width(), 30, "the bar runs to the edge: {lines:?}");
 

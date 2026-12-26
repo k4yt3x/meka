@@ -207,7 +207,7 @@ together says `inbox`; and a fire a running turn reads opens no turn at all, the
 `inbox.delivered` saying when the model read it. A message posted to the session's
 [inbox](./http-api.md#the-inbox) while a fire's turn runs is read at that turn's next pause, and a
 `followup` waits for it to end. On the screen, a schedule created in one session is checked only
-while that session is the one on screen; `meka --continue` picks up where you left off.
+while that session is the one on screen; `meka --resume` picks up where you left off.
 
 Schedules all live in the same store, so a host that does not check a schedule has not lost it. A
 schedule whose session nobody has open simply waits, and fires as soon as something that can run it

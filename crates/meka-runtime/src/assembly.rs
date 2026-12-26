@@ -265,16 +265,14 @@ impl Assembly {
         if let Some(found) = &instructions {
             tracing::info!("instructions loaded from {source}", source = found.source);
         }
-        let user_instructions_count = instructions.as_ref().map_or(0, |found| found.count());
         let user_instructions = instructions.as_ref().map(|found| found.text.clone());
 
-        let mut agent_options = AgentOptions::from_config(
+        let agent_options = AgentOptions::from_config(
             &config,
             sandboxed_shell,
             gate_tools.clone(),
             user_instructions,
         );
-        agent_options.user_instructions_count = user_instructions_count;
 
         // Kick off the MCP background connector once for the whole process. The connector writes
         // tool discoveries through `update_server_tools`, which fans them out to every attached
@@ -432,7 +430,7 @@ pub(crate) struct SessionSpec {
 }
 /// A session's lifetime counters, its turn position and the tools it called: the row's, when it
 /// has one, so a resumed session continues them wherever it is resumed; fresh for a session with
-/// no row yet. A row that cannot be read refuses the session, as the screen's `/resume` does:
+/// no row yet. A row that cannot be read refuses the session, as the screen's resume does:
 /// starting fresh would save the fresh counters over the row at the turn's end.
 pub(crate) async fn session_stats_for(
     store: &Store,
@@ -551,11 +549,8 @@ fn session_agent_options(
         &profile.profile,
         profile.context_window,
     );
-    options.user_instructions_count = standing.as_ref().map_or(0, |found| found.count());
-    options.user_instructions = standing.map(|found| found.text);
-    options.user_instructions_count += listed.as_ref().map_or(0, |found| found.count());
     options.user_instructions =
-        meka_base::instructions::join(options.user_instructions.take(), listed);
+        meka_base::instructions::join(standing.map(|found| found.text), listed);
     options
 }
 /// The profile a live session is asked to move to, as configured: refused by name when the

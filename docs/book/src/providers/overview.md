@@ -69,7 +69,7 @@ meka profile use work    # persist as default_profile
 
 There is no environment-variable override for profile selection.
 
-A **resumed** session ignores all three and runs on the profile it recorded, so `meka -c` stays
+A **resumed** session ignores all three and runs on the profile it recorded, so `meka -r` stays
 where the conversation was had whatever `default_profile` currently says. `--profile` on a resume is
 not a per-run override either: it **repins** the session, rewriting the row so every later resume
 keeps it. `meka session list` shows which profile each session runs on, which is the whole story: a

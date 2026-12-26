@@ -12,6 +12,7 @@ fn the_context_window_is_reported_before_the_first_turn() {
 
     let snap = meka_base::stats::SessionStats::default().snapshot();
     let model = ModelStatus {
+        session: None,
         model: Some("some-local-model"),
         profile: Some("local"),
         project: None,
@@ -39,15 +40,18 @@ fn the_context_window_is_reported_before_the_first_turn() {
 }
 
 /// The resolved-profile lines come in the order `[profiles.<name>]` declares the same fields,
-/// so the block and the config it was resolved from can be read side by side.
+/// so the block and the config it was resolved from can be read side by side, under the id of
+/// the session they are about.
 #[test]
 fn the_status_block_follows_the_profile_field_order() {
     use meka_base::config::ThinkingMode;
 
     let snap = meka_base::stats::SessionStats::default().snapshot();
+    let session = uuid::Uuid::from_u128(7);
     let body = format_session_status(
         &snap,
         &ModelStatus {
+            session: Some(session),
             model: Some("some-model"),
             profile: Some("p"),
             project: None,
@@ -69,6 +73,7 @@ fn the_status_block_follows_the_profile_field_order() {
     assert_eq!(
         labels,
         vec![
+            "Session",
             // `account`, `model`, `context_window`, `effort`, `thinking`: the profile's own
             // order, for the fields that come from it.
             "Profile",
@@ -92,6 +97,11 @@ fn the_status_block_follows_the_profile_field_order() {
             .find_map(|line| line.trim_start().strip_prefix(label))
             .map(|rest| rest.trim_start_matches(':').trim().to_string())
     };
+    assert_eq!(
+        value_of("Session"),
+        Some(session.to_string()),
+        "the id a session is resumed by: {body}"
+    );
     assert_eq!(value_of("Profile").as_deref(), Some("p"), "{body}");
     assert_eq!(
         value_of("Account").as_deref(),
@@ -120,6 +130,7 @@ fn the_status_block_omits_settings_the_request_does_not_carry() {
         format_session_status(
             &snap,
             &ModelStatus {
+                session: None,
                 model: Some("some-model"),
                 profile: Some("p"),
                 project: None,

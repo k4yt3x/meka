@@ -11,9 +11,12 @@ pub fn render_session_id(label: &str, id: &str) {
         Color::DarkGrey,
     ));
 }
-/// The resolved model parameters shown at the top of the `/status` report, borrowed from the active
-/// config plus the provider's settled effort. All optional so a mis-selected profile still renders.
+/// What heads the `/status` report: the session's id, then the model parameters it resolved to,
+/// borrowed from the active config plus the provider's settled effort. All optional so a
+/// mis-selected profile still renders.
 pub struct ModelStatus<'a> {
+    /// The session's id, once it is stored.
+    pub session: Option<uuid::Uuid>,
     pub model: Option<&'a str>,
     /// Active profile name (e.g. `claude-max`).
     pub profile: Option<&'a str>,
@@ -46,7 +49,11 @@ pub fn format_session_status(
     // Ordered like the profile these lines are resolved from: the account and its backend first,
     // then the model, then the model-tied knobs in the order `[profiles.<name>]` declares them
     // (`context_window`, `effort`, `thinking`), so the block reads beside the config it came from.
-    // The cumulative counters follow, and answer a different question.
+    // The cumulative counters follow, and answer a different question. The session's id leads,
+    // as what the rest is about.
+    if let Some(session) = model.session {
+        fields.push(("Session", session.to_string()));
+    }
     if let Some(profile) = model.profile {
         fields.push(("Profile", profile.to_string()));
     }

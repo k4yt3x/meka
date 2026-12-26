@@ -96,6 +96,12 @@ fn the_composer_keys_mean_what_the_docs_say() {
             KeyModifiers::ALT,
             Action::CycleSendClass,
         ),
+        (
+            KeyCode::Char('s'),
+            KeyModifiers::CONTROL,
+            Action::OpenSessions,
+        ),
+        (KeyCode::Char('s'), KeyModifiers::NONE, Action::Edit),
         (KeyCode::Char('l'), KeyModifiers::CONTROL, Action::Redraw),
         (KeyCode::Char('x'), KeyModifiers::NONE, Action::Edit),
     ];
@@ -104,6 +110,212 @@ fn the_composer_keys_mean_what_the_docs_say() {
             action_for(&key(code, modifiers), Focus::Composer, idle()),
             expected,
             "{code:?} with {modifiers:?}"
+        );
+    }
+}
+
+/// The keys whose meaning the docs promise, on the sessions screen: a letter moves or acts, and
+/// the same letter under Ctrl or Alt is never that act, so Ctrl+D pages and Alt+D removes nothing.
+#[test]
+fn the_sessions_screen_s_keys_mean_what_the_docs_say() {
+    use SessionsAction as Does;
+    let cases = [
+        (KeyCode::Enter, KeyModifiers::NONE, Does::Accept),
+        (KeyCode::Esc, KeyModifiers::NONE, Does::Back),
+        (KeyCode::Char('q'), KeyModifiers::NONE, Does::Close),
+        (KeyCode::Char('s'), KeyModifiers::CONTROL, Does::Close),
+        (KeyCode::Char('k'), KeyModifiers::NONE, Does::Previous),
+        (KeyCode::Up, KeyModifiers::NONE, Does::Previous),
+        (KeyCode::Char('j'), KeyModifiers::NONE, Does::Next),
+        (KeyCode::Down, KeyModifiers::NONE, Does::Next),
+        (KeyCode::Char('u'), KeyModifiers::CONTROL, Does::HalfPageUp),
+        (
+            KeyCode::Char('d'),
+            KeyModifiers::CONTROL,
+            Does::HalfPageDown,
+        ),
+        (KeyCode::Char('b'), KeyModifiers::CONTROL, Does::PageUp),
+        (KeyCode::PageUp, KeyModifiers::NONE, Does::PageUp),
+        (KeyCode::Char('f'), KeyModifiers::CONTROL, Does::PageDown),
+        (KeyCode::PageDown, KeyModifiers::NONE, Does::PageDown),
+        (KeyCode::Char('g'), KeyModifiers::NONE, Does::First),
+        (KeyCode::Home, KeyModifiers::NONE, Does::First),
+        (KeyCode::Char('G'), KeyModifiers::SHIFT, Does::Last),
+        (KeyCode::End, KeyModifiers::NONE, Does::Last),
+        (KeyCode::Char('['), KeyModifiers::NONE, Does::PreviousGroup),
+        (KeyCode::BackTab, KeyModifiers::SHIFT, Does::PreviousGroup),
+        (KeyCode::Char(']'), KeyModifiers::NONE, Does::NextGroup),
+        (KeyCode::Tab, KeyModifiers::NONE, Does::NextGroup),
+        (KeyCode::Char('r'), KeyModifiers::NONE, Does::Rename),
+        (KeyCode::Char('p'), KeyModifiers::NONE, Does::Pin),
+        (KeyCode::Char(' '), KeyModifiers::NONE, Does::Mark),
+        (KeyCode::Char('d'), KeyModifiers::NONE, Does::Remove),
+        (KeyCode::Char('/'), KeyModifiers::NONE, Does::Filter),
+    ];
+    for (code, modifiers, expected) in cases {
+        assert_eq!(
+            action_for(&key(code, modifiers), Focus::Sessions, idle()),
+            Action::Sessions(expected),
+            "{code:?} with {modifiers:?}"
+        );
+    }
+    for (code, modifiers, expected) in [
+        (KeyCode::Char('c'), KeyModifiers::CONTROL, Action::Interrupt),
+        (KeyCode::Char('l'), KeyModifiers::CONTROL, Action::Redraw),
+        (KeyCode::Char('d'), KeyModifiers::ALT, Action::Edit),
+        (KeyCode::Char('d'), KeyModifiers::SUPER, Action::Edit),
+        (KeyCode::Char('r'), KeyModifiers::CONTROL, Action::Edit),
+        (KeyCode::Char('p'), KeyModifiers::ALT, Action::Edit),
+        (KeyCode::Char('s'), KeyModifiers::NONE, Action::Edit),
+        (KeyCode::Enter, KeyModifiers::ALT, Action::Edit),
+        (KeyCode::Char('x'), KeyModifiers::NONE, Action::Edit),
+    ] {
+        assert_eq!(
+            action_for(&key(code, modifiers), Focus::Sessions, idle()),
+            expected,
+            "{code:?} with {modifiers:?}"
+        );
+    }
+}
+
+/// While the sessions screen's filter is typed, the letters that act are text; Enter resumes,
+/// Esc and Ctrl+C stop the typing, the arrows still move, and Ctrl+S closes the sessions screen
+/// as it does from the list. In its title field Enter saves the title, the arrows are no keys of
+/// the list, and Ctrl+S is no key at all, which leaves the title typed. At its question a bare
+/// `y` alone removes: every other key keeps, Enter and a `y` under a modifier among them.
+#[test]
+fn the_sessions_screen_s_fields_and_question_take_their_own_keys() {
+    use SessionsAction as Does;
+    let leaves = Action::Sessions(Does::Back);
+    for (code, modifiers, in_filter, in_title) in [
+        (
+            KeyCode::Enter,
+            KeyModifiers::NONE,
+            Action::Sessions(Does::Accept),
+            Action::Sessions(Does::SaveTitle),
+        ),
+        (KeyCode::Esc, KeyModifiers::NONE, leaves, leaves),
+        (KeyCode::Char('c'), KeyModifiers::CONTROL, leaves, leaves),
+        (
+            KeyCode::Char('s'),
+            KeyModifiers::CONTROL,
+            Action::Sessions(Does::Close),
+            Action::Edit,
+        ),
+        (
+            KeyCode::Up,
+            KeyModifiers::NONE,
+            Action::Sessions(Does::Previous),
+            Action::Edit,
+        ),
+        (
+            KeyCode::Down,
+            KeyModifiers::NONE,
+            Action::Sessions(Does::Next),
+            Action::Edit,
+        ),
+        (
+            KeyCode::PageUp,
+            KeyModifiers::NONE,
+            Action::Sessions(Does::PageUp),
+            Action::Edit,
+        ),
+        (
+            KeyCode::PageDown,
+            KeyModifiers::NONE,
+            Action::Sessions(Does::PageDown),
+            Action::Edit,
+        ),
+        (
+            KeyCode::Char('d'),
+            KeyModifiers::NONE,
+            Action::Edit,
+            Action::Edit,
+        ),
+        (
+            KeyCode::Char('q'),
+            KeyModifiers::NONE,
+            Action::Edit,
+            Action::Edit,
+        ),
+        (
+            KeyCode::Char(' '),
+            KeyModifiers::NONE,
+            Action::Edit,
+            Action::Edit,
+        ),
+        (
+            KeyCode::Char('u'),
+            KeyModifiers::CONTROL,
+            Action::Edit,
+            Action::Edit,
+        ),
+        (
+            KeyCode::Backspace,
+            KeyModifiers::NONE,
+            Action::Edit,
+            Action::Edit,
+        ),
+    ] {
+        for (focus, expected) in [
+            (Focus::SessionsFilter, in_filter),
+            (Focus::SessionsTitle, in_title),
+        ] {
+            assert_eq!(
+                action_for(&key(code, modifiers), focus, idle()),
+                expected,
+                "{code:?} with {modifiers:?} in {focus:?}"
+            );
+        }
+    }
+    for (code, modifiers, expected) in [
+        (KeyCode::Char('y'), KeyModifiers::NONE, Does::Confirm),
+        (KeyCode::Char('y'), KeyModifiers::CONTROL, Does::Back),
+        (KeyCode::Char('y'), KeyModifiers::ALT, Does::Back),
+        (KeyCode::Char('y'), KeyModifiers::SUPER, Does::Back),
+        (KeyCode::Char('Y'), KeyModifiers::SHIFT, Does::Back),
+        (KeyCode::Enter, KeyModifiers::NONE, Does::Back),
+        (KeyCode::Char('d'), KeyModifiers::NONE, Does::Back),
+        (KeyCode::Char('c'), KeyModifiers::CONTROL, Does::Back),
+        (KeyCode::Char('s'), KeyModifiers::CONTROL, Does::Back),
+        (KeyCode::Esc, KeyModifiers::NONE, Does::Back),
+    ] {
+        assert_eq!(
+            action_for(&key(code, modifiers), Focus::SessionsQuestion, idle()),
+            Action::Sessions(expected),
+            "{code:?} with {modifiers:?}"
+        );
+    }
+}
+
+/// A field of one line takes a character on its end, gives one back to Backspace, a word to
+/// Ctrl+W and everything to Ctrl+U, and says whether it changed; a letter held with Ctrl is no
+/// text.
+#[test]
+fn a_one_line_field_is_typed_into_and_erased_by_the_character_the_word_and_whole() {
+    let mut text = String::new();
+    let typed = |text: &mut String, code, modifiers| edit_line(text, &key(code, modifiers));
+    for character in "two words  ".chars() {
+        assert!(typed(
+            &mut text,
+            KeyCode::Char(character),
+            KeyModifiers::NONE
+        ));
+    }
+    assert!(typed(&mut text, KeyCode::Char('W'), KeyModifiers::SHIFT));
+    assert_eq!(text, "two words  W");
+    assert!(!typed(&mut text, KeyCode::Char('x'), KeyModifiers::CONTROL));
+    assert!(!typed(&mut text, KeyCode::Left, KeyModifiers::NONE));
+    assert!(typed(&mut text, KeyCode::Backspace, KeyModifiers::NONE));
+    assert_eq!(text, "two words  ");
+    assert!(typed(&mut text, KeyCode::Char('w'), KeyModifiers::CONTROL));
+    assert_eq!(text, "two ", "the word, and the blanks after it");
+    assert!(typed(&mut text, KeyCode::Char('u'), KeyModifiers::CONTROL));
+    assert_eq!(text, "");
+    for erase in [KeyCode::Backspace, KeyCode::Char('w'), KeyCode::Char('u')] {
+        assert!(
+            !typed(&mut text, erase, KeyModifiers::CONTROL),
+            "nothing to take back"
         );
     }
 }
@@ -241,14 +453,12 @@ fn an_argument_completes_from_what_the_command_takes() {
         .map(|row| row.value)
         .collect();
     assert_eq!(levels, vec!["workspace"]);
-    for line in ["/approvals ", "/pin "] {
-        let switches: Vec<String> = completer
-            .suggestions(line, line.len(), &cwd())
-            .into_iter()
-            .map(|row| row.value)
-            .collect();
-        assert_eq!(switches, vec!["on", "off"], "{line}");
-    }
+    let switches: Vec<String> = completer
+        .suggestions("/approvals ", 11, &cwd())
+        .into_iter()
+        .map(|row| row.value)
+        .collect();
+    assert_eq!(switches, vec!["on", "off"]);
     let servers: Vec<String> = completer
         .suggestions("/mcp login ", 11, &cwd())
         .into_iter()
@@ -773,6 +983,13 @@ async fn the_search_finds_by_substring_newest_first() {
     composer.remember("count the lines");
     composer.remember("list the users");
     composer.recall_search();
+    // The query is erased by the word and whole, as any field of one line is.
+    for character in "count the".chars() {
+        composer.edit_search(key(KeyCode::Char(character), KeyModifiers::NONE));
+    }
+    composer.edit_search(key(KeyCode::Char('w'), KeyModifiers::CONTROL));
+    assert_eq!(composer.search.as_ref().expect("open").query, "count ");
+    composer.edit_search(key(KeyCode::Char('u'), KeyModifiers::CONTROL));
     for character in "list".chars() {
         composer.edit_search(key(KeyCode::Char(character), KeyModifiers::NONE));
     }

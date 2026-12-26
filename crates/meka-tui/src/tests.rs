@@ -1,5 +1,19 @@
 use super::*;
 
+/// The rows a test's terminal shows, each without the blanks it ends in.
+pub(crate) fn rows_of(terminal: &ratatui::Terminal<ratatui::backend::TestBackend>) -> Vec<String> {
+    let buffer = terminal.backend().buffer();
+    (0..buffer.area.height)
+        .map(|y| {
+            (0..buffer.area.width)
+                .map(|x| buffer[(x, y)].symbol().to_string())
+                .collect::<String>()
+                .trim_end()
+                .to_string()
+        })
+        .collect()
+}
+
 /// The config's spelling of each class is the inbox's, value for value.
 #[test]
 fn the_send_classes_spell_the_inbox_classes() {

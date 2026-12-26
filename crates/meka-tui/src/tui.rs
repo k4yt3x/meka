@@ -29,6 +29,7 @@ pub(crate) mod input;
 pub(crate) mod model;
 pub(crate) mod panel;
 pub(crate) mod screen;
+pub(crate) mod sessions;
 pub(crate) mod view;
 
 use std::{path::PathBuf, sync::Arc};
@@ -68,15 +69,11 @@ pub struct Launching {
     transcript: model::Settings,
     status_row: Vec<meka_base::config::StatusFact>,
     mcp_server_names: Vec<String>,
-    /// How many of those servers the configuration enables, which the banner counts.
-    mcp_servers_enabled: usize,
     profile_names: Vec<String>,
     skill_roots: Vec<PathBuf>,
     send_class: meka_base::conversation::InboxClass,
     mouse: bool,
     wheel_rows: usize,
-    pick_session: bool,
-    pick_project: Option<String>,
     announce_resume: bool,
     /// The profile `--profile` asks for, which a refusal naming it is about rather than the
     /// session's own.
@@ -125,11 +122,6 @@ pub fn setup(
             .iter()
             .map(|server| server.name.clone())
             .collect(),
-        mcp_servers_enabled: config
-            .mcp_servers
-            .iter()
-            .filter(|server| server.disabled != Some(true))
-            .count(),
         profile_names: config
             .profile_summaries
             .iter()
@@ -139,8 +131,6 @@ pub fn setup(
         send_class: inbox_class(config.send_class),
         mouse: config.mouse,
         wheel_rows: config.wheel_rows,
-        pick_session: request.session_resume == Some(meka_base::config::SessionResume::Pick),
-        pick_project: request.requested_project.clone(),
         announce_resume: config.show_session_id_on_resume,
         requested_profile: request.requested_profile.clone(),
         move_to: config
@@ -212,14 +202,11 @@ async fn go(
         transcript: settings,
         status_row,
         mcp_server_names,
-        mcp_servers_enabled,
         profile_names,
         skill_roots,
         send_class,
         mouse,
         wheel_rows,
-        pick_session,
-        pick_project,
         announce_resume,
         requested_profile,
         move_to,
@@ -269,29 +256,8 @@ async fn go(
     }
     let mut transcript = model::Transcript::new(settings);
     let session_id = snapshot.session.id();
-    if screen::history_end(&snapshot).is_none() {
-        // What the session carries: the servers the configuration enables (whether each connected
-        // is `/mcp`'s to say), the installed skills, the memories its view holds, and the pieces of
-        // standing instructions in effect.
-        let memories = runtime
-            .memories()
-            .list(&meka_runtime::doors::MemoryFilter {
-                view: meka_runtime::doors::MemoryView::for_session(
-                    settings_held.project.as_deref(),
-                ),
-                ..Default::default()
-            })
-            .await?;
-        let status = held.session().status().await?;
-        transcript.push(model::Item::Banner {
-            version: env!("CARGO_PKG_VERSION").to_string(),
-            revision: revision.map(str::to_string),
-            debug: cfg!(debug_assertions),
-            mcp_servers: mcp_servers_enabled,
-            skills: runtime.skills().list().await.skills.len(),
-            memories: memories.len(),
-            instructions: status.instructions_files,
-        });
+    if let Some(banner) = screen::banner(&snapshot, revision) {
+        transcript.open_on(banner);
     }
     if let Some(id) = session_id
         && announce_resume
@@ -340,6 +306,7 @@ async fn go(
         opening,
         sandbox_state: sandbox,
         launch_cwd: launch_directory,
+        revision,
         status_row,
         recall,
         completer: input::Completer {
@@ -352,8 +319,6 @@ async fn go(
         send_class,
         mouse,
         wheel_rows,
-        pick_session,
-        pick_project,
     };
     interruptions.listen();
     // Run inline, so that a screen that panics still leaves through the way out below: its hook

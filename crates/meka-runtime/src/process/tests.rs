@@ -1926,20 +1926,16 @@ async fn a_session_resident_here_is_handed_out_whatever_workspace_is_asked() {
 }
 
 /// A session's status says the reasoning effort its requests carry, read as it is asked, so a
-/// change of profile shows, and how many instructions files it was built with.
+/// change of profile shows.
 #[tokio::test(start_paused = true)]
-async fn a_session_s_status_says_its_effort_and_its_instructions_files() {
+async fn a_session_s_status_says_its_effort() {
     let install = Install::configured(
         "default_profile = \"test-profile\"\n\n[accounts.test]\nbackend = \
          \"openai-chat-completions\"\nbase_url = \"http://127.0.0.1:9/\"\n\n\
          [profiles.test-profile]\naccount = \"test\"\nmodel = \"test-model\"\neffort = \"high\"\n\n\
          [profiles.other-profile]\naccount = \"test\"\nmodel = \"other-model\"\neffort = \"low\"\n\n\
-         [permissions]\ndefault = \"read\"\nenabled = [\"read\", \"workspace\"]\n\n\
-         [instructions]\nfiles = [\"NOTES.md\", \"RULES.md\", \"ABSENT.md\"]\n",
+         [permissions]\ndefault = \"read\"\nenabled = [\"read\", \"workspace\"]\n",
     );
-    for file in ["NOTES.md", "RULES.md"] {
-        std::fs::write(install.work().join(file), "Be brief.\n").expect("an instructions file");
-    }
     let runtime = install.runtime_on_its_profiles().await;
     runtime
         .store_for_test()
@@ -1953,25 +1949,11 @@ async fn a_session_s_status_says_its_effort_and_its_instructions_files() {
         .expect("created");
     let status = within(handle.status()).await.expect("serves");
     assert_eq!(status.effort.as_deref(), Some("high"));
-    assert_eq!(status.instructions_files, 2);
     within(handle.set(SettingChange::Profile("other-profile".to_string())))
         .await
         .expect("moved");
     let status = within(handle.status()).await.expect("serves");
     assert_eq!(status.effort.as_deref(), Some("low"));
-    assert_eq!(status.instructions_files, 2);
-
-    let elsewhere = install.root.path().join("elsewhere");
-    std::fs::create_dir_all(&elsewhere).expect("a directory");
-    std::fs::write(elsewhere.join("RULES.md"), "Be brief.\n").expect("an instructions file");
-    let handle = within(runtime.create(NewSession {
-        directory: elsewhere,
-        ..install.session()
-    }))
-    .await
-    .expect("created");
-    let status = within(handle.status()).await.expect("serves");
-    assert_eq!(status.instructions_files, 1);
 }
 
 /// Who answers a session's prompts is what the run says, when it says it, and is never written to

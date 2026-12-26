@@ -30,7 +30,7 @@ On startup the server logs the bind address and begins accepting requests. All e
 
 The server starts whether or not a profile is configured, unlike every other way of running Meka, so an installation managed over the API can come up before its first account and profile exist and have them added through [`POST /v1/accounts` and `POST /v1/profiles`](#managing-the-installation). Until a session can get a profile, `GET /v1/health/ready` answers `503` with `profile_configured: false`, and a `POST /v1/sessions` that names no profile is a `422` carrying the configuration's own sentence: no profile configured, or several and no `default_profile`. A body that names a configured `profile` is served either way.
 
-Two flags are refused rather than ignored: `-c` and `-r`. Both name one run's session, and the server creates one per `POST /v1/sessions`, each naming its own profile. Address an existing session by id under `/v1/sessions/{id}`, and pass `profile` on the create request. `--profile` is accepted, since it selects which configured profile a session gets when it names none, which is a property of the server rather than of one session.
+`-r` and `--project` are refused rather than ignored: each names one run's session, and the server creates one per `POST /v1/sessions`, each naming its own profile. Address an existing session by id under `/v1/sessions/{id}`, and pass `profile` on the create request. `--profile` is accepted, since it selects which configured profile a session gets when it names none, which is a property of the server rather than of one session.
 
 > **TLS**: `meka serve` speaks plain HTTP. For production, front it with a TLS-terminating reverse proxy (nginx, Caddy, Cloudflare Tunnel).
 

@@ -138,9 +138,9 @@ pub(crate) enum Item {
     TurnEnd(String),
     /// An input image, drawn as its picture.
     Image(meka_host::render::tui::Picture),
-    /// What a session with nothing in its log opens on: the build, and what the agent carries
-    /// for the whole session. The session's own facts are the status row's. Gone once the
-    /// conversation starts; see [`Self::keeps_banner`].
+    /// What a session with nothing in its log opens on: the name and the build. The session's
+    /// own facts are the status row's. Gone once the conversation starts; see
+    /// [`Self::keeps_banner`].
     Banner {
         version: String,
         /// The commit the binary was built from, `-dirty` when the tree had uncommitted changes;
@@ -148,14 +148,6 @@ pub(crate) enum Item {
         revision: Option<String>,
         /// Whether the binary is an unoptimized build.
         debug: bool,
-        /// The MCP servers the configuration enables.
-        mcp_servers: usize,
-        skills: usize,
-        /// The memories the session's opening view holds.
-        memories: usize,
-        /// The pieces of standing instructions in effect: each file read, or one for a flag or
-        /// a variable; zero for none.
-        instructions: usize,
     },
 }
 
@@ -670,6 +662,13 @@ impl Transcript {
         self.tail.len() - 1
     }
 
+    /// Open on `banner`, as a session with nothing in its log does: ahead of whatever opening
+    /// the session has said, which is where [`Self::settle_banner`] looks for it.
+    pub(crate) fn open_on(&mut self, banner: Item) {
+        let entry = self.entry(banner);
+        self.insert_entries(0, vec![entry]);
+    }
+
     /// The banner is the opening of a session with nothing in it: the first item that is not a
     /// line said beside the conversation takes it down, whichever door it came in by.
     fn settle_banner(&mut self) {
@@ -738,13 +737,13 @@ impl Transcript {
         self.switch_asked_after = None;
     }
 
-    /// Let go of everything the transcript holds of the session it showed but the banner, and
-    /// what opening the next session has said since the switch was asked for: what switching to
-    /// another session does before that session's log is read.
+    /// Let go of everything the transcript holds of the session it showed, its banner included,
+    /// but what opening the next session has said since the switch was asked for: what switching
+    /// to another session does before that session's log is read. A session moved to that has
+    /// nothing in its log opens on a banner of its own ([`Self::open_on`]).
     pub(crate) fn forget_session(&mut self) {
         let asked_after = self.switch_asked_after.take();
         self.tail.retain_mut(|entry| match entry.item {
-            Item::Banner { .. } => true,
             Item::Error(_) | Item::Notice { .. } | Item::Log { .. }
                 if asked_after.is_some_and(|after| entry.id > after) =>
             {

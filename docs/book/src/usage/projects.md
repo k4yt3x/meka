@@ -21,12 +21,11 @@ meka project remove movie                 # refused while any session or memory 
 
 Every surface selects a project by name, and a session created from another session copies its project: a sub-agent spawned by `agent_spawn`, a fork, an imported archive. A sub-agent keeps following its parent: each `agent_followup` runs it in the project the parent is on then and records that on its row, as it does the parent's profile. A name no project has is refused at every one of these doors, with the names that exist, so a typo never opens an empty tier.
 
-On the command line, `--project <name>` opens a new session on the project, and beside `-c` or `-r` it follows one rule: it **filters a selection Meka makes and moves a session you named**.
+On the command line, `--project <name>` opens a new session on the project, and beside `-r` it follows one rule: it **filters a selection Meka makes and moves a session you named**.
 
 ```bash
 meka --project webdev                       # a new session on webdev
-meka -c --project webdev                    # the latest session on webdev, or a new one there
-meka -r --project webdev                    # the picker over webdev's sessions
+meka -r --project webdev                    # the latest session on webdev, or a new one there
 meka -r 550e --project webdev               # moves session 550e onto webdev
 ```
 

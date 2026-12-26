@@ -282,10 +282,6 @@ impl Run {
         // Ahead of every side effect: a run refused for an empty prompt opens no session.
         let input = TurnInput::sent(vec![opening], Vec::new())?;
         let launch_directory = meka_base::workspace::launch_directory()?;
-        // A pick needs the screen; a scripted run has to say which session it means.
-        if asked.resume == Some(SessionResume::Pick) {
-            anyhow::bail!("`--oneshot` cannot pick a session; name one with `-r <SESSION>`");
-        }
         let (session, resumed) = asked
             .opening
             .open(&self.runtime, asked.resume.as_ref(), launch_directory)

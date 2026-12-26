@@ -834,7 +834,7 @@ async fn a_derived_title_can_be_set_as_it_reads() {
     );
 }
 
-/// The listing's order and `meka -c` key on `updated_at`, so a label or a pin must not touch
+/// The listing's order and `meka -r` key on `updated_at`, so a label or a pin must not touch
 /// it, while a field the session runs as still does.
 #[tokio::test]
 async fn a_title_or_a_pin_leaves_updated_at_where_it_was() {
@@ -2896,7 +2896,7 @@ async fn deleting_a_fork_removes_the_rows_it_copied() {
 /// exists to stop. The refusal is a boundary only while a copy cannot cross it.
 ///
 /// Both arms, because carrying the columns unconditionally would be its own bug: a fork of an
-/// ordinary session must stay a root session or `list_sessions` would hide every fork. `-c`
+/// ordinary session must stay a root session or `list_sessions` would hide every fork. `-r`
 /// resumes the newest session it can actually drive, not merely the newest row.
 ///
 /// A sub-agent's row is touched by its own turns, so a sub-agent still running when its
@@ -2930,7 +2930,7 @@ async fn the_last_session_is_the_newest_one_a_host_can_drive() {
     assert_eq!(
         store.last_session_id(None).await.expect("read"),
         Some(parent),
-        "a sub-agent is not resumable, so offering it to `-c` is offering a dead end"
+        "a sub-agent is not resumable, so offering it to `-r` is offering a dead end"
     );
 }
 
@@ -3032,13 +3032,13 @@ async fn renaming_a_profile_moves_rows_and_pinned_specs_together() {
     assert_eq!(store.load_subagent_spec(root).await.expect("read"), None);
 }
 
-/// The rows `-c` and `session list` skip are the rows the refusal declines, not a near-miss.
+/// The rows `-r` and `session list` skip are the rows the refusal declines, not a near-miss.
 ///
 /// A sub-agent exported alone and re-imported keeps `subagent_spec_json` and loses its parent
 /// link, and `refuse_a_spawned_session` reads that row as a sub-agent -- correctly, since
 /// nothing else can reconstruct the tools and level it ran under. A filter keyed on the
 /// parent alone would therefore disagree with the refusal about the same row, which is worse
-/// than either answer: `-c` would offer the orphan, print `Resuming session:`, and then
+/// than either answer: `-r` would offer the orphan, print `Resuming session:`, and then
 /// decline it, *permanently*, because no later session can outrank a row that is always the
 /// newest thing in the store. The list would do the mirror of it, presenting the orphan as a
 /// root session while the refusal's own text tells the reader to pass `--include-children` to
@@ -3087,7 +3087,7 @@ async fn an_imported_worker_is_a_worker_to_every_filter() {
     assert_eq!(
         store.last_session_id(None).await.expect("read"),
         Some(drivable),
-        "`-c` has to skip the orphan and reach the session it can actually drive"
+        "`-r` has to skip the orphan and reach the session it can actually drive"
     );
 
     let (listed, _) = store
@@ -5591,7 +5591,7 @@ async fn a_listing_sized_for_a_surface_keeps_the_title_to_its_room() {
 }
 
 /// A copy a fork or an import has not finished is listed by nothing: not the listing, the
-/// search, the last session `-c` resumes, nor a prefix. The startup sweep takes one a crash
+/// search, the last session `-r` resumes, nor a prefix. The startup sweep takes one a crash
 /// left behind, and spares one another process holds, which may be writing it still.
 #[tokio::test]
 async fn an_unfinished_copy_is_listed_by_nothing_and_swept_once_unheld() {
@@ -7943,7 +7943,7 @@ async fn sessions_record_their_project_and_the_doors_filter_count_and_move_by_it
         None
     );
 
-    // `-c --project` continues the latest root session on the project, never the sub-agent
+    // `-r --project` resumes the latest root session on the project, never the sub-agent
     // that touched its row last and never a session elsewhere.
     assert_eq!(
         store.last_session_id(Some("webdev")).await.expect("last"),

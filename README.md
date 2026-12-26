@@ -108,8 +108,8 @@ A call the level does not cover is refused, or, with `/approvals on`, put to you
 
 Conversations are persisted in the store, a local SQLite file, and can be resumed:
 
-- `meka -c` continues the last session
-- `meka -r [<id>]` resumes a session by id, or picks one interactively from a list
+- `meka -r [<id>]` resumes the last session, or one by id
+- `/session` on the screen lists the stored sessions, to resume, rename, pin or remove one
 - `meka session list` / `remove` / `export` manage and export past sessions
 - `/compact`, `/fork`, `/rewind`, `/export` act on the current session from the screen
 

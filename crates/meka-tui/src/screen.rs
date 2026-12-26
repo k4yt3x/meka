@@ -43,14 +43,15 @@ use uuid::Uuid;
 
 use super::{
     channel::{self, ApprovalDecision, ApprovalRequest, UiEvent, UiSender},
-    commands::{Answerer, SlashCommand, parse_slash_command, unknown_command_message},
+    commands::{Answerer, Request, SlashCommand, parse_slash_command, unknown_command_message},
     held::{Held, Posted, Read, RenderStarted, SwitchTo, Typed},
     input::{
-        Action, Completer, Composer, ComposerState, DrawnText, Focus, action_for,
+        Action, Completer, Composer, ComposerState, DrawnText, Focus, SessionsAction, action_for,
         shorten_path_with_tilde,
     },
     model::{Item, Transcript},
     panel::{BodyScroll, Choice, Panel},
+    sessions::{Sessions, SessionsAsk},
     view::{self, StatusFacts, Viewport},
 };
 
@@ -98,13 +99,14 @@ impl Selection {
 const QUESTION_WITHDRAWN_HINT: &str = "The question was withdrawn";
 /// The hint while Enter waits on an image being read; it goes when the image lands.
 const IMAGE_READING_HINT: &str = "An image is still being read";
-/// The sessions the picker offers: the newest, since an older one is reached by `/resume <id>`.
-const SESSION_PICKER_ROWS: u32 = 50;
-/// The columns a session's title keeps on a picker row however wide what follows it is.
-const SESSION_TITLE_FLOOR: usize = 16;
-/// The most of a picker row the directory column may take, as a share of its width; a longer
-/// directory is cut from its start, the end that repeats from row to row.
-const SESSION_DIRECTORY_SHARE: usize = 4;
+/// What the sessions screen says of a session it lists that is no longer stored.
+const NO_LONGER_STORED: &str = "No longer stored";
+/// The sessions the sessions screen reads at a time: the first of them are on screen while the
+/// rest are read.
+const SESSIONS_PAGE_ROWS: u32 = 200;
+/// The characters of a title derived from a session's first words that the sessions screen asks
+/// the listing to keep: more than a row holds, so the row a title is drawn on is what cuts it.
+const SESSIONS_TITLE_CHARS: usize = 1000;
 /// How long a finished `!command` is given to hand over the rest of its output: a process it
 /// started and left behind can hold the pipe open past its own exit.
 const SHELL_DRAIN_GRACE: Duration = Duration::from_secs(2);
@@ -154,6 +156,9 @@ pub(crate) struct ScreenLaunch {
     pub(crate) sandbox_state: meka_base::sandbox::SandboxState,
     /// Where Meka was started, which is what a bare `/cd` returns to.
     pub(crate) launch_cwd: PathBuf,
+    /// The revision the binary was built from, which the banner shows beside the version; none
+    /// when the build embedded none.
+    pub(crate) revision: Option<&'static str>,
     /// What the status row shows, in order.
     pub(crate) status_row: Vec<meka_base::config::StatusFact>,
     pub(crate) recall: Option<meka_runtime::doors::Recall>,
@@ -164,16 +169,23 @@ pub(crate) struct ScreenLaunch {
     /// Resolved `[display].wheel_rows`: rows a wheel event moves the transcript, a panel or a
     /// composer scrolled inside.
     pub(crate) wheel_rows: usize,
-    /// Open on the session picker: `meka -r` with no session named.
-    pub(crate) pick_session: bool,
-    /// `--project` beside a bare `-r`: the picker opens over that project's sessions.
-    pub(crate) pick_project: Option<String>,
 }
 
 /// The newest row history holds of the session `snapshot` was taken of, which its first page is
 /// read up to; none for a session with nothing recorded yet.
-pub(crate) fn history_end(snapshot: &Snapshot) -> Option<i64> {
+fn history_end(snapshot: &Snapshot) -> Option<i64> {
     (snapshot.session.id().is_some() && snapshot.position.0 > 0).then_some(snapshot.position.0)
+}
+
+/// The banner the session `snapshot` was taken of opens on: the name and the build, for a
+/// session with nothing recorded yet, and none for one with a conversation to show. `revision`
+/// is the one the binary was built from.
+pub(crate) fn banner(snapshot: &Snapshot, revision: Option<&'static str>) -> Option<Item> {
+    history_end(snapshot).is_none().then(|| Item::Banner {
+        version: env!("CARGO_PKG_VERSION").to_string(),
+        revision: revision.map(str::to_string),
+        debug: cfg!(debug_assertions),
+    })
 }
 
 /// What a panel's pick does.
@@ -183,7 +195,6 @@ enum PanelKind {
     /// The levels offered, in the order drawn.
     Permission(Vec<meka_base::permission::Permission>),
     Approvals,
-    Pin,
     /// The profile names offered, in the order drawn.
     Profile(Vec<String>),
     /// The projects offered, in the order drawn, the first row being "No project".
@@ -457,10 +468,15 @@ impl Sent {
     }
 }
 
-/// What is drawn in place of the composer and the status row.
+/// What is drawn in place of the composer and the status row, or of the whole screen.
 enum Overlay {
-    Panel { panel: Panel, kind: PanelKind },
+    Panel {
+        panel: Panel,
+        kind: PanelKind,
+    },
     Elicitation(Elicitation),
+    /// The sessions screen, which takes the whole screen while it is open.
+    Sessions(Box<Sessions>),
 }
 
 /// One field of an elicitation form.
@@ -694,14 +710,14 @@ struct Screen<'held> {
     /// A switch or an invocation's render is under way: the words said meanwhile, which the holder
     /// holds for what it ends with, each with the row it waits as.
     holding: Option<Vec<(u64, String)>>,
-    /// A switch is under way.
-    switching: bool,
+    /// The switch under way, by what it moves to.
+    switching: Option<SwitchTo>,
     /// The prompt row a start of the screen's draws its words as, until the start is answered.
     typed: Option<(u64, String)>,
     /// What a start took from the composer with images, until the start is answered.
     sent: Option<Sent>,
-    /// The word of the command the screen asked of the holder last, which a refusal names while
-    /// the screen waits on its answer and no turn runs; none for a start, whose wait is a turn's.
+    /// What the screen asked of the holder last, as a refusal calls it while the screen waits on
+    /// its answer and no turn runs; none for a start, whose wait is a turn's.
     waiting_on: Option<String>,
     /// Where the press waiting on its stop's answer came from: a signal's or a key's.
     presses: std::collections::VecDeque<bool>,
@@ -721,6 +737,16 @@ struct Screen<'held> {
     shown_working: (u64, usize),
     /// The questions waiting behind the one on screen.
     questions: std::collections::VecDeque<Question>,
+    /// Bumped when the sessions screen opens, so a page of its listing read for one since closed
+    /// is dropped when it lands rather than listed on the one open now.
+    sessions_generation: u64,
+    /// The sessions whose removal the sessions screen asked for and the catalog has not answered
+    /// yet. The screen's, since a removal outlasts the sessions screen that asked for it: one
+    /// opened meanwhile gives those sessions no key, so no resume lands on a session about to go.
+    removing: std::collections::HashSet<Uuid>,
+    /// A way out was asked for while sessions were being removed, and is taken once they are:
+    /// what the screen said of the wait, which goes when a refusal calls the wait off.
+    waiting_to_leave: Option<String>,
     /// The `!command` running, if one is.
     shell: Option<ShellRun>,
     next_shell_run: u64,
@@ -747,6 +773,8 @@ struct Screen<'held> {
     drawn: ratatui::buffer::Buffer,
     /// The transcript's area in the last frame, for mapping a click.
     transcript_area: Rect,
+    /// The width of the last frame, which a question that opens is laid out by.
+    frame_width: u16,
     /// The cells of the back-to-bottom pill in the last frame, its foot's among them, when one
     /// was drawn.
     pill: Option<Rect>,
@@ -787,7 +815,7 @@ impl<'held> Screen<'held> {
             waits: Waits::default(),
             since: None,
             holding: None,
-            switching: false,
+            switching: None,
             typed: None,
             sent: None,
             waiting_on: None,
@@ -798,6 +826,9 @@ impl<'held> Screen<'held> {
             compacting: false,
             shown_working: (0, 0),
             questions: std::collections::VecDeque::new(),
+            sessions_generation: 0,
+            removing: std::collections::HashSet::new(),
+            waiting_to_leave: None,
             shell: None,
             next_shell_run: 0,
             hint: None,
@@ -809,6 +840,7 @@ impl<'held> Screen<'held> {
             next_attachment: 0,
             drawn: ratatui::buffer::Buffer::default(),
             transcript_area: Rect::default(),
+            frame_width: 0,
             composer_drawn: None,
             pill: None,
             overlay_area: None,
@@ -1141,17 +1173,32 @@ impl<'held> Screen<'held> {
         self.answer(text.join("\n"));
     }
 
-    /// An answer a command gives: a panel until Esc, and nothing on the transcript. A question on
-    /// the screen is never taken away by it, since closing an approval prompt or a form answers
-    /// it: what is said then is a hint above the question. A question nobody waits on any more is
-    /// closed first, so what its asker said as it went is said in its place.
+    /// An answer a command gives: a panel until Esc, and nothing on the transcript, unless what
+    /// is open is not an answer's to take away ([`Self::say_over_overlay`]).
     fn answer(&mut self, text: String) {
-        self.close_stopped_question();
-        if self.overlay_is_question() {
-            self.show_hint(text.lines().next().unwrap_or_default().to_string());
+        if self.say_over_overlay(text.lines().next().unwrap_or_default()) {
             return;
         }
         self.open_panel(Panel::with_text(&text), PanelKind::Info);
+    }
+
+    /// Say `line` where what is open is not to be taken away by an answer, which may land long
+    /// after its command: as a hint above a question, which closing would answer, or on the
+    /// sessions screen's own row, whose marks and place would go with it. Answers whether it was
+    /// said there. A question nobody waits on any more is closed first, so what its asker said
+    /// as it went is said in its place.
+    fn say_over_overlay(&mut self, line: &str) -> bool {
+        self.close_stopped_question();
+        if self.overlay_is_question() {
+            self.show_hint(line.to_string());
+            return true;
+        }
+        if let Some(Overlay::Sessions(sessions)) = self.overlay.as_mut() {
+            sessions.say(meka_base::text::sanitize_to_line(line, usize::MAX));
+            self.dirty = true;
+            return true;
+        }
+        false
     }
 
     /// A picker whose every choice is a command line to run: the label and what it is, and the
@@ -1172,103 +1219,235 @@ impl<'held> Screen<'held> {
         );
     }
 
-    /// `/resume` with nothing after it: the sessions this screen can switch to, newest first,
-    /// filtered as text is typed; the pick runs `/resume <id>`. A table: the title, then the
-    /// directory, the profile and the age in columns of their own at the right edge, sized by
-    /// [`SessionColumns::fit`].
-    async fn open_session_picker(&mut self, project: Option<String>) {
-        // Before the first frame the transcript has no width yet, as at `meka -r`; the terminal
-        // itself says how wide the picker can be, and so how much of a title a row can hold.
-        let width = match self.transcript_area.width {
-            0 => crossterm::terminal::size().map_or(80, |(columns, _)| columns),
-            width => width,
-        } as usize;
-        let listed = self
-            .held
-            .runtime()
-            .catalog()
-            .list(
-                meka_runtime::catalog::SessionFilter {
-                    project,
-                    ..Default::default()
-                },
-                meka_runtime::catalog::Page {
-                    limit: std::num::NonZeroU32::new(SESSION_PICKER_ROWS),
-                    after: None,
-                    title_chars: Some(width),
-                },
-            )
-            .await;
-        let sessions: Vec<_> = match listed {
-            Ok(page) => page
-                .sessions
-                .into_iter()
-                .filter_map(|listed| listed.record.row)
-                .collect(),
+    /// `/session`: the sessions screen over the stored sessions. The first page of the listing is
+    /// read before the sessions screen opens, so it opens on rows, and the rest behind it.
+    async fn open_sessions(&mut self) {
+        match self.list_sessions(None).await {
+            Ok(page) if page.sessions.is_empty() => self.reply("No sessions"),
+            Ok(page) => {
+                self.sessions_generation += 1;
+                let sessions = Sessions::new(self.held.session().id());
+                self.overlay = Some(Overlay::Sessions(Box::new(sessions)));
+                self.overlay_area = None;
+                self.dirty = true;
+                self.take_sessions_page(self.sessions_generation, Ok(page));
+            }
+            Err(error) => self.reply(listing_failed(&error)),
+        }
+    }
+
+    /// A page of the listing the sessions screen shows: the root sessions, from `after` on or
+    /// from the first.
+    fn list_sessions(
+        &self,
+        after: Option<meka_runtime::catalog::SessionCursor>,
+    ) -> meka_runtime::handle::Pending<meka_runtime::catalog::SessionPage> {
+        self.held.runtime().catalog().list(
+            meka_runtime::catalog::SessionFilter::default(),
+            meka_runtime::catalog::Page {
+                limit: std::num::NonZeroU32::new(SESSIONS_PAGE_ROWS),
+                after,
+                title_chars: Some(SESSIONS_TITLE_CHARS),
+            },
+        )
+    }
+
+    /// A page of the sessions screen's listing has been read: taken by the sessions screen that
+    /// asked for it, which then asks for the one after it, off the screen's task. One page at a
+    /// time, each asked as the one before it lands, so a sessions screen that closes stops the
+    /// reading.
+    fn take_sessions_page(
+        &mut self,
+        generation: u64,
+        page: meka_base::error::Result<meka_runtime::catalog::SessionPage>,
+    ) {
+        if generation != self.sessions_generation {
+            return;
+        }
+        let Some(Overlay::Sessions(sessions)) = self.overlay.as_mut() else {
+            return;
+        };
+        let page = match page {
+            Ok(page) => page,
             Err(error) => {
-                self.reply(format!("Failed to list sessions: {error}"));
+                self.reply(listing_failed(&error));
                 return;
             }
         };
-        let current = self.held.session().id();
-        let now = chrono::Utc::now();
-        let offered: Vec<(_, String, String, String)> = sessions
-            .iter()
-            .filter(|session| Some(session.id) != current)
-            .map(|session| {
-                let age = chrono::DateTime::parse_from_rfc3339(&session.updated_at)
-                    .map(|at| meka_base::text::format_age(at.with_timezone(&chrono::Utc), now))
-                    .unwrap_or_else(|_| session.updated_at.clone());
-                let directory = session
-                    .cwd
-                    .as_deref()
-                    .map(super::input::shorten_path_with_tilde)
-                    .unwrap_or_default();
-                let title = meka_base::text::sanitize_to_line(&session.title, usize::MAX);
-                let title = if title.is_empty() {
-                    "(untitled)".to_string()
-                } else {
-                    title
-                };
-                (session, title, directory, age)
-            })
-            .collect();
-        let longest_directory = offered
-            .iter()
-            .map(|(_, _, directory, _)| meka_base::text::display_width(directory))
-            .max()
-            .unwrap_or(0);
-        let longest_profile = offered
-            .iter()
-            .map(|(session, ..)| meka_base::text::display_width(&session.profile))
-            .max()
-            .unwrap_or(0);
-        let longest_age = offered
-            .iter()
-            .map(|(_, _, _, age)| meka_base::text::display_width(age))
-            .max()
-            .unwrap_or(0);
-        let columns = SessionColumns::fit(width, longest_directory, longest_profile, longest_age);
-        let mut lines = Vec::new();
-        let mut choices = Vec::new();
-        for (session, title, directory, age) in offered {
-            lines.push(format!("/resume {}", session.id));
-            choices.push(Choice {
-                label: draw::cut_text(&title, columns.title),
-                key: None,
-                description: Some(columns.facts(&directory, &session.profile, &age)),
-            });
-        }
-        if choices.is_empty() {
-            self.reply("No sessions to resume");
+        sessions.take(page.sessions.iter().map(|listed| &listed.record));
+        let Some(after) = page.next else {
+            return;
+        };
+        let listed = self.list_sessions(Some(after));
+        let sender = self.launch.sender.clone();
+        tokio::spawn(async move {
+            let page = listed.await;
+            channel::send(&sender, UiEvent::SessionsPage { generation, page });
+        });
+    }
+
+    /// A key of the sessions screen: what it does there, and what it asks of the runtime, each
+    /// asked off the screen's task and told back to the sessions screen. The sessions screen
+    /// stays until the screen has moved, so a refusal of a resume is said on it. It takes no key
+    /// while the screen moves: the session moved to is by then the one the screen is on, which a
+    /// removal asked meanwhile would take from under it.
+    fn act_on_sessions(&mut self, action: SessionsAction) {
+        if self.switching.is_some() {
             return;
         }
-        self.open_panel(
-            Panel::with_choices(Vec::new(), choices, 0)
-                .with_filter()
-                .with_facts_at_the_edge(),
-            PanelKind::Run(lines),
-        );
+        let Some(Overlay::Sessions(sessions)) = self.overlay.as_mut() else {
+            return;
+        };
+        match sessions.act(action, &self.removing) {
+            SessionsAsk::Nothing => {}
+            SessionsAsk::Close => self.close_overlay(),
+            SessionsAsk::Resume(id) => self.move_to(SwitchTo::Resume(id)),
+            SessionsAsk::Change { id, change } => self.change_listed(id, change),
+            SessionsAsk::Remove(ids) => self.remove_listed(ids),
+        }
+    }
+
+    /// Remove the sessions `ids`, which the sessions screen lists. The session the screen is on
+    /// is removed once the screen has moved off it to a new one ([`Self::switch_ended`]): the
+    /// conversation on screen is not removed from under it. A move refused leaves that session
+    /// as it was, and the others go all the same.
+    fn remove_listed(&mut self, mut ids: Vec<Uuid>) {
+        let held = self.held.session().id();
+        let on_screen = held.is_some_and(|held| ids.contains(&held));
+        ids.retain(|id| Some(*id) != held);
+        if !ids.is_empty() {
+            self.remove(ids);
+        }
+        if on_screen {
+            self.move_to(SwitchTo::Remove);
+        }
+    }
+
+    /// Ask the catalog to remove the sessions `ids`, none of them the one the screen is on, off
+    /// the screen's task: what it came to is told to [`Self::sessions_removed`].
+    fn remove(&mut self, ids: Vec<Uuid>) {
+        self.removing.extend(&ids);
+        let removed = self.held.runtime().catalog().delete_each(ids.clone());
+        let sender = self.launch.sender.clone();
+        tokio::spawn(async move {
+            let removed = removed.await;
+            channel::send(&sender, UiEvent::SessionsRemoved { ids, removed });
+        });
+    }
+
+    /// Change a label of session `id`, which the sessions screen lists, through the catalog: it
+    /// reaches the session the screen holds by that session's own command, and any other by its
+    /// row. Why it was not changed is said as an answer is.
+    fn change_listed(&mut self, id: Uuid, change: SettingChange) {
+        let titles = matches!(change, SettingChange::Title(_));
+        let changed = self.held.runtime().catalog().set(id, change);
+        let sender = self.launch.sender.clone();
+        tokio::spawn(async move {
+            let event = match changed.await {
+                Ok(record) => UiEvent::SessionChanged(Box::new(record)),
+                Err(meka_base::error::MekaError::SessionNotFound(_)) => {
+                    UiEvent::Posted(Posted::Gone(id))
+                }
+                Err(error) => {
+                    let refusal = if titles {
+                        Some(title_refusal(&error))
+                    } else {
+                        super::held::refusal_about_listed(&error)
+                    };
+                    match refusal {
+                        Some(refusal) => UiEvent::Posted(Posted::Reply(refusal)),
+                        None => return,
+                    }
+                }
+            };
+            channel::send(&sender, event);
+        });
+    }
+
+    /// A session the sessions screen renamed or pinned is listed as it is now.
+    fn session_changed(&mut self, record: &meka_runtime::event::SessionRecord) {
+        if let Some(Overlay::Sessions(sessions)) = self.overlay.as_mut() {
+            sessions.take([record]);
+        }
+    }
+
+    /// The session `id`, which the sessions screen lists, is no longer stored, as a resume, a
+    /// rename or a pin of it found: another process removed it since it was listed. It leaves
+    /// the list, and that is said: without its id where its row said which it was, and as the
+    /// runtime says it anywhere else.
+    fn session_gone(&mut self, id: Uuid) {
+        let said = match self.is_under_cursor(id) {
+            true => NO_LONGER_STORED.to_string(),
+            false => meka_base::error::MekaError::SessionNotFound(id).to_string(),
+        };
+        if let Some(Overlay::Sessions(sessions)) = self.overlay.as_mut() {
+            sessions.removed(&[id]);
+        }
+        self.reply(said);
+    }
+
+    /// Whether the sessions screen is open with its cursor on session `id`, whose row then says
+    /// which session a sentence without an id is about.
+    fn is_under_cursor(&self, id: Uuid) -> bool {
+        matches!(&self.overlay, Some(Overlay::Sessions(sessions)) if sessions.cursor_is_on(id))
+    }
+
+    /// What removing `ids` came to: the sessions gone leave the sessions screen, one already gone
+    /// among them, and what refused the first of the others is said: alone for the one session
+    /// asked about while the cursor is still on it, and after a count of the sessions that stay
+    /// otherwise, since nothing else says which the sentence is about. A way out asked for
+    /// meanwhile is taken once every removal is answered, unless a session stays that was to go:
+    /// then the screen stays, to say why.
+    fn sessions_removed(
+        &mut self,
+        ids: Vec<Uuid>,
+        removed: meka_base::error::Result<meka_runtime::catalog::Deletions>,
+    ) {
+        for id in &ids {
+            self.removing.remove(id);
+        }
+        let alone = matches!(ids.as_slice(), [id] if self.is_under_cursor(*id));
+        let outcomes = match removed {
+            Ok(deletions) => {
+                if let Err(error) = deletions.merged {
+                    tracing::warn!("failed to merge the search index after a removal: {error}");
+                }
+                deletions.outcomes
+            }
+            // None was tried: each stays, for the one reason.
+            Err(error) => ids.iter().map(|_| Err(error.clone())).collect(),
+        };
+        let (mut gone, mut kept, mut why) = (Vec::new(), 0_u64, None);
+        for (id, outcome) in ids.into_iter().zip(outcomes) {
+            match outcome {
+                Ok(()) | Err(meka_base::error::MekaError::SessionNotFound(_)) => gone.push(id),
+                Err(error) => {
+                    kept += 1;
+                    why = why.or_else(|| super::held::refusal_about_listed(&error));
+                }
+            }
+        }
+        if let Some(Overlay::Sessions(sessions)) = self.overlay.as_mut() {
+            sessions.removed(&gone);
+        }
+        // The wait is called off ahead of saying why, which may be said where the wait was.
+        if kept > 0
+            && let Some(waiting) = self.waiting_to_leave.take()
+            && self.hint.as_ref().is_some_and(|(hint, _)| *hint == waiting)
+        {
+            self.hint = None;
+        }
+        match why {
+            None => {}
+            Some(why) if alone => self.reply(why),
+            Some(why) => self.reply(format!(
+                "{} not removed: {why}",
+                meka_base::text::counted(kept, "session", "sessions")
+            )),
+        }
+        if self.removing.is_empty() && self.waiting_to_leave.is_some() {
+            self.leave_now();
+        }
     }
 
     /// What can be done with one MCP server, under its name: the three verbs `/mcp` takes.
@@ -1381,9 +1560,9 @@ impl<'held> Screen<'held> {
 
     fn focus(&self) -> Focus {
         match &self.overlay {
-            Some(Overlay::Panel { panel, .. }) if panel.is_typing() => Focus::Filtering,
             Some(Overlay::Panel { .. }) => Focus::Panel,
             Some(Overlay::Elicitation(_)) => Focus::Question,
+            Some(Overlay::Sessions(sessions)) => sessions.focus(),
             None => self.composer.focus(),
         }
     }
@@ -1463,6 +1642,11 @@ impl<'held> Screen<'held> {
                 responder: Responder::Login(responder),
             }),
             UiEvent::ShellFinished { run, output } => self.finish_shell(run, output),
+            UiEvent::SessionsPage { generation, page } => {
+                self.take_sessions_page(generation, page);
+            }
+            UiEvent::SessionChanged(record) => self.session_changed(&record),
+            UiEvent::SessionsRemoved { ids, removed } => self.sessions_removed(ids, removed),
             // An image read for the composer takes its chip's place, unless the chip has gone.
             UiEvent::Attached { id, attached } => {
                 match attached {
@@ -1486,16 +1670,14 @@ impl<'held> Screen<'held> {
                 self.dirty = true;
             }
             UiEvent::McpServers(servers) => {
-                // Answered off the screen's task, so a question may have opened meanwhile: the
-                // picker never takes its place, since closing a question answers it, and the
-                // servers are said above it instead, as an answer is ([`Self::answer`]).
-                self.close_stopped_question();
-                if self.overlay_is_question() {
-                    let listed: Vec<String> = servers
-                        .iter()
-                        .map(|server| format!("{} ({})", server.name, server.state))
-                        .collect();
-                    self.show_hint(format!("MCP servers: {}", listed.join(", ")));
+                // Answered off the screen's task, so a question or the sessions screen may have
+                // opened meanwhile: the picker never takes its place, and the servers are said
+                // there instead, as an answer is ([`Self::answer`]).
+                let listed: Vec<String> = servers
+                    .iter()
+                    .map(|server| format!("{} ({})", server.name, server.state))
+                    .collect();
+                if self.say_over_overlay(&format!("MCP servers: {}", listed.join(", "))) {
                     return;
                 }
                 let names = servers.iter().map(|server| server.name.clone()).collect();
@@ -1578,6 +1760,7 @@ impl<'held> Screen<'held> {
             Posted::Hint(text) => self.show_hint(text),
             Posted::Item(item) => self.push(*item),
             Posted::SwitchEnded(moved) => self.switch_ended(moved),
+            Posted::Gone(id) => self.session_gone(id),
             Posted::Rendered(rendered) => self.rendered(rendered),
         }
         self.settle();
@@ -1751,25 +1934,41 @@ impl<'held> Screen<'held> {
         }
     }
 
-    /// A switch has ended, on the session it moved to or, refused, on the one held.
+    /// A switch has ended, on the session it moved to or, refused, on the one held. One that
+    /// moved for a removal left the session the sessions screen asked to remove, which is removed
+    /// now that the screen is off it.
     fn switch_ended(&mut self, moved: Option<Box<super::held::Switched>>) {
-        self.switching = false;
+        let removes = self.switching.take() == Some(SwitchTo::Remove);
+        let left = self.held.session().id();
         let snapshot = moved.as_ref().map(|moved| moved.snapshot.clone());
         let words_start = self.held.switch_ended(moved);
         if words_start {
             self.waits.asked();
         }
         if let Some(snapshot) = snapshot {
-            // The session let go of closed what it asked, and says nothing more of it here.
+            // The session let go of closed what it asked, and says nothing more of it here. The
+            // sessions screen that asked for a resume goes with it; one that asked to remove it
+            // stays, to go on from, with no session of its list the one the screen is on.
             self.questions.clear();
-            if self.overlay_is_question() {
+            let on = self.held.session().id();
+            if removes && let Some(Overlay::Sessions(sessions)) = self.overlay.as_mut() {
+                sessions.set_current(on);
+            } else if self.overlay_is_question()
+                || matches!(self.overlay, Some(Overlay::Sessions(_)))
+            {
                 self.close_overlay();
             }
             self.children.clear();
             self.waits.flight = None;
             self.waits.ours = None;
             self.launch.transcript.forget_session();
+            if let Some(banner) = banner(&snapshot, self.launch.revision) {
+                self.launch.transcript.open_on(banner);
+            }
             self.read_whole(WholeRead::Moving, Some(snapshot));
+            if removes && let Some(left) = left {
+                self.remove(vec![left]);
+            }
         }
         self.launch.transcript.settle_switch();
         self.let_go_of_held_words(words_start);
@@ -1797,8 +1996,7 @@ impl<'held> Screen<'held> {
         // transcript draws the call once it is expanded: with the arguments shown, the row
         // carries no summary, which would say the same thing twice. Laid out a column short of the
         // right edge, where the panel's body stops, so the panel draws the rows as they are.
-        let width =
-            (self.transcript_area.width.max(20) as usize).saturating_sub(draw::RIGHT_MARGIN);
+        let width = (self.frame_width.max(20) as usize).saturating_sub(draw::RIGHT_MARGIN);
         let title = approval_title(&request, width);
         let body = draw::approval_rows(&request.tool_name, &request.input, width);
         let choices = APPROVAL_CHOICES
@@ -1822,8 +2020,7 @@ impl<'held> Screen<'held> {
         // that look like Meka's own, enough to forge an approval block. Laid out a column short
         // of the right edge, where the panel's body and the question's stop, so both draw the
         // rows as they are.
-        let width =
-            (self.transcript_area.width.max(20) as usize).saturating_sub(draw::RIGHT_MARGIN);
+        let width = (self.frame_width.max(20) as usize).saturating_sub(draw::RIGHT_MARGIN);
         let attribution = draw::glyph_text_rows(
             draw::ACT_GLYPH,
             gray(),
@@ -1994,7 +2191,6 @@ impl<'held> Screen<'held> {
                 }
             }
             PanelKind::Approvals => self.set_approvals(index == 0),
-            PanelKind::Pin => self.set_pin(index == 0),
             PanelKind::Profile(names) => {
                 if let Some(name) = names.get(index) {
                     self.run_command_line(format!("/profile {name}")).await;
@@ -2043,46 +2239,6 @@ impl<'held> Screen<'held> {
         );
     }
 
-    fn set_pin(&mut self, pinned: bool) {
-        self.change(
-            SettingChange::Pinned(pinned),
-            Some(format!("Pin set to: {}", if pinned { "on" } else { "off" })),
-        );
-    }
-
-    /// A switch's command, `command` (`/approvals` or `/pin`): bare, a picker of on and off whose
-    /// cursor is on the switch as it stands, `on`, and whose pick `kind` applies; with `on` or
-    /// `off`, the switch set by `set`; with any other word, refused.
-    fn answer_switch(
-        &mut self,
-        command: &str,
-        argument: Option<&str>,
-        on: bool,
-        kind: PanelKind,
-        set: fn(&mut Self, bool),
-    ) {
-        match argument.map(str::trim) {
-            None | Some("") => {
-                let choices = ["on", "off"]
-                    .into_iter()
-                    .map(|label| Choice {
-                        label: label.to_string(),
-                        key: None,
-                        description: None,
-                    })
-                    .collect();
-                self.open_panel(
-                    Panel::with_choices(Vec::new(), choices, usize::from(!on)),
-                    kind,
-                );
-            }
-            Some(word @ ("on" | "off")) => set(self, word == "on"),
-            Some(other) => self.reply(format!(
-                "'{other}' is not a setting: `{command}` takes on or off"
-            )),
-        }
-    }
-
     /// Change a setting of the session held, sent now so that what is sent after it is served
     /// after it, and answered off the screen's task with `note`, or why it was refused. The screen
     /// is not busy with it: it waits on nothing the session does. A level refused is told first,
@@ -2102,7 +2258,7 @@ impl<'held> Screen<'held> {
                     if let Some(level) = level {
                         channel::send(&sender, UiEvent::LevelRefused(level));
                     }
-                    super::held::refusal(&error, "").map(Posted::Reply)
+                    super::held::refusal(&error).map(Posted::Reply)
                 }
             };
             if let Some(posted) = posted {
@@ -2130,15 +2286,6 @@ impl<'held> Screen<'held> {
         );
     }
 
-    /// Esc while a filter is being typed: the keys are the panel's again, and what was typed
-    /// stays and keeps filtering.
-    fn stop_filtering(&mut self) {
-        if let Some(Overlay::Panel { panel, .. }) = self.overlay.as_mut() {
-            panel.stop_filtering();
-            self.dirty = true;
-        }
-    }
-
     /// Esc on an overlay: close it, which is the safe answer where one is owed.
     fn dismiss_overlay(&mut self) {
         let Some(overlay) = self.overlay.take() else {
@@ -2155,7 +2302,7 @@ impl<'held> Screen<'held> {
                 kind: PanelKind::OpenUrl(question),
                 ..
             } => self.answer_url(question, 2),
-            Overlay::Panel { .. } => {}
+            Overlay::Panel { .. } | Overlay::Sessions(_) => {}
             Overlay::Elicitation(elicitation) => elicitation
                 .responder
                 .answer(self.held, ElicitationResponse::Decline),
@@ -2164,47 +2311,13 @@ impl<'held> Screen<'held> {
 
     /// A key typed into the elicitation's answer.
     fn edit_question(&mut self, key: KeyEvent) {
-        let Some(Overlay::Elicitation(elicitation)) = self.overlay.as_mut() else {
-            return;
-        };
-        match key.code {
-            KeyCode::Backspace => {
-                elicitation.answer.pop();
-            }
-            KeyCode::Char(character)
-                if !key
-                    .modifiers
-                    .contains(crossterm::event::KeyModifiers::CONTROL) =>
-            {
-                elicitation.answer.push(character);
-            }
-            _ => {}
+        if let Some(Overlay::Elicitation(elicitation)) = self.overlay.as_mut() {
+            super::input::edit_line(&mut elicitation.answer, &key);
         }
     }
 
-    /// A key typed at a panel: text for the filter while one is being typed, `/` to start typing
-    /// one, else the letter or digit that picks a choice.
+    /// A key typed at a panel: the letter or digit that picks a choice.
     async fn edit_panel(&mut self, key: KeyEvent) {
-        if let Some(Overlay::Panel { panel, .. }) = self.overlay.as_mut() {
-            if panel.is_typing() {
-                match key.code {
-                    KeyCode::Backspace => panel.filter_erase(),
-                    KeyCode::Char(character)
-                        if !key
-                            .modifiers
-                            .contains(crossterm::event::KeyModifiers::CONTROL) =>
-                    {
-                        panel.filter_type(character);
-                    }
-                    _ => {}
-                }
-                return;
-            }
-            if key.code == KeyCode::Char('/') && panel.can_filter() {
-                panel.start_filtering();
-                return;
-            }
-        }
         let KeyCode::Char(character) = key.code else {
             return;
         };
@@ -2256,7 +2369,7 @@ impl<'held> Screen<'held> {
                     Answer::Elicitation(ElicitationResponse::Decline),
                 ),
                 Overlay::Elicitation(elicitation) => elicitation.responder.withdraw(self.held),
-                Overlay::Panel { .. } => {}
+                Overlay::Panel { .. } | Overlay::Sessions(_) => {}
             }
             self.show_hint(QUESTION_WITHDRAWN_HINT);
         }
@@ -2295,6 +2408,9 @@ impl<'held> Screen<'held> {
         }
         self.dirty = true;
         self.selection = None;
+        if let Some(Overlay::Sessions(sessions)) = self.overlay.as_mut() {
+            sessions.clear_notice();
+        }
         let focus = self.focus();
         let action = action_for(&key, focus, self.composer_state());
         if held_by_question_grace(
@@ -2307,7 +2423,7 @@ impl<'held> Screen<'held> {
         }
         match action {
             Action::Submit => match focus {
-                Focus::Panel | Focus::Filtering => self.pick_panel().await,
+                Focus::Panel => self.pick_panel().await,
                 Focus::Question => self.answer_elicitation(),
                 Focus::Search => self.composer.accept_search(),
                 // Enter on the list runs the pick, as the command palettes people know do; Tab
@@ -2317,11 +2433,21 @@ impl<'held> Screen<'held> {
                     self.submit().await;
                 }
                 Focus::Composer => self.submit().await,
+                // The sessions screen's Enter is an action of its own.
+                Focus::Sessions
+                | Focus::SessionsFilter
+                | Focus::SessionsTitle
+                | Focus::SessionsQuestion => {}
             },
             Action::Newline => self.composer.newline(),
             Action::CyclePermission => self.cycle_permission(),
             Action::Interrupt => {
-                if !self.is_busy() && matches!(self.overlay, Some(Overlay::Panel { .. })) {
+                if !self.is_busy()
+                    && matches!(
+                        self.overlay,
+                        Some(Overlay::Panel { .. } | Overlay::Sessions(_))
+                    )
+                {
                     self.dismiss_overlay();
                 } else {
                     self.interrupt();
@@ -2330,7 +2456,6 @@ impl<'held> Screen<'held> {
             Action::Leave => self.leave(),
             Action::Escape => match focus {
                 Focus::Panel | Focus::Question => self.dismiss_overlay(),
-                Focus::Filtering => self.stop_filtering(),
                 Focus::Search => self.composer.close_search(),
                 Focus::Completion => self.composer.close_completion(),
                 Focus::Composer => {
@@ -2340,10 +2465,16 @@ impl<'held> Screen<'held> {
                         self.back_to_bottom();
                     }
                 }
+                // The sessions screen's Esc is an action of its own.
+                Focus::Sessions
+                | Focus::SessionsFilter
+                | Focus::SessionsTitle
+                | Focus::SessionsQuestion => {}
             },
             Action::RecallPrevious => self.composer.recall_previous(),
             Action::RecallNext => self.composer.recall_next(),
             Action::RecallSearch => self.composer.recall_search(),
+            Action::OpenSessions => self.run_command_line("/session".to_string()).await,
             Action::PasteImage => self.attach_clipboard_image(),
             Action::Complete => {
                 self.refresh_skill_names();
@@ -2456,8 +2587,9 @@ impl<'held> Screen<'held> {
                     tracing::debug!("failed to clear the screen: {error}");
                 }
             }
+            Action::Sessions(action) => self.act_on_sessions(action),
             Action::Edit => match focus {
-                Focus::Panel | Focus::Filtering => self.edit_panel(key).await,
+                Focus::Panel => self.edit_panel(key).await,
                 Focus::Question => self.edit_question(key),
                 Focus::Search => self.composer.edit_search(key),
                 Focus::Completion | Focus::Composer => {
@@ -2465,6 +2597,13 @@ impl<'held> Screen<'held> {
                     self.composer.edit(key);
                     self.suggest();
                 }
+                Focus::SessionsFilter | Focus::SessionsTitle => {
+                    if let Some(Overlay::Sessions(sessions)) = self.overlay.as_mut() {
+                        sessions.type_key(key);
+                    }
+                }
+                // A key the sessions screen gives no meaning to does nothing there.
+                Focus::Sessions | Focus::SessionsQuestion => {}
             },
         }
     }
@@ -2547,18 +2686,39 @@ impl<'held> Screen<'held> {
                 }
             }
             Escalation::CancelTurn | Escalation::CancelBackgroundTasks => {}
+            // The holder has bounded the way out from this press: a removal is not waited for.
             Escalation::Leave => {
                 if signaled {
                     self.push(Item::note("Interrupted"));
                 }
-                self.leave();
+                self.leave_now();
             }
         }
     }
 
-    /// Every way out. A `!command` still running is killed: nothing shows it once the screen is
-    /// gone, and the process is about to exit. A turn still running is stopped by the way out.
+    /// A way out a person takes that interrupts nothing: Ctrl+D, `/exit`, the word typed. A
+    /// removal under way is waited for, since the process leaving cuts it short where it stands
+    /// and nothing says which sessions stayed: the first ask says so, and the screen leaves when
+    /// the removal is answered ([`Self::sessions_removed`]); a second ask leaves at once.
     fn leave(&mut self) {
+        if self.removing.is_empty() || self.waiting_to_leave.is_some() {
+            self.leave_now();
+            return;
+        }
+        let waiting = format!(
+            "Removing {} before leaving; ask again to leave now",
+            meka_base::text::counted(self.removing.len() as u64, "session", "sessions")
+        );
+        if !self.say_over_overlay(&waiting) {
+            self.show_hint(waiting.clone());
+        }
+        self.waiting_to_leave = Some(waiting);
+    }
+
+    /// Where every way out ends. A `!command` still running is killed: nothing shows it once the
+    /// screen is gone, and the process is about to exit. A turn still running is stopped by the
+    /// way out.
+    fn leave_now(&mut self) {
         if let Some(mut run) = self.shell.take() {
             run.kill();
         }
@@ -2572,7 +2732,7 @@ impl<'held> Screen<'held> {
     /// turn is stopped, so the inbox items a stopped turn was opened on wait for the next start.
     fn hang_up(&mut self) {
         self.held.hear(Interruption::Signal);
-        self.leave();
+        self.leave_now();
     }
 
     /// Enter on the composer.
@@ -2763,10 +2923,9 @@ impl<'held> Screen<'held> {
     /// invocation are the holder's own to run, and the rest is answered off the screen's task, its
     /// answer posted and then its `Done`.
     fn ask_command(&mut self, command: SlashCommand, line: String) {
-        self.waiting_on = Some(super::commands::command_word(&line).to_string());
+        self.waiting_on = Some(Request::Command(&line).named());
         let runtime = self.held.runtime().clone();
         match command {
-            SlashCommand::Resume(Some(value)) => self.switch(SwitchTo::Resume(value)),
             SlashCommand::Fork => self.switch(SwitchTo::Fork),
             SlashCommand::SkillInvoke {
                 name,
@@ -2800,9 +2959,23 @@ impl<'held> Screen<'held> {
         }
     }
 
+    /// Move to the session the sessions screen asks for, a stored one or a new one in place of
+    /// the one the screen is on, refused while the screen is busy as a command that changes the
+    /// session is.
+    fn move_to(&mut self, to: SwitchTo) {
+        let request = to.request();
+        match self.refusal_while_busy(request, self.is_busy()) {
+            Some(refusal) => self.reply(refusal),
+            None => {
+                self.waiting_on = Some(request.named());
+                self.switch(to);
+            }
+        }
+    }
+
     /// Move to another session: words said until the switch ends wait for the session it ends on.
     fn switch(&mut self, to: SwitchTo) {
-        self.switching = true;
+        self.switching = Some(to);
         self.holding = Some(Vec::new());
         // What opening the session says may be drawn before the switch.
         self.launch.transcript.expect_switch();
@@ -2829,58 +3002,54 @@ impl<'held> Screen<'held> {
     /// A slash command line, typed or picked. Not echoed as a prompt: a command is not something
     /// said to the agent, and what it shows or does is its own record. The door every command line
     /// passes but an invocation typed with an image, which `submit` routes after the same busy
-    /// check, so the rule for a busy screen is asked here ([`Self::is_refused_now`]): a command the
-    /// holder answers is asked of the session while a turn runs, since the session answers it at
-    /// once or refuses what waits for it to be idle, and is refused here only while the screen
-    /// waits on something of its own.
+    /// check, so the rule for a busy screen is asked here ([`Self::refusal_now`]).
     async fn run_command_line(&mut self, line: String) {
-        match parse_slash_command(&line) {
-            Some(command) => match command.answered_by() {
-                Answerer::Screen => self.answer_locally(command).await,
-                Answerer::Host if self.is_refused_now(&command) => {
-                    self.reply(self.busy_refusal(&line));
-                }
-                Answerer::Host => self.ask_command(command, line),
-            },
-            None => self.reply(unknown_command_message(&line)),
+        let Some(command) = parse_slash_command(&line) else {
+            self.reply(unknown_command_message(&line));
+            return;
+        };
+        match (self.refusal_now(&command, &line), command.answered_by()) {
+            (Some(refusal), _) => self.reply(refusal),
+            (None, Answerer::Screen) => self.answer_locally(command).await,
+            (None, Answerer::Host) => self.ask_command(command, line),
         }
     }
 
-    /// Whether `command`, one the holder answers, is refused as it is typed: while the screen waits
-    /// on something of its own the command would cross, and a change of session or an invocation
-    /// while a turn runs as well, since the holder refuses either only once it has looked (a switch
-    /// at the session's state, an invocation at its start once rendered) and the words typed
-    /// meanwhile would wait for it rather than reach the turn.
-    fn is_refused_now(&self, command: &SlashCommand) -> bool {
-        match command {
-            SlashCommand::Resume(Some(_))
-            | SlashCommand::Fork
+    /// Why `line` is refused as it is typed, if it is. A command the holder answers: while the
+    /// screen waits on something of its own the command would cross, and a change of session or
+    /// an invocation while a turn runs as well, since the holder refuses either only once it has
+    /// looked (a switch at the session's state, an invocation at its start once rendered) and the
+    /// words typed meanwhile would wait for it rather than reach the turn. A command the screen
+    /// answers: never, but `/session` while the screen moves, since the sessions screen takes no
+    /// key until it has.
+    fn refusal_now(&self, command: &SlashCommand, line: &str) -> Option<String> {
+        let busy = match command {
+            SlashCommand::Fork
             | SlashCommand::SkillInvoke { .. }
             | SlashCommand::McpPrompt { .. } => self.is_busy(),
-            _ => self.waits_on_its_own(),
-        }
+            SlashCommand::Session => self.switching.is_some(),
+            command => command.answered_by() == Answerer::Host && self.waits_on_its_own(),
+        };
+        self.refusal_while_busy(Request::Command(line), busy)
     }
 
-    /// The refusal of `line`, a command the holder answers, while the screen is busy: on the turn
-    /// running, or on what the screen waits on of its own when none runs.
-    fn busy_refusal(&self, line: &str) -> String {
-        match self.own_wait() {
-            Some(waited_on) => SlashCommand::refusal_while(line, &waited_on),
-            None => SlashCommand::busy_refusal(line),
-        }
+    /// The refusal of `request` when the screen is `busy` in the way that refuses it: while what
+    /// the screen waits on of its own is under way, or else while a turn runs.
+    fn refusal_while_busy(&self, request: Request<'_>, busy: bool) -> Option<String> {
+        busy.then(|| match self.own_wait() {
+            Some(waited_on) => request.refusal_while(&waited_on),
+            None => request.busy_refusal(),
+        })
     }
 
-    /// What the screen waits on of its own while no turn runs, as a refusal names it: the command
-    /// it asked last, or the transcript it reads again; none while a turn runs or starts.
+    /// What the screen waits on of its own while no turn runs, as a refusal calls it: what it
+    /// asked last, or the transcript it reads again; none while a turn runs or starts.
     fn own_wait(&self) -> Option<String> {
         if self.waits.ours.is_some() || self.waits.flight.is_some() {
             return None;
         }
         if self.waits.is_owed() {
-            return self
-                .waiting_on
-                .as_deref()
-                .map(|command| format!("`{command}`"));
+            return self.waiting_on.clone();
         }
         self.reading
             .as_ref()
@@ -2944,13 +3113,7 @@ impl<'held> Screen<'held> {
                 Panel::with_text(&super::commands::help_text()),
                 PanelKind::Info,
             ),
-            SlashCommand::Session => {
-                self.reply(match session_id {
-                    Some(id) => format!("Current session: {id}"),
-                    None => "No active session yet".to_string(),
-                });
-            }
-            SlashCommand::Resume(None) => self.open_session_picker(None).await,
+            SlashCommand::Session => self.open_sessions().await,
             SlashCommand::Permission(None) => {
                 let current = self
                     .live()
@@ -2987,56 +3150,32 @@ impl<'held> Screen<'held> {
                     Err(error) => self.reply(error),
                 }
             }
-            SlashCommand::Approvals(argument) => {
-                let approvals = self
-                    .live()
-                    .settings
-                    .map_or(self.record.settings.approvals, |settings| {
-                        settings.approvals
-                    });
-                self.answer_switch(
-                    "/approvals",
-                    argument.as_deref(),
-                    approvals,
-                    PanelKind::Approvals,
-                    Self::set_approvals,
-                );
-            }
-            // Refused before the session has a row, as `/title` is.
-            SlashCommand::Pin(argument) => {
-                if session_id.is_none() {
-                    self.reply("No active session yet");
-                    return;
+            SlashCommand::Approvals(argument) => match argument.as_deref().map(str::trim) {
+                None | Some("") => {
+                    let approvals = self
+                        .live()
+                        .settings
+                        .map_or(self.record.settings.approvals, |settings| {
+                            settings.approvals
+                        });
+                    let choices = ["on", "off"]
+                        .into_iter()
+                        .map(|label| Choice {
+                            label: label.to_string(),
+                            key: None,
+                            description: None,
+                        })
+                        .collect();
+                    self.open_panel(
+                        Panel::with_choices(Vec::new(), choices, usize::from(!approvals)),
+                        PanelKind::Approvals,
+                    );
                 }
-                let pinned = self
-                    .live()
-                    .settings
-                    .map_or(self.record.settings.pinned, |settings| settings.pinned);
-                self.answer_switch(
-                    "/pin",
-                    argument.as_deref(),
-                    pinned,
-                    PanelKind::Pin,
-                    Self::set_pin,
-                );
-            }
-            SlashCommand::Title(text) => {
-                let Some(id) = session_id else {
-                    self.reply("No active session yet");
-                    return;
-                };
-                match text {
-                    Some(text) => self.retitle(text),
-                    None => match self.held.runtime().catalog().show(id).await {
-                        Ok(listed) => match listed.record.row {
-                            Some(row) if !row.title.is_empty() => self
-                                .answer(meka_base::text::sanitize_to_line(&row.title, usize::MAX)),
-                            _ => self.reply("No title yet"),
-                        },
-                        Err(error) => self.reply(format!("Cannot read the title: {error}")),
-                    },
-                }
-            }
+                Some(word @ ("on" | "off")) => self.set_approvals(word == "on"),
+                Some(other) => self.reply(format!(
+                    "'{other}' is not a setting: `/approvals` takes on or off"
+                )),
+            },
             SlashCommand::Profile(None) => {
                 let current = self.profile_name();
                 let profiles = self.held.runtime().installation().profiles();
@@ -3218,7 +3357,7 @@ impl<'held> Screen<'held> {
                     ),
                     Err(error) => self.listing_panel(
                         String::new(),
-                        Err(super::held::refusal(&error, "").unwrap_or_default()),
+                        Err(super::held::refusal(&error).unwrap_or_default()),
                     ),
                 },
                 None => self.reply("No active session yet"),
@@ -3238,7 +3377,7 @@ impl<'held> Screen<'held> {
                             )));
                         }
                         Err(error) => {
-                            if let Some(sentence) = super::held::refusal(&error, "") {
+                            if let Some(sentence) = super::held::refusal(&error) {
                                 self.reply(sentence);
                             }
                         }
@@ -3306,7 +3445,7 @@ impl<'held> Screen<'held> {
                     ),
                     Err(error) => self.listing_panel(
                         String::new(),
-                        Err(super::held::refusal(&error, "").unwrap_or_default()),
+                        Err(super::held::refusal(&error).unwrap_or_default()),
                     ),
                 },
                 None => self.reply("No active session yet"),
@@ -3331,29 +3470,6 @@ impl<'held> Screen<'held> {
         meka_runtime::doors::MemoryView::for_session(project.as_deref())
     }
 
-    /// Set the title of the session held to `text`, answered off the screen's task.
-    fn retitle(&mut self, text: String) {
-        let changed = self.held.session().set(SettingChange::Title(Some(text)));
-        let sender = self.launch.sender.clone();
-        tokio::spawn(async move {
-            let posted = match changed.await {
-                Ok(record) => Posted::Item(Box::new(Item::note(format!(
-                    "Title set to: {}",
-                    meka_base::text::sanitize_to_line(
-                        record.settings.title.as_deref().unwrap_or_default(),
-                        usize::MAX
-                    )
-                )))),
-                // The title itself refused, as the store refuses one.
-                Err(error @ meka_base::error::MekaError::Usage(_)) => {
-                    Posted::Reply(error.to_string())
-                }
-                Err(error) => Posted::Reply(format!("Cannot set the title: {error}")),
-            };
-            channel::send(&sender, UiEvent::Posted(posted));
-        });
-    }
-
     /// `/task cancel <prefix>`, or every running task with none: each recorded canceled, then its
     /// run told to stop.
     async fn cancel_tasks(&mut self, session: Uuid, prefix: Option<String>) {
@@ -3376,7 +3492,7 @@ impl<'held> Screen<'held> {
             }
             Ok(_) => self.push(Item::note(meka_host::render::task::canceling(1))),
             Err(error) => {
-                if let Some(sentence) = super::held::refusal(&error, "") {
+                if let Some(sentence) = super::held::refusal(&error) {
                     self.reply(sentence);
                 }
             }
@@ -3484,6 +3600,25 @@ impl<'held> Screen<'held> {
     }
 
     fn handle_mouse(&mut self, mouse: MouseEvent) {
+        // The sessions screen covers everything the pointer could be over. While the screen
+        // moves it takes the pointer no more than a key: what the move says back is said of the
+        // session under the cursor.
+        if let Some(Overlay::Sessions(sessions)) = self.overlay.as_mut() {
+            if self.switching.is_some() {
+                return;
+            }
+            let wheel = isize::try_from(self.launch.wheel_rows).unwrap_or(isize::MAX);
+            match mouse.kind {
+                MouseEventKind::ScrollUp => sessions.wheel(-wheel),
+                MouseEventKind::ScrollDown => sessions.wheel(wheel),
+                MouseEventKind::Down(MouseButton::Left) => {
+                    sessions.click(mouse.column, mouse.row);
+                }
+                _ => return,
+            }
+            self.dirty = true;
+            return;
+        }
         let over_overlay = self
             .overlay_area
             .is_some_and(|area| mouse.row >= area.y && mouse.row < area.y + area.height);
@@ -3760,26 +3895,20 @@ impl<'held> Screen<'held> {
         // A terminal pastes a line break as the carriage return Enter sends, inside a bracketed
         // paste as much as outside one; the composer's lines end in `\n`.
         let text = text.replace("\r\n", "\n").replace('\r', "\n");
-        // A form's field takes the paste as one line, and so does a picker's filter while one is
-        // being typed, as a session id pasted into `/resume`'s; a panel otherwise has nowhere to
-        // put one.
+        // A form's field takes the paste as one line, and so does the sessions screen's while one
+        // is being typed; a panel has nowhere to put one.
         match self.overlay.as_mut() {
             Some(Overlay::Elicitation(elicitation)) => {
-                elicitation
-                    .answer
-                    .push_str(&meka_base::text::sanitize_to_line(&text, usize::MAX));
+                super::input::paste_line(&mut elicitation.answer, &text);
                 self.dirty = true;
                 return;
             }
-            Some(Overlay::Panel { panel, .. }) => {
-                if panel.is_typing() {
-                    for character in meka_base::text::sanitize_to_line(&text, usize::MAX).chars() {
-                        panel.filter_type(character);
-                    }
-                    self.dirty = true;
-                }
+            Some(Overlay::Sessions(sessions)) => {
+                sessions.paste(&text);
+                self.dirty = true;
                 return;
             }
+            Some(Overlay::Panel { .. }) => return,
             None => {}
         }
         self.dirty = true;
@@ -3883,7 +4012,14 @@ impl<'held> Screen<'held> {
     fn draw(&mut self, frame: &mut Frame<'_>) {
         self.composer_drawn = None;
         let area = frame.area();
+        self.frame_width = area.width;
         if area.height < 4 || area.width < 4 {
+            return;
+        }
+        if let Some(Overlay::Sessions(sessions)) = self.overlay.as_mut() {
+            sessions.draw(frame, area, chrono::Utc::now(), &self.removing);
+            self.pill = None;
+            self.refresh_wide_symbols(frame);
             return;
         }
         let status_height = 1;
@@ -3931,6 +4067,8 @@ impl<'held> Screen<'held> {
         let bottom_height = match &mut self.overlay {
             Some(Overlay::Panel { panel, .. }) => panel.height(area.width as usize, most_panel),
             Some(Overlay::Elicitation(elicitation)) => elicitation.height(most_panel),
+            // Drawn above, in place of everything laid out here.
+            Some(Overlay::Sessions(_)) => return,
             None if self.composer.search.is_some() => 1 + chrome_rows + status_height,
             None => {
                 self.composer.height(
@@ -4029,6 +4167,7 @@ impl<'held> Screen<'held> {
                 );
                 self.overlay_area = Some(bottom_area);
             }
+            Some(Overlay::Sessions(_)) => {}
             None => {
                 self.overlay_area = None;
                 let composer_area = Rect {
@@ -4167,85 +4306,28 @@ impl<'held> Screen<'held> {
             }
         }
         self.light_selection(frame);
+        self.refresh_wide_symbols(frame);
+    }
+
+    /// Rewrite the cells after the multi-column emoji the last frame drew, and note where this
+    /// one drew them; see [`view::wide_symbols`].
+    fn refresh_wide_symbols(&mut self, frame: &mut Frame<'_>) {
         view::refresh_after_wide_symbols(frame.buffer_mut(), &self.wide_cells);
         self.wide_cells = view::wide_symbols(frame.buffer_mut());
     }
 }
 
-/// The widths of the session picker's columns, the same on every row.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct SessionColumns {
-    /// The title's, the rest of the row after the facts.
-    title: usize,
-    /// The directory column's; 0 when no row has a directory or the row is too narrow for one.
-    directory: usize,
-    /// The profile column's; 0 on a row too narrow to carry one.
-    profile: usize,
-    /// The age column's, right-aligned on the edge.
-    age: usize,
+/// What the screen says of a page of the sessions screen's listing that could not be read.
+fn listing_failed(error: &meka_base::error::MekaError) -> String {
+    format!("Failed to list sessions: {error}")
 }
 
-impl SessionColumns {
-    /// The columns of a row `width` wide, from the longest value each fact column holds: the
-    /// directory column takes at most its share of the row, the profile column at most a name's
-    /// width, the age column what its longest needs, and the title the rest. A title under its
-    /// floor drops the directory column, then the profile; the age stays, so a row always says
-    /// when.
-    fn fit(
-        width: usize,
-        longest_directory: usize,
-        longest_profile: usize,
-        longest_age: usize,
-    ) -> Self {
-        let mut columns = Self {
-            title: 0,
-            directory: longest_directory.min(width / SESSION_DIRECTORY_SHARE),
-            profile: longest_profile.min(meka_base::text::NAME_WIDTH),
-            age: longest_age,
-        };
-        columns.title = columns.title_room(width);
-        if columns.title < SESSION_TITLE_FLOOR {
-            columns.directory = 0;
-            columns.title = columns.title_room(width);
-        }
-        if columns.title < SESSION_TITLE_FLOOR {
-            columns.profile = 0;
-            columns.title = columns.title_room(width).max(SESSION_TITLE_FLOOR);
-        }
-        columns
-    }
-
-    /// What the title has on a row `width` wide: the rest after the text edge, the two columns
-    /// the facts stand off by, and the one they keep clear of the right edge.
-    fn title_room(&self, width: usize) -> usize {
-        width.saturating_sub(TEXT_EDGE + 2 + self.facts_width() + draw::RIGHT_MARGIN)
-    }
-
-    /// The columns the facts take together: the ones present, two apart.
-    fn facts_width(&self) -> usize {
-        let present = [self.directory, self.profile, self.age]
-            .into_iter()
-            .filter(|columns| *columns > 0);
-        present.clone().sum::<usize>() + 2 * present.count().saturating_sub(1)
-    }
-
-    /// One row's facts in their columns: the directory padded to its column, or cut from its
-    /// start so its tail stays; the profile padded or cut at its end; the age right-aligned.
-    fn facts(&self, directory: &str, profile: &str, age: &str) -> String {
-        let blanks = |text: &str, columns: usize| {
-            " ".repeat(columns.saturating_sub(meka_base::text::display_width(text)))
-        };
-        let mut cells = Vec::new();
-        if self.directory > 0 {
-            let directory = draw::cut_text_start(directory, self.directory);
-            cells.push(format!("{directory}{}", blanks(&directory, self.directory)));
-        }
-        if self.profile > 0 {
-            let profile = draw::cut_text(profile, self.profile);
-            cells.push(format!("{profile}{}", blanks(&profile, self.profile)));
-        }
-        cells.push(format!("{}{age}", blanks(age, self.age)));
-        cells.join("  ")
+/// What the screen says of a title a session did not take: the store's own sentence where the
+/// title itself is refused, and what failed otherwise.
+fn title_refusal(error: &meka_base::error::MekaError) -> String {
+    match error {
+        meka_base::error::MekaError::Usage(_) => error.to_string(),
+        other => format!("Cannot set the title: {other}"),
     }
 }
 
@@ -4743,11 +4825,6 @@ async fn run_screen_on(
 ) -> anyhow::Result<()> {
     let mut terminal = enter(launch.mouse)?;
     let mut screen = Screen::new(launch, held);
-    // `meka -r` with no session named: the picker is the first thing on the screen.
-    if screen.launch.pick_session {
-        let project = screen.launch.pick_project.clone();
-        screen.open_session_picker(project).await;
-    }
     let mut events = crossterm::event::EventStream::new();
     let mut tick = tokio::time::interval(FRAME_INTERVAL);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);

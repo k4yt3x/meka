@@ -123,10 +123,10 @@ struct Run {
 /// [`drive`], with the terminal answering the child's keyboard protocol query as one that speaks
 /// it when `kitty` is set, and as one that does not otherwise.
 fn drive_run(install: &Install, inputs: &[&str], kitty: bool) -> Run {
-    drive_run_with(install, &["-c"], inputs, kitty)
+    drive_run_with(install, &["-r"], inputs, kitty)
 }
 
-/// [`drive_run`], with `args` on Meka's command line in place of the `-c` every other test runs
+/// [`drive_run`], with `args` on Meka's command line in place of the `-r` every other test runs
 /// with.
 fn drive_run_with(install: &Install, args: &[&str], inputs: &[&str], kitty: bool) -> Run {
     drive_run_sized(install, args, inputs, kitty, COLUMNS)
@@ -478,14 +478,12 @@ fn is_working_row(row: &str) -> bool {
 }
 
 /// Whether `row` is what the screen draws at its bottom once it is up: the status row under the
-/// composer, the permission level first or the shell mode's label in its place, or the footer of
-/// the picker a screen opens on in the composer's place.
+/// composer, the permission level first or the shell mode's label in its place.
 fn is_bottom_row(row: &str) -> bool {
     let Some(facts) = row.strip_prefix("  ") else {
         return false;
     };
     facts.starts_with("Run command in shell")
-        || facts.starts_with("Enter to select · ")
         || ["none", "read", "workspace", "unrestricted"]
             .iter()
             .any(|level| {
@@ -1195,7 +1193,7 @@ fn a_held_followup_is_not_sent_once_the_process_is_terminated() {
         ws_xpixel: 0,
         ws_ypixel: 0,
     };
-    let prepared = PreparedExec::meka(&install, &["-c"]);
+    let prepared = PreparedExec::meka(&install, &["-r"]);
     // SAFETY: as in `drive_run`.
     let pid = unsafe {
         libc::forkpty(
@@ -2779,7 +2777,7 @@ fn a_resize_repaints_in_one_synchronized_update() {
         ws_xpixel: 0,
         ws_ypixel: 0,
     };
-    let prepared = PreparedExec::meka(&install, &["-c"]);
+    let prepared = PreparedExec::meka(&install, &["-r"]);
     // SAFETY: as in `drive_run_sized`.
     let pid = unsafe {
         libc::forkpty(
@@ -2903,7 +2901,7 @@ fn terminal_taken_away(detached: bool) -> (Option<i32>, Vec<i32>, Screens) {
         ws_xpixel: 0,
         ws_ypixel: 0,
     };
-    let prepared = PreparedExec::meka(&install, &["-c"]);
+    let prepared = PreparedExec::meka(&install, &["-r"]);
     // SAFETY: as in `drive_run`.
     let pid = unsafe {
         libc::forkpty(
@@ -3010,7 +3008,7 @@ fn processes_running(marker: &str) -> Vec<i32> {
         .collect()
 }
 
-/// Start the screen with `-c` on a pty of its own: its pid and the master. With `detached`, the
+/// Start the screen with `-r` on a pty of its own: its pid and the master. With `detached`, the
 /// child lets go of the terminal as its controlling one first, as in `terminal_taken_away`.
 fn spawn_screen(install: &Install, detached: bool) -> (libc::pid_t, RawFd) {
     let mut master: RawFd = -1;
@@ -3020,7 +3018,7 @@ fn spawn_screen(install: &Install, detached: bool) -> (libc::pid_t, RawFd) {
         ws_xpixel: 0,
         ws_ypixel: 0,
     };
-    let prepared = PreparedExec::meka(install, &["-c"]);
+    let prepared = PreparedExec::meka(install, &["-r"]);
     // SAFETY: as in `drive_run`.
     let pid = unsafe {
         libc::forkpty(
@@ -3222,11 +3220,10 @@ fn a_pasted_carriage_return_is_a_line_break() {
     );
 }
 
-/// `meka -r` with nothing after it opens on the sessions to resume, newest first; Down and Enter
-/// attach the older one, whose conversation then fills the screen.
+/// `meka -r` with nothing after it opens on the session updated last.
 #[test]
-fn a_bare_resume_opens_the_picker_and_enter_attaches_the_pick() {
-    let install = screen_install("read", "show_session_id_on_resume = true", "");
+fn a_bare_resume_opens_on_the_latest_session() {
+    let install = screen_install("read", "", "");
     install.write_script(TWO_TURNS);
     for topic in ["first topic", "second topic"] {
         let status = install
@@ -3236,95 +3233,21 @@ fn a_bare_resume_opens_the_picker_and_enter_attaches_the_pick() {
             .expect("a scripted run");
         assert!(status.success(), "seeding '{topic}'");
     }
-    let run = drive_run_with(&install, &["-r"], &["\x1b[B", "/exit"], false);
+    let run = drive_run_with(&install, &["-r"], &["/exit"], false);
     let opening = &run.screens[0];
-    let second = opening
-        .iter()
-        .position(|row| row.contains("second topic"))
-        .unwrap_or_else(|| panic!("the newest session heads the list: {opening:#?}"));
-    let first = opening
-        .iter()
-        .position(|row| row.contains("first topic"))
-        .unwrap_or_else(|| panic!("the older session is listed: {opening:#?}"));
-    assert!(second < first, "newest first: {opening:#?}");
     assert!(
-        opening.iter().any(|row| row.contains("/ to filter")),
-        "the list can be filtered: {opening:#?}"
+        opening.iter().any(|row| row == "▎ second topic")
+            && !opening.iter().any(|row| row == "▎ first topic"),
+        "the screen opens on the latest session's conversation: {opening:#?}"
     );
-    let rows = final_screen(&run.screens);
-    assert!(
-        rows.iter().any(|row| row == "▎ first topic"),
-        "the picked session's conversation is on the screen: {rows:#?}"
-    );
-    assert!(
-        rows.iter()
-            .any(|row| row.starts_with("• Resuming session ")),
-        "and the resume is announced: {rows:#?}"
-    );
-    assert_eq!(run.exit, Some(0), "{rows:#?}");
-}
-
-/// The picker is a table: the facts stand in columns of their own at the right edge, the same
-/// on every row, a directory past its column cut from its start so its tail stays, and the title
-/// has the rest of the row.
-#[test]
-fn a_picker_is_a_table_with_the_facts_in_their_columns() {
-    let install = screen_install("read", "", "");
-    install.write_script(TWO_TURNS);
-    let deep = install
-        .work_dir()
-        .join("a/directory/deep/enough/to/take/the/facts/share/of/a/row");
-    std::fs::create_dir_all(&deep).expect("a deep directory");
-    let long_topic = "a title long enough to be cut ".repeat(5);
-    for (topic, directory) in [("deep", deep), (long_topic.as_str(), install.work_dir())] {
-        let status = install
-            .meka(&["--oneshot", "-p", topic])
-            .current_dir(directory)
-            .status()
-            .expect("a scripted run");
-        assert!(status.success(), "seeding '{topic}'");
-    }
-    let run = drive_run_with(&install, &["-r"], &["\x1b", "/exit"], false);
-    let opening = &run.screens[0];
-    let row_of = |start: &str| {
-        opening
-            .iter()
-            .find(|row| row.starts_with(start))
-            .unwrap_or_else(|| panic!("a row opens with {start:?}: {opening:#?}"))
-    };
-    let cut = row_of("  a title long enough");
-    let deep_row = row_of("  deep");
-    let facts = "  default  just now";
-    let column = cut
-        .find(facts)
-        .unwrap_or_else(|| panic!("the profile and age columns: {cut:?}"));
-    assert_eq!(
-        deep_row.find(facts),
-        Some(column),
-        "the same columns on every row: {cut:?} {deep_row:?}"
-    );
-    assert!(
-        cut.contains("…  ~/work "),
-        "the title is cut two columns short of the directory column: {cut:?}"
-    );
-    assert!(
-        deep_row.contains("  …") && deep_row.contains("share/of/a/row  default"),
-        "a long directory is cut from its start and fills its column: {deep_row:?}"
-    );
-    for row in [cut, deep_row] {
-        assert_eq!(
-            row.chars().count(),
-            usize::from(COLUMNS) - 1,
-            "the age column ends one column short of the edge: {row:?}"
-        );
-    }
     assert_eq!(run.exit, Some(0), "{opening:#?}");
 }
 
-/// On a terminal wider than the wire's title allows for, a picker row still fills: the title
-/// carries as much of the first message as the row holds, cut two columns short of its facts.
+/// On a terminal wider than the wire's title allows for, a row of the sessions screen still
+/// fills: the title carries as much of the first message as the row holds, cut two columns short
+/// of its facts. Ctrl+C closes the sessions screen as Esc does.
 #[test]
-fn an_ultrawide_picker_row_holds_more_of_a_title_than_the_wire_carries() {
+fn an_ultrawide_row_of_the_sessions_screen_holds_more_of_a_title_than_the_wire_carries() {
     const WIDE: u16 = 300;
     let install = screen_install("read", "", "");
     install.write_script(TWO_TURNS);
@@ -3335,11 +3258,11 @@ fn an_ultrawide_picker_row_holds_more_of_a_title_than_the_wire_carries() {
         .status()
         .expect("a scripted run");
     assert!(status.success(), "seeding the long topic");
-    let run = drive_run_sized(&install, &["-r"], &["\x1b", "/exit"], false, WIDE);
-    let opening = &run.screens[0];
+    let run = drive_run_sized(&install, &[], &["/session", "\x03", "/exit"], false, WIDE);
+    let opening = &run.screens[1];
     let row = opening
         .iter()
-        .find(|row| row.starts_with("  wide wide"))
+        .find(|row| row.starts_with("   wide wide"))
         .unwrap_or_else(|| panic!("the long title is listed: {opening:#?}"));
     let (_, facts) = row
         .split_once("…  ")
@@ -3353,14 +3276,20 @@ fn an_ultrawide_picker_row_holds_more_of_a_title_than_the_wire_carries() {
         usize::from(WIDE) - 1,
         "the facts end one column short of the edge: {row:?}"
     );
+    let rows = final_screen(&run.screens);
+    assert!(
+        !rows.iter().any(|row| row.contains("q close")),
+        "Ctrl+C closed the sessions screen: {rows:#?}"
+    );
     assert_eq!(run.exit, Some(0), "{opening:#?}");
 }
 
-/// `/resume` from a running session switches the screen to the pick: the picked session's rows
-/// take the place of the one left behind.
+/// `/session` from a running session opens the sessions screen, the stored sessions under their
+/// group's heading, newest first, with the cursor on the session the screen is on; Enter on
+/// another switches the screen to it: its rows take the place of the one left behind.
 #[test]
-fn resume_switches_the_running_screen_to_the_pick() {
-    let install = screen_install("read", "", "");
+fn the_sessions_screen_switches_the_running_screen_to_the_pick() {
+    let install = screen_install("read", "show_session_id_on_resume = true", "");
     install.write_script(TWO_TURNS);
     let status = install
         .meka(&["--oneshot", "-p", "older topic"])
@@ -3368,16 +3297,29 @@ fn resume_switches_the_running_screen_to_the_pick() {
         .status()
         .expect("a scripted run");
     assert!(status.success());
-    let run = drive_run_with(&install, &[], &["hello", "/resume", "\r", "/exit"], false);
-    let picker = &run.screens[2];
+    let inputs = ["hello", "/session", "\x1b[B", "/exit"];
+    let run = drive_run_with(&install, &[], &inputs, false);
+    let sessions = &run.screens[2];
     assert!(
-        picker.iter().any(|row| row.contains("older topic")),
-        "the other session is offered: {picker:#?}"
+        sessions[0] == " No project  2"
+            && sessions[1].starts_with(" ● hello  ")
+            && sessions[2].starts_with("   older topic  "),
+        "the list takes the whole screen, newest first under its group's heading, the session \
+         on screen marked: {sessions:#?}"
+    );
+    assert!(
+        sessions.iter().any(|row| row.contains("/ filter")),
+        "the list can be filtered: {sessions:#?}"
     );
     let rows = final_screen(&run.screens);
     assert!(
         rows.iter().any(|row| row == "▎ older topic"),
         "the screen is on the picked session: {rows:#?}"
+    );
+    assert!(
+        rows.iter()
+            .any(|row| row.starts_with("• Resuming session ")),
+        "and the resume is announced: {rows:#?}"
     );
     assert!(
         !rows.iter().any(|row| row == "▎ hello"),
@@ -3412,6 +3354,13 @@ const SEEDED: &str = r#"[
   {"type":"message_end","stop_reason":"end_turn"}]
 ]"#;
 
+/// The keys that move the screen to the stored session whose title holds `words`: `/session`
+/// opens the sessions screen, and the Enter the driver sends after its filter resumes the first
+/// match.
+fn resume_keys(words: &str) -> String {
+    format!("/session\r/{words}")
+}
+
 /// Seed a session with a one-shot run in `directory`, under [`SEEDED`], and return its id.
 fn seed_session(install: &Install, directory: &std::path::Path, prompt: &str) -> String {
     install.write_script(SEEDED);
@@ -3431,10 +3380,10 @@ fn seed_session(install: &Install, directory: &std::path::Path, prompt: &str) ->
         .expect("the seeded session")
 }
 
-/// `/resume` opens the session it moves to as a launch opens one, so the session runs under the
+/// A resume opens the session it moves to as a launch opens one, so the session runs under the
 /// standing instructions its own directory gives it, and the one moved back to under its own.
 #[test]
-fn resume_runs_the_session_under_its_own_directory_s_instructions() {
+fn a_resumed_session_runs_under_its_own_directory_s_instructions() {
     let install = screen_install("read", "", "\n[instructions]\nfiles = [\"RULES.md\"]\n");
     let work = install.work_dir();
     for (name, rule) in [("a", "ALPHA RULE"), ("b", "BETA RULE")] {
@@ -3465,9 +3414,9 @@ fn resume_runs_the_session_under_its_own_directory_s_instructions() {
         &["-r", &alpha],
         &[
             "first",
-            &format!("/resume {beta}"),
+            &resume_keys("seed beta"),
             "second",
-            &format!("/resume {alpha}"),
+            &resume_keys("seed alpha"),
             "third",
             "/exit",
         ],
@@ -3497,55 +3446,256 @@ fn resume_runs_the_session_under_its_own_directory_s_instructions() {
     assert_eq!(run.exit, Some(0), "{:#?}", run.screens);
 }
 
-/// `/remove <session>` removes another stored session, named by a prefix, from the screen and says
-/// so with its whole id, and the `/resume` picker offers it no more; the session on screen, by its
-/// whole id, is refused in a panel.
+/// On the sessions screen Space marks sessions and `d` asks about them: a key other than `y`
+/// keeps them, marked still, and `y` removes them from the list and from the store. `r` types a
+/// title, which the row shows once Enter takes it, and `/` a filter.
 #[test]
-fn a_session_is_removed_by_a_prefix_and_the_one_on_screen_is_refused() {
+fn the_sessions_screen_removes_the_marked_and_renames_by_its_keys() {
     let install = screen_install("read", "", "");
     let work = install.work_dir();
-    let kept = seed_session(&install, &work, "KEPT_TOPIC");
-    let removed = seed_session(&install, &work, "REMOVED_TOPIC");
+    seed_session(&install, &work, "KEPT_TOPIC");
+    seed_session(&install, &work, "FIRST_GONE");
+    seed_session(&install, &work, "SECOND_GONE");
+    let keys = |keys: &str| format!("{keys}{KEYS_ONLY}");
     let run = drive_run_with(
         &install,
-        &["-r", &kept],
+        &[],
         &[
-            "/resume",
+            "/session",
+            &keys("  "),
+            &keys("d"),
+            &keys("n"),
+            &keys("d"),
+            &keys("y"),
+            &keys("r"),
+            "Renamed here",
+            &keys("/"),
+            &keys("zz"),
             "\x1b",
-            &format!("/remove {}", &removed[..8]),
-            "/resume",
-            "\x1b",
-            &format!("/remove {kept}"),
-            "\x1b",
+            &keys("q"),
             "/exit",
         ],
         false,
     );
     let screens = &run.screens;
+    let listed = |screen: &[String], row: &str| screen.iter().any(|shown| shown.starts_with(row));
     assert!(
-        screens[1].iter().any(|row| row.contains("REMOVED_TOPIC")),
-        "the other session is offered before: {:#?}",
-        screens[1]
+        listed(&screens[2], " + SECOND_GONE") && listed(&screens[2], " + FIRST_GONE"),
+        "Space marks the session under the cursor and moves on: {:#?}",
+        screens[2]
     );
     assert!(
+        listed(&screens[3], " Remove 2 sessions and their sub-agents?"),
+        "`d` asks about the marked: {:#?}",
         screens[3]
+    );
+    assert!(
+        listed(&screens[4], " + SECOND_GONE") && listed(&screens[4], " 2 marked"),
+        "a key other than `y` keeps them, marked: {:#?}",
+        screens[4]
+    );
+    assert_eq!(
+        screens[6].first().map(String::as_str),
+        Some(" No project  1"),
+        "`y` removes them: {:#?}",
+        screens[6]
+    );
+    assert!(listed(&screens[6], "   KEPT_TOPIC"), "{:#?}", screens[6]);
+    assert!(
+        listed(&screens[7], " Title:"),
+        "`r` opens the field: {:#?}",
+        screens[7]
+    );
+    assert!(
+        listed(&screens[8], "   Renamed here"),
+        "the row shows the title Enter took: {:#?}",
+        screens[8]
+    );
+    assert!(
+        listed(&screens[10], " /zz  Enter resume") && listed(&screens[10], " No sessions match"),
+        "`/` opens the filter, which takes what is typed: {:#?}",
+        screens[10]
+    );
+    let titles: Vec<String> = rusqlite::Connection::open(install.database())
+        .expect("open the store")
+        .prepare("SELECT COALESCE(title, '') FROM sessions")
+        .expect("a statement")
+        .query_map([], |row| row.get(0))
+        .expect("the titles")
+        .collect::<Result<_, _>>()
+        .expect("each title");
+    assert_eq!(
+        titles,
+        ["Renamed here"],
+        "the store holds the session kept, renamed"
+    );
+    assert_eq!(run.exit, Some(0), "{screens:#?}");
+}
+
+/// Ctrl+S opens the sessions screen from the composer, whatever is typed there, and Ctrl+S on the
+/// sessions screen closes it, the words typed still in the composer.
+#[test]
+fn ctrl_s_opens_the_sessions_screen_and_closes_it() {
+    let install = screen_install("read", "", "");
+    seed_session(&install, &install.work_dir(), "STORED_TOPIC");
+    let keys = |keys: &str| format!("{keys}{KEYS_ONLY}");
+    let run = drive_run_with(
+        &install,
+        &[],
+        &[
+            &keys("a draft"),
+            &keys("\x13"),
+            &keys("\x13"),
+            &keys("\x03"),
+            "/exit",
+        ],
+        false,
+    );
+    let screens = &run.screens;
+    let shows = |screen: &[String], words: &str| screen.iter().any(|row| row.contains(words));
+    assert!(
+        screens[2]
             .iter()
-            .any(|row| *row == format!("• Removed session {removed}")),
-        "the removal is said with the whole id: {:#?}",
+            .any(|row| row.starts_with("   STORED_TOPIC"))
+            && shows(&screens[2], "q close"),
+        "Ctrl+S opens the sessions screen: {:#?}",
+        screens[2]
+    );
+    assert!(
+        !shows(&screens[3], "q close") && shows(&screens[3], "a draft"),
+        "and closes it over what was typed: {:#?}",
         screens[3]
     );
-    assert_panel_says(&screens[4], "No sessions to resume");
-    assert_panel_says(&screens[6], "Cannot remove the active session");
-    let rows = final_screen(screens);
+    assert_eq!(run.exit, Some(0), "{screens:#?}");
+}
+
+/// `d` on the session the screen is on asks about it as about any other, and `y` moves the screen
+/// to a new session and removes the one left: the sessions screen stays, that row gone and no
+/// other marked as the session on screen, over a transcript with nothing of the session removed,
+/// which opens on the banner as a new session does at launch. What is said next takes the banner
+/// down and opens a session of its own.
+#[test]
+fn the_sessions_screen_removes_the_session_the_screen_is_on() {
+    let install = screen_install("read", "", "");
+    seed_session(&install, &install.work_dir(), "KEPT_TOPIC");
+    install.write_script(
+        r#"[
+ [{"type":"text","text":"On the old one."},
+  {"type":"message_end","stop_reason":"end_turn"}],
+ [{"type":"text","text":"On the new one."},
+  {"type":"message_end","stop_reason":"end_turn"}]
+]"#,
+    );
+    let keys = |keys: &str| format!("{keys}{KEYS_ONLY}");
+    let run = drive_run_with(
+        &install,
+        &[],
+        &[
+            "GOING_TOPIC",
+            "/session",
+            &keys("d"),
+            &keys("y"),
+            &keys("q"),
+            "NEW_TOPIC",
+            "/exit",
+        ],
+        false,
+    );
+    let screens = &run.screens;
+    let shows = |screen: &[String], words: &str| screen.iter().any(|row| row.contains(words));
     assert!(
-        rows.iter().any(|row| row == "▎ KEPT_TOPIC"),
-        "the screen stays on its session: {rows:#?}"
+        screens[2]
+            .iter()
+            .any(|row| row.starts_with(" ● GOING_TOPIC")),
+        "the sessions screen opens on the session the screen is on: {:#?}",
+        screens[2]
+    );
+    assert!(
+        shows(&screens[3], " Remove 'GOING_TOPIC' and its sub-agents?"),
+        "`d` asks about it: {:#?}",
+        screens[3]
+    );
+    assert!(
+        screens[4].first().map(String::as_str) == Some(" No project  1")
+            && screens[4]
+                .iter()
+                .any(|row| row.starts_with("   KEPT_TOPIC"))
+            && !shows(&screens[4], "GOING_TOPIC")
+            && !shows(&screens[4], "●"),
+        "`y` removes it, and the sessions screen stays on no session of its list: {:#?}",
+        screens[4]
+    );
+    assert!(
+        !shows(&screens[5], "GOING_TOPIC")
+            && !shows(&screens[5], "On the old one.")
+            && screens[5][1].starts_with("  Meka v")
+            && screens[5][1] == screens[0][1],
+        "the transcript is a new session's, the banner alone, as at launch: {:#?}",
+        screens[5]
+    );
+    assert!(
+        shows(&screens[6], "▎ NEW_TOPIC")
+            && shows(&screens[6], "On the new one.")
+            && !shows(&screens[6], "  Meka v"),
+        "{:#?}",
+        screens[6]
+    );
+    let connection = rusqlite::Connection::open(install.database()).expect("open the store");
+    let count = |sql: &str| -> i64 {
+        connection
+            .query_row(sql, [], |row| row.get(0))
+            .expect("count")
+    };
+    assert_eq!(
+        count("SELECT COUNT(*) FROM sessions"),
+        2,
+        "the store holds the session kept and the one opened since"
+    );
+    for (words, stored) in [("GOING_TOPIC", false), ("NEW_TOPIC", true)] {
+        let said = count(&format!(
+            "SELECT COUNT(*) FROM messages WHERE content LIKE '%{words}%'"
+        ));
+        assert_eq!(said > 0, stored, "{words}");
+    }
+    assert_eq!(run.exit, Some(0), "{screens:#?}");
+}
+
+/// A resume asked while a turn runs is refused on the sessions screen, which stays, and what it
+/// says stands until the next key, whatever that key does there.
+#[test]
+fn a_refusal_on_the_sessions_screen_goes_with_the_next_key() {
+    let install = screen_install("read", "", "");
+    seed_session(&install, &install.work_dir(), "the other session");
+    let resume = format!("{INTO_THE_TURN}{}", resume_keys("the other session"));
+    let unbound = format!("{INTO_THE_TURN}x{KEYS_ONLY}");
+    let close = format!("{INTO_THE_TURN}q{KEYS_ONLY}");
+    let inputs = ["hi", &resume, &unbound, &close, "/exit"];
+    install.write_script(SLOW_ANSWER);
+    // On a session of its own: a bare `-r` would open on the one seeded.
+    let screens = drive_run_with(&install, &[], &inputs, false).screens;
+    let refusal = " Cannot resume a session while a turn is running";
+    assert!(
+        screens[2].iter().any(|row| row == refusal),
+        "the resume is refused on the sessions screen: {:#?}",
+        screens[2]
+    );
+    assert!(
+        screens[3].iter().any(|row| row.contains("Enter resume"))
+            && !screens[3].iter().any(|row| row == refusal),
+        "a key the sessions screen gives no meaning to takes it away: {:#?}",
+        screens[3]
+    );
+    let rows = final_screen(&screens);
+    assert!(
+        rows.iter().any(|row| row == "  done at last"),
+        "the screen stayed on its session, whose turn ended on its own: {rows:#?}"
     );
 }
 
-/// A switch is refused while the session on screen still runs a background task, by `/resume`
-/// and by `/fork`: the screen stays on its session, no copy is made, and the task's report, with
-/// what its command printed, lands in the session it was started in.
+/// A switch is refused while the session on screen still runs a background task, a resume on
+/// the sessions screen, which stays, and `/fork` in a panel: the screen stays on its session, no
+/// copy is made, and the task's report, with what its command printed, lands in the session it
+/// was started in.
 #[test]
 fn a_switch_is_refused_while_a_background_task_runs() {
     let install = screen_install(
@@ -3571,8 +3721,8 @@ fn a_switch_is_refused_while_a_background_task_runs() {
         &[],
         &[
             "start it",
-            &format!("/resume {other}"),
-            "\x1b",
+            &resume_keys("the other session"),
+            &format!("q{KEYS_ONLY}"),
             "/fork",
             "\x1b",
             "!touch released",
@@ -3580,7 +3730,7 @@ fn a_switch_is_refused_while_a_background_task_runs() {
         ],
         false,
     );
-    for (screen, door) in [(&run.screens[2], "/resume"), (&run.screens[4], "/fork")] {
+    for (screen, door) in [(&run.screens[2], "a resume"), (&run.screens[4], "/fork")] {
         assert!(
             screen.iter().any(|row| row.contains(
                 "1 background task(s) still running; stop them with `/task cancel --all`"
@@ -3626,14 +3776,14 @@ fn a_switch_is_refused_while_a_background_task_runs() {
     assert_eq!(run.exit, Some(0), "{rows:#?}");
 }
 
-/// After `/resume`, the second Ctrl+C sent from outside stops the background tasks of the session
+/// After a resume, the second Ctrl+C sent from outside stops the background tasks of the session
 /// the screen moved to: the listener asks which tasks are the screen's at each press. The screen
-/// opens on a session with no row yet, which `/resume` lets go of as it is.
+/// opens on a session with no row yet, which the resume lets go of as it is.
 #[test]
 fn the_second_interrupt_from_outside_stops_the_resumed_session_s_tasks() {
     let marker = marker("4142");
     let install = screen_install("unrestricted", "", "\n[background]\nenabled = true\n");
-    let other = seed_session(&install, &install.work_dir(), "the other session");
+    seed_session(&install, &install.work_dir(), "the other session");
     install.write_script(format!(
         r#"[
  [{{"type":"tool_use_start","id":"t1","name":"shell_execute"}},
@@ -3669,7 +3819,7 @@ fn the_second_interrupt_from_outside_stops_the_resumed_session_s_tasks() {
     // The key is the ladder's first press, which the screen answers with a hint and no stop.
     let rows = pump(
         master,
-        &[&format!("/resume {other}"), "start it", "\x03"],
+        &[&resume_keys("the other session"), "start it", "\x03"],
         false,
         COLUMNS,
     )
@@ -3746,7 +3896,7 @@ fn the_second_interrupt_from_outside_stops_the_resumed_session_s_tasks() {
     assert_eq!(exit, Some(0), "{rows:#?}");
 }
 
-/// After `/resume`, what the screen records lands on the row of the session it moved to, and the
+/// After a resume, what the screen records lands on the row of the session it moved to, and the
 /// status row reads that session's cells: `/cd` resolves against the resumed session's directory,
 /// the row of the session left keeps its own.
 #[test]
@@ -3758,7 +3908,12 @@ fn a_change_after_resume_lands_on_the_resumed_session() {
     let run = drive_run_with(
         &install,
         &[],
-        &["hello", &format!("/resume {other}"), "/cd deeper", "/exit"],
+        &[
+            "hello",
+            &resume_keys("the other session"),
+            "/cd deeper",
+            "/exit",
+        ],
         false,
     );
     let rows = final_screen(&run.screens);
@@ -3795,10 +3950,10 @@ fn a_change_after_resume_lands_on_the_resumed_session() {
     assert_eq!(run.exit, Some(0), "{rows:#?}");
 }
 
-/// `/resume` shows the checklist the session it moves to was left with, as `meka -r` does, when the
+/// A resume shows the checklist the session it moves to was left with, as `meka -r` does, when the
 /// log drew the list last further back than the first page the screen reads of it.
 #[test]
-fn resume_shows_the_checklist_the_session_was_left_with_past_its_first_page() {
+fn a_resume_shows_the_checklist_the_session_was_left_with_past_its_first_page() {
     let install = screen_install("read", "fold_steps = false", "");
     let mut rounds = vec![
         serde_json::json!([
@@ -3831,16 +3986,7 @@ fn resume_shows_the_checklist_the_session_was_left_with_past_its_first_page() {
         .status()
         .expect("a scripted run");
     assert!(status.success(), "seeding the planned session");
-    let planned: String = rusqlite::Connection::open(install.database())
-        .expect("open the store")
-        .query_row("SELECT id FROM sessions", [], |row| row.get(0))
-        .expect("the planned session");
-    let run = drive_run_with(
-        &install,
-        &[],
-        &[&format!("/resume {planned}"), "/exit"],
-        false,
-    );
+    let run = drive_run_with(&install, &[], &[&resume_keys("plan it"), "/exit"], false);
     let rows = final_screen(&run.screens);
     assert!(
         rows.iter().any(|row| row == "  Planned."),
@@ -3854,16 +4000,16 @@ fn resume_shows_the_checklist_the_session_was_left_with_past_its_first_page() {
     assert_eq!(run.exit, Some(0), "{rows:#?}");
 }
 
-/// `/resume` back to a session says a background report on its first page as the live run said
+/// A resume back to a session says a background report on its first page as the live run said
 /// it, naming the task and how it ended, as `meka -r` does.
 #[test]
-fn resume_names_the_task_a_report_on_the_first_page_came_from() {
+fn a_resume_names_the_task_a_report_on_the_first_page_came_from() {
     let install = screen_install(
         "unrestricted",
         "",
         "\n[background]\nenabled = true\n\n[schedule]\npoll_interval = \"200ms\"\n",
     );
-    let other = seed_session(&install, &install.work_dir(), "the other session");
+    seed_session(&install, &install.work_dir(), "the other session");
     install.write_script(
         r#"[
  [{"type":"tool_use_start","id":"t1","name":"shell_execute"},
@@ -3906,8 +4052,11 @@ fn resume_names_the_task_a_report_on_the_first_page_came_from() {
         &install,
         &["-r", &reported],
         &[
-            &format!("{AWAITED}Noted the report.{AWAITED}/resume {other}"),
-            &format!("{AWAITED}Seeded.{AWAITED}/resume {reported}"),
+            &format!(
+                "{AWAITED}Noted the report.{AWAITED}{}",
+                resume_keys("the other session")
+            ),
+            &format!("{AWAITED}Seeded.{AWAITED}{}", resume_keys("start it")),
             &format!("{AWAITED}Noted the report.{AWAITED}/exit"),
         ],
         false,
@@ -3917,12 +4066,12 @@ fn resume_names_the_task_a_report_on_the_first_page_came_from() {
     assert_eq!(
         report_row(rows),
         said,
-        "the first page after `/resume` says it as the live run did: {rows:#?}"
+        "the first page after a resume says it as the live run did: {rows:#?}"
     );
     assert_eq!(run.exit, Some(0), "{rows:#?}");
 }
 
-/// What opening a session warns of is on the screen after `/resume` moves to it, as it is after
+/// What opening a session warns of is on the screen after a resume moves to it, as it is after
 /// `meka -r`. Whether the warning is drawn before or after the switch lets the old transcript go
 /// is a matter of a frame; the transcript's own test holds both orders.
 #[test]
@@ -3930,14 +4079,10 @@ fn resume_keeps_what_opening_the_session_warned_of() {
     let install = screen_install("read", "", "");
     let gone = install.work_dir().join("gone");
     std::fs::create_dir_all(&gone).expect("a directory to record");
-    let other = seed_session(&install, &gone, "the other session");
+    seed_session(&install, &gone, "the other session");
     std::fs::remove_dir_all(&gone).expect("the directory goes");
-    let run = drive_run_with(
-        &install,
-        &[],
-        &[&format!("/resume {other}"), "/exit"],
-        false,
-    );
+    let inputs = [&resume_keys("the other session"), "/exit"];
+    let run = drive_run_with(&install, &[], &inputs, false);
     let rows = final_screen(&run.screens);
     // The warning wraps, so it is read across the rows it was drawn on.
     let drawn = rows
@@ -3963,7 +4108,7 @@ fn resume_keeps_what_opening_the_session_warned_of() {
 fn a_switch_right_after_the_tasks_were_canceled_is_made() {
     let marker = marker("5772");
     let install = screen_install("unrestricted", "", "\n[background]\nenabled = true\n");
-    let other = seed_session(&install, &install.work_dir(), "the other session");
+    seed_session(&install, &install.work_dir(), "the other session");
     install.write_script(format!(
         r#"[
  [{{"type":"tool_use_start","id":"t1","name":"shell_execute"}},
@@ -3973,14 +4118,14 @@ fn a_switch_right_after_the_tasks_were_canceled_is_made() {
   {{"type":"message_end","stop_reason":"end_turn"}}]
 ]"#
     ));
-    // One write: the cancel, Enter, and the switch, so the switch is asked for while the task
-    // is still on its way out.
+    // One write: the cancel, Enter, and the keys of the switch, so the switch is asked for while
+    // the task is still on its way out.
     let run = drive_run_with(
         &install,
         &[],
         &[
             "start it",
-            &format!("/task cancel --all\r/resume {other}"),
+            &format!("/task cancel --all\r{}", resume_keys("the other session")),
             "/exit",
         ],
         false,
@@ -4010,12 +4155,11 @@ fn a_switch_right_after_the_tasks_were_canceled_is_made() {
     assert_eq!(run.exit, Some(0), "{rows:#?}");
 }
 
-/// Words sent right behind a `/resume`, before the host has ended the switch, open a turn on the
-/// session the switch ends on: they are not left as a steer for the session let go.
+/// Words sent right behind a `/fork`, before the host has ended the switch, open a turn on the
+/// copy the switch ends on: they are not left as a steer for the session let go.
 #[test]
 fn words_sent_during_a_switch_run_on_the_session_moved_to() {
     let install = screen_install("read", "", "");
-    let other = seed_session(&install, &install.work_dir(), "the other session");
     install.write_script(
         r#"[
  [{"type":"text","text":"First."},
@@ -4025,13 +4169,13 @@ fn words_sent_during_a_switch_run_on_the_session_moved_to() {
 ]"#,
     );
     // One write: the command, Enter, and the words, with the driver's Enter after them, so the
-    // words reach the screen while the host is still opening the session.
+    // words reach the screen while the host is still opening the copy.
     let run = drive_run_with(
         &install,
         &[],
         &[
             "hello",
-            &format!("/resume {other}\rsay it there"),
+            "/fork\rsay it there",
             &format!("{AWAITED}Said there.{AWAITED}/exit"),
         ],
         false,
@@ -4048,12 +4192,19 @@ fn words_sent_during_a_switch_run_on_the_session_moved_to() {
             .collect::<Result<_, _>>()
             .expect("rows")
     };
-    assert_eq!(
-        said_in("say it there"),
-        vec![other.clone()],
-        "the words opened a turn on the session moved to: {rows:#?}"
+    let original: String = connection
+        .query_row(
+            "SELECT id FROM sessions ORDER BY rowid LIMIT 1",
+            [],
+            |row| row.get(0),
+        )
+        .expect("the session forked");
+    let there = said_in("say it there");
+    assert!(
+        there.len() == 1 && there[0] != original,
+        "the words opened a turn on the copy alone: {there:?} {rows:#?}"
     );
-    assert_eq!(said_in("Said there."), vec![other], "{rows:#?}");
+    assert_eq!(said_in("Said there."), there, "{rows:#?}");
     let left_waiting: i64 = connection
         .query_row("SELECT COUNT(*) FROM inbox_items", [], |row| row.get(0))
         .expect("count the inbox");
@@ -4140,8 +4291,8 @@ fn a_status_typed_during_a_turn_is_answered_and_a_rewind_refused() {
     );
 }
 
-/// A new session opens on the banner: Meka's mark beside the version and the build, then what
-/// the agent carries, at the top under a blank row. The first prompt takes it down.
+/// A new session opens on the banner: the name beside the version and the build, on one line at
+/// the top under a blank row. The first prompt takes it down.
 #[test]
 fn a_new_session_opens_on_the_banner() {
     let install = screen_install("read", "", "");
@@ -4149,20 +4300,15 @@ fn a_new_session_opens_on_the_banner() {
     let opening = &screens[0];
     // The binary under test is an unoptimized build from this checkout, so the build follows the
     // version; its commit is whatever the checkout is at.
-    let version = format!("   ██▖ ▗██▌  Meka v{} (", env!("CARGO_PKG_VERSION"));
+    let version = format!("  Meka v{} (", env!("CARGO_PKG_VERSION"));
     assert!(
         opening[1].starts_with(&version) && opening[1].ends_with("debug)"),
         "{opening:#?}"
     );
-    assert_eq!(
-        opening[2], "  ▐█▝▙▟▘█▌   0 MCP servers · 0 skills",
-        "{opening:#?}"
+    assert!(
+        opening[0].is_empty() && opening[2].is_empty(),
+        "one line, a blank row above it and nothing under it: {opening:#?}"
     );
-    assert_eq!(
-        opening[3], "  █▌ ▀▘▐█▌   0 memories · 0 instructions",
-        "{opening:#?}"
-    );
-    assert!(opening[0].is_empty(), "the blank row above: {opening:#?}");
     let rows = final_screen(&screens);
     assert!(
         rows.iter().any(|row| row == "▎ hi"),
@@ -4348,24 +4494,6 @@ fn the_log_panel_keeps_what_the_transcript_does_not_show() {
     );
 }
 
-/// The banner counts the MCP servers the configuration enables, not one it names disabled.
-#[test]
-fn the_banner_counts_the_mcp_servers_not_disabled() {
-    let install = screen_install(
-        "read",
-        "",
-        "\n[[mcp.servers]]\nname = \"on\"\ntransport = \"stdio\"\ncommand = \"true\"\n\n\
-         [[mcp.servers]]\nname = \"off\"\ntransport = \"stdio\"\ncommand = \"true\"\n\
-         disabled = true\n",
-    );
-    let screens = run_screen(&install, TWO_TURNS, &["/exit"]);
-    let opening = &screens[0];
-    assert_eq!(
-        opening[2], "  ▐█▝▙▟▘█▌   1 MCP server · 0 skills",
-        "{opening:#?}"
-    );
-}
-
 /// A `/mcp login` declined at its form says how the login ended as its reply, and a reconnect
 /// refused says why as its own: the door that answered neither warns of it beside the reply.
 #[test]
@@ -4451,8 +4579,8 @@ fn the_command_list_opens_as_a_slash_is_typed_and_enter_runs_the_pick() {
 }
 
 /// `/status` opens a panel in place of the composer, under no heading since the user typed the
-/// command, and Esc closes it without a trace on the transcript: the command is not echoed and
-/// its answer is not kept.
+/// command, the session's id first, and Esc closes it without a trace on the transcript: the
+/// command is not echoed and its answer is not kept.
 #[test]
 fn a_status_panel_opens_under_the_transcript_and_leaves_no_row() {
     let install = screen_install("read", "", "");
@@ -4470,6 +4598,14 @@ fn a_status_panel_opens_under_the_transcript_and_leaves_no_row() {
     assert!(
         open.iter().any(|row| row.starts_with("  Profile:")),
         "the status report is its body, at the panel's edge: {open:#?}"
+    );
+    let id = session_column(&install, "id");
+    assert!(
+        open.iter().any(|row| {
+            row.strip_prefix("  Session:")
+                .is_some_and(|rest| rest.trim() == id)
+        }),
+        "the report names the session by its id: {open:#?}"
     );
     let rows = final_screen(&screens);
     assert!(
@@ -4863,67 +4999,6 @@ fn session_column(install: &Install, column: &str) -> String {
         .unwrap_or_else(|error| panic!("the session's {column}: {error}"))
 }
 
-/// `/title <text>` sets the session's title and says so in a row; a bare `/title` shows the title
-/// in a panel.
-#[test]
-fn the_title_is_set_and_shown() {
-    let install = screen_install("read", "", "");
-    let screens = run_screen(&install, TWO_TURNS, &[
-        "hi",
-        "/title Lunch plans",
-        "/title",
-        "\x1b",
-        "/exit",
-    ]);
-    assert_panel_says(&screens[3], "Lunch plans");
-    let rows = final_screen(&screens);
-    assert!(
-        rows.iter().any(|row| row == "• Title set to: Lunch plans"),
-        "the title set is said on the transcript: {rows:#?}"
-    );
-}
-
-/// `/pin on` pins the session and says so in a row; a bare `/pin` is a picker on the pin as it
-/// stands, so Enter keeps it; a word that is neither on nor off is refused in a panel.
-#[test]
-fn the_pin_is_set_and_shown() {
-    let install = screen_install("read", "", "");
-    let screens = run_screen(&install, TWO_TURNS, &[
-        "hi",
-        "/pin on",
-        "/pin",
-        "\r",
-        "/pin maybe",
-        "\x1b",
-        "/exit",
-    ]);
-    let picker = &screens[3];
-    assert!(
-        picker.iter().any(|row| row == "  on") && picker.iter().any(|row| row == "  off"),
-        "the picker offers on and off: {picker:#?}"
-    );
-    assert_panel_says(
-        &screens[5],
-        "'maybe' is not a setting: `/pin` takes on or off",
-    );
-    let rows = final_screen(&screens);
-    assert_eq!(
-        rows.iter()
-            .filter(|row| row.as_str() == "• Pin set to: on")
-            .count(),
-        2,
-        "the pin set, then kept by the picker's Enter: {rows:#?}"
-    );
-    assert!(
-        !rows.iter().any(|row| row.contains("Pin set to: off")),
-        "{rows:#?}"
-    );
-    assert!(
-        !session_column(&install, "pinned_at").is_empty(),
-        "the session's row is pinned"
-    );
-}
-
 /// `/import <file>` reads the archive from the session's working directory and says how many
 /// sessions it wrote and how to resume the root; a file that is not there is refused in a panel.
 /// The screen stays where it was, and the imported session is there to resume.
@@ -4956,7 +5031,7 @@ fn an_archive_is_imported_from_the_session_s_directory_and_a_bad_path_is_refused
         "/import missing.json",
         "\x1b",
         "/import archive.json",
-        "/resume",
+        "/session",
         "\r",
         "/exit",
     ]);
@@ -4974,8 +5049,8 @@ fn an_archive_is_imported_from_the_session_s_directory_and_a_bad_path_is_refused
     let imported = &screens[4];
     assert!(
         imported.iter().any(|row| {
-            row.strip_prefix("• Imported 1 session(s); resume the root with `/resume ")
-                .and_then(|rest| rest.strip_suffix('`'))
+            row.strip_prefix("• Imported 1 session(s); resume the root, ")
+                .and_then(|rest| rest.strip_suffix(", from `/session`"))
                 .is_some_and(|id| id.len() == 36)
         }),
         "the import says what it wrote and how to resume it: {imported:#?}"

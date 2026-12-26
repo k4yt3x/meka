@@ -1488,7 +1488,6 @@ impl Session {
             children_at_work: self.children.count(),
             spend: self.agent.session_stats_snapshot(),
             effort: self.agent.resolved_effort(),
-            instructions_files: self.agent.user_instructions_count(),
         })
     }
 

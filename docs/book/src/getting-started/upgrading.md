@@ -17,6 +17,25 @@ only when it states `type: "function"`, which the API requires of every call and
 read. A call that omits the field, or states another type, is recorded as an `unrecognized` block
 and not run. An endpoint that sends one deviates from the protocol: use one that follows it.
 
+**`-c` is gone, and a bare `-r` resumes the latest session.** `meka -r` with no session named
+resumes the most recently updated session, as `meka -c` did, `--project` and `--oneshot` included;
+it used to open a picker. Replace `-c` and `--continue` with `-r` in scripts and aliases:
+
+```console
+$ meka -r --oneshot -p "and now add tests"
+```
+
+To pick a session from a list, type `/session` once the screen is up, or name one from
+`meka session list`.
+
+**`/session` opens the sessions screen, and four commands are gone.** `/session` lists every
+stored session, grouped by project, and resumes, renames, pins or removes the one under the cursor
+(**Enter**, **r**, **p**, **d**); see
+[the sessions screen](../usage/interactive-mode.md#the-sessions-screen). It replaces `/resume`,
+`/remove`, `/title` and `/pin`, which are now refused as unknown commands, and the session id
+`/session` used to print is the first line of `/status`. From the shell, `meka -r <id>`,
+`meka session remove <id>` and `meka session set <id> title|pinned <value>` do the same.
+
 Nothing in `config.toml` changes shape, and the store is not migrated.
 
 ## 0.97 to 0.98

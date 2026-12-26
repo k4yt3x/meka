@@ -237,9 +237,9 @@ impl Catalog {
         })
     }
 
-    /// The session updated last, on `project` when one is named, that is no sub-agent's: what `-c`
-    /// continues. Not the head of [`Self::list`], which puts a pinned session first. None in a
-    /// store with no such session.
+    /// The session updated last, on `project` when one is named, that is no sub-agent's: what a
+    /// bare `-r` resumes. Not the head of [`Self::list`], which puts a pinned session first. None
+    /// in a store with no such session.
     pub fn latest(&self, project: Option<&str>) -> Pending<Option<Uuid>> {
         let catalog = self.clone();
         let project = project.map(str::to_string);

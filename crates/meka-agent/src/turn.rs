@@ -1572,7 +1572,7 @@ impl Agent {
     /// Park the lock on a session this agent has just created where the host can reach it.
     ///
     /// Claiming the lock in the screen's post-turn block instead would leave no lock file for the
-    /// whole of a first turn, so a second `meka -c --oneshot` in that window would write into the
+    /// whole of a first turn, so a second `meka -r --oneshot` in that window would write into the
     /// same conversation and leave a log with non-alternating roles that the provider rejects.
     ///
     /// `None` means the claim could not be made at all, which

@@ -1,48 +1,5 @@
 use super::*;
-
-fn rows(terminal: &ratatui::Terminal<ratatui::backend::TestBackend>) -> Vec<String> {
-    let buffer = terminal.backend().buffer();
-    (0..buffer.area.height)
-        .map(|y| {
-            (0..buffer.area.width)
-                .map(|x| buffer[(x, y)].symbol().to_string())
-                .collect::<String>()
-                .trim_end()
-                .to_string()
-        })
-        .collect()
-}
-
-/// A picker can set its facts flush with the right edge, one column short of it, whatever
-/// the length of the title before them.
-#[test]
-fn a_picker_s_facts_can_stand_at_the_edge() {
-    let choices = [("a", "x"), ("a longer title", "yy")]
-        .iter()
-        .map(|(label, facts)| Choice {
-            label: (*label).to_string(),
-            key: None,
-            description: Some((*facts).to_string()),
-        })
-        .collect();
-    let mut panel = Panel::with_choices(Vec::new(), choices, 0).with_facts_at_the_edge();
-    let backend = ratatui::backend::TestBackend::new(40, 4);
-    let mut terminal = ratatui::Terminal::new(backend).expect("a test terminal");
-    terminal
-        .draw(|frame| panel.draw(frame, frame.area()))
-        .expect("a frame");
-    let shown = rows(&terminal);
-    assert_eq!(shown[0].len(), 39, "{shown:#?}");
-    assert!(
-        shown[0].starts_with("  a ") && shown[0].ends_with("x"),
-        "{shown:#?}"
-    );
-    assert_eq!(shown[1].len(), 39, "{shown:#?}");
-    assert!(
-        shown[1].starts_with("  a longer title ") && shown[1].ends_with("yy"),
-        "{shown:#?}"
-    );
-}
+use crate::tests::rows_of as rows;
 
 /// PgUp and PgDn move the pick by the rows the panel showed, Ctrl+Home and Ctrl+End to the
 /// ends, so a long list is crossed without a key per row.
@@ -69,71 +26,6 @@ fn a_pick_moves_by_the_page_and_to_the_ends() {
     assert_eq!(panel.picked(), Some(24));
     panel.pick_first();
     assert_eq!(panel.picked(), Some(0));
-}
-
-/// A filtering picker opens browsing; `/` starts typing, the choices the text matches are
-/// what is shown, a pick names the choice by its place among all of them, and stopping
-/// keeps the text.
-#[test]
-fn a_filtering_picker_picks_among_what_it_shows() {
-    let choices = ["alpha work", "beta home", "gamma work"]
-        .iter()
-        .map(|label| Choice {
-            label: (*label).to_string(),
-            key: None,
-            description: None,
-        })
-        .collect();
-    let mut panel = Panel::with_choices(Vec::new(), choices, 0).with_filter();
-    assert!(!panel.is_typing(), "a filtering picker opens browsing");
-    panel.start_filtering();
-    assert!(panel.is_typing());
-    for character in "work".chars() {
-        panel.filter_type(character);
-    }
-    assert_eq!(
-        panel.choice_for_key('2'),
-        None,
-        "a digit is typed, not a pick"
-    );
-    panel.stop_filtering();
-    assert!(!panel.is_typing());
-    assert_eq!(panel.picked(), Some(0));
-    panel.pick_next();
-    assert_eq!(
-        panel.picked(),
-        Some(2),
-        "the second match is the third choice"
-    );
-    panel.pick_next();
-    assert_eq!(
-        panel.picked(),
-        Some(2),
-        "the cursor stops at the last match"
-    );
-    assert_eq!(
-        panel.choice_for_key('2'),
-        Some(2),
-        "a digit counts the choices shown"
-    );
-    let backend = ratatui::backend::TestBackend::new(50, 5);
-    let mut terminal = ratatui::Terminal::new(backend).expect("a test terminal");
-    terminal
-        .draw(|frame| panel.draw(frame, frame.area()))
-        .expect("a frame");
-    let shown = rows(&terminal);
-    assert_eq!(shown[0], "  alpha work", "{shown:#?}");
-    assert_eq!(shown[1], "  gamma work", "{shown:#?}");
-    assert!(
-        shown[4].ends_with(" · /work"),
-        "the footer shows the text: {shown:#?}"
-    );
-    for _ in 0..4 {
-        panel.filter_erase();
-    }
-    assert_eq!(panel.picked(), Some(0));
-    panel.pick_next();
-    assert_eq!(panel.picked(), Some(1), "every choice is back");
 }
 
 /// A picker with more choices than the panel has rows scrolls them to keep the pick in view,

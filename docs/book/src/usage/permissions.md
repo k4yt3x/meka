@@ -53,7 +53,7 @@ Because the boundary follows the directory, the directory is recorded on the ses
 from `$HOME` would otherwise make your whole home directory writable without you asking.
 
 One consequence worth knowing: a *relative* `--additional-workspace-directory` resolves against
-your shell, not against the session. `meka -c --additional-workspace-directory build` run from `~`
+your shell, not against the session. `meka -r --additional-workspace-directory build` run from `~`
 grants `~/build`, while the session itself may reopen in `~/project`. That follows from the flag
 belonging to the process rather than to the session; pass an absolute path when you mean a
 directory inside the session's.

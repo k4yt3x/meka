@@ -41,7 +41,6 @@ fn cli_defaults() {
     let cli = Cli::parse_from(["meka"]);
     assert!(cli.command.is_none());
     assert!(cli.prompt.is_none());
-    assert!(!cli.continue_last);
     assert!(cli.resume.is_none());
     assert!(cli.permission.is_none());
     assert!(cli.profile.is_none());
@@ -204,40 +203,23 @@ fn session_set_and_search_parse_and_an_unknown_field_is_refused() {
 }
 
 #[test]
-fn cli_continue_last() {
-    let cli = Cli::parse_from(["meka", "-c"]);
-    assert!(cli.continue_last);
-    assert!(cli.resume.is_none());
-}
-
-#[test]
 fn cli_resume_specific_session() {
     let cli = Cli::parse_from(["meka", "-r", "550e8400-e29b-41d4-a716-446655440000"]);
     assert_eq!(
         cli.resume,
         Some(Some("550e8400-e29b-41d4-a716-446655440000".to_string()))
     );
-    assert!(!cli.continue_last);
 }
 
-/// `-r` alone asks for the picker. The value can be optional because the root command has
-/// no positional: the prompt is `-p`, so nothing after a bare `-r` is mistaken for a session.
+/// `-r` alone names no session. The value can be optional because the root command has no
+/// positional: the prompt is `-p`, so nothing after a bare `-r` is mistaken for a session.
 #[test]
-fn cli_bare_resume_asks_for_the_picker() {
+fn cli_bare_resume_names_no_session() {
     let cli = Cli::parse_from(["meka", "-r"]);
     assert_eq!(cli.resume, Some(None));
     let cli = Cli::parse_from(["meka", "-r", "-p", "hi"]);
     assert_eq!(cli.resume, Some(None));
     assert_eq!(cli.prompt.as_deref(), Some("hi"));
-}
-
-/// `-c` takes no value: it would otherwise be the only root flag that could swallow the next
-/// argument, and a prompt after it would be read as a session prefix.
-#[test]
-fn cli_continue_does_not_consume_the_prompt() {
-    let cli = Cli::parse_from(["meka", "-c", "-p", "fix the bug"]);
-    assert!(cli.continue_last);
-    assert_eq!(cli.prompt.as_deref(), Some("fix the bug"));
 }
 
 #[test]
@@ -251,16 +233,11 @@ fn cli_resume_takes_the_id_and_leaves_the_prompt() {
 }
 
 #[test]
-fn cli_continue_and_resume_are_mutually_exclusive() {
-    assert!(Cli::try_parse_from(["meka", "-c", "-r", "550e8400"]).is_err());
-}
-
-#[test]
 fn cli_flags() {
-    let cli = Cli::parse_from(["meka", "--profile", "work", "--no-stream", "-c", "-vv"]);
+    let cli = Cli::parse_from(["meka", "--profile", "work", "--no-stream", "-r", "-vv"]);
     assert_eq!(cli.profile.as_deref(), Some("work"));
     assert!(cli.no_stream);
-    assert!(cli.continue_last);
+    assert_eq!(cli.resume, Some(None));
     assert_eq!(cli.verbosity, 2);
 }
 
@@ -341,12 +318,6 @@ fn the_permission_flag_refuses_a_level_meka_does_not_have() {
             "clap must list {level}: {rendered}"
         );
     }
-}
-
-#[test]
-fn cli_continue_long_form() {
-    let cli = Cli::parse_from(["meka", "--continue"]);
-    assert!(cli.continue_last);
 }
 
 #[test]
@@ -1631,25 +1602,23 @@ fn validate_rejects_an_unparseable_config() {
 }
 
 #[test]
-fn the_resume_selector_follows_the_continue_and_resume_flags() {
+fn the_resume_selector_follows_the_resume_flag() {
     use clap::Parser as _;
 
     let parse = |args: &[&str]| {
         let overrides = crate::cli::Cli::parse_from(args).overrides();
-        SessionResume::from_flags(overrides.resume, overrides.continue_last)
+        SessionResume::from_flag(overrides.resume)
     };
 
     assert_eq!(parse(&["meka"]), None);
-    assert_eq!(parse(&["meka", "-r"]), Some(SessionResume::Pick));
-    assert_eq!(parse(&["meka", "-c"]), Some(SessionResume::Last));
+    assert_eq!(parse(&["meka", "-r"]), Some(SessionResume::Last));
     assert_eq!(
         parse(&["meka", "-r", "550e8400"]),
         Some(SessionResume::Id("550e8400".to_string())),
     );
-    // A prompt alongside either flag is a prompt, not a session; that ambiguity is why `-c`
-    // takes no value.
+    // A prompt alongside the flag is a prompt, not a session.
     assert_eq!(
-        parse(&["meka", "-c", "-p", "fix the bug"]),
+        parse(&["meka", "-r", "-p", "fix the bug"]),
         Some(SessionResume::Last)
     );
     assert_eq!(

@@ -608,7 +608,10 @@ pub(crate) async fn import_session(
         })
         .await?;
 
-    meka_base::streams::write_stderr_line(imported_sentence(&imported, "meka -r"));
+    meka_base::streams::write_stderr_line(imported_sentence(
+        &imported,
+        &format!("resume the root with `meka -r {}`", imported.root),
+    ));
     // The one line a script reads: the id it can resume.
     meka_host::render::write_stdout_line(imported.root)?;
     Ok(())

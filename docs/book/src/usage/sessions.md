@@ -10,28 +10,13 @@ Sessions persist your conversation so you can resume later. Each session has an 
 
 ## Resuming a session
 
-### Continue the last session
-
-```bash
-meka -c
-```
-
-This resumes the most recently updated session. `-c` takes no value; give an opening prompt with `-p`: `meka -c -p "and now add tests"`. With `--project <name>` it is the most recently updated session on that [project](./projects.md), or a new one on it when there is none.
-
-### From a list
+### The most recent session
 
 ```bash
 meka -r
 ```
 
-With nothing after `-r`, the screen opens on a picker: the fifty newest root sessions in a table,
-the title first, then the directory, the profile and when the session was last touched. A long
-directory is cut from its start so its tail stays, and a narrow terminal drops the directory
-column, then the profile. `/` then typing filters the
-list, j and k move the pick, Enter resumes the pick, and Esc leaves you in a new session. The same picker opens from a running session with
-`/resume`, and `/resume <id>` switches to a session by id or unique prefix; either way the lock
-moves with you and the session you left stays as it was. `meka -r --project <name>` opens the
-picker over that project's sessions alone.
+With nothing after `-r`, Meka resumes the most recently updated session, or begins a new one when there is none. Give an opening prompt with `-p`: `meka -r -p "and now add tests"`. With `--project <name>` it is the most recently updated session on that [project](./projects.md), or a new one on it when there is none.
 
 ### By id
 
@@ -53,6 +38,14 @@ meka -r 5               # likely ambiguous; Meka lists matching ids and exits
 ```
 
 When a prefix matches multiple sessions, Meka prints the matching ids (most-recent first) so you can disambiguate. Type a few more characters until the prefix is unique.
+
+### From the screen
+
+`/session`, or Ctrl+S, opens the [sessions screen](./interactive-mode.md#the-sessions-screen): every stored
+root session, grouped by project with the pinned on top, newest first, each with its directory,
+its profile and when it was last changed. **j** and **k** move the cursor, **/** then typing
+filters the list, and **Enter** resumes the session under the cursor: the lock moves with you and
+the session you left stays as it was. The sessions screen also renames, pins and removes sessions.
 
 ### What a resume restores
 
@@ -154,7 +147,7 @@ the conversation's thinking.
 `--additional-workspace-directory` and `--additional-readable-directory` are not restored, because
 they belong to the process rather than the session; pass them again. See [permissions](./permissions.md) for why recording it would be wrong.
 
-**A resumed session opens in the directory it recorded**, not the one your shell is in. `meka -c` from anywhere reopens the session where it was working, and `/cd` is the only thing that moves it. This is deliberate: at [`workspace`](./permissions.md) the working directory *is* the writable boundary, so adopting the shell's would silently widen it: resume a project session from `$HOME` and the whole home directory becomes writable, with a [schedule](./scheduling.md) able to fire before you could react. If the recorded directory has since been removed, Meka warns and opens where you are. To get back to your shell's directory, run `/cd` with no argument.
+**A resumed session opens in the directory it recorded**, not the one your shell is in. `meka -r` from anywhere reopens the session where it was working, and `/cd` is the only thing that moves it. This is deliberate: at [`workspace`](./permissions.md) the working directory *is* the writable boundary, so adopting the shell's would silently widen it: resume a project session from `$HOME` and the whole home directory becomes writable, with a [schedule](./scheduling.md) able to fire before you could react. If the recorded directory has since been removed, Meka warns and opens where you are. To get back to your shell's directory, run `/cd` with no argument.
 
 **A working directory's path is valid Unicode.** Meka does not start a screen or a one-shot run in a directory whose path is not (a name holding bytes that are not UTF-8, or on Windows an unpaired surrogate), and `/cd`, an editor's `cwd` and the HTTP API's `working_directory` refuse one the same way. The session's record, the model and every client carry the directory as text, so such a path would be recorded, and told to the model, as a different directory that is not there. Rename the directory, or work from one outside it.
 
@@ -343,7 +336,7 @@ If you do want a time window, set it explicitly:
 retention = "30d"   # delete sessions not updated in 30 days
 ```
 
-With that set, Meka deletes matching sessions when the agent starts, and then every hour for as long as `meka serve`, `meka acp` or the screen stays up, and says so at `warn` level, so a deletion you configured is still a deletion you see. A session another Meka process has open is spared, and so is the one you are resuming with `-c` or `-r`, however old it is; so is a [pinned](#pinning-a-session) session, and one with a schedule ahead of it. Unset (the default) keeps everything forever.
+With that set, Meka deletes matching sessions when the agent starts, and then every hour for as long as `meka serve`, `meka acp` or the screen stays up, and says so at `warn` level, so a deletion you configured is still a deletion you see. A session another Meka process has open is spared, and so is the one you are resuming with `-r`, however old it is; so is a [pinned](#pinning-a-session) session, and one with a schedule ahead of it. Unset (the default) keeps everything forever.
 
 To prune on demand instead, remove on your own schedule:
 
@@ -582,9 +575,9 @@ back to being labeled by its first words:
 meka session set 550e8400 title ""
 ```
 
-From the screen, `/title <text>` titles the session you are in and bare `/title` shows the current
-one. Over HTTP it is `PATCH /v1/sessions/{id}` with `{"title": "..."}`. Titling a session does not
-move its `updated_at`, so it stays where it was in the listing and `meka -c` still continues the
+From the screen, **r** on the [sessions screen](./interactive-mode.md#the-sessions-screen) titles
+the session under the cursor. Over HTTP it is `PATCH /v1/sessions/{id}` with `{"title": "..."}`. Titling a session does not
+move its `updated_at`, so it stays where it was in the listing and `meka -r` still resumes the
 session you last used, not the one you last renamed. A fork carries the title with it, since it
 holds the same conversation, and an export does too.
 
@@ -598,8 +591,8 @@ meka session set 550e8400 pinned true
 meka session set 550e8400 pinned false
 ```
 
-From the screen, `/pin on` pins the session you are in and `/pin off` unpins it; a bare `/pin` picks
-one of the two, the cursor on the pin as it stands.
+From the screen, **p** on the [sessions screen](./interactive-mode.md#the-sessions-screen) pins
+the session under the cursor, or unpins it.
 
 Pinned sessions are ordered among themselves by when they were pinned, newest on top, so the shelf
 does not reshuffle as you use them; unpin and pin again to move one to the top. `meka session
@@ -611,7 +604,7 @@ leave a pinned session alone whatever its age. A session expires as a tree, by t
 root: a pin, a schedule or an inbox item not yet delivered or withdrawn anywhere in the tree
 keeps the root and every sub-agent under it, and a root that expires takes its sub-agents with
 it. `meka session remove <id>` and `--all` still do what they say. Like a title, a pin does not
-move `updated_at` and does not change which session `meka -c` continues. A fork is a new session
+move `updated_at` and does not change which session `meka -r` resumes. A fork is a new session
 and starts unpinned; an export carries the pin.
 
 ## Searching sessions
@@ -719,8 +712,8 @@ cat session.json | meka session import -
 ```
 
 From the screen, `/import <file>` imports an archive the same way, reading a relative path from the
-session's working directory and `~` as your home directory, and names the new root's id for
-`/resume`; the screen stays on the session it is on. It takes no `--profile`, so every session keeps
+session's working directory and `~` as your home directory, and names the new root's id, which
+the [sessions screen](./interactive-mode.md#the-sessions-screen) lists; the screen stays on the session it is on. It takes no `--profile`, so every session keeps
 the profile its archive names, as an import without the flag does.
 
 The import preserves the full conversation, per-message timestamps, cumulative stats, scratchpad entries, the title and the pin, and the name of the profile the session ran on. That name is all an archive carries about the profile: the settings themselves come from whatever `[profiles.<name>]` and its account say on the installation importing it. An archive naming a profile this installation does not configure, on its root or on a sub-agent spawned with one, is refused rather than restored as a session every resume would refuse; `meka --profile <name> session import` moves every session in the archive onto a configured profile instead, the same explicit act that moves a session on resume. A session that names no profile is refused the same way: name one with `meka --profile <name> session import`. Only a session of an archive written before sessions recorded their profile takes this installation's default instead, when there is one. An archive whose messages reference an image it does not carry and this store does not hold is refused as malformed before anything is written.
@@ -760,7 +753,7 @@ The same operation is available from the screen as `/fork`, which switches you i
 
 Both produce a runnable copy under a new id. Reach for `fork` to branch a conversation you're working on, and for `export` + `import` to move a session between machines or keep an archive. Export/import also copies sub-agent transcripts and preserves `created_at`, because an archive should restore whole.
 
-Both copy a long session in short transactions, so another Meka process writing to the store meanwhile is not held up for the length of the copy. The copy appears in listings, searches and `meka -c` only once it is whole. One that a crash interrupted is deleted the next time a Meka host starts, unless another process still holds it.
+Both copy a long session in short transactions, so another Meka process writing to the store meanwhile is not held up for the length of the copy. The copy appears in listings, searches and `meka -r` only once it is whole. One that a crash interrupted is deleted the next time a Meka host starts, unless another process still holds it.
 
 ## Rewinding a session
 
@@ -827,8 +820,9 @@ meka session remove --all
 different requests, and it refuses rather than quietly doing the wider one. It means every session,
 pinned ones included.
 
-From the screen, `/remove <session>` removes one session, named by its id or a unique prefix as
-`/resume` takes one; the session the screen is on is refused.
+From the screen, the [sessions screen](./interactive-mode.md#the-sessions-screen) removes the
+session under the cursor, or the sessions marked on it, after one answer. Removing the session the
+screen is on moves the screen to a new session first.
 
 An editor removes a session it lists with ACP's `session/delete`, which `meka acp` serves as
 `meka session remove <id>` and the HTTP API's `DELETE /v1/sessions/{id}` do, a session the editor

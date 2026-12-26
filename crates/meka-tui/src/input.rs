@@ -28,9 +28,6 @@ const RECALL_SEARCH_MATCHES: i64 = 50;
 /// Where a key lands, which decides what it means.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Focus {
-    /// A picker whose filter is being typed: Enter and the arrows keep their meaning, Esc stops
-    /// the typing, and every other key is text.
-    Filtering,
     /// The composer, with nothing open over it.
     Composer,
     /// The composer with the completion list open.
@@ -41,6 +38,16 @@ pub(crate) enum Focus {
     Panel,
     /// A question from an MCP server, answered by typing: the elicitation prompt.
     Question,
+    /// The sessions screen with the cursor on its rows: every key moves or acts, and none is text.
+    Sessions,
+    /// The sessions screen's filter being typed: the arrows move over what it shows, Enter resumes
+    /// the session under the cursor, Esc stops the typing, and every other key is text.
+    SessionsFilter,
+    /// The sessions screen's title field: Enter saves the title, Esc leaves the session's as it
+    /// was, and every other key is text.
+    SessionsTitle,
+    /// The sessions screen asking whether to remove: `y` removes, and every other key keeps.
+    SessionsQuestion,
 }
 
 /// What a key does. One table, so every binding is readable in one place and a key cannot mean
@@ -63,6 +70,8 @@ pub(crate) enum Action {
     RecallNext,
     /// Ctrl+R: open the recall search, or step to its next match.
     RecallSearch,
+    /// Ctrl+S: open the sessions screen, which the same key closes.
+    OpenSessions,
     /// Tab: fill in the picked completion, or open the list again after Esc.
     Complete,
     /// Ctrl+V: attach the image on the clipboard to the next prompt.
@@ -83,8 +92,42 @@ pub(crate) enum Action {
     ToggleTools,
     CycleSendClass,
     Redraw,
+    /// A key of the sessions screen.
+    Sessions(SessionsAction),
     /// Anything else goes to the text in focus.
     Edit,
+}
+
+/// What a key does on the sessions screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SessionsAction {
+    Previous,
+    Next,
+    HalfPageUp,
+    HalfPageDown,
+    PageUp,
+    PageDown,
+    First,
+    Last,
+    /// To the first session of the group before, or of this one from further down it.
+    PreviousGroup,
+    NextGroup,
+    /// Enter: resume the session.
+    Accept,
+    /// Enter in the title field: save the title typed.
+    SaveTitle,
+    Rename,
+    Pin,
+    /// Mark the session for removal, or unmark it, and move on.
+    Mark,
+    /// Ask whether to remove the marked sessions, or the one under the cursor when none is.
+    Remove,
+    /// `y` at that question.
+    Confirm,
+    Filter,
+    /// Esc: back out of one thing, the sessions screen itself last.
+    Back,
+    Close,
 }
 
 /// What the composer is like when a key arrives, for the keys whose meaning depends on it.
@@ -109,25 +152,14 @@ pub(crate) fn action_for(key: &KeyEvent, focus: Focus, composer: ComposerState) 
     let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
     let alt = key.modifiers.contains(KeyModifiers::ALT);
     let shift = key.modifiers.contains(KeyModifiers::SHIFT);
+    // Held with anything but Shift, which a capital and Shift+Tab are typed with.
+    let chord = !key.modifiers.difference(KeyModifiers::SHIFT).is_empty();
     match focus {
         Focus::Question => match key.code {
             KeyCode::Enter => Action::Submit,
             KeyCode::Esc => Action::Escape,
             KeyCode::Char('c') if ctrl => Action::Interrupt,
             KeyCode::Char('l') if ctrl => Action::Redraw,
-            KeyCode::PageUp => Action::ScrollUp,
-            KeyCode::PageDown => Action::ScrollDown,
-            KeyCode::Home if ctrl => Action::ScrollTop,
-            KeyCode::End if ctrl => Action::ScrollBottom,
-            _ => Action::Edit,
-        },
-        Focus::Filtering => match key.code {
-            KeyCode::Enter => Action::Submit,
-            KeyCode::Esc => Action::Escape,
-            KeyCode::Char('c') if ctrl => Action::Interrupt,
-            KeyCode::Char('l') if ctrl => Action::Redraw,
-            KeyCode::Up => Action::PickPrevious,
-            KeyCode::Down => Action::PickNext,
             KeyCode::PageUp => Action::ScrollUp,
             KeyCode::PageDown => Action::ScrollDown,
             KeyCode::Home if ctrl => Action::ScrollTop,
@@ -148,6 +180,67 @@ pub(crate) fn action_for(key: &KeyEvent, focus: Focus, composer: ComposerState) 
             KeyCode::Home if ctrl => Action::ScrollTop,
             KeyCode::End if ctrl => Action::ScrollBottom,
             _ => Action::Edit,
+        },
+        // The sessions screen is driven as a list in vim is. A chord is never the letter it
+        // holds, whatever is held with it: Alt+D removes nothing.
+        Focus::Sessions => match key.code {
+            KeyCode::Char('c') if ctrl => Action::Interrupt,
+            KeyCode::Char('l') if ctrl => Action::Redraw,
+            KeyCode::Char('u') if ctrl => Action::Sessions(SessionsAction::HalfPageUp),
+            KeyCode::Char('d') if ctrl => Action::Sessions(SessionsAction::HalfPageDown),
+            KeyCode::Char('b') if ctrl => Action::Sessions(SessionsAction::PageUp),
+            KeyCode::Char('f') if ctrl => Action::Sessions(SessionsAction::PageDown),
+            KeyCode::Char('s') if ctrl => Action::Sessions(SessionsAction::Close),
+            KeyCode::PageUp => Action::Sessions(SessionsAction::PageUp),
+            KeyCode::PageDown => Action::Sessions(SessionsAction::PageDown),
+            KeyCode::Home => Action::Sessions(SessionsAction::First),
+            KeyCode::End => Action::Sessions(SessionsAction::Last),
+            _ if chord => Action::Edit,
+            KeyCode::Enter => Action::Sessions(SessionsAction::Accept),
+            KeyCode::Esc => Action::Sessions(SessionsAction::Back),
+            KeyCode::Char('q') => Action::Sessions(SessionsAction::Close),
+            KeyCode::Up | KeyCode::Char('k') => Action::Sessions(SessionsAction::Previous),
+            KeyCode::Down | KeyCode::Char('j') => Action::Sessions(SessionsAction::Next),
+            KeyCode::Char('g') => Action::Sessions(SessionsAction::First),
+            KeyCode::Char('G') => Action::Sessions(SessionsAction::Last),
+            KeyCode::BackTab | KeyCode::Char('[') => {
+                Action::Sessions(SessionsAction::PreviousGroup)
+            }
+            KeyCode::Tab | KeyCode::Char(']') => Action::Sessions(SessionsAction::NextGroup),
+            KeyCode::Char('r') => Action::Sessions(SessionsAction::Rename),
+            KeyCode::Char('p') => Action::Sessions(SessionsAction::Pin),
+            KeyCode::Char(' ') => Action::Sessions(SessionsAction::Mark),
+            KeyCode::Char('d') => Action::Sessions(SessionsAction::Remove),
+            KeyCode::Char('/') => Action::Sessions(SessionsAction::Filter),
+            _ => Action::Edit,
+        },
+        // Ctrl+C leaves either field as Esc does, as it leaves the recall search. Ctrl+S closes
+        // the sessions screen from its filter as from its list; in the title field it is no key,
+        // since it saves in other programs and closing would discard the title typed.
+        Focus::SessionsFilter => match key.code {
+            KeyCode::Enter => Action::Sessions(SessionsAction::Accept),
+            KeyCode::Esc => Action::Sessions(SessionsAction::Back),
+            KeyCode::Char('c') if ctrl => Action::Sessions(SessionsAction::Back),
+            KeyCode::Char('s') if ctrl => Action::Sessions(SessionsAction::Close),
+            KeyCode::Char('l') if ctrl => Action::Redraw,
+            KeyCode::Up => Action::Sessions(SessionsAction::Previous),
+            KeyCode::Down => Action::Sessions(SessionsAction::Next),
+            KeyCode::PageUp => Action::Sessions(SessionsAction::PageUp),
+            KeyCode::PageDown => Action::Sessions(SessionsAction::PageDown),
+            _ => Action::Edit,
+        },
+        Focus::SessionsTitle => match key.code {
+            KeyCode::Enter => Action::Sessions(SessionsAction::SaveTitle),
+            KeyCode::Esc => Action::Sessions(SessionsAction::Back),
+            KeyCode::Char('c') if ctrl => Action::Sessions(SessionsAction::Back),
+            KeyCode::Char('l') if ctrl => Action::Redraw,
+            _ => Action::Edit,
+        },
+        // Nothing but a bare `y` removes: a key already on its way, Enter above all, keeps.
+        Focus::SessionsQuestion => match key.code {
+            KeyCode::Char('y') if !chord => Action::Sessions(SessionsAction::Confirm),
+            KeyCode::Char('l') if ctrl => Action::Redraw,
+            _ => Action::Sessions(SessionsAction::Back),
         },
         Focus::Search => match key.code {
             KeyCode::Enter => Action::Submit,
@@ -192,11 +285,52 @@ pub(crate) fn action_for(key: &KeyEvent, focus: Focus, composer: ComposerState) 
             KeyCode::Char('t') if ctrl => Action::ToggleThinking,
             KeyCode::Char('o') if ctrl => Action::ToggleTools,
             KeyCode::Char('s') if alt => Action::CycleSendClass,
+            KeyCode::Char('s') if ctrl => Action::OpenSessions,
             KeyCode::Char('v') if ctrl => Action::PasteImage,
             KeyCode::Char('l') if ctrl => Action::Redraw,
             _ => Action::Edit,
         },
     }
+}
+
+/// A key typed into a field of one line, the recall search's, a form's or the sessions screen's:
+/// a character goes on its end, Backspace takes one back, Ctrl+W a word and Ctrl+U all of it.
+/// Answers whether the text changed.
+pub(crate) fn edit_line(text: &mut String, key: &KeyEvent) -> bool {
+    let control = key.modifiers.contains(KeyModifiers::CONTROL);
+    let before = text.len();
+    match key.code {
+        KeyCode::Backspace => {
+            text.pop();
+        }
+        KeyCode::Char('u') if control => text.clear(),
+        KeyCode::Char('w') if control => {
+            let word = |character: char| !character.is_whitespace();
+            let kept = text.trim_end().trim_end_matches(word).len();
+            text.truncate(kept);
+        }
+        KeyCode::Char(character) if !control => text.push(character),
+        _ => {}
+    }
+    text.len() != before
+}
+
+/// A paste into a field of one line, the fields [`edit_line`] types into: it goes on the end as
+/// one line, its blanks of every kind as spaces and its control characters dropped. The rest stays
+/// as pasted, since what the field holds is its reader's to judge, not what a row can measure of
+/// it. Answers whether the text changed.
+pub(crate) fn paste_line(text: &mut String, pasted: &str) -> bool {
+    let before = text.len();
+    text.extend(
+        pasted
+            .chars()
+            .map(|character| match character.is_whitespace() {
+                true => ' ',
+                false => character,
+            })
+            .filter(|character| !character.is_control()),
+    );
+    text.len() != before
 }
 
 /// One thing Tab can complete to.
@@ -281,7 +415,7 @@ impl Completer {
                 token_start,
                 pos,
             ),
-            "approvals" | "pin" if argument_index == 1 => terminal_suggestions(
+            "approvals" if argument_index == 1 => terminal_suggestions(
                 ["on", "off"].iter().map(|state| state.to_string()),
                 prefix,
                 token_start,
@@ -1044,19 +1178,11 @@ impl Composer {
 
     /// A key typed into the search's query.
     pub(crate) fn edit_search(&mut self, key: KeyEvent) {
-        let Some(search) = self.search.as_mut() else {
-            return;
-        };
-        match key.code {
-            KeyCode::Backspace => {
-                search.query.pop();
-            }
-            KeyCode::Char(character) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
-                search.query.push(character);
-            }
-            _ => return,
+        if let Some(search) = self.search.as_mut()
+            && edit_line(&mut search.query, &key)
+        {
+            self.refresh_search();
         }
-        self.refresh_search();
     }
 
     fn refresh_search(&mut self) {

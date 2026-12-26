@@ -62,10 +62,10 @@ turn and then drops you into the interactive shell.
 
 ## 6. Continue a previous session
 
-To pick up where you left off, continue the last session:
+To pick up where you left off, resume the last session:
 
 ```bash
-meka -c
+meka -r
 ```
 
 Or resume a specific session by its id:
