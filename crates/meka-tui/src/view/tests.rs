@@ -2265,7 +2265,7 @@ fn a_long_question_scrolls_under_the_name_of_who_asks() {
         "  word 2",
         "  word 3",
         "  name (string): Ada",
-        "  PgUp PgDn scroll · 17 below",
+        "  PgUp PgDn to scroll · 17 below",
     ]);
     scroll.page_down(100);
     assert_eq!(draw(&mut scroll), [
@@ -2274,13 +2274,13 @@ fn a_long_question_scrolls_under_the_name_of_who_asks() {
         "  word 5",
         "  word 6",
         "  name (string): Ada",
-        "  PgUp PgDn scroll · 3 above · 14 below",
+        "  PgUp PgDn to scroll · 3 above · 14 below",
     ]);
     scroll.scroll_to_end();
     let shown = draw(&mut scroll);
     assert_eq!(shown[0], "• MCP server 'forms':");
     assert_eq!(shown[3], "  word 20");
-    assert_eq!(shown[5], "  PgUp PgDn scroll · 17 above");
+    assert_eq!(shown[5], "  PgUp PgDn to scroll · 17 above");
 }
 
 /// The list shows at most `COMPLETION_ROWS`, keeps the pick on screen, and lines the

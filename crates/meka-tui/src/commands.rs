@@ -665,7 +665,8 @@ pub(crate) enum SlashCommand {
 /// the host answers is asked of the runtime while a turn runs, which serves it or refuses what
 /// waits for the session to be idle; the screen refuses it only while it waits on something of its
 /// own, and a change of session or an invocation while a turn runs as well. A command the screen
-/// answers is answered whatever runs, but `/session` while the screen moves to another session.
+/// answers is answered whatever runs, but `/session` and `/subagent` while the screen moves to
+/// another session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Answerer {
     Screen,

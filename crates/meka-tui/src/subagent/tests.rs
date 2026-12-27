@@ -215,14 +215,14 @@ async fn the_view_s_last_row_names_the_sub_agent_and_the_keys() {
     );
     assert_eq!(
         said(&view.last_row(100)),
-        "  7f3a1c22 · running · Read the store crate and report ever…  PgUp/PgDn scroll · Esc \
-         back · q close"
+        "  7f3a1c22 · running · Read the store crate and…  PgUp/PgDn to scroll · Esc to go back · \
+         q to close"
     );
     assert_eq!(
-        said(&view.last_row(64)),
-        "  7f3a1c22 · running  PgUp/PgDn scroll · Esc back · q close"
+        said(&view.last_row(76)),
+        "  7f3a1c22 · running  PgUp/PgDn to scroll · Esc to go back · q to close"
     );
-    for width in [100, 64, 30, 8] {
+    for width in [100, 76, 64, 30, 8] {
         assert!(
             view.last_row(width).width() < width,
             "a column short of the right edge at {width}"

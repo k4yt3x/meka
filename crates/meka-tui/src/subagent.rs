@@ -36,7 +36,7 @@ use super::{
 };
 
 /// The keys of the view, as its last row names them.
-const KEYS: &[KeyLabel] = &[("PgUp/PgDn", "scroll"), ("Esc", "back"), ("q", "close")];
+const KEYS: &[KeyLabel] = &[("PgUp/PgDn", "scroll"), ("Esc", "go back"), ("q", "close")];
 /// The columns of a sub-agent's task the view's last row keeps at least, or leaves the task out.
 const TASK_FLOOR: usize = 8;
 /// The color of the word that says a sub-agent runs.

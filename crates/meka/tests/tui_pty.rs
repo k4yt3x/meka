@@ -786,7 +786,7 @@ fn a_long_approval_prompt_scrolls_to_its_last_argument() {
     assert!(
         asked.iter().any(|row| row.ends_with("line 01"))
             && !asked.iter().any(|row| row.ends_with("line 60"))
-            && footer.contains("PgUp PgDn scroll")
+            && footer.contains("PgUp PgDn to scroll")
             && footer.ends_with(" below"),
         "the prompt opens on the top of the arguments and says more is below: {asked:#?}"
     );
@@ -930,9 +930,11 @@ fn a_form_takes_the_page_keys_only_while_its_message_runs_past_its_rows() {
     let long: Vec<String> = (1..=40)
         .map(|n| format!("Sentence {n} of a message the server made long."))
         .collect();
+    // What a question says of the keys that scroll it, where it says so.
+    let scrolls = "PgUp PgDn to scroll";
     let (asked, paged) = pressed(&long.join(" "), "\x1b[6~");
     assert!(
-        shows(&asked, asked_by) && shows(&asked, "PgUp PgDn scroll") && !shows(&asked, " above"),
+        shows(&asked, asked_by) && shows(&asked, scrolls) && !shows(&asked, " above"),
         "a message longer than the question opens at its top and says how it scrolls: {asked:#?}"
     );
     assert!(
@@ -942,7 +944,7 @@ fn a_form_takes_the_page_keys_only_while_its_message_runs_past_its_rows() {
 
     let (asked, paged) = pressed("Name?", "\x1b[5~");
     assert!(
-        shows(&asked, asked_by) && shows(&asked, "item 60") && !shows(&asked, "PgUp PgDn scroll"),
+        shows(&asked, asked_by) && shows(&asked, "item 60") && !shows(&asked, scrolls),
         "a message that fits names no key: {asked:#?}"
     );
     assert!(
@@ -3277,8 +3279,9 @@ fn an_ultrawide_row_of_the_sessions_screen_holds_more_of_a_title_than_the_wire_c
         "the facts end one column short of the edge: {row:?}"
     );
     let rows = final_screen(&run.screens);
+    let its_keys = |rows: &[String]| rows.iter().any(|row| row.contains("q to close"));
     assert!(
-        !rows.iter().any(|row| row.contains("q close")),
+        its_keys(opening) && !its_keys(rows),
         "Ctrl+C closed the sessions screen: {rows:#?}"
     );
     assert_eq!(run.exit, Some(0), "{opening:#?}");
@@ -3308,7 +3311,7 @@ fn the_sessions_screen_switches_the_running_screen_to_the_pick() {
          on screen marked: {sessions:#?}"
     );
     assert!(
-        sessions.iter().any(|row| row.contains("/ filter")),
+        sessions.iter().any(|row| row.contains("/ to filter")),
         "the list can be filtered: {sessions:#?}"
     );
     let rows = final_screen(&run.screens);
@@ -3512,7 +3515,7 @@ fn the_sessions_screen_removes_the_marked_and_renames_by_its_keys() {
         screens[8]
     );
     assert!(
-        listed(&screens[10], " /zz  Enter resume") && listed(&screens[10], " No sessions match"),
+        listed(&screens[10], " /zz  Enter to resume") && listed(&screens[10], " No sessions match"),
         "`/` opens the filter, which takes what is typed: {:#?}",
         screens[10]
     );
@@ -3557,12 +3560,12 @@ fn ctrl_s_opens_the_sessions_screen_and_closes_it() {
         screens[2]
             .iter()
             .any(|row| row.starts_with("   STORED_TOPIC"))
-            && shows(&screens[2], "q close"),
+            && shows(&screens[2], "q to close"),
         "Ctrl+S opens the sessions screen: {:#?}",
         screens[2]
     );
     assert!(
-        !shows(&screens[3], "q close") && shows(&screens[3], "a draft"),
+        !shows(&screens[3], "q to close") && shows(&screens[3], "a draft"),
         "and closes it over what was typed: {:#?}",
         screens[3]
     );
@@ -3680,7 +3683,7 @@ fn a_refusal_on_the_sessions_screen_goes_with_the_next_key() {
         screens[2]
     );
     assert!(
-        screens[3].iter().any(|row| row.contains("Enter resume"))
+        screens[3].iter().any(|row| row.contains("Enter to resume"))
             && !screens[3].iter().any(|row| row == refusal),
         "a key the sessions screen gives no meaning to takes it away: {:#?}",
         screens[3]
@@ -6026,6 +6029,9 @@ fn the_sub_agent_view_shows_one_at_work_and_one_that_finished() {
     let directory = install.work_dir().join("sub");
     std::fs::create_dir(&directory).expect("the sub-agent's directory");
     std::fs::write(directory.join("note.txt"), "NOTED").expect("a file to read");
+    // As the sub-agent is told its directory: the OS's own spelling of it, which on macOS resolves
+    // the temporary directory's symlink into `/private`.
+    let directory = std::fs::canonicalize(&directory).expect("its canonical spelling");
     install.write_script(serde_json::json!([
         [
             {"type": "tool_use_start", "id": "t1", "name": "agent_spawn"},
@@ -6054,7 +6060,7 @@ fn the_sub_agent_view_shows_one_at_work_and_one_that_finished() {
             {"type": "message_end", "stop_reason": "end_turn"},
         ],
     ]));
-    let keys = "PgUp/PgDn scroll · Esc back · q close";
+    let keys = "PgUp/PgDn to scroll · Esc to go back · q to close";
     let screens = drive(&install, &[
         "delegate it",
         &format!("{AWAITED}shell_execute{AWAITED}/subagent"),

@@ -559,9 +559,11 @@ async fn a_switch_for_a_removal_leaves_the_session_held_to_be_removed() {
     held.switch(SwitchTo::Remove);
     let moved = screen.switch_ended().await.expect("moved");
     assert_eq!(moved.snapshot.session.id(), None);
+    // As a session holds its directory: the OS's own spelling of it, which on macOS resolves the
+    // temporary directory's symlink into `/private`.
     assert_eq!(
         moved.snapshot.session.settings.directory,
-        fixture.root.path()
+        meka_base::workspace::canonical_for_test(fixture.root.path())
     );
     assert!(!held.switch_ended(Some(moved)));
     assert_eq!(held.generation(), 1);

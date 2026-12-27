@@ -105,7 +105,7 @@ pub(crate) fn out_of_view_note(
     if shown.is_empty() || (above == 0 && below == 0) {
         return None;
     }
-    let mut note = format!("{keys} scroll");
+    let mut note = format!("{keys} to scroll");
     if above > 0 {
         note.push_str(&format!(" · {above} above"));
     }
@@ -412,7 +412,7 @@ impl Panel {
             footer.push_str(" · ");
             footer.push_str(&note);
         } else if choice_rows < self.choices.len() {
-            footer.push_str(" · ↑↓ scroll");
+            footer.push_str(" · ↑↓ to scroll");
         }
         let footer = draw::cut_text(
             &footer,

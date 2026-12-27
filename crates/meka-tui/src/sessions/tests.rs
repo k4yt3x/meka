@@ -523,13 +523,32 @@ fn the_question_keeps_its_words_and_its_keys_on_a_narrow_row() {
     );
     let shown = drawn(&mut sessions, 60, 10);
     assert!(
-        shown[9].starts_with(" Remove 'a title…' and its sub-agents?  y remove"),
+        shown[9].starts_with(" Remove 'a title…' and its sub-agents?  y to remove"),
         "{shown:#?}"
     );
     let shown = drawn(&mut sessions, 30, 10);
     assert_eq!(
         shown[9], " Remove 'a title…' and its s…",
         "a question too long for its row is cut at its end, where a field is cut at its start"
+    );
+}
+
+/// The list's keys are said whole, each as `key to act`: on a row of 100 columns while nothing
+/// stands ahead of them, and on one of 120 with a count of marks ahead.
+#[test]
+fn the_list_s_keys_are_said_whole_on_a_row_of_ordinary_width() {
+    let keys = "Enter to resume · r to rename · p to pin · Space to mark · d to remove · / to \
+                filter · q to close";
+    let mut sessions = screen_over(&two_projects(), None, 10);
+    assert_eq!(drawn(&mut sessions, 100, 10)[9], format!(" {keys}"));
+    act_each(&mut sessions, &[
+        SessionsAction::Mark,
+        SessionsAction::Mark,
+        SessionsAction::Mark,
+    ]);
+    assert_eq!(
+        drawn(&mut sessions, 120, 10)[9],
+        format!(" 3 marked  {keys}")
     );
 }
 
@@ -1013,7 +1032,7 @@ fn the_sessions_screen_draws_its_groups_its_marks_and_the_details_under_the_curs
         .as_str(),
     ]);
     assert!(
-        shown[9].starts_with(" 1 marked  Enter resume · "),
+        shown[9].starts_with(" 1 marked  Enter to resume · "),
         "how the list stands, then the keys: {shown:#?}"
     );
     let style = |terminal: &ratatui::Terminal<ratatui::backend::TestBackend>, column, row| {
@@ -1063,9 +1082,9 @@ fn the_sessions_screen_draws_its_groups_its_marks_and_the_details_under_the_curs
         "a marked session: its mark and its title"
     );
     assert_eq!(
-        colors(&[(1, 9), (11, 9), (17, 9), (24, 9), (26, 9)]),
-        [STATE_COLOR, plain, dim, dim, plain],
-        "how the list stands, a key, what it does, the dot between, the next key"
+        colors(&[(1, 9), (11, 9), (17, 9), (20, 9), (27, 9), (29, 9)]),
+        [STATE_COLOR, plain, dim, dim, dim, plain],
+        "how the list stands, a key, its `to`, what it does, the dot between, the next key"
     );
     // The bar is of one color, whatever the row under it is drawn in.
     act(&mut sessions, SessionsAction::Last);
@@ -1090,7 +1109,7 @@ fn the_field_is_drawn_on_the_last_row_with_the_terminal_s_cursor_at_its_end() {
     let mut terminal = frame(&mut sessions, 100, 6, &HashSet::new());
     let shown = rows_of(&terminal);
     assert_eq!(shown[0], " beta  2");
-    assert_eq!(shown[5], " /beta  Enter resume · Esc stop filtering");
+    assert_eq!(shown[5], " /beta  Enter to resume · Esc to stop filtering");
     assert_eq!(
         terminal.backend().buffer()[(1, 5)].style().fg,
         Some(Color::Reset),
@@ -1198,12 +1217,12 @@ fn what_is_said_covers_the_rows_it_takes_and_no_more_than_the_terminal_has() {
     );
     let shown = drawn(&mut sessions, 35, 2);
     assert_eq!(shown[0], " Failed:");
-    assert!(shown[1].starts_with(" Enter resume"), "{shown:#?}");
+    assert!(shown[1].starts_with(" Enter to resume"), "{shown:#?}");
     // With one row, the field's: nothing of what is said shows past its keys.
     act(&mut sessions, SessionsAction::Filter);
     sessions.say("Failed: /srv/notes/held-by-another is locked".to_string());
     assert_eq!(drawn(&mut sessions, 100, 1), [
-        " /  Enter resume · Esc stop filtering"
+        " /  Enter to resume · Esc to stop filtering"
     ]);
     act(&mut sessions, SessionsAction::Back);
 

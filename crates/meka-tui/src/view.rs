@@ -1816,11 +1816,13 @@ pub(crate) fn context_gauge_text(tokens: u64, window: u64) -> Option<String> {
     ))
 }
 
-/// A key and what it does, as a last row labels it.
+/// A key and what it does, as a last row labels it: an infinitive, which the row says after the
+/// key and `to`.
 pub(crate) type KeyLabel = (&'static str, &'static str);
 
-/// `keys` as the last row says them: each key in the terminal's foreground and what it does
-/// dimmed, so the keys are what the eye finds.
+/// `keys` as the last row says them, each as the working row and a panel's footer word a key,
+/// `Esc to stop`: the key in the terminal's foreground and the rest dimmed, so the keys are what
+/// the eye finds.
 pub(crate) fn key_spans(keys: &[KeyLabel]) -> Vec<Span<'static>> {
     let mut spans = Vec::new();
     for (index, (key, does)) in keys.iter().enumerate() {
@@ -1828,7 +1830,7 @@ pub(crate) fn key_spans(keys: &[KeyLabel]) -> Vec<Span<'static>> {
             spans.push(Span::styled(" · ", gray()));
         }
         spans.push(Span::raw(*key));
-        spans.push(Span::styled(format!(" {does}"), gray()));
+        spans.push(Span::styled(format!(" to {does}"), gray()));
     }
     spans
 }

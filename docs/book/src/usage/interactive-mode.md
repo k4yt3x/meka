@@ -584,7 +584,7 @@ The view only reads. Nothing typed in it reaches the sub-agent, which only its p
 
 | Key | What it does |
 |-----|--------------|
-| **PgUp** / **PgDn** | Scroll a page |
+| **PgUp** / **PgDn** | Scroll half a screen |
 | **Ctrl+Home** / **Ctrl+End** | The top of what is loaded; back to the end |
 | **Alt+Up** / **Alt+Down** | Pick a block; **Enter** or **Space** toggles it |
 | **Ctrl+T** / **Ctrl+O** | Show or hide every thinking block; expand or collapse every tool call |

@@ -48,7 +48,7 @@ fn a_picker_taller_than_its_panel_keeps_the_pick_in_view() {
     let shown = rows(&terminal);
     assert_eq!(shown[0], "  choice 21", "{shown:#?}");
     assert_eq!(shown[4], "  choice 25", "{shown:#?}");
-    assert_eq!(shown[5], "  Enter to select · Esc to close · ↑↓ scroll");
+    assert_eq!(shown[5], "  Enter to select · Esc to close · ↑↓ to scroll");
 }
 
 /// A panel is its body under no heading, since the user typed the command, and a footer
@@ -66,7 +66,7 @@ fn a_panel_shows_its_body_and_footer_and_scrolls_a_long_body() {
     let shown = rows(&terminal);
     assert_eq!(shown[0], "  row 1");
     assert_eq!(shown[4], "  row 5");
-    assert_eq!(shown[5], "  Esc to close · ↑↓ scroll · 5 below");
+    assert_eq!(shown[5], "  Esc to close · ↑↓ to scroll · 5 below");
     let buffer = terminal.backend().buffer();
     assert_eq!(
         buffer[(buffer.area.width - 1, 2)].style().bg,
@@ -82,7 +82,7 @@ fn a_panel_shows_its_body_and_footer_and_scrolls_a_long_body() {
         shown[4], "  row 10",
         "the scroll clamps at the end: {shown:?}"
     );
-    assert_eq!(shown[5], "  Esc to close · ↑↓ scroll · 5 above");
+    assert_eq!(shown[5], "  Esc to close · ↑↓ to scroll · 5 above");
     assert_eq!(panel.height(50, 30), 11, "the footer and ten rows of body");
 }
 
@@ -139,7 +139,7 @@ fn a_body_over_choices_scrolls_while_the_arrows_keep_the_pick() {
     assert_eq!(shown[7], "  Allow  y", "{shown:#?}");
     assert_eq!(
         shown[9],
-        "  Enter to select · Esc to close · PgUp PgDn scroll · 24 below"
+        "  Enter to select · Esc to close · PgUp PgDn to scroll · 24 below"
     );
 
     panel.pick_next();
@@ -155,7 +155,7 @@ fn a_body_over_choices_scrolls_while_the_arrows_keep_the_pick() {
     assert_eq!(panel.picked(), Some(1), "PgDn leaves the pick");
     assert_eq!(
         shown[9],
-        "  Enter to select · Esc to close · PgUp PgDn scroll · 6 above · 18 below"
+        "  Enter to select · Esc to close · PgUp PgDn to scroll · 6 above · 18 below"
     );
 
     panel.scroll_by(2);
@@ -172,7 +172,7 @@ fn a_body_over_choices_scrolls_while_the_arrows_keep_the_pick() {
     assert_eq!(shown[6], "  row 30", "Ctrl+End reaches the end: {shown:#?}");
     assert_eq!(
         shown[9],
-        "  Enter to select · Esc to close · PgUp PgDn scroll · 24 above"
+        "  Enter to select · Esc to close · PgUp PgDn to scroll · 24 above"
     );
     panel.pick_first();
     assert_eq!(drawn(&mut panel, 10)[1], "  row 1");
@@ -203,7 +203,7 @@ fn a_panel_with_no_row_for_its_body_names_no_key_that_scrolls_it() {
     assert_eq!(shown, [
         "file_write notes.txt",
         "  Allow  y",
-        "  Enter to select · Esc to close · ↑↓ scroll"
+        "  Enter to select · Esc to close · ↑↓ to scroll"
     ]);
 }
 

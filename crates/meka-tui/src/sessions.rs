@@ -63,7 +63,9 @@ const STATE_COLOR: Color = Color::Yellow;
 const CURRENT_MARK: &str = "●";
 /// The mark on a session marked for removal.
 const REMOVAL_MARK: &str = "+";
-/// The keys of the list, most used first: a row too narrow for them all loses the last.
+/// The keys of the list, most used first: a row too narrow for them all loses the last. Few
+/// enough to be said whole on a row of 120 columns with a count of marks ahead of them, which
+/// the keys that move between groups are left out for.
 const KEYS: &[KeyLabel] = &[
     ("Enter", "resume"),
     ("r", "rename"),
@@ -71,7 +73,6 @@ const KEYS: &[KeyLabel] = &[
     ("Space", "mark"),
     ("d", "remove"),
     ("/", "filter"),
-    ("[/]", "group"),
     ("q", "close"),
 ];
 /// The keys while the filter is typed.
@@ -79,7 +80,7 @@ const FILTER_KEYS: &[KeyLabel] = &[("Enter", "resume"), ("Esc", "stop filtering"
 /// The keys of the title field.
 const TITLE_KEYS: &[KeyLabel] = &[("Enter", "save"), ("Esc", "cancel")];
 /// The keys the question about a removal takes.
-const QUESTION_KEYS: &[KeyLabel] = &[("y", "remove"), ("any other key", "keeps")];
+const QUESTION_KEYS: &[KeyLabel] = &[("y", "remove"), ("any other key", "keep")];
 
 /// What a key asks of the screen, which alone reaches the runtime.
 #[derive(Debug, Clone, PartialEq, Eq)]

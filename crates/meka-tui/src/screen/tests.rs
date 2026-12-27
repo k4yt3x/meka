@@ -2701,7 +2701,7 @@ async fn a_session_being_removed_takes_no_key_on_a_sessions_screen_opened_meanwh
     let shown = screen_rows(&mut screen);
     assert!(shown[1].starts_with("   on its way out"), "{shown:#?}");
     assert!(
-        shown[19].starts_with(" 1 being removed  Enter resume · "),
+        shown[19].starts_with(" 1 being removed  Enter to resume · "),
         "{shown:#?}"
     );
 }
@@ -2807,7 +2807,10 @@ async fn the_sessions_screen_takes_the_paste_the_pointer_and_what_lands_late() {
     screen.act_on_sessions(SessionsAction::Filter);
     screen.paste("new\ner".to_string());
     let shown = screen_rows(&mut screen);
-    assert_eq!(shown[19], " /new er  Enter resume · Esc stop filtering");
+    assert_eq!(
+        shown[19],
+        " /new er  Enter to resume · Esc to stop filtering"
+    );
 }
 
 /// Enter on the sessions screen asks for the resume, and the sessions screen stays until the
@@ -4726,7 +4729,7 @@ async fn the_sub_agents_of_the_session_are_picked_from_a_list_and_read_in_a_view
         rows.last().map(String::as_str),
         Some(
             format!(
-                "  {} · finished · OLDER_TASK  PgUp/PgDn scroll · Esc back · q close",
+                "  {} · finished · OLDER_TASK  PgUp/PgDn to scroll · Esc to go back · q to close",
                 short(older)
             )
             .as_str()
