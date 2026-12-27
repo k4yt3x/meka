@@ -814,9 +814,7 @@ impl Provider for ClaudeSubscriptionProvider {
         let response_text = self
             .fetch_account_read(attestation::AccountRead::Usage, "usage")
             .await?;
-        let parsed: OAuthUsageResponse = serde_json::from_str(&response_text)
-            .map_err(|error| MekaError::Provider(format!("invalid usage JSON: {error}")))?;
-        Ok(Some(parsed.into_account_usage()))
+        oauth_usage(&response_text).map(Some)
     }
 
     async fn fetch_identity(&self) -> Result<Option<AccountIdentity>> {
@@ -877,16 +875,87 @@ impl Provider for ClaudeSubscriptionProvider {
     }
 }
 
-/// The subset of Anthropic's `GET /api/oauth/usage` body that is rendered. The live response
-/// carries many more (feature-flagged, mostly-null) buckets plus a newer `limits[]` array; only the
-/// stable flat windows are deserialized and the rest is ignored.
+/// The account's usage as `GET /api/oauth/usage` answered it in `body`.
+fn oauth_usage(body: &str) -> Result<AccountUsage> {
+    let (modeled, whole) = crate::read_usage_response::<OAuthUsageResponse>(body, "usage")?;
+    Ok(modeled.into_account_usage(whole))
+}
+
+/// The subset of Anthropic's `GET /api/oauth/usage` body that is rendered: the `limits` list,
+/// whose rows are the account's limits, the flat windows that state the same figures, read when
+/// the list yields no window, and `extra_usage`. The live response carries many more
+/// (feature-flagged, mostly-null) buckets, which stay in the provider's response.
 #[derive(Deserialize)]
 struct OAuthUsageResponse {
+    /// Each row as the server sent it: one Meka cannot read is left out, not refused with the
+    /// rest.
+    limits: Option<Vec<serde_json::Value>>,
     five_hour: Option<OAuthRateLimit>,
     seven_day: Option<OAuthRateLimit>,
     seven_day_opus: Option<OAuthRateLimit>,
     seven_day_sonnet: Option<OAuthRateLimit>,
     extra_usage: Option<OAuthExtraUsage>,
+}
+
+/// A row of the `limits` list: one limit of the account.
+#[derive(Deserialize)]
+struct OAuthLimit {
+    /// The server's kind of limit, which the official client classifies a row by: `session`,
+    /// `weekly_all`, `weekly_scoped`.
+    kind: String,
+    /// The window the limit runs over: `session` or `weekly`.
+    group: Option<String>,
+    /// Percentage of the limit consumed, a whole number.
+    percent: Option<f64>,
+    /// The same to a decimal place, where the server states it.
+    percent_precise: Option<f64>,
+    /// RFC 3339 timestamp of the next reset.
+    resets_at: Option<String>,
+    /// What the limit is narrowed to, for a scoped kind.
+    scope: Option<OAuthLimitScope>,
+    /// The scope's own key, e.g. `fable`.
+    scope_key: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct OAuthLimitScope {
+    model: Option<OAuthLimitModel>,
+}
+
+#[derive(Deserialize)]
+struct OAuthLimitModel {
+    display_name: Option<String>,
+}
+
+impl OAuthLimit {
+    /// The limit as a window: named by its kind and its scope's key, and labeled by the window
+    /// it runs over and what the server calls its scope. None for a row that states no figure.
+    fn into_window(self) -> Option<UsageWindow> {
+        let used_percent = self.percent_precise.or(self.percent)?;
+        let scope = self
+            .scope
+            .and_then(|scope| scope.model)
+            .and_then(|model| model.display_name)
+            .or_else(|| self.scope_key.clone());
+        // Meka's words for the two windows the server names; any other in the server's own.
+        let over = match self.group.as_deref().unwrap_or(&self.kind) {
+            "session" => "5-hour (session)",
+            "weekly" => "Weekly",
+            other => other,
+        };
+        Some(UsageWindow {
+            id: match &self.scope_key {
+                Some(key) => format!("{}:{key}", self.kind),
+                None => self.kind.clone(),
+            },
+            label: match scope {
+                Some(scope) => format!("{over} ({scope})"),
+                None => over.to_string(),
+            },
+            used_percent,
+            resets_at: oauth_reset(self.resets_at.as_deref()),
+        })
+    }
 }
 
 #[derive(Deserialize)]
@@ -911,16 +980,43 @@ struct OAuthExtraUsage {
 }
 
 impl OAuthUsageResponse {
-    fn into_account_usage(self) -> AccountUsage {
-        let mut windows = Vec::new();
-        push_oauth_window(&mut windows, "5-hour (session)", self.five_hour);
-        push_oauth_window(&mut windows, "Weekly", self.seven_day);
-        push_oauth_window(&mut windows, "Weekly (Opus)", self.seven_day_opus);
-        push_oauth_window(&mut windows, "Weekly (Sonnet)", self.seven_day_sonnet);
+    /// One window per row of `limits`, in the server's order. A body whose list yields no
+    /// window is read by its flat windows, each named as a row of its kind is, a model's by the
+    /// model its field names.
+    fn into_account_usage(self, provider_response: serde_json::Value) -> AccountUsage {
+        let mut windows: Vec<UsageWindow> = self
+            .limits
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|row| match OAuthLimit::deserialize(&row) {
+                Ok(limit) => limit.into_window(),
+                // Left to the provider's response, which holds the row as it came.
+                Err(error) => {
+                    tracing::warn!("failed to read a usage limit: {error}");
+                    None
+                }
+            })
+            .collect();
+        if windows.is_empty() {
+            let flat = [
+                ("session", "5-hour (session)", self.five_hour),
+                ("weekly_all", "Weekly", self.seven_day),
+                ("weekly_scoped:opus", "Weekly (Opus)", self.seven_day_opus),
+                (
+                    "weekly_scoped:sonnet",
+                    "Weekly (Sonnet)",
+                    self.seven_day_sonnet,
+                ),
+            ];
+            for (id, label, limit) in flat {
+                push_oauth_window(&mut windows, id, label, limit);
+            }
+        }
         AccountUsage {
             windows,
             extra_usage: oauth_extra_usage(self.extra_usage),
             note: None,
+            provider_response,
         }
     }
 }
@@ -966,23 +1062,31 @@ fn oauth_extra_usage(extra_usage: Option<OAuthExtraUsage>) -> Option<ExtraUsage>
     })
 }
 
-/// Append a window iff the bucket is present and carries a utilization figure. `resets_at` is
-/// parsed from RFC 3339 into Unix seconds; an unparseable value degrades to `None`, not an error.
-fn push_oauth_window(windows: &mut Vec<UsageWindow>, label: &str, limit: Option<OAuthRateLimit>) {
+/// Append a window iff the bucket is present and carries a utilization figure.
+fn push_oauth_window(
+    windows: &mut Vec<UsageWindow>,
+    id: &str,
+    label: &str,
+    limit: Option<OAuthRateLimit>,
+) {
     if let Some(limit) = limit
         && let Some(used_percent) = limit.utilization
     {
-        let resets_at = limit
-            .resets_at
-            .as_deref()
-            .and_then(|raw| chrono::DateTime::parse_from_rfc3339(raw).ok())
-            .map(|dt| dt.timestamp());
         windows.push(UsageWindow {
+            id: id.to_string(),
             label: label.to_string(),
             used_percent,
-            resets_at,
+            resets_at: oauth_reset(limit.resets_at.as_deref()),
         });
     }
+}
+
+/// A reset the server states in RFC 3339, as Unix seconds; an unparseable value degrades to
+/// `None`, not an error.
+fn oauth_reset(resets_at: Option<&str>) -> Option<i64> {
+    resets_at
+        .and_then(|raw| chrono::DateTime::parse_from_rfc3339(raw).ok())
+        .map(|reset| reset.timestamp())
 }
 
 /// The subset of `GET /api/oauth/profile` that is rendered. Verified live against a `claude_max`

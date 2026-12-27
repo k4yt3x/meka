@@ -166,12 +166,14 @@ fn the_status_block_omits_settings_the_request_does_not_carry() {
 fn format_account_usage_is_ansi_free() {
     let usage = meka_provider::AccountUsage {
         windows: vec![meka_provider::UsageWindow {
+            id: "session".into(),
             label: "5-hour (session)".into(),
             used_percent: 23.0,
             resets_at: None,
         }],
         extra_usage: None,
         note: None,
+        provider_response: serde_json::Value::Null,
     };
     let out = format_account_usage(&usage);
     assert!(
@@ -194,6 +196,7 @@ fn format_account_usage_shows_enabled_extra_usage() {
             currency: None,
         }),
         note: None,
+        provider_response: serde_json::Value::Null,
     };
     let out = format_account_usage(&usage);
     assert!(
@@ -208,6 +211,7 @@ fn format_account_usage_shows_enabled_extra_usage() {
 #[test]
 fn a_usage_label_is_one_line_of_printable_text() {
     let window = |label: &str| meka_provider::UsageWindow {
+        id: label.into(),
         label: label.into(),
         used_percent: 40.0,
         resets_at: None,
@@ -219,6 +223,7 @@ fn a_usage_label_is_one_line_of_printable_text() {
         ],
         extra_usage: None,
         note: None,
+        provider_response: serde_json::Value::Null,
     };
     let out = format_account_usage(&usage);
     assert!(
@@ -245,6 +250,7 @@ fn a_usage_label_is_one_line_of_printable_text() {
 #[test]
 fn usage_bars_stay_in_one_column_when_a_label_runs_long() {
     let window = |label: &str| meka_provider::UsageWindow {
+        id: label.into(),
         label: label.into(),
         used_percent: 40.0,
         resets_at: None,
@@ -257,6 +263,7 @@ fn usage_bars_stay_in_one_column_when_a_label_runs_long() {
         ],
         extra_usage: None,
         note: None,
+        provider_response: serde_json::Value::Null,
     };
     let out = format_account_usage(&usage);
     let bar_columns: Vec<usize> = out

@@ -445,6 +445,15 @@ fn usage_url_default_appends_backend_api_wham() {
     );
 }
 
+/// The account's usage as `/wham/usage` answered it in `body`, read as [`fetch_usage`] reads it.
+///
+/// [`fetch_usage`]: crate::Provider::fetch_usage
+fn usage_of(body: &str) -> AccountUsage {
+    let (modeled, whole) =
+        crate::read_usage_response::<CodexUsageResponse>(body, "Codex usage").expect("usage");
+    modeled.into_account_usage(whole)
+}
+
 #[test]
 fn codex_usage_maps_windows_and_note() {
     // Shaped like the ChatGPT-backend `/wham/usage` body (RateLimitStatusPayload).
@@ -458,10 +467,11 @@ fn codex_usage_maps_windows_and_note() {
             },
             "credits": {"has_credits": true, "unlimited": false, "balance": "9.99"}
         }"#;
-    let usage = serde_json::from_str::<CodexUsageResponse>(body)
-        .expect("parse")
-        .into_account_usage();
+    let usage = usage_of(body);
     assert_eq!(usage.windows.len(), 2);
+    // Named by the slot each fills, whatever its length.
+    assert_eq!(usage.windows[0].id, "primary");
+    assert_eq!(usage.windows[1].id, "secondary");
     // 18000s = 300min -> 5-hour; 604800s = 10080min -> Weekly.
     assert_eq!(usage.windows[0].label, "5-hour");
     assert_eq!(usage.windows[0].used_percent, 42.0);
@@ -481,11 +491,7 @@ fn codex_extra_usage_parses_spend_control() {
             "credits": {"has_credits": true, "unlimited": false, "balance": "$5.00"},
             "spend_control": {"individual_limit": {"used": "$3.50", "used_percent": 70}}
         }"#;
-    let extra = serde_json::from_str::<CodexUsageResponse>(body)
-        .unwrap()
-        .into_account_usage()
-        .extra_usage
-        .expect("extra_usage");
+    let extra = usage_of(body).extra_usage.expect("extra_usage");
     assert!(extra.enabled);
     assert_eq!(extra.balance, Some(5.0));
     assert_eq!(extra.used, Some(3.5));
@@ -499,11 +505,7 @@ fn codex_extra_usage_spend_only_is_enabled() {
     let body = r#"{
             "spend_control": {"individual_limit": {"used": "$3.50", "used_percent": 70}}
         }"#;
-    let extra = serde_json::from_str::<CodexUsageResponse>(body)
-        .unwrap()
-        .into_account_usage()
-        .extra_usage
-        .expect("extra_usage");
+    let extra = usage_of(body).extra_usage.expect("extra_usage");
     assert!(extra.enabled);
     assert_eq!(extra.used, Some(3.5));
 }
@@ -518,10 +520,9 @@ fn codex_window_missing_used_percent_is_skipped_not_fatal() {
                 "secondary_window": {"used_percent": 84, "limit_window_seconds": 604800}
             }
         }"#;
-    let usage = serde_json::from_str::<CodexUsageResponse>(body)
-        .expect("partial window must not fail the parse")
-        .into_account_usage();
+    let usage = usage_of(body);
     assert_eq!(usage.windows.len(), 1);
+    assert_eq!(usage.windows[0].id, "secondary");
     assert_eq!(usage.windows[0].label, "Weekly");
     assert_eq!(usage.windows[0].used_percent, 84.0);
 }
@@ -563,11 +564,55 @@ fn codex_profile_with_null_buckets_keeps_its_stats() {
 
 #[test]
 fn codex_usage_empty_rate_limit_is_no_windows() {
-    let usage = serde_json::from_str::<CodexUsageResponse>(r#"{"plan_type": "pro"}"#)
-        .unwrap()
-        .into_account_usage();
+    let usage = usage_of(r#"{"plan_type": "pro"}"#);
     assert!(usage.windows.is_empty());
     assert_eq!(usage.note.as_deref(), Some("plan: pro"));
+}
+
+/// The body rides along whole, as the provider's response: a `/wham/usage` body as a business
+/// seat answered it on 2026-12-27, its identifiers replaced, with the members Meka reads nothing
+/// of and the order the server wrote them in.
+#[test]
+fn codex_usage_keeps_the_provider_s_response_whole() {
+    let body = r#"{
+        "user_id": "user-test",
+        "account_id": "account-test",
+        "email": "person@example.com",
+        "plan_type": "self_serve_business_prolite",
+        "rate_limit": {"allowed": true, "limit_reached": false, "primary_window": {"used_percent": 0, "limit_window_seconds": 604800, "reset_after_seconds": 604800, "reset_at": 1798996457}, "secondary_window": null},
+        "code_review_rate_limit": null,
+        "additional_rate_limits": null,
+        "model_usage": {"gpt-6-astra": {"available": true, "available_at": null, "credits_would_enable": false}},
+        "credits": {"has_credits": true, "unlimited": false, "overage_limit_reached": false, "balance": null},
+        "spend_control": {"reached": false, "individual_limit": {"source": "workspace_spend_controls", "unit": "credit", "limit": "500", "used": "0.0", "remaining": "500.0", "used_percent": 0, "reset_at": 1798761601}}
+    }"#;
+    let usage = usage_of(body);
+    assert_eq!(usage.windows.len(), 1);
+    assert_eq!(
+        (
+            usage.windows[0].id.as_str(),
+            usage.windows[0].label.as_str()
+        ),
+        ("primary", "Weekly")
+    );
+    let sent: serde_json::Value = serde_json::from_str(body).expect("the body");
+    assert_eq!(usage.provider_response, sent);
+    assert_eq!(
+        usage.provider_response["model_usage"]["gpt-6-astra"]["available"],
+        true
+    );
+    let members: Vec<&String> = usage
+        .provider_response
+        .as_object()
+        .expect("an object")
+        .keys()
+        .collect();
+    assert_eq!(members[..4], [
+        "user_id",
+        "account_id",
+        "email",
+        "plan_type"
+    ]);
 }
 
 #[test]

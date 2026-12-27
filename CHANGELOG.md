@@ -7,29 +7,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.99.0] - 2026-12-27
+
 ### Added
 
-- Add the `thinking.progress` event to the HTTP API: the model is thinking, with its token count.
-- ACP message chunks carry a `messageId`, so an editor tells consecutive messages apart.
 - Add the sessions screen on `/session`: every stored session, grouped by project.
 - The sessions screen resumes, renames, pins and removes sessions, with vim-style keys.
 - Ctrl+S opens the sessions screen, and closes it.
 - Add `/subagent` to the screen: watch one of the session's sub-agents as it works, read-only.
 - `/status` shows the session id, on the screen and in an editor.
+- `meka account usage` and `/usage` show each limit a Claude subscription reports, per-model too.
+- `meka account usage --format json` names each window by an `id` a script can select it by.
+- `meka account usage --format json` carries the provider's own answer as `provider_response`.
+- Add the `thinking.progress` event to the HTTP API: the model is thinking, with its token count.
+- ACP message chunks carry a `messageId`, so an editor tells consecutive messages apart.
 
 ### Changed
 
-- **Breaking:** `openai-chat-completions` runs a tool call only when it states `type: "function"`.
 - **Breaking:** `meka -r` with no session named resumes the latest session; it opened a picker.
 - **Breaking:** `/session` opens the sessions screen; it printed the session id.
+- **Breaking:** `openai-chat-completions` runs a tool call only when it states `type: "function"`.
 - The screen's banner is one line, the name and the build, without the mark or the counts.
+- A command's output shows when the command goes quiet, not only when it prints again or ends.
+- Ctrl+W takes back a word, and Ctrl+U the line, in the recall search and an MCP form's field.
+- `openai-chat-completions` shows a tool call, and sends `tool_call.composing`, as it is written.
 - ACP sends reasoning as `agent_thought_chunk`s while it streams, not whole when a thought ends.
 - A session loaded over ACP replays its whole history, not its newest 2,000 entries.
 - A session loaded over ACP replays a cut-short reply's reasoning and the calls it had written.
 - A session loaded over ACP warns when its history cannot be read to the end.
-- `openai-chat-completions` shows a tool call, and sends `tool_call.composing`, as it is written.
-- A command's output shows when the command goes quiet, not only when it prints again or ends.
-- Ctrl+W takes back a word, and Ctrl+U the line, in the recall search and an MCP form's field.
 
 ### Removed
 
@@ -38,13 +43,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- The `Thinking` row on `claude-subscription` counts the whole thought, not its largest step.
-- `openai-chat-completions` records a call of a stream that broke off as unfinished, not as whole.
-- `openai-responses` and `chatgpt-subscription` show `Thinking` from the start of the reasoning.
-- A paste into an MCP form's field reaches the server whole, combining marks and emoji included.
-- A key pressed just as a question opens is ignored: Esc and `q` too, as Enter is.
-- Ctrl+C stops a running `!command` with a panel or a question open, and leaves those open.
 - A long session scrolled far up, down, then up again keeps its tool calls and their results.
+- Ctrl+C stops a running `!command` with a panel or a question open, and leaves those open.
+- A key pressed just as a question opens is ignored: Esc and `q` too, as Enter is.
+- A paste into an MCP form's field reaches the server whole, combining marks and emoji included.
+- The `Thinking` row on `claude-subscription` counts the whole thought, not its largest step.
+- `openai-responses` and `chatgpt-subscription` show `Thinking` from the start of the reasoning.
+- A tool call cut short by a broken `openai-chat-completions` stream is recorded as unfinished.
 
 ## [0.98.0] - 2026-12-23
 
@@ -3594,7 +3599,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - GitHub Actions workflows for documentation deployment and release builds.
 - MIT license.
 
-[Unreleased]: https://github.com/k4yt3x/meka/compare/0.98.0...HEAD
+[Unreleased]: https://github.com/k4yt3x/meka/compare/0.99.0...HEAD
+[0.99.0]: https://github.com/k4yt3x/meka/compare/0.98.0...0.99.0
 [0.98.0]: https://github.com/k4yt3x/meka/compare/0.97.3...0.98.0
 [0.97.3]: https://github.com/k4yt3x/meka/compare/0.97.2...0.97.3
 [0.97.2]: https://github.com/k4yt3x/meka/compare/0.97.1...0.97.2

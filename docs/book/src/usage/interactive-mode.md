@@ -496,9 +496,10 @@ Fetches the account's current rate-limit usage from the account the session's pr
 /usage
   5-hour (session)   [#---------]   8% used  (resets in 4h 12m, 2026-07-02 02:10 +02:00)
   Weekly             [----------]   2% used  (resets in 22h 50m, 2026-07-02 13:00 +02:00)
+  Weekly (Fable)     [#---------]   9% used  (resets in 22h 50m, 2026-07-02 13:00 +02:00)
 ```
 
-This is distinct from `/status`, which reports this session's own token counters. `/usage` queries the upstream service for your whole-account subscription limits. It works only for the subscription backends, which expose a usage endpoint (`claude-subscription`'s 5-hour and weekly windows; `chatgpt-subscription`'s primary/secondary windows plus plan and credit balance; `google-ai-subscription`'s five-hour and weekly windows for each model group). For an API-key backend it prints a short note that usage is not available there instead. The same command is available under ACP.
+This is distinct from `/status`, which reports this session's own token counters. `/usage` queries the upstream service for your whole-account subscription limits. It works only for the subscription backends, which expose a usage endpoint (`claude-subscription`'s 5-hour and weekly windows, and the share of the week a model is held to; `chatgpt-subscription`'s primary/secondary windows plus plan and credit balance; `google-ai-subscription`'s five-hour and weekly windows for each model group). For an API-key backend it prints a short note that usage is not available there instead. The same command is available under ACP.
 
 ### `/compact`
 

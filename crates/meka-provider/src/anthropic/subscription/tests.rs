@@ -626,34 +626,144 @@ fn oauth_profile_tolerates_missing_fields() {
     assert_eq!(identity.role, None);
 }
 
+/// A `GET /api/oauth/usage` body as a subscription answered it on 2026-12-27, trimmed of most of
+/// its null buckets and of the blocks Meka reads nothing of: a session in progress, the week, and
+/// the week's share one model is held to.
+const OAUTH_USAGE: &str = r#"{
+    "five_hour": {"utilization": 12.0, "resets_at": "2026-12-27T21:20:00+00:00"},
+    "seven_day": {"utilization": 29.0, "resets_at": "2026-12-29T13:00:00+00:00"},
+    "seven_day_opus": null,
+    "seven_day_sonnet": null,
+    "tangelo": null,
+    "extra_usage": {"is_enabled": false, "monthly_limit": null, "used_credits": null, "utilization": null},
+    "limits": [
+        {"kind": "session", "group": "session", "percent": 12, "severity": "normal", "resets_at": "2026-12-27T21:20:00+00:00", "scope": null, "is_active": false, "percent_precise": 11.8},
+        {"kind": "weekly_all", "group": "weekly", "percent": 29, "severity": "normal", "resets_at": "2026-12-29T13:00:00+00:00", "scope": null, "is_active": true, "percent_precise": 29.0},
+        {"kind": "weekly_scoped", "group": "weekly", "percent": 9, "severity": "normal", "resets_at": "2026-12-29T13:00:00+00:00", "scope": {"model": {"id": null, "display_name": "Fable"}, "surface": null}, "is_active": false, "percent_precise": 8.8, "scope_key": "fable"}
+    ],
+    "weekly_scoped_shares": [{"limit_index": 2, "used_percent_of_weekly": 5, "allowance_percent_of_weekly": 50}]
+}"#;
+
+/// Each window of `usage` as its id, its label and the share used.
+fn windows_of(usage: &AccountUsage) -> Vec<(&str, &str, f64)> {
+    usage
+        .windows
+        .iter()
+        .map(|window| {
+            (
+                window.id.as_str(),
+                window.label.as_str(),
+                window.used_percent,
+            )
+        })
+        .collect()
+}
+
+/// The usage view is one window per row of the body's `limits`, in the server's order: named by
+/// the row's kind and its scope's key, labeled by the window it runs over and what the server
+/// calls its scope, with the figure to the decimal the server states and its reset in Unix
+/// seconds. The flat windows, which state the same figures, add none.
 #[test]
-fn oauth_usage_maps_windows() {
-    // Trimmed from a real `GET /api/oauth/usage` body: flat windows plus null/extra buckets we
-    // must tolerate.
-    let body = r#"{
-            "five_hour": {"utilization": 8.0, "resets_at": "2026-07-02T02:10:00.621901+00:00"},
-            "seven_day": {"utilization": 2.0, "resets_at": "2026-07-02T13:00:00.621920+00:00"},
-            "seven_day_opus": null,
-            "seven_day_sonnet": null,
-            "extra_usage": {"is_enabled": false},
-            "limits": [{"kind": "session", "percent": 8}]
-        }"#;
-    let parsed: OAuthUsageResponse = serde_json::from_str(body).expect("parse usage");
-    let usage = parsed.into_account_usage();
-    assert_eq!(usage.windows.len(), 2);
-    assert_eq!(usage.windows[0].label, "5-hour (session)");
-    assert_eq!(usage.windows[0].used_percent, 8.0);
-    assert_eq!(usage.windows[1].label, "Weekly");
-    assert_eq!(usage.windows[1].used_percent, 2.0);
-    // RFC 3339 with fractional seconds + offset parses to Unix seconds.
+fn oauth_usage_is_one_window_per_limit() {
+    let usage = oauth_usage(OAUTH_USAGE).expect("usage");
+    assert_eq!(windows_of(&usage), [
+        ("session", "5-hour (session)", 11.8),
+        ("weekly_all", "Weekly", 29.0),
+        ("weekly_scoped:fable", "Weekly (Fable)", 8.8),
+    ]);
+    let reset = |stated: &str| {
+        Some(
+            chrono::DateTime::parse_from_rfc3339(stated)
+                .expect("a time")
+                .timestamp(),
+        )
+    };
     assert_eq!(
         usage.windows[0].resets_at,
-        Some(
-            chrono::DateTime::parse_from_rfc3339("2026-07-02T02:10:00.621901+00:00")
-                .unwrap()
-                .timestamp()
-        )
+        reset("2026-12-27T21:20:00+00:00")
     );
+    assert_eq!(
+        usage.windows[2].resets_at,
+        reset("2026-12-29T13:00:00+00:00")
+    );
+}
+
+/// The body rides along whole, as the provider's response: what Meka reads nothing of, a member
+/// that is null and the order the server wrote its members in.
+#[test]
+fn oauth_usage_keeps_the_provider_s_response_whole() {
+    let usage = oauth_usage(OAUTH_USAGE).expect("usage");
+    let sent: serde_json::Value = serde_json::from_str(OAUTH_USAGE).expect("the body");
+    assert_eq!(usage.provider_response, sent);
+    assert_eq!(
+        usage.provider_response["weekly_scoped_shares"][0]["allowance_percent_of_weekly"],
+        50
+    );
+    let members: Vec<&String> = usage
+        .provider_response
+        .as_object()
+        .expect("an object")
+        .keys()
+        .collect();
+    assert_eq!(members[..3], ["five_hour", "seven_day", "seven_day_opus"]);
+    assert!(usage.provider_response["tangelo"].is_null());
+}
+
+/// A limit of a kind, a window and a scope Meka has no words for is a window all the same, in
+/// the server's own; a row that states no figure is none, and one Meka cannot read is left out
+/// without the rest.
+#[test]
+fn oauth_usage_reads_a_limit_it_has_no_words_for() {
+    let usage = oauth_usage(
+        r#"{"limits": [
+            {"kind": "monthly_scoped", "group": "monthly", "percent": 40, "resets_at": null, "scope": {"model": null, "surface": "cowork"}, "scope_key": "cowork"},
+            {"kind": "weekly_all", "group": "weekly", "resets_at": null},
+            {"kind": 7, "percent": 3},
+            {"kind": "session", "percent": 8}
+        ]}"#,
+    )
+    .expect("usage");
+    assert_eq!(windows_of(&usage), [
+        ("monthly_scoped:cowork", "monthly (cowork)", 40.0),
+        ("session", "5-hour (session)", 8.0),
+    ]);
+    assert_eq!(usage.windows[0].resets_at, None);
+}
+
+/// A body with no list of limits, or an empty one, is read by its flat windows, each under the
+/// id its row of the list would have.
+#[test]
+fn oauth_usage_with_no_limits_is_read_by_its_flat_windows() {
+    for limits in ["", r#""limits": null,"#, r#""limits": [],"#] {
+        let body = format!(
+            r#"{{{limits}
+                "five_hour": {{"utilization": 10.0, "resets_at": "2026-07-02T02:10:00.621901+00:00"}},
+                "seven_day": {{"utilization": 5.0, "resets_at": null}},
+                "seven_day_opus": {{"utilization": 42.0, "resets_at": null}},
+                "seven_day_sonnet": null
+            }}"#
+        );
+        let usage = oauth_usage(&body).expect("usage");
+        assert_eq!(
+            windows_of(&usage),
+            [
+                ("session", "5-hour (session)", 10.0),
+                ("weekly_all", "Weekly", 5.0),
+                ("weekly_scoped:opus", "Weekly (Opus)", 42.0),
+            ],
+            "{limits}"
+        );
+        // RFC 3339 with fractional seconds and an offset parses to Unix seconds.
+        assert_eq!(
+            usage.windows[0].resets_at,
+            Some(
+                chrono::DateTime::parse_from_rfc3339("2026-07-02T02:10:00.621901+00:00")
+                    .unwrap()
+                    .timestamp()
+            )
+        );
+        assert_eq!(usage.windows[1].resets_at, None);
+    }
 }
 
 #[test]
@@ -665,9 +775,8 @@ fn oauth_extra_usage_maps_credits() {
             "five_hour": {"utilization": 8.0, "resets_at": null},
             "extra_usage": {"is_enabled": true, "utilization": 35.0, "used_credits": 1832.0, "monthly_limit": 5000.0}
         }"#;
-    let extra = serde_json::from_str::<OAuthUsageResponse>(body)
-        .expect("parse usage")
-        .into_account_usage()
+    let extra = oauth_usage(body)
+        .expect("usage")
         .extra_usage
         .expect("extra_usage");
     assert!(extra.enabled);
@@ -677,20 +786,16 @@ fn oauth_extra_usage_maps_credits() {
     assert_eq!(extra.currency, None);
 }
 
+/// A body that is not JSON, or whose windows are not what Meka reads, is refused by name.
 #[test]
-fn oauth_usage_includes_opus_when_present() {
-    let body = r#"{
-            "five_hour": {"utilization": 10.0, "resets_at": null},
-            "seven_day": {"utilization": 5.0, "resets_at": null},
-            "seven_day_opus": {"utilization": 42.0, "resets_at": null}
-        }"#;
-    let usage = serde_json::from_str::<OAuthUsageResponse>(body)
-        .unwrap()
-        .into_account_usage();
-    assert_eq!(usage.windows.len(), 3);
-    assert_eq!(usage.windows[2].label, "Weekly (Opus)");
-    assert_eq!(usage.windows[2].used_percent, 42.0);
-    assert_eq!(usage.windows[0].resets_at, None);
+fn oauth_usage_that_cannot_be_read_is_refused() {
+    for body in ["<html>", r#"{"five_hour": "soon"}"#] {
+        let refused = oauth_usage(body).expect_err("refused");
+        assert!(
+            refused.to_string().contains("invalid usage JSON"),
+            "{body}: {refused}"
+        );
+    }
 }
 
 #[test]

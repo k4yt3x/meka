@@ -253,12 +253,12 @@ impl ChatGptSubscriptionProvider {
         format!("{}/wham/profiles/me", self.backend_api_root())
     }
 
-    /// GET `/wham/usage` and parse it. Shared by `fetch_usage` (rate-limit windows) and
-    /// `fetch_identity` (the `plan_type` field), which both read this one payload.
-    async fn fetch_wham_usage(&self) -> Result<CodexUsageResponse> {
+    /// GET `/wham/usage` and read it: what Meka models of it, and the whole of it. Shared by
+    /// `fetch_usage` (rate-limit windows) and `fetch_identity` (the `plan_type` field), which both
+    /// read this one payload.
+    async fn fetch_wham_usage(&self) -> Result<(CodexUsageResponse, serde_json::Value)> {
         let response_text = self.fetch_json_endpoint(self.usage_url(), "usage").await?;
-        serde_json::from_str(&response_text)
-            .map_err(|error| MekaError::Provider(format!("invalid Codex usage JSON: {error}")))
+        crate::read_usage_response(&response_text, "Codex usage")
     }
 
     /// GET one of the account endpoints (usage, profile) as text, with the one retry after a 401
@@ -522,7 +522,8 @@ impl Provider for ChatGptSubscriptionProvider {
     }
 
     async fn fetch_usage(&self) -> Result<Option<AccountUsage>> {
-        Ok(Some(self.fetch_wham_usage().await?.into_account_usage()))
+        let (modeled, whole) = self.fetch_wham_usage().await?;
+        Ok(Some(modeled.into_account_usage(whole)))
     }
 
     async fn fetch_usage_stats(&self) -> Result<Option<UsageStats>> {
@@ -537,7 +538,8 @@ impl Provider for ChatGptSubscriptionProvider {
     async fn fetch_identity(&self) -> Result<Option<AccountIdentity>> {
         // The plan is the one identity field the usage payload carries; name, org and role need
         // `accounts/check`, so they stay `None`.
-        let plan = self.fetch_wham_usage().await?.plan_type;
+        let (usage, _) = self.fetch_wham_usage().await?;
+        let plan = usage.plan_type;
         Ok(Some(AccountIdentity {
             display_name: None,
             email: None,
@@ -607,11 +609,22 @@ struct CodexIndividualLimit {
 }
 
 impl CodexUsageResponse {
-    fn into_account_usage(self) -> AccountUsage {
+    /// One window per slot of `rate_limit` that states a figure, named by its slot.
+    fn into_account_usage(self, provider_response: serde_json::Value) -> AccountUsage {
         let mut windows = Vec::new();
         if let Some(rate_limit) = self.rate_limit {
-            push_codex_window(&mut windows, rate_limit.primary_window, "Primary");
-            push_codex_window(&mut windows, rate_limit.secondary_window, "Secondary");
+            push_codex_window(
+                &mut windows,
+                "primary",
+                rate_limit.primary_window,
+                "Primary",
+            );
+            push_codex_window(
+                &mut windows,
+                "secondary",
+                rate_limit.secondary_window,
+                "Secondary",
+            );
         }
         let note = self
             .plan_type
@@ -621,6 +634,7 @@ impl CodexUsageResponse {
             windows,
             extra_usage: codex_extra_usage(self.credits, self.spend_control),
             note,
+            provider_response,
         }
     }
 }
@@ -668,11 +682,17 @@ fn codex_extra_usage(
     })
 }
 
-fn push_codex_window(windows: &mut Vec<UsageWindow>, window: Option<CodexWindow>, fallback: &str) {
+fn push_codex_window(
+    windows: &mut Vec<UsageWindow>,
+    id: &str,
+    window: Option<CodexWindow>,
+    fallback: &str,
+) {
     if let Some(window) = window
         && let Some(used_percent) = window.used_percent
     {
         windows.push(UsageWindow {
+            id: id.to_string(),
             label: codex_window_label(window.limit_window_seconds, fallback),
             used_percent,
             resets_at: window.reset_at,

@@ -2480,12 +2480,14 @@ impl Reporting {
 fn reported_usage() -> meka_provider::AccountUsage {
     meka_provider::AccountUsage {
         windows: vec![meka_provider::UsageWindow {
+            id: "weekly_all".to_string(),
             label: "Weekly".to_string(),
             used_percent: 40.0,
             resets_at: None,
         }],
         extra_usage: None,
         note: None,
+        provider_response: serde_json::json!({"limits": []}),
     }
 }
 

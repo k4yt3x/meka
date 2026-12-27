@@ -924,9 +924,10 @@ async fn a_refused_refresh_names_the_login() {
     assert_eq!(lines(&endpoint), ["POST /token"]);
 }
 
-/// The usage view is one window per bucket of the account's quota summary, labeled by its group and
-/// the window it measures, or by the bucket's own name where it states no window, with what is used
-/// out of what remains and the reset the bucket states.
+/// The usage view is one window per bucket of the account's quota summary, named by the bucket's
+/// id and labeled by its group and the window it measures, or by the bucket's own name where it
+/// states no window, with what is used out of what remains and the reset the bucket states. The
+/// summary rides along whole, as the provider's response.
 #[tokio::test]
 async fn usage_is_one_window_per_quota_bucket() {
     let endpoint = ScriptedEndpoint::answering(&[("200 OK", CODE_ASSIST), ("200 OK", QUOTA)]).await;
@@ -959,20 +960,31 @@ async fn usage_is_one_window_per_quota_bucket() {
         ("Gemini Models: 5h", 25.0, Some(1_797_780_105)),
         ("Claude and GPT models: Weekly Limit Remaining", 0.0, None),
     ]);
+    let ids: Vec<&str> = usage
+        .windows
+        .iter()
+        .map(|window| window.id.as_str())
+        .collect();
+    assert_eq!(ids, ["gemini-weekly", "gemini-5h", "3p-weekly"]);
+    let sent: serde_json::Value = serde_json::from_str(QUOTA).expect("the summary");
+    assert_eq!(usage.provider_response, sent);
+    assert_eq!(
+        usage.provider_response["groups"][0]["buckets"][1]["displayName"],
+        "Five Hour Limit Remaining"
+    );
 }
 
 /// A bucket that states no remainder has none: the summary is proto3 JSON, which leaves a number
 /// out when it is zero, so the window reads as spent and never as untouched.
 #[test]
 fn a_bucket_that_states_no_remainder_is_spent() {
-    let summary: QuotaSummary = serde_json::from_str(
+    let usage = quota_usage(
         r#"{"groups":[{"displayName":"Gemini Models","buckets":[
             {"bucketId":"gemini-5h","window":"5h","resetTime":"2026-12-20T15:21:45Z"},
             {"bucketId":"gemini-weekly","window":"weekly","remainingFraction":1}]}]}"#,
     )
     .expect("a summary");
-    let used: Vec<(String, f64)> = summary
-        .into_account_usage()
+    let used: Vec<(String, f64)> = usage
         .windows
         .into_iter()
         .map(|window| (window.label, window.used_percent))
@@ -981,6 +993,16 @@ fn a_bucket_that_states_no_remainder_is_spent() {
         ("Gemini Models: 5h".to_string(), 100.0),
         ("Gemini Models: weekly".to_string(), 0.0),
     ]);
+}
+
+/// A bucket that states no id is named by its label, so every window has a name.
+#[test]
+fn a_bucket_that_states_no_id_is_named_by_its_label() {
+    let usage = quota_usage(
+        r#"{"groups":[{"displayName":"Gemini Models","buckets":[{"window":"5h","remainingFraction":1}]}]}"#,
+    )
+    .expect("a summary");
+    assert_eq!(usage.windows[0].id, "Gemini Models: 5h");
 }
 
 /// An account that names a `base_url` is read there alone: its token is not sent to Google's

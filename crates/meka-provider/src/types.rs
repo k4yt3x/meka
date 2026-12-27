@@ -4,8 +4,10 @@
 use super::*;
 
 /// Normalized account rate-limit usage, as returned by a subscription provider's usage endpoint
-/// (Claude OAuth's `/api/oauth/usage`, Codex's `/wham/usage`). Provider-agnostic so one renderer
-/// serves every backend; providers map their native shapes into [`UsageWindow`]s.
+/// (Claude OAuth's `/api/oauth/usage`, Codex's `/wham/usage`, Cloud Code's
+/// `retrieveUserQuotaSummary`). Provider-agnostic so one renderer serves every backend; providers
+/// map their native shapes into [`UsageWindow`]s, and the answer itself rides along for whatever
+/// of it the windows do not hold.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct AccountUsage {
     /// Rolling rate-limit windows (e.g. the 5-hour session window and the weekly window), in the
@@ -16,6 +18,23 @@ pub struct AccountUsage {
     /// Optional one-line addendum (e.g. the plan name) shown beneath the windows. `None` when the
     /// provider offered nothing extra.
     pub note: Option<String>,
+    /// The usage endpoint's answer as the provider returned it. Its shape is the provider's, and
+    /// moves when the provider moves it.
+    pub provider_response: serde_json::Value,
+}
+
+/// What `Modeled` reads of a usage endpoint's answer `body`, and the whole of it, which an
+/// [`AccountUsage`] keeps as the provider's response. A body that is not JSON, or that `Modeled`
+/// cannot read, is refused as invalid `what` JSON.
+pub(crate) fn read_usage_response<Modeled: serde::de::DeserializeOwned>(
+    body: &str,
+    what: &str,
+) -> Result<(Modeled, serde_json::Value)> {
+    let invalid =
+        |error: serde_json::Error| MekaError::Provider(format!("invalid {what} JSON: {error}"));
+    let whole: serde_json::Value = serde_json::from_str(body).map_err(invalid)?;
+    let modeled = Modeled::deserialize(&whole).map_err(invalid)?;
+    Ok((modeled, whole))
 }
 /// The shared reasoning-effort policy, applied identically by every provider that exposes an effort
 /// knob (Claude `output_config.effort`, OpenAI `reasoning.effort`, Gemini
@@ -141,6 +160,11 @@ pub struct ExtraUsage {
 /// A single rolling usage window.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct UsageWindow {
+    /// What the provider names the window by, which holds where a label is reworded: Claude's
+    /// limit kind, with its scope's key when it has one (`weekly_all`, `weekly_scoped:fable`),
+    /// Cloud Code's bucket id (`gemini-weekly`), or the label of a bucket that states none, and
+    /// ChatGPT's slot (`primary`).
+    pub id: String,
     /// Human label, e.g. `"5-hour (session)"` or `"Weekly"`.
     pub label: String,
     /// Percentage of the window consumed, `0.0..=100.0`.

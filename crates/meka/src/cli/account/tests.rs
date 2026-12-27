@@ -15,6 +15,51 @@ fn a_backend_meka_does_not_know_is_named_with_the_parser_s_refusal() {
     );
 }
 
+/// What `account usage --format json` prints is what a script reads: the account, each window
+/// under the provider's name for it, and the provider's response as it came, last.
+#[test]
+fn the_usage_json_names_each_window_and_ends_with_the_provider_s_response() {
+    let usage = meka_provider::AccountUsage {
+        windows: vec![meka_provider::UsageWindow {
+            id: "weekly_scoped:fable".to_string(),
+            label: "Weekly (Fable)".to_string(),
+            used_percent: 66.3,
+            resets_at: Some(1_798_722_000),
+        }],
+        extra_usage: None,
+        note: None,
+        provider_response: serde_json::json!({"limits": [{"kind": "weekly_scoped"}], "meter": null}),
+    };
+    let printed = serde_json::to_value(UsageOutput {
+        account: "claude",
+        usage: &usage,
+    })
+    .expect("serializes");
+    assert_eq!(
+        printed,
+        serde_json::json!({
+            "account": "claude",
+            "windows": [{
+                "id": "weekly_scoped:fable",
+                "label": "Weekly (Fable)",
+                "used_percent": 66.3,
+                "resets_at": 1_798_722_000,
+            }],
+            "extra_usage": null,
+            "note": null,
+            "provider_response": {"limits": [{"kind": "weekly_scoped"}], "meter": null},
+        })
+    );
+    let members: Vec<&String> = printed.as_object().expect("an object").keys().collect();
+    assert_eq!(members, [
+        "account",
+        "windows",
+        "extra_usage",
+        "note",
+        "provider_response"
+    ]);
+}
+
 #[test]
 fn stats_indent_the_recent_days_under_a_bare_heading() {
     let stats = meka_provider::UsageStats {

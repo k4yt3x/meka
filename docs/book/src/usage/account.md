@@ -17,31 +17,51 @@ and fails only when the credential itself is invalid.
 
 ## `meka account usage`
 
-Current rate-limit windows (percentage used + reset time):
+Current rate-limit windows (percentage used + reset time), one for each limit the provider
+reports:
 
 ```console
 $ meka account usage
 Account usage
-  5-hour (session)   [##--------]  23% used  (resets in 1h 58m, 2026-07-02 02:10)
-  Weekly             [----------]   4% used  (resets in 12h 48m, 2026-07-02 13:00)
+  5-hour (session)   [#---------]  12% used  (resets in 3h 49m, 2026-12-27 21:20 +00:00)
+  Weekly             [###-------]  29% used  (resets in 1d 19h, 2026-12-29 13:00 +00:00)
+  Weekly (Fable)     [#---------]   9% used  (resets in 1d 19h, 2026-12-29 13:00 +00:00)
 
 $ meka account usage claude-max --format json
 {
   "account": "claude-max",
   "windows": [
-    { "label": "5-hour (session)", "used_percent": 23.0, "resets_at": 1782958200 },
-    { "label": "Weekly", "used_percent": 4.0, "resets_at": 1782997200 }
+    { "id": "session", "label": "5-hour (session)", "used_percent": 11.8, "resets_at": 1798406400 },
+    { "id": "weekly_all", "label": "Weekly", "used_percent": 29.0, "resets_at": 1798549200 },
+    { "id": "weekly_scoped:fable", "label": "Weekly (Fable)", "used_percent": 8.8, "resets_at": 1798549200 }
   ],
-  "extra_usage": { "enabled": false, "utilization": null, "used": 0.0,
-                   "balance": null, "currency": "USD" },
-  "note": null
+  "extra_usage": { "enabled": false, "utilization": null, "used": null,
+                   "balance": null, "currency": null },
+  "note": null,
+  "provider_response": { "five_hour": { "utilization": 12.0, ... }, "limits": [ ... ], ... }
 }
 ```
 
-`resets_at` is a Unix timestamp in seconds (`date -d @1782958200`). The `extra_usage` block reports
+`windows` has the same shape on every backend. A window's `id` is the provider's own name for the
+limit, so a script selects a window by it and is not broken when a label is reworded:
+
+| Backend | `id` | Examples |
+|---------|------|----------|
+| `claude-subscription` | the limit's kind, then `:` and its scope's key when it is held to one | `session`, `weekly_all`, `weekly_scoped:fable` |
+| `chatgpt-subscription` | the slot the window fills | `primary`, `secondary` |
+| `google-ai-subscription` | the bucket's id, or its label where it states none | `gemini-5h`, `gemini-weekly`, `3p-weekly` |
+
+`resets_at` is a Unix timestamp in seconds (`date -d @1798406400`). The `extra_usage` block reports
 pay-as-you-go / overage state (whether it's enabled, percent of the extra-usage limit consumed,
 amount spent, and remaining credit balance); the plain view shows a line when it is enabled, has a
 balance, or has recorded any spend.
+
+`provider_response` is the usage endpoint's answer exactly as the provider returned it, for
+whatever of it the windows do not hold: Claude's weekly breakdown and each model's share of the
+week, ChatGPT's per-model availability and spend controls, Google's group descriptions. Its shape
+is the provider's, differs on every backend and changes whenever the provider changes it, so a
+script that reads it is tied to that provider. It can name the account: ChatGPT's carries the
+address and the account's ids.
 
 ## `meka account whoami`
 
@@ -93,16 +113,17 @@ For Codex, `daily` is a list of `{ "date": "YYYY-MM-DD", "tokens": N }` you can 
 
 ## Example: i3blocks
 
-A block that shows the Claude 5-hour and weekly usage, refreshed every 5 minutes:
+A block that shows the Claude 5-hour and weekly usage and the share of the week Fable is held
+to, refreshed every 5 minutes. A window the account does not report, as the 5-hour one between
+sessions, is not in the list, so each is read with a default:
 
 ```sh
 #!/bin/sh
 # ~/.config/i3blocks/meka-usage   (set interval=300)
 u=$(meka account usage claude-max --format json 2>/dev/null) || { echo "claude ?"; exit 0; }
 echo "$u" | jq -r '
-  (.windows[] | select(.label|startswith("5-hour")).used_percent) as $s |
-  (.windows[] | select(.label=="Weekly").used_percent) as $w |
-  "claude 5h:\($s|floor)% wk:\($w|floor)%"'
+  def used($id): ([.windows[] | select(.id == $id).used_percent][0] // 0) | floor;
+  "claude 5h:\(used("session"))% wk:\(used("weekly_all"))% fable:\(used("weekly_scoped:fable"))%"'
 ```
 
 Each invocation makes one API call, so keep the poll interval sane (minutes, not seconds). The token

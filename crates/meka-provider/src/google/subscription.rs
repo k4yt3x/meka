@@ -150,7 +150,14 @@ impl RefreshResponse {
     }
 }
 
-/// What `retrieveUserQuotaSummary` answers.
+/// The account's usage as `retrieveUserQuotaSummary` answered it in `body`.
+fn quota_usage(body: &str) -> Result<AccountUsage> {
+    let (modeled, whole) =
+        crate::read_usage_response::<QuotaSummary>(body, "Google AI subscription quota")?;
+    Ok(modeled.into_account_usage(whole))
+}
+
+/// What Meka reads of `retrieveUserQuotaSummary`'s answer.
 #[derive(Deserialize)]
 struct QuotaSummary {
     #[serde(default)]
@@ -167,6 +174,9 @@ struct QuotaGroup {
 
 #[derive(Deserialize)]
 struct QuotaBucket {
+    /// The server's name for the bucket, e.g. `gemini-weekly`.
+    #[serde(rename = "bucketId")]
+    bucket_id: Option<String>,
     /// The window the bucket measures, `weekly` or `5h`.
     window: Option<String>,
     /// The bucket's own name, which says "remaining" beside a figure Meka shows as used.
@@ -180,27 +190,33 @@ struct QuotaBucket {
 }
 
 impl QuotaSummary {
-    /// One window per bucket, labeled by its group and the window it measures, or by the bucket's
-    /// own name where it states no window.
-    fn into_account_usage(self) -> AccountUsage {
+    /// One window per bucket, named by the bucket's id, or by its label where it states none,
+    /// and labeled by its group and the window it measures, or by the bucket's own name where it
+    /// states no window.
+    fn into_account_usage(self, provider_response: serde_json::Value) -> AccountUsage {
         let windows = self
             .groups
             .into_iter()
             .flat_map(|group| {
                 let group_name = group.display_name.unwrap_or_default();
-                group.buckets.into_iter().map(move |bucket| UsageWindow {
-                    label: format!(
+                group.buckets.into_iter().map(move |bucket| {
+                    let label = format!(
                         "{group_name}: {}",
                         bucket.window.or(bucket.display_name).unwrap_or_default()
-                    ),
-                    // The answer is proto3 JSON, which leaves a number out when it is zero: a
-                    // bucket that states no remainder has none left. An untouched one states `1`.
-                    used_percent: (1.0 - bucket.remaining_fraction.unwrap_or(0.0)) * 100.0,
-                    resets_at: bucket.reset_time.as_deref().and_then(|time| {
-                        chrono::DateTime::parse_from_rfc3339(time)
-                            .ok()
-                            .map(|time| time.timestamp())
-                    }),
+                    );
+                    UsageWindow {
+                        id: bucket.bucket_id.unwrap_or_else(|| label.clone()),
+                        label,
+                        // The answer is proto3 JSON, which leaves a number out when it is zero: a
+                        // bucket that states no remainder has none left. An untouched one states
+                        // `1`.
+                        used_percent: (1.0 - bucket.remaining_fraction.unwrap_or(0.0)) * 100.0,
+                        resets_at: bucket.reset_time.as_deref().and_then(|time| {
+                            chrono::DateTime::parse_from_rfc3339(time)
+                                .ok()
+                                .map(|time| time.timestamp())
+                        }),
+                    }
                 })
             })
             .collect();
@@ -208,6 +224,7 @@ impl QuotaSummary {
             windows,
             extra_usage: None,
             note: None,
+            provider_response,
         }
     }
 }
@@ -790,12 +807,7 @@ impl Provider for GoogleAiSubscriptionProvider {
                 &cancellation,
             )
             .await?;
-        let summary: QuotaSummary = serde_json::from_str(&text).map_err(|error| {
-            MekaError::Provider(format!(
-                "invalid Google AI subscription quota JSON: {error}"
-            ))
-        })?;
-        Ok(Some(summary.into_account_usage()))
+        quota_usage(&text).map(Some)
     }
 
     async fn fetch_identity(&self) -> Result<Option<AccountIdentity>> {
