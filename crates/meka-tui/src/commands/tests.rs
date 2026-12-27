@@ -121,6 +121,36 @@ fn the_project_grammar_parses_every_shape_to_a_verb() {
     }
 }
 
+/// Every shape `/subagent` takes: `show` with one id names a sub-agent to watch, and anything
+/// else lists, as `/task`'s words do; the screen answers both.
+#[test]
+fn the_subagent_grammar_parses_every_shape_to_a_command() {
+    assert!(matches!(
+        parse_slash_command("/subagent show 7f3a1c22"),
+        Some(SlashCommand::SubagentShow { id }) if id == "7f3a1c22"
+    ));
+    for line in [
+        "/subagent",
+        "/subagent show",
+        "/subagent show a b",
+        "/subagent 7f3a1c22",
+        "/subagent cancel 7f3a1c22",
+    ] {
+        assert!(
+            matches!(parse_slash_command(line), Some(SlashCommand::SubagentList)),
+            "{line}"
+        );
+    }
+    for line in ["/subagent", "/subagent show 7f3a1c22"] {
+        let command = parse_slash_command(line).expect("a command");
+        assert_eq!(command.answered_by(), Answerer::Screen, "{line}");
+    }
+    assert!(
+        help_text().contains("  /subagent [show <id>]  "),
+        "`/help` lists it with its words"
+    );
+}
+
 /// Every shape `/import` takes parses to its verb, which the holder answers: the whole of what
 /// follows as its file, or none.
 #[test]

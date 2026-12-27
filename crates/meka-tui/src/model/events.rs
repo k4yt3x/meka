@@ -55,7 +55,8 @@ pub(super) struct Live {
     refused: Option<Refused>,
     /// Whether the session's row was announced.
     announced: bool,
-    /// The highest position the stream has handed over: what history is read again up to.
+    /// The highest position handed over, by the stream or by history read whole: what history is
+    /// read again up to.
     handed: Option<RowPosition>,
 }
 
@@ -155,13 +156,15 @@ impl Transcript {
         }
     }
 
-    /// The highest position the stream has handed over: a reload reads history up to it, and the
-    /// tail keeps what was drawn of a message no row has come for.
-    pub(crate) fn handed_through(&self) -> Option<RowPosition> {
-        self.live.handed
+    /// The last row of the log the transcript holds: what it was handed, by the stream or by
+    /// history read whole. A reload reads history up to it, and the tail keeps what was drawn of a
+    /// message no row has come for.
+    pub(crate) fn holds_through(&self) -> Option<i64> {
+        self.live.handed.map(|position| position.0)
     }
 
-    fn handed(&mut self, position: RowPosition) {
+    /// The transcript was handed the log through `position`.
+    pub(super) fn handed(&mut self, position: RowPosition) {
         self.live.handed = Some(self.live.handed.map_or(position, |held| held.max(position)));
     }
 
@@ -222,22 +225,18 @@ impl Transcript {
         if compaction {
             return;
         }
-        self.turn_records.insert(opening.turn_id, TurnRecord {
-            id: opening.turn_id,
-            source: opening.source,
-            started_at: opening.started_at.to_rfc3339(),
-            permission: opening.permission,
-            ended_at: None,
-            status: None,
-            stop_reason: None,
-            error: None,
-            reason: None,
-            profile: None,
-            usage: TurnUsage::default(),
-        });
+        self.turn_records
+            .insert(opening.turn_id, turn_in_flight(opening));
         self.flush_turn_end();
         self.turn_started = Some(opening.started_at);
         self.close_streams();
+    }
+
+    /// The record of the turn the transcript was told started and not that it ended, as its
+    /// opening made it.
+    pub(crate) fn record_in_flight(&self) -> Option<TurnRecord> {
+        let flight = self.live.flight.as_ref()?;
+        self.turn_records.get(&flight.id).cloned()
     }
 
     /// The turn opens: every prompt sent and waiting for the turn is the turn's.
@@ -264,6 +263,9 @@ impl Transcript {
     /// The turn ends: its streams close, then what the screen's loop says of a turn that did not
     /// succeed, which its closing row follows, then what became of the items it was opened on.
     fn turn_ended(&mut self, closing: &TurnClosing) {
+        // The log's end once the turn is settled, which can be past the last row handed: history
+        // leaves a repair's row out.
+        self.handed(closing.position);
         // A turn whose opening row never landed opened all the same.
         self.open_turn();
         let Some(flight) = self
@@ -276,6 +278,7 @@ impl Transcript {
         if flight.compaction {
             return;
         }
+        self.closed_on_tail.insert(closing.turn_id);
         if let Some(record) = self.turn_records.remove(&closing.turn_id) {
             self.turn_records.insert(
                 closing.turn_id,
@@ -615,8 +618,9 @@ impl Transcript {
             .collect()
     }
 
-    /// The turn's opening row: the person's words and pictures were drawn when they were sent; what
-    /// the message says ahead of them stands ahead of them.
+    /// The turn's opening row: the person's words and pictures were drawn when they were sent,
+    /// unless the session is only watched; what the message says ahead of them stands ahead of
+    /// them.
     fn opening_row(&mut self, recorded: &Recorded, message: &Message) {
         let content = drawn_content(message);
         let invoked = content
@@ -664,6 +668,9 @@ impl Transcript {
                     Some(item) => vec![item],
                     None => continue,
                 },
+                // Sent from elsewhere to a session that is only watched, and drawn here as a
+                // replay of the log draws them.
+                _ if self.watched => items_of(drawn),
                 // Drawn when they were sent.
                 _ => continue,
             };
@@ -866,6 +873,9 @@ impl Transcript {
                     self.defer_outside_a_turn(item);
                 }
             }
+            // Left by someone else for a session that is only watched: the screen that leaves
+            // words draws them as it does, and nothing drew these.
+            InboxState::Pending if self.watched => self.show_waiting(item),
             InboxState::Pending | InboxState::Appended => {}
         }
     }
@@ -910,6 +920,23 @@ impl Transcript {
         if let Some(refused) = self.live.refused.as_mut() {
             refused.deferred = Some((id, items));
         }
+    }
+}
+
+/// The record of a turn in flight, as its opening tells it: its end is the stream's to tell.
+pub(crate) fn turn_in_flight(opening: &TurnOpening) -> TurnRecord {
+    TurnRecord {
+        id: opening.turn_id,
+        source: opening.source,
+        started_at: opening.started_at.to_rfc3339(),
+        permission: opening.permission,
+        ended_at: None,
+        status: None,
+        stop_reason: None,
+        error: None,
+        reason: None,
+        profile: None,
+        usage: TurnUsage::default(),
     }
 }
 

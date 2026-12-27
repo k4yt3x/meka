@@ -32,7 +32,7 @@ always keeps the conversation off it: a spinner in column 0, then what the agent
 (`Working`, `Thinking`, `Answering` or `Using a tool`), how long the turn has run (`45s`,
 `3m 23s`, `1h 2m`), and `Esc to stop`. The spinner stands still as `•` while the turn waits on
 you, for an approval or a question, and the row goes when the turn ends. A `!command` has the
-same row, as `Running command`.
+same row, as `Running command`, and as the wait while a question is open.
 A hint the screen gives, such as `Copied 3 rows` or what a second Ctrl+C would do, stands for a
 few seconds at the right end of the row above the composer, on the working row while there is one.
 
@@ -356,7 +356,8 @@ the shortcuts below it. A command is not echoed on the transcript. What a comman
 PgDn and the wheel scroll it, its footer says how many rows are above and below, **Esc** or
 **Enter** closes it, and nothing of it stays on the transcript. What the screen holds the answer to
 works at any time, a turn running or not: the
-listings and pickers (`/skill`, `/memory`, `/schedule`, `/task`, `/session`, `/help`, `/log`), the
+listings and pickers (`/skill`, `/memory`, `/schedule`, `/task`, `/session`, `/subagent`, `/help`,
+`/log`), the
 settings (`/permission`, `/approvals`), `/task cancel` and `/schedule cancel`, and `/exit`.
 A change of level or approvals takes effect once the session has served it, a moment after the
 key, and is refused when the session's row cannot record it.
@@ -370,8 +371,8 @@ while a turn runs, in a panel naming it: stop the turn with Esc first, or wait f
 `/fork` is refused as well while the session
 still runs a background task or a sub-agent, which reports to the session it started in; the panel
 says how to stop them. A resume on the [sessions screen](#the-sessions-screen), and the removal there
-of the session the screen is on, are refused in both cases too, on that screen, and `/session` itself
-while a `/fork` is under way. What a command *does* (set a level, change directory,
+of the session the screen is on, are refused in both cases too, on that screen, and `/session` and
+`/subagent` themselves while a `/fork` is under way. What a command *does* (set a level, change directory,
 cancel a schedule) is one dimmed `•` row on the transcript. What a command has to *say back* instead, a
 refusal, a failure or an empty list, is a panel as well, closed with Esc, and leaves no row.
 `/log` opens the last few hundred log lines at every level, newest last, whatever `-v` lets onto
@@ -385,14 +386,17 @@ it as it was. With an argument each sets the value directly. `/session` opens th
 screen](#the-sessions-screen). A bare `/skill`, `/memory`, `/task` or `/schedule` is a picker too: the skills and
 memories by name and description, the tasks and schedules by id with what each is doing (a schedule
 that cannot fire is marked `held`), and **Enter** runs the picked skill or shows the picked memory,
-task or schedule in full. A bare `/mcp` lists the configured servers with their state, and **Enter**
-offers reconnect, login and logout for the picked one.
+task or schedule in full. A bare `/subagent` is a picker of the session's sub-agents, and **Enter**
+opens the [sub-agent view](#the-sub-agent-view) of the picked one. A bare `/mcp` lists the
+configured servers with their state, and **Enter** offers reconnect, login and logout for the
+picked one.
 
 | Command | Description |
 |---------|-------------|
 | `/help` (or `/?`) | Show this help message |
 | `/exit` (or `/quit`) | Leave |
 | `/session` | Resume, rename, pin or remove a stored session, on the [sessions screen](#the-sessions-screen) |
+| `/subagent [show <id>]` | Pick one of this session's sub-agents to watch, or watch one by id, in the [sub-agent view](#the-sub-agent-view) |
 | `/permission [level]` | Pick or set the permission level |
 | `/approvals [on\|off]` | Pick or set whether calls above the level are submitted for approval |
 | `/profile [name]` | Pick or set the profile this session runs on |
@@ -422,7 +426,7 @@ server the session's MCP client holds with its live state (`pending` / `connecte
 `disabled`), and a reconnect of one still pending says its state; `/task cancel all` is
 accepted for `--all`, and cancelling a task that has already finished says so; a schedule's row in
 the `/schedule` picker says `held` when its gate says it cannot fire; `/schedule cancel`,
-`/task cancel` and the two `show`s take an id or any unique prefix; `/cd ~`
+`/task cancel` and every `show` take an id or any unique prefix; `/cd ~`
 still goes home; `/export` writes `session-<id>.md` in the directory Meka was started in, not the
 one `/cd` moved to, and prints its full path; `/import <file>` reads a relative path from the
 session's working directory, the one `/cd` moved to, and `~` as
@@ -552,7 +556,7 @@ A row is a session's title, then its working directory, its profile and how long
 | **d** | Remove the marked sessions, or the one under the cursor when none is marked |
 | **/** | Filter the list |
 | **Esc** | Back out: of the filter, then of the marks, then of the sessions screen |
-| **Ctrl+C** | Leave the field or the question; from the list, close the sessions screen, unless a turn runs or a `/` command is still being answered behind it: then it is the stop it is on the transcript |
+| **Ctrl+C** | Leave the field or the question; from the list, close the sessions screen, unless a turn or a `!command` runs, or a `/` command is still being answered behind it: then it is the stop it is on the transcript |
 | **q**, **Ctrl+S** | Close the sessions screen; Ctrl+S from the filter too |
 
 The wheel moves the cursor, and a click puts it on a row.
@@ -568,6 +572,29 @@ Removing the session the screen is on moves the screen to a new session first, a
 **/** starts typing a filter on the last row. The list keeps the sessions whose title, directory, profile or project holds the text, whatever the case, and **Enter** resumes the first, or the one the arrows moved to. **Esc** stops the typing and keeps the filter, so the other keys act on what it shows; **Esc** again clears it, the cursor staying on its session.
 
 While a turn runs behind the sessions screen, a question from the agent's side (an approval prompt, a server's form) takes its place, as it takes a picker's. An answer to a command typed before it opened does not: it is said on the sessions screen, its first line alone.
+
+### The sub-agent view
+
+`/subagent` lists the sub-agents the session has spawned, newest first, each one's own sub-agents indented under it. A row is a sub-agent's id, shortened as `meka session list` shortens ids, then `running` or `finished`, then the first words of its task. It works while a turn runs, which is when a sub-agent is at work. **Enter** opens the **sub-agent view** of the one under the cursor; `/subagent show <id>` opens one directly, by its id or any prefix of it that names one sub-agent of the session.
+
+The view takes the place of the transcript and the composer until it is closed. It shows the sub-agent's conversation as the transcript shows the session's: its task as the prompt it was, then its thinking, its calls and its answers, drawn as they arrive while it runs and read from its history once it has finished, with older rows loading as the view scrolls to the top. The last row names the sub-agent by its id, says whether it is `running` or `finished`, and gives the first words of its task and the keys. A sub-agent its parent sends more work to while its view is open is followed again from there.
+
+The view only reads. Nothing typed in it reaches the sub-agent, which only its parent drives, and watching one changes nothing it does.
+
+| Key | What it does |
+|-----|--------------|
+| **PgUp** / **PgDn** | Scroll a page |
+| **Ctrl+Home** / **Ctrl+End** | The top of what is loaded; back to the end |
+| **Alt+Up** / **Alt+Down** | Pick a block; **Enter** or **Space** toggles it |
+| **Ctrl+T** / **Ctrl+O** | Show or hide every thinking block; expand or collapse every tool call |
+| **Esc** | Back to the list |
+| **q** | Close the view |
+| **Ctrl+C** | Close the view, unless a turn or a `!command` runs, or a `/` command is still being answered behind it: then it is the stop it is on the transcript |
+| **Ctrl+L** | Redraw the screen |
+
+The wheel scrolls, a click toggles a block and a drag copies, as on the transcript. Esc never stops the turn from here: it goes back to the list whatever runs.
+
+The session goes on behind the view: its turn keeps running, and what it said meanwhile is on the transcript when the view closes. A question the session's work asks, an approval above all, a sub-agent's among them, takes the view's place, and its answer returns to the transcript. A sub-agent that is removed while its view is open takes the view with it, and the screen says so.
 
 ### `/fork`
 
@@ -627,8 +654,10 @@ says so; the conversation itself stays in the store, and `meka -r` reopens it.
 
 ## Interrupting the agent
 
-Press **Esc** or **Ctrl+C** while the agent is running to interrupt it. The two keys count on one
-ladder, and presses escalate:
+Press **Esc** or **Ctrl+C** while the agent is running to interrupt it. A
+[`!command`](#shell-escape) that runs is what a press reaches first: the press kills it and
+touches nothing else, the turn included. With none running, the two keys count on one ladder, and
+presses escalate:
 
 1. The first press cancels the current turn: the request in flight is dropped and any shell command the turn spawned is killed. A compaction the turn was running stops with it, its summary request included; a `/compact` you asked for still gets its summary. Background tasks keep running, because a keystroke aimed at the answer on screen should not lose a twenty-minute build.
 2. A second press during the same turn stops every running background task, records each as canceled, and says how many it stopped.
@@ -655,9 +684,15 @@ or `https` URL is ever offered. An MCP form takes typed answers, one field at a 
 declines. A message longer than either question scrolls with the same keys. Under a form whose
 message fits, those keys scroll the transcript, as they do with no question open.
 
-While any of these is open, Esc answers it rather than stopping the turn; Ctrl+C stops the turn,
-which withdraws the turn's questions and an `/mcp login`'s paste field. A question a background
-task asked is not the turn's: it stays to be answered. Questions are put one at a time: when two
+While any of these is open, Esc answers it rather than stopping the turn. Ctrl+C kills a running
+`!command` and leaves the question open; with none running, it stops the turn, which withdraws
+the turn's questions and an `/mcp login`'s paste field. A question a background task asked is not
+the turn's: it stays to be answered. Questions are put one at a time: when two
 tool calls dispatched together both ask, the second waits until the first is answered. A command's
 answer that arrives while a question is open, the `/mcp` picker included, never takes the
-question's place: it is said in the hint above the question instead.
+question's place: it is said in the hint above the question instead. A question takes no answer
+in the moment after it opens: a key already on its way to what was on screen is ignored, Esc
+among them, since it would decline a question nobody has read. Ctrl+C still stops what runs,
+when it was pressed where it is a stop: pressed to close the completion list, the recall search,
+or a field or the question of the sessions screen, or while nothing runs, it is ignored in that
+moment too. Text typed into an MCP form's field is kept.

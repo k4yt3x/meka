@@ -183,6 +183,12 @@ pub const COMMANDS: &[HostCommand] = &[
         editor_help: None,
     },
     HostCommand {
+        name: "subagent",
+        help: "Pick one of this session's sub-agents to watch, or watch one by id",
+        arg_hint: "[show <id>]",
+        editor_help: None,
+    },
+    HostCommand {
         name: "permission",
         help: "Pick or set the permission level",
         arg_hint: "[level]",

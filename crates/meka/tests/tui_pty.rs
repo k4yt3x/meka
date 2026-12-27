@@ -6012,6 +6012,145 @@ fn an_inline_sub_agent_s_activity_shows_under_its_spawn_call() {
     );
 }
 
+/// `/subagent` lists the session's sub-agents, and the pick opens the view of one in place of the
+/// transcript and the composer: its conversation, with a last row that names it, says whether it
+/// runs and names the keys. Esc goes back to the list and `q` closes; a sub-agent that has
+/// finished is read the same way, and the transcript's keys act on the conversation on view,
+/// whose paths are shown against the directory the sub-agent works in. The sub-agent's command
+/// waits for a file the screen's own `!touch` writes, once the view of it at work has been seen
+/// and left.
+#[test]
+fn the_sub_agent_view_shows_one_at_work_and_one_that_finished() {
+    // Each call on a row of its own, where its path is read.
+    let install = screen_install("unrestricted", "fold_steps = false", "");
+    let directory = install.work_dir().join("sub");
+    std::fs::create_dir(&directory).expect("the sub-agent's directory");
+    std::fs::write(directory.join("note.txt"), "NOTED").expect("a file to read");
+    install.write_script(serde_json::json!([
+        [
+            {"type": "tool_use_start", "id": "t1", "name": "agent_spawn"},
+            {"type": "tool_use_end", "input": {
+                "prompt": "wait for the file",
+                "working_directory": "sub",
+            }},
+            {"type": "message_end", "stop_reason": "tool_use"},
+        ],
+        [
+            {"type": "tool_use_start", "id": "c1", "name": "shell_execute"},
+            {"type": "tool_use_end", "input": {"command": waits_a_minute_for("released")}},
+            {"type": "message_end", "stop_reason": "tool_use"},
+        ],
+        [
+            {"type": "tool_use_start", "id": "c2", "name": "file_read"},
+            {"type": "tool_use_end", "input": {"path": directory.join("note.txt")}},
+            {"type": "message_end", "stop_reason": "tool_use"},
+        ],
+        [
+            {"type": "text", "text": "CHILD_DONE"},
+            {"type": "message_end", "stop_reason": "end_turn"},
+        ],
+        [
+            {"type": "text", "text": "PARENT_DONE"},
+            {"type": "message_end", "stop_reason": "end_turn"},
+        ],
+    ]));
+    let keys = "PgUp/PgDn scroll · Esc back · q close";
+    let screens = drive(&install, &[
+        "delegate it",
+        &format!("{AWAITED}shell_execute{AWAITED}/subagent"),
+        &format!("{AWAITED}running  wait for the file{AWAITED}\r"),
+        &format!("{AWAITED}· running · wait for the file{AWAITED}\x1b"),
+        &format!("{AWAITED}running  wait for the file{AWAITED}q{KEYS_ONLY}"),
+        &format!("{INTO_THE_TURN}!touch sub/released"),
+        &format!("{AWAITED}PARENT_DONE{AWAITED}/subagent"),
+        &format!("{AWAITED}finished  wait for the file{AWAITED}\r"),
+        // Ctrl+O, which opens every call of the conversation on screen: the sub-agent's.
+        &format!("{AWAITED}· finished · wait for the file{AWAITED}\x0f"),
+        &format!("{AWAITED}  $ i=0; while{AWAITED}q{KEYS_ONLY}"),
+        "/subagent",
+        &format!("{AWAITED}finished  wait for the file{AWAITED}\r"),
+        // Ctrl+C, which closes the view while nothing runs.
+        &format!("{AWAITED}· finished · wait for the file{AWAITED}\x03"),
+        "/exit",
+    ]);
+    // The last row of a view: the sub-agent's id as the list shortened it, then the rest.
+    let names_it = |row: &str, state: &str| {
+        let rest = format!(" · {state} · wait for the file  {keys}");
+        row.strip_prefix("  ")
+            .and_then(|row| row.strip_suffix(rest.as_str()))
+            .is_some_and(|id| id.len() == 8 && id.chars().all(|digit| digit.is_ascii_hexdigit()))
+    };
+    let at_work = screens
+        .get(3)
+        .unwrap_or_else(|| panic!("the view never opened: {screens:#?}"));
+    assert!(
+        at_work.last().is_some_and(|row| names_it(row, "running")),
+        "the last row names the sub-agent at work: {at_work:#?}"
+    );
+    assert!(
+        at_work.iter().any(|row| row == "▎ wait for the file")
+            && at_work
+                .iter()
+                .any(|row| row.starts_with("• shell_execute i=0; while")),
+        "its task and the call it runs: {at_work:#?}"
+    );
+    assert!(
+        !at_work.iter().any(|row| row.contains("delegate it")),
+        "in place of the session's transcript and the composer: {at_work:#?}"
+    );
+    let list = screens
+        .get(4)
+        .unwrap_or_else(|| panic!("Esc never went back to the list: {screens:#?}"));
+    assert!(
+        list.iter().any(|row| row.contains("delegate it"))
+            && list.last().map(String::as_str) == Some("  Enter to select · Esc to close"),
+        "the list, over the session's transcript again: {list:#?}"
+    );
+    let finished = screens
+        .get(8)
+        .unwrap_or_else(|| panic!("the finished sub-agent's view never opened: {screens:#?}"));
+    assert!(
+        finished.last().is_some_and(|row| names_it(row, "finished")),
+        "the last row says it has finished: {finished:#?}"
+    );
+    assert!(
+        finished.iter().any(|row| row == "  CHILD_DONE")
+            && !finished.iter().any(|row| row.contains("PARENT_DONE")),
+        "what it said, and nothing of the session's: {finished:#?}"
+    );
+    assert!(
+        finished.iter().any(|row| row == "• file_read note.txt"),
+        "a path under the sub-agent's directory is shown from there: {finished:#?}"
+    );
+    let opened = screens
+        .get(9)
+        .unwrap_or_else(|| panic!("Ctrl+O never opened the sub-agent's call: {screens:#?}"));
+    assert!(
+        opened.last().is_some_and(|row| names_it(row, "finished")),
+        "the view stays, its call opened: {opened:#?}"
+    );
+
+    let closed = screens
+        .get(10)
+        .unwrap_or_else(|| panic!("`q` never closed the view: {screens:#?}"));
+    assert!(
+        closed.iter().any(|row| row == "  PARENT_DONE")
+            && closed.last().is_some_and(|row| is_bottom_row(row)),
+        "`q` gives the session's screen back: {closed:#?}"
+    );
+    assert!(
+        !closed.iter().any(|row| row.starts_with("  $ ")),
+        "whose own calls the key left as they were: {closed:#?}"
+    );
+    let closed = final_screen(&screens);
+    assert!(
+        screens.len() == 14
+            && closed.iter().any(|row| row == "  PARENT_DONE")
+            && closed.last().is_some_and(|row| is_bottom_row(row)),
+        "and so does Ctrl+C: {closed:#?}"
+    );
+}
+
 /// The status row counts the session's background tasks apart from its sub-agents: a background
 /// command and a background spawn read as one of each, the spawn's own run not counted as a task.
 /// Both sessions then wait in a command of their own, whichever of the two takes which round.

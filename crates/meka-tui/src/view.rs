@@ -1816,6 +1816,23 @@ pub(crate) fn context_gauge_text(tokens: u64, window: u64) -> Option<String> {
     ))
 }
 
+/// A key and what it does, as a last row labels it.
+pub(crate) type KeyLabel = (&'static str, &'static str);
+
+/// `keys` as the last row says them: each key in the terminal's foreground and what it does
+/// dimmed, so the keys are what the eye finds.
+pub(crate) fn key_spans(keys: &[KeyLabel]) -> Vec<Span<'static>> {
+    let mut spans = Vec::new();
+    for (index, (key, does)) in keys.iter().enumerate() {
+        if index > 0 {
+            spans.push(Span::styled(" · ", gray()));
+        }
+        spans.push(Span::raw(*key));
+        spans.push(Span::styled(format!(" {does}"), gray()));
+    }
+    spans
+}
+
 /// The facts the status row can show, and which of them it shows, in order.
 pub(crate) struct StatusFacts<'a> {
     /// `[display].status_row`.
@@ -2004,7 +2021,7 @@ pub(crate) enum Activity {
     /// A tool call is being written or runs; which tool, and which of the two, the call's own
     /// row on the transcript says.
     UsingTool,
-    /// The turn waits on the user: an approval or a question is open.
+    /// A question or an approval is open, which Esc would answer and not stop.
     Waiting,
     /// A `!command` runs beside the screen.
     Shell,
@@ -2048,7 +2065,7 @@ impl Activity {
         };
     }
 
-    /// Whether nothing moves until the user answers, which stills the spinner.
+    /// Whether the row says a wait on the user, which stills the spinner and names no key.
     pub(crate) fn is_waiting(&self) -> bool {
         matches!(self, Self::Waiting)
     }
@@ -2064,10 +2081,10 @@ pub(crate) fn spinner_frame(elapsed: Duration) -> usize {
     ((elapsed.as_millis() / SPINNER_STEP.as_millis()) % SPINNER.len() as u128) as usize
 }
 
-/// The working row: the spinner in column 0 (the agent's glyph, still, while the turn waits on
-/// the user), what the agent is doing at the text edge, then how long the work has run, as the
-/// row that closes a turn states it, and the key that stops it, dimmed. What does not fit at
-/// `width` goes from the end.
+/// The working row: the spinner in column 0 (the agent's glyph, still, while a question is open),
+/// what the agent is doing at the text edge, then how long the work has run, as the row that closes
+/// a turn states it, and the key that stops it, dimmed. What does not fit at `width` goes from the
+/// end.
 pub(crate) fn working_line(
     activity: &Activity,
     elapsed: Duration,

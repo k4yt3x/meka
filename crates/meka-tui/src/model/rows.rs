@@ -21,8 +21,8 @@ use meka_runtime::{
 use uuid::Uuid;
 
 use super::{
-    Entry, HISTORY_WINDOW_ROWS, Item, NO_ANSWER, OrphanResult, Page, RanUnder, ToolState,
-    Transcript, compaction_steps, result_text, settle_call,
+    Entry, HISTORY_WINDOW_ROWS, Item, NO_ANSWER, Page, PageResult, RanUnder, ToolState, Transcript,
+    compaction_steps, result_text, settle_call,
 };
 
 /// What a row is drawn with that the row does not hold, handed in beside it.
@@ -442,9 +442,9 @@ impl Transcript {
         if closes_log {
             self.log_end = Some(last_row);
         }
-        let (mut entries, mut ends_with_turn_end, last_turn_start) =
+        let (mut entries, mut ends_with_turn_end, last_turn_start, owed) =
             self.history_entries(&page.entries, false, closes_log);
-        self.attach_orphans(&mut entries);
+        self.take_owed_results(&mut entries);
         let (first_turn, last_turn) = history_edge_turns(&page);
         // The page's last turn ended in the window below when another turn's rows, or the log's
         // end, are there: each of its calls here that nothing there answered never ran, as
@@ -475,6 +475,7 @@ impl Transcript {
             last_turn_start,
             starts_with_turn_end: false,
             ends_with_turn_end,
+            owed,
         });
         entries.append(&mut self.window);
         self.window = entries;
@@ -521,7 +522,7 @@ impl Transcript {
             self.below_checklist = None;
             return;
         };
-        let (mut entries, ends_with_turn_end, last_turn_start) =
+        let (mut entries, ends_with_turn_end, last_turn_start, owed) =
             self.history_entries(&page.entries, true, !more);
         let (first_turn, last_turn) = history_edge_turns(&page);
         // The window's last turn ends in this page when another turn's rows, or the log's end, are
@@ -563,6 +564,7 @@ impl Transcript {
             last_turn_start: last_turn_start + closed,
             starts_with_turn_end,
             ends_with_turn_end,
+            owed,
         });
         self.window.extend(entries);
         if !more {
@@ -571,8 +573,18 @@ impl Transcript {
         }
         while self.rows_held() > HISTORY_WINDOW_ROWS && self.pages.len() > 1 {
             if let Some(dropped) = self.pages.pop_front() {
-                self.window.drain(..dropped.entries.min(self.window.len()));
+                let gone: std::collections::HashSet<u64> = self
+                    .window
+                    .drain(..dropped.entries.min(self.window.len()))
+                    .map(|entry| entry.id)
+                    .collect();
                 self.more_above = true;
+                // A result a call on the page was given waits for the page to be read above again.
+                for owed in self.pages.iter_mut().flat_map(|page| page.owed.iter_mut()) {
+                    if owed.given_to.is_some_and(|entry| gone.contains(&entry)) {
+                        owed.given_to = None;
+                    }
+                }
             }
         }
         self.settle_banner();
@@ -581,19 +593,21 @@ impl Transcript {
 
     /// The entries a run of history's rows draws: each row's pieces from [`draw_row`], put in
     /// place. A turn's run ends where the next row names another turn or none, and the last run of
-    /// the log ends with the log when `closes_log`: its calls no result answered never ran, and
-    /// its closing row is drawn. A result whose call is not in the run is given to the call in the
-    /// window when `window_holds_older` (a page read below it), and otherwise kept for the older
-    /// page the call is on: a call precedes its result, so a page read above the window cannot owe
-    /// one to it, and a repeated call id must not take a newer call's result. Besides the entries,
-    /// whether they end on a turn's closing row and where the last run begins.
+    /// the log ends with the log when `closes_log`: its calls no result answered never ran, and its
+    /// closing row is drawn, unless the tail drew it, for a turn that went on there. A result whose
+    /// call is not among the rows is handed back, for their page to keep for the older page the
+    /// call is on, and is given to the call in the window when `window_holds_older` (a page read
+    /// below it): a call precedes its result, so a page read above the window cannot owe one to
+    /// it, and a repeated call id must not take a newer call's result. Besides the entries,
+    /// whether they end on a turn's closing row, where the last run begins, and those results.
     fn history_entries(
         &mut self,
         rows: &[Recorded],
         window_holds_older: bool,
         closes_log: bool,
-    ) -> (Vec<Entry>, bool, usize) {
+    ) -> (Vec<Entry>, bool, usize, Vec<PageResult>) {
         let mut out: Vec<Entry> = Vec::new();
+        let mut owed = Vec::new();
         let mut shown_checklist: Option<Vec<ChecklistItem>> = None;
         let mut turn: Option<Uuid> = None;
         // Where the run being drawn begins in `out`.
@@ -634,17 +648,18 @@ impl Transcript {
                         images,
                         is_error,
                         display,
-                    } => self.settle_history_result(
+                    } => owed.extend(self.settle_history_result(
                         &mut out,
                         window_holds_older,
-                        call,
-                        OrphanResult {
+                        PageResult {
+                            call,
+                            given_to: None,
                             text,
                             images,
                             is_error,
                             display,
                         },
-                    ),
+                    )),
                     Drawn::Checklist(items) => {
                         self.draw_batch_checklist(&mut out, &mut Some(items), &mut shown_checklist);
                     }
@@ -660,25 +675,27 @@ impl Transcript {
         let mut ends_with_turn_end = false;
         if closes_log && let Some(ended) = turn {
             self.take_out_unrun_calls(&mut out, turn_start, ended);
-            let closing = self.turn_end_entries(ended);
-            ends_with_turn_end = !closing.is_empty();
-            out.extend(closing);
+            // A turn in flight at the log's end went on in the tail, which closed it.
+            if !self.closed_on_tail.contains(&ended) {
+                let closing = self.turn_end_entries(ended);
+                ends_with_turn_end = !closing.is_empty();
+                out.extend(closing);
+            }
         }
-        (out, ends_with_turn_end, turn_start)
+        (out, ends_with_turn_end, turn_start, owed)
     }
 
-    /// Give `result` to its call `call`: the last call with its id among `out`, else, when
-    /// `window_holds_older`, the last in the window, else keep it for the older page the call is
-    /// on.
+    /// Give `result` to its call: the last call with its id among `out`, the page the result is
+    /// on. Else the call is on an older page, and the result is handed back for its page to keep;
+    /// when `window_holds_older`, the last call with its id in the window is given it now.
     fn settle_history_result(
         &mut self,
         out: &mut [Entry],
         window_holds_older: bool,
-        call: String,
-        result: OrphanResult,
-    ) {
+        mut result: PageResult,
+    ) -> Option<PageResult> {
         let is_call =
-            |entry: &Entry| matches!(&entry.item, Item::ToolCall { id, .. } if *id == call);
+            |entry: &Entry| matches!(&entry.item, Item::ToolCall { id, .. } if *id == result.call);
         if let Some(entry) = out.iter_mut().rev().find(|entry| is_call(entry)) {
             settle_call(
                 &mut entry.item,
@@ -687,7 +704,7 @@ impl Transcript {
                 result.is_error,
                 result.display.as_ref(),
             );
-            return;
+            return None;
         }
         if window_holds_older && let Some(index) = self.window.iter().rposition(is_call) {
             self.revision += 1;
@@ -695,16 +712,16 @@ impl Transcript {
             if let Some(entry) = self.window.get_mut(index) {
                 settle_call(
                     &mut entry.item,
-                    result.text,
+                    result.text.clone(),
                     result.images,
                     result.is_error,
                     result.display.as_ref(),
                 );
                 entry.revision = revision;
-                return;
+                result.given_to = Some(entry.id);
             }
         }
-        self.orphan_results.insert(call, result);
+        Some(result)
     }
 }
 

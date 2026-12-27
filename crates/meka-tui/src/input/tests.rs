@@ -114,6 +114,125 @@ fn the_composer_keys_mean_what_the_docs_say() {
     }
 }
 
+/// The keys whose meaning the docs promise, on the view of a sub-agent: the transcript's own, and
+/// the two that leave. Esc goes back while a turn runs too, where the composer's Esc would stop
+/// it; Enter and Space toggle only with an item picked; and nothing is typed.
+#[test]
+fn the_sub_agent_view_s_keys_mean_what_the_docs_say() {
+    let busy = ComposerState {
+        busy: true,
+        ..idle()
+    };
+    let picked = ComposerState {
+        cursor: true,
+        ..idle()
+    };
+    let back = Action::Subagent(SubagentAction::Back);
+    let close = Action::Subagent(SubagentAction::Close);
+    for (code, modifiers, state, expected) in [
+        (KeyCode::Esc, KeyModifiers::NONE, idle(), back),
+        (KeyCode::Esc, KeyModifiers::NONE, busy, back),
+        (KeyCode::Char('q'), KeyModifiers::NONE, idle(), close),
+        (KeyCode::Char('q'), KeyModifiers::NONE, busy, close),
+        (
+            KeyCode::Char('c'),
+            KeyModifiers::CONTROL,
+            idle(),
+            Action::Interrupt,
+        ),
+        (
+            KeyCode::Char('l'),
+            KeyModifiers::CONTROL,
+            idle(),
+            Action::Redraw,
+        ),
+        (
+            KeyCode::PageUp,
+            KeyModifiers::NONE,
+            idle(),
+            Action::ScrollUp,
+        ),
+        (
+            KeyCode::PageDown,
+            KeyModifiers::NONE,
+            idle(),
+            Action::ScrollDown,
+        ),
+        (
+            KeyCode::Home,
+            KeyModifiers::CONTROL,
+            idle(),
+            Action::ScrollTop,
+        ),
+        (
+            KeyCode::End,
+            KeyModifiers::CONTROL,
+            idle(),
+            Action::ScrollBottom,
+        ),
+        (
+            KeyCode::Up,
+            KeyModifiers::ALT,
+            idle(),
+            Action::CursorPrevious,
+        ),
+        (KeyCode::Down, KeyModifiers::ALT, idle(), Action::CursorNext),
+        (
+            KeyCode::Char('t'),
+            KeyModifiers::CONTROL,
+            idle(),
+            Action::ToggleThinking,
+        ),
+        (
+            KeyCode::Char('o'),
+            KeyModifiers::CONTROL,
+            idle(),
+            Action::ToggleTools,
+        ),
+        (
+            KeyCode::Enter,
+            KeyModifiers::NONE,
+            picked,
+            Action::ToggleItem,
+        ),
+        (
+            KeyCode::Char(' '),
+            KeyModifiers::NONE,
+            picked,
+            Action::ToggleItem,
+        ),
+        (KeyCode::Enter, KeyModifiers::NONE, idle(), Action::Edit),
+        (KeyCode::Char(' '), KeyModifiers::NONE, idle(), Action::Edit),
+        (KeyCode::Char('q'), KeyModifiers::ALT, idle(), Action::Edit),
+        (
+            KeyCode::Char('q'),
+            KeyModifiers::CONTROL,
+            idle(),
+            Action::Edit,
+        ),
+        (
+            KeyCode::Char('s'),
+            KeyModifiers::CONTROL,
+            idle(),
+            Action::Edit,
+        ),
+        (
+            KeyCode::Char('d'),
+            KeyModifiers::CONTROL,
+            idle(),
+            Action::Edit,
+        ),
+        (KeyCode::Char('x'), KeyModifiers::NONE, idle(), Action::Edit),
+        (KeyCode::Up, KeyModifiers::NONE, idle(), Action::Edit),
+    ] {
+        assert_eq!(
+            action_for(&key(code, modifiers), Focus::Subagent, state),
+            expected,
+            "{code:?} with {modifiers:?}"
+        );
+    }
+}
+
 /// The keys whose meaning the docs promise, on the sessions screen: a letter moves or acts, and
 /// the same letter under Ctrl or Alt is never that act, so Ctrl+D pages and Alt+D removes nothing.
 #[test]

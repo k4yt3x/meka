@@ -48,6 +48,8 @@ pub(crate) enum Focus {
     SessionsTitle,
     /// The sessions screen asking whether to remove: `y` removes, and every other key keeps.
     SessionsQuestion,
+    /// The view of a sub-agent, which is only read: its keys move the view, and none is text.
+    Subagent,
 }
 
 /// What a key does. One table, so every binding is readable in one place and a key cannot mean
@@ -58,8 +60,7 @@ pub(crate) enum Action {
     Submit,
     Newline,
     CyclePermission,
-    /// Esc or Ctrl+C while the host is busy: the escalation ladder. Ctrl+C when idle clears the
-    /// composer.
+    /// Ctrl+C, or Esc while something runs: what the screen's `interrupt` does.
     Interrupt,
     /// Ctrl+D on an empty composer.
     Leave,
@@ -94,8 +95,19 @@ pub(crate) enum Action {
     Redraw,
     /// A key of the sessions screen.
     Sessions(SessionsAction),
+    /// A key that leaves the view of a sub-agent.
+    Subagent(SubagentAction),
     /// Anything else goes to the text in focus.
     Edit,
+}
+
+/// How a key leaves the view of a sub-agent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SubagentAction {
+    /// Esc: back to the list of the session's sub-agents.
+    Back,
+    /// `q`: back to the session.
+    Close,
 }
 
 /// What a key does on the sessions screen.
@@ -143,7 +155,8 @@ pub(crate) struct ComposerState {
     pub(crate) walking: bool,
     /// An item is picked out, so Enter and Space act on it.
     pub(crate) cursor: bool,
-    /// The host is answering something, so Esc stops it rather than backing out of the view.
+    /// Something a stop reaches runs, the host's answer or a `!command`, so Esc stops it rather
+    /// than backing out of the view.
     pub(crate) busy: bool,
 }
 
@@ -241,6 +254,26 @@ pub(crate) fn action_for(key: &KeyEvent, focus: Focus, composer: ComposerState) 
             KeyCode::Char('y') if !chord => Action::Sessions(SessionsAction::Confirm),
             KeyCode::Char('l') if ctrl => Action::Redraw,
             _ => Action::Sessions(SessionsAction::Back),
+        },
+        // The transcript's own keys, and the two that leave. Esc goes back whatever runs: the
+        // turn in flight is the session's, and is stopped from the session's own screen. A chord
+        // is never the letter it holds.
+        Focus::Subagent => match key.code {
+            KeyCode::Char('c') if ctrl => Action::Interrupt,
+            KeyCode::Char('l') if ctrl => Action::Redraw,
+            KeyCode::Char('t') if ctrl => Action::ToggleThinking,
+            KeyCode::Char('o') if ctrl => Action::ToggleTools,
+            KeyCode::Home if ctrl => Action::ScrollTop,
+            KeyCode::End if ctrl => Action::ScrollBottom,
+            KeyCode::Up if alt => Action::CursorPrevious,
+            KeyCode::Down if alt => Action::CursorNext,
+            KeyCode::PageUp => Action::ScrollUp,
+            KeyCode::PageDown => Action::ScrollDown,
+            _ if chord => Action::Edit,
+            KeyCode::Enter | KeyCode::Char(' ') if composer.cursor => Action::ToggleItem,
+            KeyCode::Esc => Action::Subagent(SubagentAction::Back),
+            KeyCode::Char('q') => Action::Subagent(SubagentAction::Close),
+            _ => Action::Edit,
         },
         Focus::Search => match key.code {
             KeyCode::Enter => Action::Submit,

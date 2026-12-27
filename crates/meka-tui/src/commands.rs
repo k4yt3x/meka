@@ -326,6 +326,8 @@ pub(crate) async fn answer(command: SlashCommand, asking: Asking) -> Vec<Posted>
         | SlashCommand::Profile(None)
         | SlashCommand::Project(ProjectVerb::Picker)
         | SlashCommand::Session
+        | SlashCommand::SubagentList
+        | SlashCommand::SubagentShow { .. }
         | SlashCommand::SkillList
         | SlashCommand::Log
         | SlashCommand::MemoryList
@@ -572,6 +574,12 @@ pub(crate) enum SlashCommand {
     Help,
     /// `/session`: open the sessions screen.
     Session,
+    /// `/subagent`: pick one of the session's sub-agents to watch.
+    SubagentList,
+    /// `/subagent show <id>`: watch the sub-agent `id` names, in full or by a prefix.
+    SubagentShow {
+        id: String,
+    },
     Permission(Option<String>),
     /// `/approvals [on|off]`: show or set whether calls above the level are submitted for
     /// approval.
@@ -697,6 +705,8 @@ impl SlashCommand {
             SlashCommand::ScheduleList => Answerer::Screen,
             SlashCommand::ScheduleShow { .. } => Answerer::Screen,
             SlashCommand::Session => Answerer::Screen,
+            SlashCommand::SubagentList => Answerer::Screen,
+            SlashCommand::SubagentShow { .. } => Answerer::Screen,
             SlashCommand::SkillInvoke { .. } => Answerer::Host,
             SlashCommand::SkillList => Answerer::Screen,
             SlashCommand::Status => Answerer::Host,
@@ -766,6 +776,7 @@ pub(crate) fn parse_slash_command(input: &str) -> Option<SlashCommand> {
         "exit" | "quit" => Some(SlashCommand::Exit),
         "help" | "?" => Some(SlashCommand::Help),
         "session" => Some(SlashCommand::Session),
+        "subagent" => Some(parse_subagent_slash(argument.as_deref().unwrap_or(""))),
         "memory" => Some(parse_memory_slash(argument.as_deref().unwrap_or(""))),
         "schedule" => Some(parse_schedule_slash(argument.as_deref().unwrap_or(""))),
         "task" => Some(parse_task_slash(argument.as_deref().unwrap_or(""))),
@@ -848,6 +859,15 @@ fn parse_task_slash(rest: &str) -> SlashCommand {
         // Words that are none of its shapes name nothing; listing is the safe reading, and the
         // user sees the ids.
         Some(TaskWords::List) | None => SlashCommand::TaskList,
+    }
+}
+
+/// `/subagent`: `show <id>` names one to watch; anything else lists, as `/task`'s words do.
+fn parse_subagent_slash(rest: &str) -> SlashCommand {
+    let mut words = rest.split_whitespace();
+    match (words.next(), words.next(), words.next()) {
+        (Some("show"), Some(id), None) => SlashCommand::SubagentShow { id: id.to_string() },
+        _ => SlashCommand::SubagentList,
     }
 }
 

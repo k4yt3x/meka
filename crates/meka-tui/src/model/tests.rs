@@ -91,6 +91,72 @@ fn a_steer_the_inbox_lets_go_of_no_longer_says_it_waits() {
     assert_eq!(items(&transcript)[1], &steer(still_waiting));
 }
 
+/// Words left in the inbox of a session that is only watched are drawn waiting as they are left,
+/// once: nobody at this screen sent them, so nothing else draws them. The transcript of the
+/// session the screen holds draws none here, since the screen draws what it leaves itself.
+#[test]
+fn a_watched_session_s_waiting_words_are_drawn_as_they_are_left() {
+    let left = meka_base::inbox::InboxItem {
+        id: Uuid::new_v4(),
+        session_id: Uuid::new_v4(),
+        class: InboxClass::Steer,
+        origin: meka_base::inbox::InboxOrigin::Sent {
+            source: Some("parent".to_string()),
+        },
+        body: "STEERED_WORDS".to_string(),
+        created_at: chrono::Utc::now(),
+        attempts: 0,
+        not_before: None,
+        last_error: None,
+        appended_at: None,
+        delivered_at: None,
+        withdrawn_at: None,
+        failure: None,
+    };
+    let told = meka_runtime::event::Event::Inbox(meka_runtime::event::InboxChange {
+        item: left.clone(),
+        was: None,
+        replaces: None,
+        withdrawal: None,
+        failure: None,
+    });
+    let mut watched = Transcript::watching(transcript().settings().clone());
+    watched.take(&told);
+    watched.take(&told);
+    assert_eq!(items(&watched), [&Item::Prompt {
+        text: "STEERED_WORDS".to_string(),
+        class: Some(InboxClass::Steer),
+        inbox_id: Some(left.id),
+        delivered: false,
+        ran_under: RanUnder::Pending,
+    }]);
+    let mut held = transcript();
+    held.take(&told);
+    assert!(items(&held).is_empty(), "{:?}", items(&held));
+    // Only words that still wait are drawn waiting: not what a turn has read already, and not a
+    // schedule's fire, which is said where its turn reads it.
+    let read = meka_base::inbox::InboxItem {
+        id: Uuid::new_v4(),
+        appended_at: Some(chrono::Utc::now()),
+        ..left.clone()
+    };
+    let fire = meka_base::inbox::InboxItem {
+        id: Uuid::new_v4(),
+        origin: meka_base::inbox::InboxOrigin::Fire(meka_base::inbox::Fire {
+            schedule_id: "7f3a1c22".to_string(),
+            gate_output: None,
+            occurrences: 1,
+            due_at: chrono::Utc::now(),
+            fired_at: chrono::Utc::now(),
+        }),
+        ..left
+    };
+    let mut watched = Transcript::watching(transcript().settings().clone());
+    watched.show_waiting(&read);
+    watched.show_waiting(&fire);
+    assert!(items(&watched).is_empty(), "{:?}", items(&watched));
+}
+
 /// What Meka wrote into a result for the model alone is left out of the screen or said for
 /// a reader: a note, the caption naming an image, the tools a load made callable, the
 /// directions around a large output and around a call sent to the background.
@@ -156,14 +222,20 @@ fn a_result_is_shown_without_the_directions_written_for_the_model() {
 }
 
 /// Switching to another session lets go of everything the screen showed of the last, its
-/// notes and its shell's output among them.
+/// notes and its shell's output among them, and of how far its log was handed over.
 #[test]
 fn switching_sessions_lets_the_last_one_go() {
     let mut transcript = transcript();
     transcript.push(Item::note("Connected to 'exa'"));
     transcript.push(Item::ShellOutput("marker".into()));
+    transcript.take(&meka_runtime::event::Event::HistoryChanged {
+        position: meka_runtime::event::RowPosition(9),
+        because: meka_runtime::event::HistoryChange::Unread,
+    });
+    assert_eq!(transcript.holds_through(), Some(9));
     transcript.forget_session();
     assert!(items(&transcript).is_empty(), "{:?}", items(&transcript));
+    assert_eq!(transcript.holds_through(), None);
 }
 
 /// The banner stands only while nothing but notices stand with it: the first prompt takes it

@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Add the sessions screen on `/session`: every stored session, grouped by project.
 - The sessions screen resumes, renames, pins and removes sessions, with vim-style keys.
 - Ctrl+S opens the sessions screen, and closes it.
+- Add `/subagent` to the screen: watch one of the session's sub-agents as it works, read-only.
 - `/status` shows the session id, on the screen and in an editor.
 
 ### Changed
@@ -41,6 +42,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `openai-chat-completions` records a call of a stream that broke off as unfinished, not as whole.
 - `openai-responses` and `chatgpt-subscription` show `Thinking` from the start of the reasoning.
 - A paste into an MCP form's field reaches the server whole, combining marks and emoji included.
+- A key pressed just as a question opens is ignored: Esc and `q` too, as Enter is.
+- Ctrl+C stops a running `!command` with a panel or a question open, and leaves those open.
+- A long session scrolled far up, down, then up again keeps its tool calls and their results.
 
 ## [0.98.0] - 2026-12-23
 

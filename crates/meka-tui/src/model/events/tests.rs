@@ -1676,10 +1676,7 @@ async fn a_failed_inbox_turn_says_what_it_gave_up_on_after_its_end_through_the_r
 async fn what_the_stream_handed_over_reaches_the_log_s_end_through_the_runtime() {
     let mut screen = Screen::open(vec![text_round("One.")], Vec::new()).await;
     screen.typed("one").await;
-    assert_eq!(
-        screen.new.handed_through(),
-        screen.log_end().await.map(RowPosition)
-    );
+    assert_eq!(screen.new.holds_through(), screen.log_end().await);
     screen.done().await;
 }
 
@@ -2098,6 +2095,21 @@ fn items_put_off_outside_a_turn_say_the_refusal_then_one_notice() {
     );
 }
 
+/// A turn's end hands over the log through its position, which can be past the last row the
+/// stream handed: history leaves out the row a repair writes behind a reply that was cut.
+#[test]
+fn a_turn_s_end_raises_what_a_reload_reads_up_to() {
+    let mut screen = Transcript::new(settings());
+    took(&mut screen, &[
+        opened(),
+        Event::Turn(TurnEvent::Ended(TurnClosing {
+            position: RowPosition(9),
+            ..closing(meka_base::turn::TurnStatus::Failed)
+        })),
+    ]);
+    assert_eq!(screen.holds_through(), Some(9));
+}
+
 /// Rows history holds that were never handed over raise the position a reload reads up to.
 #[test]
 fn rows_never_handed_over_raise_what_a_reload_reads_up_to() {
@@ -2109,7 +2121,7 @@ fn rows_never_handed_over_raise_what_a_reload_reads_up_to() {
         position: RowPosition(9),
         because: meka_runtime::event::HistoryChange::Unread,
     });
-    assert_eq!(screen.handed_through(), Some(RowPosition(9)));
+    assert_eq!(screen.holds_through(), Some(9));
 }
 
 /// An observer that attaches while a turn runs reads history up to its snapshot's position, then
@@ -2362,7 +2374,7 @@ fn an_attach_starts_from_nothing_but_its_snapshot() {
     ] {
         screen.take(&event);
     }
-    assert_eq!(screen.handed_through(), Some(RowPosition(4)));
+    assert_eq!(screen.holds_through(), Some(4));
     let drawn: Vec<Item> = whole(&screen).into_iter().map(|row| row.0).collect();
     assert!(
         matches!(&drawn[..], [Item::Checklist { items }] if *items == listed()),
@@ -2714,6 +2726,87 @@ fn a_held_place_moves_with_an_entry_put_in_ahead_of_it() {
     assert!(
         drawn.iter().any(|line| line.starts_with("checklist")),
         "{drawn:#?}"
+    );
+}
+
+/// A turn in flight where the log handed over to the tail ends in the tail: the last page holds
+/// its rows up to there, the tail what it said after and the rows it closed on. Read again once
+/// the turn has ended, after the window was let go or by scrolling back down to it, the last
+/// page does not close the turn a second time. Once the tail is let go with the window, the
+/// page closes the turn, as it closes any that has ended.
+#[test]
+fn the_last_page_read_again_does_not_close_a_turn_the_tail_closed() {
+    use meka_base::conversation::Role;
+    let Event::Turn(TurnEvent::Started(opening)) = opened() else {
+        panic!("a turn's opening");
+    };
+    let Event::Turn(TurnEvent::Ended(closing)) = ends(meka_base::turn::TurnStatus::Canceled) else {
+        panic!("a turn's end");
+    };
+    let last_page = || {
+        page_of(vec![recorded(5000, Some(turn_id()), Role::User, vec![
+            words("work"),
+        ])])
+    };
+    // The rows a stopped turn closes on: that it was interrupted, then its closing row.
+    let closings = |transcript: &Transcript| {
+        items(transcript)
+            .into_iter()
+            .filter(|item| matches!(item, Item::TurnEnd(_)) || **item == Item::interrupted())
+            .count()
+    };
+    let answers = |transcript: &Transcript| {
+        items(transcript)
+            .into_iter()
+            .filter(|item| matches!(item, Item::Text { text, .. } if text == "Done."))
+            .count()
+    };
+    let mut screen = transcript();
+    screen.set_log_end(Some(5000));
+    screen.set_turn_records(vec![super::turn_in_flight(&opening)]);
+    screen.load_history_above(last_page());
+    took(&mut screen, &[
+        opened(),
+        answer(part_at(1, 0), "Done."),
+        ends(meka_base::turn::TurnStatus::Canceled),
+    ]);
+    assert_eq!((closings(&screen), answers(&screen)), (2, 1));
+
+    screen.drop_window();
+    screen.load_history_above(last_page());
+    assert_eq!(
+        (closings(&screen), answers(&screen)),
+        (2, 1),
+        "the window let go and the last page read again: {:#?}",
+        items(&screen)
+    );
+
+    // A page above it that spans more rows than the window holds lets the last page go, and the
+    // page read back below it reaches the log's end.
+    screen.load_history_above(page_of(vec![
+        recorded(1, None, Role::User, vec![words("long ago")]),
+        recorded(4999, None, Role::User, vec![words("before")]),
+    ]));
+    assert!(!screen.is_attached(), "the last page went");
+    screen.load_history_below(last_page());
+    assert!(screen.is_attached());
+    assert_eq!(
+        (closings(&screen), answers(&screen)),
+        (2, 1),
+        "the last page read back below the window: {:#?}",
+        items(&screen)
+    );
+
+    screen.reset(Some(5000));
+    screen.set_turn_records(vec![
+        super::turn_in_flight(&opening).ended(&closing.ending, closing.ended_at.to_rfc3339()),
+    ]);
+    screen.load_history_above(last_page());
+    assert_eq!(
+        (closings(&screen), answers(&screen)),
+        (2, 0),
+        "read again whole, the tail let go: {:#?}",
+        items(&screen)
     );
 }
 

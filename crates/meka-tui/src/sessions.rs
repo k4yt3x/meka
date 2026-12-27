@@ -31,7 +31,7 @@ use uuid::Uuid;
 
 use super::{
     input::{Focus, SessionsAction, edit_line, paste_line, shorten_path_with_tilde},
-    view::list_line,
+    view::{KeyLabel, key_spans, list_line},
 };
 
 /// The blank columns at the left edge of every row.
@@ -63,8 +63,6 @@ const STATE_COLOR: Color = Color::Yellow;
 const CURRENT_MARK: &str = "●";
 /// The mark on a session marked for removal.
 const REMOVAL_MARK: &str = "+";
-/// A key and what it does, as the last row labels it.
-type KeyLabel = (&'static str, &'static str);
 /// The keys of the list, most used first: a row too narrow for them all loses the last.
 const KEYS: &[KeyLabel] = &[
     ("Enter", "resume"),
@@ -1110,20 +1108,6 @@ impl Sessions {
             }
         }
     }
-}
-
-/// `keys` as the last row says them: each key in the terminal's foreground and what it does
-/// dimmed, so the keys are what the eye finds.
-fn key_spans(keys: &[KeyLabel]) -> Vec<Span<'static>> {
-    let mut spans = Vec::new();
-    for (index, (key, does)) in keys.iter().enumerate() {
-        if index > 0 {
-            spans.push(Span::styled(" · ", gray()));
-        }
-        spans.push(Span::raw(*key));
-        spans.push(Span::styled(format!(" {does}"), gray()));
-    }
-    spans
 }
 
 /// The columns a row `width` wide has for text between its margins.

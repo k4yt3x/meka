@@ -1,3 +1,8 @@
+use meka_runtime::{
+    event::{HistoryChange, RowPosition},
+    history::HistoryPage,
+};
+
 use super::*;
 
 /// A pick of the URL picker answers the server with what was picked, and only the first opens
@@ -116,25 +121,38 @@ fn a_sub_agent_s_heading_draws_the_tool_s_name_as_the_session_s_own_does() {
     );
 }
 
-/// Within the grace a question takes no answer, but a form's field takes its text: a key
-/// swallowed there is gone, while the Enter that would send it is the one that waits. A
-/// panel's letters are picks, and wait like the Enter. With no question on screen, nothing
-/// is held.
+/// Within the grace a question takes no answer, Esc no more than Enter, but a form's field
+/// takes its text: a key swallowed there is gone, while the Enter that would send it is the one
+/// that waits. A panel's letters are picks, and wait like the Enter. A redraw passes, and so
+/// does Ctrl+C where it is a stop; one that stops nothing waits too.
+/// With no question on screen, or past the grace, nothing is held.
 #[test]
 fn the_grace_holds_a_question_s_answer_and_not_a_form_s_text() {
     let just_opened = Some(Instant::now());
-    let held = |focus, action| held_by_question_grace(true, just_opened, focus, action);
+    let held = |focus, action| held_by_question_grace(true, just_opened, focus, action, false);
     assert!(held(Focus::Question, Action::Submit));
     assert!(!held(Focus::Question, Action::Edit));
     assert!(held(Focus::Panel, Action::Edit));
     assert!(held(Focus::Panel, Action::Submit));
-    assert!(!held(Focus::Question, Action::Escape));
-    assert!(!held(Focus::Panel, Action::Interrupt));
+    assert!(held(Focus::Question, Action::Escape));
+    assert!(held(Focus::Panel, Action::Escape));
+    assert!(held(Focus::Panel, Action::Interrupt));
+    assert!(held(Focus::Question, Action::Interrupt));
+    assert!(!held(Focus::Panel, Action::Redraw));
+    let a_stop = |focus, action| held_by_question_grace(true, just_opened, focus, action, true);
+    assert!(!a_stop(Focus::Panel, Action::Interrupt));
+    assert!(!a_stop(Focus::Question, Action::Interrupt));
+    assert!(
+        a_stop(Focus::Panel, Action::Escape),
+        "Esc pressed as a stop answers a question, so it waits"
+    );
+    assert!(a_stop(Focus::Panel, Action::Submit));
     assert!(!held_by_question_grace(
         false,
         just_opened,
         Focus::Question,
-        Action::Submit
+        Action::Submit,
+        false
     ));
 
     let long_ago = Some(Instant::now() - QUESTION_GRACE * 2);
@@ -142,14 +160,61 @@ fn the_grace_holds_a_question_s_answer_and_not_a_form_s_text() {
         true,
         long_ago,
         Focus::Question,
-        Action::Submit
+        Action::Submit,
+        false
+    ));
+    assert!(!held_by_question_grace(
+        true,
+        long_ago,
+        Focus::Panel,
+        Action::Escape,
+        false
     ));
     assert!(!held_by_question_grace(
         true,
         None,
         Focus::Panel,
-        Action::Submit
+        Action::Submit,
+        false
     ));
+}
+
+/// Ctrl+C is a stop, for a question's grace, where the question appeared over something it
+/// stops what runs from: the composer, a panel, the sessions screen's list, the view of a
+/// sub-agent. Over the completion list, the recall search and the sessions screen's fields and
+/// question it only leaves, whatever runs; and with nothing running it is a stop nowhere.
+#[test]
+fn ctrl_c_is_a_stop_only_where_it_was_pressed_as_one() {
+    let ctrl_c = KeyEvent::new(KeyCode::Char('c'), crossterm::event::KeyModifiers::CONTROL);
+    let composer = |busy| ComposerState {
+        empty: true,
+        at_first_row: true,
+        at_last_row: true,
+        walking: false,
+        cursor: false,
+        busy,
+    };
+    for over in [
+        Focus::Composer,
+        Focus::Panel,
+        Focus::Sessions,
+        Focus::Subagent,
+    ] {
+        assert!(is_a_stop(&ctrl_c, over, composer(true)), "{over:?}");
+        assert!(
+            !is_a_stop(&ctrl_c, over, composer(false)),
+            "{over:?}, with nothing running"
+        );
+    }
+    for over in [
+        Focus::Completion,
+        Focus::Search,
+        Focus::SessionsFilter,
+        Focus::SessionsTitle,
+        Focus::SessionsQuestion,
+    ] {
+        assert!(!is_a_stop(&ctrl_c, over, composer(true)), "{over:?}");
+    }
 }
 
 /// A paste that is one path to an existing image file names the file, quoted or escaped as
@@ -280,59 +345,6 @@ fn a_log_line_becomes_the_row_its_level_asks_for() {
     );
 }
 
-/// A page of the log holds its images as references into the store, and the loader reads and
-/// decodes each, so the screen draws a resumed session's images as the live one did.
-#[tokio::test]
-async fn a_page_s_pictures_are_read_from_the_store() {
-    let (_root, runtime) = super::super::model::rows::runtime_for_test(
-        "default_profile = \"mock\"\n\n[accounts.mock]\nbackend = \"openai-chat-completions\"\n\
-         base_url = \"http://127.0.0.1:9/\"\n\n[profiles.mock]\naccount = \"mock\"\nmodel = \
-         \"mock-model\"\n",
-        meka_base::clock::Clock::system(),
-        meka_runtime::process::Serves::Nothing,
-        None,
-        Vec::new(),
-    )
-    .await;
-    let store = runtime.store_for_test();
-    let session = store
-        .create_session(None, "mock".to_string())
-        .await
-        .expect("session");
-    let mut png = Vec::new();
-    image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
-        4,
-        4,
-        image::Rgba([9, 9, 9, 255]),
-    ))
-    .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
-    .expect("encode");
-    let message = meka_base::conversation::Message::user_with_images("look", vec![
-        meka_base::image::ImageSource::Base64 {
-            media_type: "image/png".into(),
-            data: base64::engine::general_purpose::STANDARD.encode(&png),
-        },
-    ]);
-    store
-        .save_event_marking_inbox(
-            session,
-            &meka_base::conversation::Event::Append(message),
-            &[],
-            None,
-        )
-        .await
-        .expect("save");
-    let page = runtime
-        .catalog()
-        .history(session, HistoryEdge::Before(None), 10)
-        .await
-        .expect("page");
-    let pictures = page_pictures(&runtime, session, &page).await;
-    assert_eq!(pictures.into_values().collect::<Vec<_>>(), vec![
-        draw::Picture::from_bytes(&png)
-    ]);
-}
-
 /// A command that exits while something it started still holds its output shows what it
 /// printed: the screen waits only so long for the rest, and keeps what it has read.
 #[cfg(unix)]
@@ -423,6 +435,24 @@ async fn held_scripted_for_test(
     tokio::sync::mpsc::UnboundedReceiver<UiEvent>,
     UiSender,
 ) {
+    let provider = std::sync::Arc::new(meka_provider::mock::MockProvider::from_rounds(rounds));
+    held_answered_for_test(stored, more, provider, tools).await
+}
+
+/// [`held_scripted_for_test`], its sessions answered by `provider`.
+async fn held_answered_for_test(
+    stored: bool,
+    more: &str,
+    provider: std::sync::Arc<dyn meka_provider::Provider>,
+    tools: Vec<std::sync::Arc<dyn meka_tools::Tool>>,
+) -> (
+    tempfile::TempDir,
+    Held,
+    Box<Snapshot>,
+    meka_base::sandbox::SandboxState,
+    tokio::sync::mpsc::UnboundedReceiver<UiEvent>,
+    UiSender,
+) {
     let root = tempfile::tempdir().expect("a temporary directory");
     let config_directory = root.path().join("config");
     std::fs::create_dir_all(&config_directory).expect("the config directory");
@@ -449,7 +479,6 @@ async fn held_scripted_for_test(
             &directories,
         )
     };
-    let provider = std::sync::Arc::new(meka_provider::mock::MockProvider::from_rounds(rounds));
     let opened = meka_runtime::process::Runtime::open(meka_runtime::process::RuntimeSetup {
         config,
         clock: meka_base::clock::Clock::system(),
@@ -470,7 +499,7 @@ async fn held_scripted_for_test(
         one_shot: false,
         mcp_without_servers: false,
         providers: Some(std::sync::Arc::new(move |_| {
-            std::sync::Arc::clone(&provider) as std::sync::Arc<dyn meka_provider::Provider>
+            std::sync::Arc::clone(&provider)
         })),
         tools,
     })
@@ -519,8 +548,34 @@ fn screen_for_test<'held>(
 ) -> Screen<'held> {
     Screen::new(
         launch_for_test(snapshot, sandbox_state, ui_receiver, sender, logs),
+        transcript_for_test(),
         held,
     )
+}
+
+/// [`screen_for_test`], once the read the screen opens on has landed and it waits on nothing.
+async fn settled_screen_for_test<'held>(
+    held: &'held mut Held,
+    snapshot: Box<Snapshot>,
+    sandbox: meka_base::sandbox::SandboxState,
+    receiver: &mut tokio::sync::mpsc::UnboundedReceiver<UiEvent>,
+    sender: UiSender,
+) -> Screen<'held> {
+    let logs = meka_host::relay::RELAY.attach_screen(8);
+    let mut screen = screen_for_test(held, snapshot, sandbox, receiver_for_test(), sender, logs);
+    run_until_settled(&mut screen, receiver, u64::MAX).await;
+    screen
+}
+
+/// The transcript a screen under test opens on: nothing drawn yet.
+fn transcript_for_test() -> Transcript {
+    Transcript::new(super::super::model::Settings {
+        show_session_id_on_create: false,
+        turn_end_summary: Default::default(),
+        fold_steps: false,
+        expand_streaming_thinking: false,
+        prompt_padding: PromptPadding::Half,
+    })
 }
 
 /// What the screen is launched with on a new session, its log queue `logs`.
@@ -536,13 +591,6 @@ fn launch_for_test(
             ui_receiver,
             sender,
             logs,
-            transcript: Transcript::new(super::super::model::Settings {
-                show_session_id_on_create: false,
-                turn_end_summary: Default::default(),
-                fold_steps: false,
-                expand_streaming_thinking: false,
-                prompt_padding: PromptPadding::Half,
-            }),
             snapshot,
             opening: None,
             sandbox_state,
@@ -655,7 +703,7 @@ async fn a_prompt_whose_start_is_refused_is_settled_as_one_nothing_ran() {
         }
     }
     let prompt = screen
-        .launch
+        .pane
         .transcript
         .tail()
         .iter()
@@ -748,7 +796,7 @@ async fn the_first_page_is_read_up_to_the_snapshot_and_not_past_it() {
         }
     }
     let drawn: Vec<String> = screen
-        .launch
+        .pane
         .transcript
         .drawn()
         .filter_map(|entry| match &entry.item {
@@ -892,16 +940,8 @@ async fn an_image_prompt_whose_start_is_refused_gives_its_images_and_words_back(
         Vec::new(),
     )
     .await;
-    let logs = meka_host::relay::RELAY.attach_screen(8);
-    let mut screen = screen_for_test(
-        &mut held,
-        snapshot,
-        sandbox,
-        receiver_for_test(),
-        sender,
-        logs,
-    );
-    run_until_settled(&mut screen, &mut receiver, u64::MAX).await;
+    let mut screen =
+        settled_screen_for_test(&mut held, snapshot, sandbox, &mut receiver, sender).await;
     let png = png_from_rgba(1, 1, vec![0, 0, 0, 255]).expect("a png");
     let source =
         meka_base::image::prepare_image_source(meka_base::image::classify_bytes(&png), &png)
@@ -952,16 +992,8 @@ async fn words_held_through_a_render_stopped_after_it_ended_are_drawn() {
         Vec::new(),
     )
     .await;
-    let logs = meka_host::relay::RELAY.attach_screen(8);
-    let mut screen = screen_for_test(
-        &mut held,
-        snapshot,
-        sandbox,
-        receiver_for_test(),
-        sender,
-        logs,
-    );
-    run_until_settled(&mut screen, &mut receiver, u64::MAX).await;
+    let mut screen =
+        settled_screen_for_test(&mut held, snapshot, sandbox, &mut receiver, sender).await;
     let input = TurnInput::sent(
         vec![meka_base::conversation::ContentBlock::Text {
             text: "SKILL_BODY".to_string(),
@@ -1089,9 +1121,13 @@ async fn a_screen_that_cannot_take_the_terminal_starts_no_turn() {
     let mut launch = launch_for_test(snapshot, sandbox, receiver_for_test(), sender, logs);
     launch.opening = Some(Typed::Words("go".to_string()));
     let (_send, mut interruptions) = Interruptions::for_test();
-    let ran = run_screen_on(launch, &mut held, &mut interruptions, |_| {
-        Err(std::io::Error::other("no terminal"))
-    })
+    let ran = run_screen_on(
+        launch,
+        transcript_for_test(),
+        &mut held,
+        &mut interruptions,
+        |_| Err(std::io::Error::other("no terminal")),
+    )
     .await;
     assert!(ran.is_err(), "the failure is the screen's");
     let status = held.session().status().await.expect("the session answers");
@@ -1177,16 +1213,8 @@ async fn an_invocation_whose_start_is_refused_gives_its_images_and_words_back() 
                 gate: gate.clone(),
             }]])
             .await;
-        let logs = meka_host::relay::RELAY.attach_screen(8);
-        let mut screen = screen_for_test(
-            &mut held,
-            snapshot,
-            sandbox,
-            receiver_for_test(),
-            sender,
-            logs,
-        );
-        run_until_settled(&mut screen, &mut receiver, u64::MAX).await;
+        let mut screen =
+            settled_screen_for_test(&mut held, snapshot, sandbox, &mut receiver, sender).await;
         attach_a_dot(&mut screen);
         screen.composer.insert("/skill demo look");
         screen.submit().await;
@@ -1253,16 +1281,8 @@ async fn an_invocation_whose_start_is_refused_gives_its_images_and_words_back() 
 async fn an_invocation_whose_render_is_refused_gives_its_images_and_words_back() {
     let (_root, mut held, snapshot, sandbox, mut receiver, sender) =
         invoking_for_test(vec![meka_provider::mock::text_round("Answered.")]).await;
-    let logs = meka_host::relay::RELAY.attach_screen(8);
-    let mut screen = screen_for_test(
-        &mut held,
-        snapshot,
-        sandbox,
-        receiver_for_test(),
-        sender,
-        logs,
-    );
-    run_until_settled(&mut screen, &mut receiver, u64::MAX).await;
+    let mut screen =
+        settled_screen_for_test(&mut held, snapshot, sandbox, &mut receiver, sender).await;
     attach_a_dot(&mut screen);
     screen.composer.insert("/skill missing look");
     screen.submit().await;
@@ -1288,16 +1308,8 @@ async fn an_admitted_invocation_s_images_are_drawn_on_its_opening() {
     for admitted_first in [true, false] {
         let (_root, mut held, snapshot, sandbox, mut receiver, sender) =
             invoking_for_test(vec![meka_provider::mock::text_round("Looked.")]).await;
-        let logs = meka_host::relay::RELAY.attach_screen(8);
-        let mut screen = screen_for_test(
-            &mut held,
-            snapshot,
-            sandbox,
-            receiver_for_test(),
-            sender,
-            logs,
-        );
-        run_until_settled(&mut screen, &mut receiver, u64::MAX).await;
+        let mut screen =
+            settled_screen_for_test(&mut held, snapshot, sandbox, &mut receiver, sender).await;
         let picture = attach_a_dot(&mut screen);
         screen.composer.insert("/skill demo look");
         screen.submit().await;
@@ -1334,7 +1346,7 @@ async fn an_admitted_invocation_s_images_are_drawn_on_its_opening() {
         run_until_settled(&mut screen, &mut receiver, u64::MAX).await;
         assert!(
             screen
-                .launch
+                .pane
                 .transcript
                 .drawn()
                 .any(|entry| entry.item == Item::Image(picture.clone())),
@@ -1347,16 +1359,34 @@ async fn an_admitted_invocation_s_images_are_drawn_on_its_opening() {
     }
 }
 
-/// Hand the screen what reaches its channel until `done` holds of it.
+/// Hand the screen what reaches its channel until `done` holds of it, each event first given to
+/// `take`, which hands back what the screen is to take of it. Given up on after half a minute:
+/// what is waited for and never told would otherwise hold the test for good.
+async fn pump_each(
+    screen: &mut Screen<'_>,
+    receiver: &mut tokio::sync::mpsc::UnboundedReceiver<UiEvent>,
+    mut take: impl FnMut(UiEvent) -> Option<UiEvent>,
+    done: impl Fn(&Screen<'_>) -> bool,
+) {
+    tokio::time::timeout(Duration::from_secs(30), async {
+        while !done(screen) {
+            let event = receiver.recv().await.expect("the screen's channel");
+            if let Some(event) = take(event) {
+                screen.handle_ui(event);
+            }
+        }
+    })
+    .await
+    .expect("the screen was told in time");
+}
+
+/// [`pump_each`], the screen taking every event.
 async fn pump_until(
     screen: &mut Screen<'_>,
     receiver: &mut tokio::sync::mpsc::UnboundedReceiver<UiEvent>,
     done: impl Fn(&Screen<'_>) -> bool,
 ) {
-    while !done(screen) {
-        let event = receiver.recv().await.expect("the screen's channel");
-        screen.handle_ui(event);
-    }
+    pump_each(screen, receiver, Some, done).await;
 }
 
 /// A tool that asks for an approval once `go` is told, and keeps the answer it is given.
@@ -1449,16 +1479,8 @@ async fn a_press_aimed_at_the_turn_leaves_a_background_run_s_approval_unanswered
         tools,
     )
     .await;
-    let logs = meka_host::relay::RELAY.attach_screen(8);
-    let mut screen = screen_for_test(
-        &mut held,
-        snapshot,
-        sandbox,
-        receiver_for_test(),
-        sender,
-        logs,
-    );
-    run_until_settled(&mut screen, &mut receiver, u64::MAX).await;
+    let mut screen =
+        settled_screen_for_test(&mut held, snapshot, sandbox, &mut receiver, sender).await;
     // A turn that sends the background asker off, and ends with its run still to ask.
     screen.start(Typed::Words("first".to_string()));
     pump_until(&mut screen, &mut receiver, |screen| !screen.is_busy()).await;
@@ -1507,7 +1529,7 @@ async fn a_press_aimed_at_the_turn_leaves_a_background_run_s_approval_unanswered
 /// The words of every row the screen draws that `text` is in, of whatever kind.
 fn drawn_with(screen: &Screen<'_>, text: &str) -> usize {
     screen
-        .launch
+        .pane
         .transcript
         .drawn()
         .filter(|entry| format!("{:?}", entry.item).contains(text))
@@ -1522,14 +1544,10 @@ async fn run_until_settled(
     generation: u64,
 ) -> Option<UiEvent> {
     let mut kept = None;
-    while screen.is_busy() || screen.reading.is_some() {
+    while screen.is_busy() || screen.pane.is_reading() {
         match receiver.recv().await {
-            Some(
-                event @ UiEvent::Reloaded {
-                    generation: read, ..
-                },
-            ) if read == generation => {
-                kept = Some(event);
+            Some(UiEvent::Reloaded { pane, landed }) if landed.generation == generation => {
+                kept = Some(UiEvent::Reloaded { pane, landed });
             }
             Some(event) => screen.handle_ui(event),
             None => panic!("the screen's channel closed"),
@@ -1585,7 +1603,7 @@ async fn a_switch_ended_during_the_opening_read_draws_nothing_of_the_session_lef
         sender,
         logs,
     );
-    let opening = screen.history_generation;
+    let opening = screen.pane.history_generation();
     screen.take_posted(Posted::Read {
         generation,
         read: Read::Note("SAID_BY_THE_SESSION_LEFT".to_string()),
@@ -1703,15 +1721,22 @@ async fn a_followup_a_whole_read_drew_is_drawn_once_when_its_queued_comes_behind
         withdrawn_at: None,
         failure: None,
     };
-    let generation = screen.history_generation;
+    let generation = screen.pane.history_generation();
     screen.handle_ui(UiEvent::Reloaded {
-        log_end: end,
-        page: empty_page(),
-        turns: Vec::new(),
-        tasks: Vec::new(),
-        pictures: std::collections::HashMap::new(),
-        waiting: vec![item.clone()],
-        generation,
+        pane: PaneKey::Session,
+        landed: Box::new(pane::Landed {
+            generation,
+            log_end: end,
+            page: HistoryPage {
+                entries: Vec::new(),
+                more: false,
+                position: RowPosition(0),
+            },
+            turns: Vec::new(),
+            tasks: Vec::new(),
+            pictures: Some(std::collections::HashMap::new()),
+            inbox: vec![item.clone()],
+        }),
     });
     assert_eq!(drawn_with(&screen, "WAITING_WORDS"), 1, "drawn waiting");
     screen.take_posted(Posted::Queued(Box::new(item)));
@@ -3580,4 +3605,1766 @@ async fn a_removal_that_fails_whole_is_said_and_calls_the_wait_off() {
             "a wait called off: {waits}"
         );
     }
+}
+
+/// [`pump_until`], but for the history read whole for the view of a sub-agent, which is kept
+/// back in `kept_back` and not handed to the screen.
+async fn pump_without_the_history(
+    screen: &mut Screen<'_>,
+    receiver: &mut tokio::sync::mpsc::UnboundedReceiver<UiEvent>,
+    kept_back: &mut Vec<UiEvent>,
+    done: impl Fn(&Screen<'_>) -> bool,
+) {
+    let keep_back = |event| match event {
+        event @ UiEvent::Reloaded {
+            pane: PaneKey::Subagent(_),
+            ..
+        } => {
+            kept_back.push(event);
+            None
+        }
+        event => Some(event),
+    };
+    pump_each(screen, receiver, keep_back, done).await;
+}
+
+/// A reply of `words` the provider holds back until the gate handed back with it is opened.
+fn gated_reply(
+    words: &str,
+) -> (
+    tokio_util::sync::CancellationToken,
+    Vec<meka_provider::mock::MockEvent>,
+) {
+    let gate = tokio_util::sync::CancellationToken::new();
+    let mut reply = vec![meka_provider::mock::MockEvent::Hold { gate: gate.clone() }];
+    reply.extend(meka_provider::mock::text_round(words));
+    (gate, reply)
+}
+
+/// The view of a sub-agent open on `screen`.
+fn view_on<'screen>(screen: &'screen Screen<'_>) -> &'screen subagent::View {
+    match &screen.overlay {
+        Some(Overlay::Subagent(view)) => view,
+        _ => panic!("the view of a sub-agent is open"),
+    }
+}
+
+/// How many of the rows the view of a sub-agent draws hold `text`.
+fn drawn_in_view(screen: &Screen<'_>, text: &str) -> usize {
+    view_on(screen)
+        .pane
+        .transcript
+        .drawn()
+        .filter(|entry| format!("{:?}", entry.item).contains(text))
+        .count()
+}
+
+/// What the last row of the view of a sub-agent says.
+fn view_says(screen: &Screen<'_>) -> String {
+    view_on(screen)
+        .last_row(100)
+        .spans
+        .iter()
+        .map(|span| span.content.as_ref())
+        .collect()
+}
+
+/// The rounds of a session that spawns one sub-agent, given `CHILD_TASK`, whose reply
+/// `child_reply` is, and then says `PARENT_SAID`.
+fn spawning_rounds(
+    child_reply: Vec<meka_provider::mock::MockEvent>,
+) -> Vec<Vec<meka_provider::mock::MockEvent>> {
+    vec![
+        meka_agent::testing::tool_round(vec![meka_agent::testing::call(
+            "s1",
+            "agent_spawn",
+            serde_json::json!({"prompt": "CHILD_TASK"}),
+        )]),
+        child_reply,
+        meka_provider::mock::text_round("PARENT_SAID"),
+    ]
+}
+
+/// The view of a sub-agent at work shows what it has said and draws what it says next as it says
+/// it, each once, and says when it has finished; the session's own transcript goes on behind it.
+#[tokio::test]
+async fn the_view_of_a_sub_agent_at_work_draws_what_it_says_as_it_says_it() {
+    let (gate, child_reply) = gated_reply("CHILD_SAID");
+    let (_root, mut held, snapshot, sandbox, mut receiver, sender) =
+        held_scripted_for_test(false, "", spawning_rounds(child_reply), Vec::new()).await;
+    let mut screen =
+        settled_screen_for_test(&mut held, snapshot, sandbox, &mut receiver, sender).await;
+    screen.start(Typed::Words("delegate".to_string()));
+    pump_until(&mut screen, &mut receiver, |screen| {
+        !screen.children.is_empty()
+    })
+    .await;
+    let child = *screen.children.iter().next().expect("a sub-agent at work");
+    screen
+        .run_command_line(format!("/subagent show {child}"))
+        .await;
+    pump_until(&mut screen, &mut receiver, |screen| {
+        drawn_in_view(screen, "CHILD_TASK") == 1
+    })
+    .await;
+    assert!(view_says(&screen).contains(" · running"), "it runs");
+    assert_eq!(drawn_in_view(&screen, "CHILD_SAID"), 0);
+    gate.cancel();
+    pump_until(&mut screen, &mut receiver, |screen| {
+        view_says(screen).contains(" · finished")
+    })
+    .await;
+    assert_eq!(drawn_in_view(&screen, "CHILD_SAID"), 1, "as it was said");
+    assert_eq!(drawn_in_view(&screen, "CHILD_TASK"), 1);
+    pump_until(&mut screen, &mut receiver, |screen| !screen.is_busy()).await;
+    assert_eq!(
+        drawn_with(&screen, "PARENT_SAID"),
+        1,
+        "the session's transcript went on behind the view"
+    );
+    assert_eq!(drawn_with(&screen, "CHILD_TASK"), 1, "its spawn call alone");
+}
+
+/// A view opened while a call of its sub-agent runs shows the call running, and what it returns
+/// once it does: the reply that made the call was recorded before the view came, and the call
+/// is answered all the same, once. The call here spawns a sub-agent of its own, which holds its
+/// reply.
+#[tokio::test]
+async fn a_view_opened_while_a_call_runs_shows_what_the_call_returns() {
+    let (gate, nested_reply) = gated_reply("NESTED_SAID");
+    let spawns = |call: &str, task: &str| {
+        meka_agent::testing::tool_round(vec![meka_agent::testing::call(
+            call,
+            "agent_spawn",
+            serde_json::json!({"prompt": task}),
+        )])
+    };
+    let provider = std::sync::Arc::new(meka_provider::mock::MockProvider::from_rounds(vec![
+        spawns("s1", "CHILD_TASK"),
+        spawns("s2", "NESTED_TASK"),
+        nested_reply,
+        meka_provider::mock::text_round("CHILD_SAID"),
+        meka_provider::mock::text_round("PARENT_SAID"),
+    ]));
+    let (_root, mut held, snapshot, sandbox, mut receiver, sender) = held_answered_for_test(
+        false,
+        "",
+        std::sync::Arc::clone(&provider) as std::sync::Arc<dyn meka_provider::Provider>,
+        Vec::new(),
+    )
+    .await;
+    let mut screen =
+        settled_screen_for_test(&mut held, snapshot, sandbox, &mut receiver, sender).await;
+    screen.start(Typed::Words("delegate".to_string()));
+    tokio::time::timeout(Duration::from_secs(30), provider.streams_reach(3))
+        .await
+        .expect("the sub-agent's own sub-agent is asked for its reply");
+    let session = screen.held.session().id().expect("a stored session");
+    let listed = subagent::listed(screen.held.runtime(), session)
+        .await
+        .expect("listed");
+    let child = listed
+        .iter()
+        .find(|subagent| subagent.depth == 0)
+        .expect("the session's sub-agent")
+        .id;
+    screen
+        .run_command_line(format!("/subagent show {child}"))
+        .await;
+    // The call as the view draws it, each time it does: whether it runs, and what it returned.
+    let spawn_calls = |screen: &Screen<'_>| -> Vec<(crate::model::ToolState, Option<String>)> {
+        view_on(screen)
+            .pane
+            .transcript
+            .drawn()
+            .filter_map(|entry| match &entry.item {
+                Item::ToolCall {
+                    name,
+                    state,
+                    result,
+                    ..
+                } if name == "agent_spawn" => Some((*state, result.clone())),
+                _ => None,
+            })
+            .collect()
+    };
+    pump_until(&mut screen, &mut receiver, |screen| {
+        drawn_in_view(screen, "CHILD_TASK") == 1 && !view_on(screen).pane.is_reading()
+    })
+    .await;
+    assert_eq!(spawn_calls(&screen), [(
+        crate::model::ToolState::Running,
+        None
+    )]);
+    gate.cancel();
+    pump_until(&mut screen, &mut receiver, |screen| {
+        view_says(screen).contains(" · finished")
+    })
+    .await;
+    let drawn = spawn_calls(&screen);
+    let [(crate::model::ToolState::Done { is_error: false }, Some(returned))] = drawn.as_slice()
+    else {
+        panic!("the call, answered once: {drawn:?}");
+    };
+    assert!(returned.contains("NESTED_SAID"), "{returned}");
+    assert_eq!(drawn_in_view(&screen, "CHILD_SAID"), 1);
+    assert_eq!(drawn_in_view(&screen, "CHILD_TASK"), 1);
+    pump_until(&mut screen, &mut receiver, |screen| !screen.is_busy()).await;
+}
+
+/// A provider that answers from `first` until a test hands it `then`: for rounds a test can
+/// script only once it has seen what the first made, as a call that names a sub-agent by its id.
+struct ScriptedInTwo {
+    first: meka_provider::mock::MockProvider,
+    then: std::sync::OnceLock<meka_provider::mock::MockProvider>,
+}
+
+impl ScriptedInTwo {
+    fn now(&self) -> &meka_provider::mock::MockProvider {
+        self.then.get().unwrap_or(&self.first)
+    }
+}
+
+#[async_trait::async_trait]
+impl meka_provider::Provider for ScriptedInTwo {
+    async fn complete(
+        &self,
+        request: meka_provider::CompletionRequest<'_>,
+        cancellation: tokio_util::sync::CancellationToken,
+    ) -> meka_base::error::Result<meka_provider::Completion> {
+        self.now().complete(request, cancellation).await
+    }
+
+    async fn stream(
+        &self,
+        request: meka_provider::CompletionRequest<'_>,
+        event_sender: tokio::sync::mpsc::Sender<meka_provider::StreamEvent>,
+        cancellation: tokio_util::sync::CancellationToken,
+    ) -> meka_base::error::Result<()> {
+        self.now().stream(request, event_sender, cancellation).await
+    }
+}
+
+/// The view of a sub-agent that has finished follows it when its parent sends it more work: what
+/// it said before is read again from its history, once, and what it says now is drawn as it says
+/// it.
+#[tokio::test]
+async fn the_view_of_a_finished_sub_agent_follows_it_when_it_is_sent_more_work() {
+    let provider = std::sync::Arc::new(ScriptedInTwo {
+        first: meka_provider::mock::MockProvider::from_rounds(spawning_rounds(
+            meka_provider::mock::text_round("FIRST_RUN"),
+        )),
+        then: std::sync::OnceLock::new(),
+    });
+    let (_root, mut held, snapshot, sandbox, mut receiver, sender) = held_answered_for_test(
+        false,
+        "",
+        std::sync::Arc::clone(&provider) as std::sync::Arc<dyn meka_provider::Provider>,
+        Vec::new(),
+    )
+    .await;
+    let mut screen =
+        settled_screen_for_test(&mut held, snapshot, sandbox, &mut receiver, sender).await;
+    screen.start(Typed::Words("delegate".to_string()));
+    pump_until(&mut screen, &mut receiver, |screen| {
+        drawn_with(screen, "PARENT_SAID") == 1 && !screen.is_busy()
+    })
+    .await;
+    let session = screen.held.session().id().expect("a stored session");
+    let listed = subagent::listed(screen.held.runtime(), session)
+        .await
+        .expect("listed");
+    let [child] = listed.as_slice() else {
+        panic!("one sub-agent: {listed:?}");
+    };
+    assert!(!child.running, "it has finished");
+    screen
+        .run_command_line(format!("/subagent show {}", child.id))
+        .await;
+    pump_until(&mut screen, &mut receiver, |screen| {
+        drawn_in_view(screen, "FIRST_RUN") == 1
+    })
+    .await;
+    assert!(view_says(&screen).contains(" · finished"));
+    // Its parent sends it more work, which it holds its answer to.
+    let (gate, second_run) = gated_reply("SECOND_RUN");
+    let more = meka_provider::mock::MockProvider::from_rounds(vec![
+        meka_agent::testing::tool_round(vec![meka_agent::testing::call(
+            "f1",
+            "agent_followup",
+            serde_json::json!({"id": child.id.to_string(), "prompt": "MORE_WORK"}),
+        )]),
+        second_run,
+        meka_provider::mock::text_round("PARENT_DONE"),
+    ]);
+    assert!(provider.then.set(more).is_ok());
+    screen.start(Typed::Words("send it more".to_string()));
+    pump_until(&mut screen, &mut receiver, |screen| {
+        view_says(screen).contains(" · running") && drawn_in_view(screen, "MORE_WORK") == 1
+    })
+    .await;
+    assert_eq!(drawn_in_view(&screen, "FIRST_RUN"), 1, "read again, once");
+    assert_eq!(drawn_in_view(&screen, "CHILD_TASK"), 1);
+    assert_eq!(drawn_in_view(&screen, "SECOND_RUN"), 0);
+    gate.cancel();
+    pump_until(&mut screen, &mut receiver, |screen| {
+        drawn_in_view(screen, "SECOND_RUN") == 1 && view_says(screen).contains(" · finished")
+    })
+    .await;
+    assert_eq!(drawn_in_view(&screen, "FIRST_RUN"), 1);
+    assert_eq!(drawn_in_view(&screen, "MORE_WORK"), 1);
+    pump_until(&mut screen, &mut receiver, |screen| !screen.is_busy()).await;
+}
+
+/// What a view was told of a run that has ended is not drawn over the next run: the run's words
+/// are held behind the read of its history, which is still on its way when the sub-agent is sent
+/// more work, and the history read for the new run holds them already.
+#[tokio::test]
+async fn what_a_view_was_told_of_a_run_that_ended_is_not_drawn_over_the_next_run() {
+    let (first_gate, first_run) = gated_reply("FIRST_RUN");
+    let provider = std::sync::Arc::new(ScriptedInTwo {
+        first: meka_provider::mock::MockProvider::from_rounds(spawning_rounds(first_run)),
+        then: std::sync::OnceLock::new(),
+    });
+    let (_root, mut held, snapshot, sandbox, mut receiver, sender) = held_answered_for_test(
+        false,
+        "",
+        std::sync::Arc::clone(&provider) as std::sync::Arc<dyn meka_provider::Provider>,
+        Vec::new(),
+    )
+    .await;
+    let mut screen =
+        settled_screen_for_test(&mut held, snapshot, sandbox, &mut receiver, sender).await;
+    let (child, mut kept_back) =
+        view_with_its_first_read_kept_back(&mut screen, &mut receiver, &provider.first).await;
+    first_gate.cancel();
+    pump_without_the_history(&mut screen, &mut receiver, &mut kept_back, |screen| {
+        view_says(screen).contains(" · finished") && !screen.is_busy()
+    })
+    .await;
+    assert_eq!(
+        drawn_in_view(&screen, "FIRST_RUN"),
+        0,
+        "held behind the read"
+    );
+    let more = meka_provider::mock::MockProvider::from_rounds(vec![
+        meka_agent::testing::tool_round(vec![meka_agent::testing::call(
+            "f1",
+            "agent_followup",
+            serde_json::json!({"id": child.to_string(), "prompt": "MORE_WORK"}),
+        )]),
+        meka_provider::mock::text_round("SECOND_RUN"),
+        meka_provider::mock::text_round("PARENT_DONE"),
+    ]);
+    assert!(provider.then.set(more).is_ok());
+    screen.start(Typed::Words("send it more".to_string()));
+    pump_without_the_history(&mut screen, &mut receiver, &mut kept_back, |screen| {
+        view_says(screen).contains(" · running")
+    })
+    .await;
+    // The reads land now, the one for the run that ended first.
+    for event in kept_back.drain(..) {
+        screen.handle_ui(event);
+    }
+    pump_until(&mut screen, &mut receiver, |screen| {
+        drawn_in_view(screen, "SECOND_RUN") == 1
+            && view_says(screen).contains(" · finished")
+            && !screen.is_busy()
+    })
+    .await;
+    assert_eq!(drawn_in_view(&screen, "FIRST_RUN"), 1, "from its history");
+    assert_eq!(drawn_in_view(&screen, "CHILD_TASK"), 1);
+    assert_eq!(drawn_in_view(&screen, "MORE_WORK"), 1);
+}
+
+/// A turn that ends while the history read for the view is on its way is closed once: the
+/// snapshot the view attached with holds the turn in flight, the record read behind it says it
+/// has ended, and the stream goes on to say so.
+#[tokio::test]
+async fn a_turn_that_ends_behind_the_read_of_its_history_is_closed_once() {
+    let (gate, child_reply) = gated_reply("CHILD_SAID");
+    let provider = std::sync::Arc::new(meka_provider::mock::MockProvider::from_rounds(
+        spawning_rounds(child_reply),
+    ));
+    let (_root, mut held, snapshot, sandbox, mut receiver, sender) = held_answered_for_test(
+        false,
+        "",
+        std::sync::Arc::clone(&provider) as std::sync::Arc<dyn meka_provider::Provider>,
+        Vec::new(),
+    )
+    .await;
+    let logs = meka_host::relay::RELAY.attach_screen(8);
+    // A transcript that closes each turn with a row, as the default configuration's does.
+    let mut screen = Screen::new(
+        launch_for_test(snapshot, sandbox, receiver_for_test(), sender, logs),
+        Transcript::new(super::super::model::Settings {
+            turn_end_summary: meka_base::config::TurnEndFact::DEFAULT_SUMMARY.to_vec(),
+            ..transcript_for_test().settings().clone()
+        }),
+        &mut held,
+    );
+    run_until_settled(&mut screen, &mut receiver, u64::MAX).await;
+    screen.start(Typed::Words("delegate".to_string()));
+    // The sub-agent has asked for its reply, so its turn is in flight with its task on record.
+    provider.streams_reach(2).await;
+    pump_until(&mut screen, &mut receiver, |screen| {
+        !screen.children.is_empty()
+    })
+    .await;
+    let child = *screen.children.iter().next().expect("a sub-agent at work");
+    screen
+        .run_command_line(format!("/subagent show {child}"))
+        .await;
+    // What the watch tells is handed to the screen, and kept to be told again.
+    let mut attached = None;
+    let mut told_since = Vec::new();
+    let keeping = |event: UiEvent| {
+        match &event {
+            UiEvent::Subagent {
+                told: subagent::Told::Attached(snapshot),
+                ..
+            } => attached = Some(snapshot.clone()),
+            UiEvent::Subagent {
+                told: subagent::Told::Event(event),
+                ..
+            } => told_since.push(std::sync::Arc::clone(event)),
+            _ => {}
+        }
+        if attached.is_some() && told_since.is_empty() {
+            // The view has attached, and the sub-agent goes on to end.
+            gate.cancel();
+        }
+        Some(event)
+    };
+    pump_each(&mut screen, &mut receiver, keeping, |screen| {
+        view_says(screen).contains(" · finished") && !screen.is_busy()
+    })
+    .await;
+    let ends = |screen: &Screen<'_>| drawn_in_view(screen, "TurnEnd(");
+    assert_eq!(ends(&screen), 1, "as it ran");
+    // The same attach, read now that the turn has ended, then what the stream told behind it.
+    let view = view_on(&screen).number();
+    let attached = attached.expect("the view attached");
+    assert!(
+        attached.turn.is_some(),
+        "the snapshot holds the turn in flight"
+    );
+    screen.handle_ui(UiEvent::Subagent {
+        view,
+        told: subagent::Told::Attached(attached.clone()),
+    });
+    pump_until(&mut screen, &mut receiver, |screen| {
+        !view_on(screen).pane.is_reading()
+    })
+    .await;
+    for event in &told_since {
+        screen.handle_ui(UiEvent::Subagent {
+            view,
+            told: subagent::Told::Event(std::sync::Arc::clone(event)),
+        });
+    }
+    assert_eq!(ends(&screen), 1, "closed once");
+    assert_eq!(drawn_in_view(&screen, "CHILD_SAID"), 1);
+    assert_eq!(drawn_in_view(&screen, "CHILD_TASK"), 1);
+    // And once when its history is read again behind it: rows the stream left unsaid are told
+    // just ahead of the turn's end, which then waits behind the read they ask for.
+    screen.handle_ui(UiEvent::Subagent {
+        view,
+        told: subagent::Told::Attached(attached.clone()),
+    });
+    pump_until(&mut screen, &mut receiver, |screen| {
+        !view_on(screen).pane.is_reading()
+    })
+    .await;
+    for event in &told_since {
+        if matches!(&**event, SessionEvent::Turn(TurnEvent::Ended(_))) {
+            screen.handle_ui(UiEvent::Subagent {
+                view,
+                told: subagent::Told::Event(std::sync::Arc::new(SessionEvent::HistoryChanged {
+                    position: attached.position,
+                    because: HistoryChange::Unread,
+                })),
+            });
+            assert!(view_on(&screen).pane.is_reading(), "read again");
+        }
+        screen.handle_ui(UiEvent::Subagent {
+            view,
+            told: subagent::Told::Event(std::sync::Arc::clone(event)),
+        });
+    }
+    pump_until(&mut screen, &mut receiver, |screen| {
+        !view_on(screen).pane.is_reading()
+    })
+    .await;
+    assert_eq!(ends(&screen), 1, "closed once behind a read again");
+    assert_eq!(drawn_in_view(&screen, "CHILD_SAID"), 1);
+}
+
+/// A key pressed as a question opens is judged by what the question took the place of. Over the
+/// bare composer with nothing running, Esc and Ctrl+C wait as Enter does. While a `!command`
+/// runs and no turn does, Ctrl+C over the composer passes, and kills the command and leaves the
+/// question, above which the working row says a wait and offers no key; Esc waits. While a turn
+/// runs, Ctrl+C over the composer stops it, and passes; over the completion list it would only
+/// have closed the list, so it waits.
+#[tokio::test]
+async fn a_key_pressed_as_a_question_opens_is_held_unless_it_stops_what_it_was_aimed_at() {
+    let (gate, reply) = gated_reply("SAID");
+    let (_root, mut held, snapshot, sandbox, mut receiver, sender) =
+        held_scripted_for_test(true, "", vec![reply], Vec::new()).await;
+    let mut screen =
+        settled_screen_for_test(&mut held, snapshot, sandbox, &mut receiver, sender).await;
+    let asked = || {
+        Question::Approval(ApprovalRequest {
+            tool_name: "file_write".to_string(),
+            input: serde_json::json!({"path": "notes.txt"}),
+            subagent_id: None,
+            prompt: PromptId(Uuid::new_v4()),
+            turn: None,
+        })
+    };
+    let none = crossterm::event::KeyModifiers::NONE;
+    let esc = KeyEvent::new(KeyCode::Esc, none);
+    let enter = KeyEvent::new(KeyCode::Enter, none);
+    let ctrl_c = KeyEvent::new(KeyCode::Char('c'), crossterm::event::KeyModifiers::CONTROL);
+    let holds = |screen: &Screen<'_>, key: KeyEvent| {
+        let focus = screen.focus();
+        let action = action_for(&key, focus, screen.composer_state());
+        screen.question_holds(&key, focus, action)
+    };
+    screen.ask(asked());
+    for key in [esc, ctrl_c, enter] {
+        assert!(holds(&screen, key), "nothing runs: {key:?}");
+    }
+    screen.close_overlay();
+
+    screen.shell = Some(ShellRun {
+        id: 0,
+        started: Instant::now(),
+        stop: tokio_util::sync::CancellationToken::new(),
+        pid: None,
+        ended: false,
+    });
+    screen.ask(asked());
+    assert!(holds(&screen, esc), "Esc would deny, not stop the command");
+    assert!(!holds(&screen, ctrl_c), "Ctrl+C stops the command");
+    assert_eq!(
+        screen.working_row().map(|(activity, _)| activity),
+        Some(view::Activity::Waiting),
+        "Esc is not offered as the stop over a question it would answer"
+    );
+    screen.interrupt();
+    assert!(screen.shell.is_none(), "the command is killed");
+    assert!(screen.overlay_is_question(), "and the question stays");
+    screen.close_overlay();
+
+    screen.start(Typed::Words("go".to_string()));
+    pump_until(&mut screen, &mut receiver, |screen| {
+        screen.pane.transcript.turn_running()
+    })
+    .await;
+    screen.ask(asked());
+    assert!(!holds(&screen, ctrl_c), "Ctrl+C stops the turn");
+    assert!(holds(&screen, esc));
+    screen.close_overlay();
+    screen
+        .composer
+        .edit(KeyEvent::new(KeyCode::Char('/'), none));
+    screen.suggest();
+    assert_eq!(screen.focus(), Focus::Completion);
+    screen.ask(asked());
+    assert!(
+        holds(&screen, ctrl_c),
+        "over the completion list, Ctrl+C was to close the list and leave the turn"
+    );
+    screen.close_overlay();
+    gate.cancel();
+    pump_until(&mut screen, &mut receiver, |screen| !screen.is_busy()).await;
+}
+
+/// What a sub-agent's inbox holds is told to its view once, whenever it changes: words steered in
+/// while it runs by the run's own stream, and not again from the process's once the run has
+/// ended; words left for it after that as they are left. One run is attached to once. The watch
+/// hears its own sub-agent alone: words left for another are not drawn, and another's removal
+/// leaves the view open.
+#[tokio::test]
+async fn the_watch_tells_each_change_of_a_sub_agent_s_inbox_once() {
+    let (gate, child_reply) = gated_reply("CHILD_SAID");
+    let provider = std::sync::Arc::new(ScriptedInTwo {
+        first: meka_provider::mock::MockProvider::from_rounds(vec![
+            meka_agent::testing::tool_round(vec![meka_agent::testing::call(
+                "s1",
+                "agent_spawn",
+                serde_json::json!({"prompt": "CHILD_TASK", "background": true}),
+            )]),
+            meka_provider::mock::text_round("PARENT_SAID"),
+            child_reply,
+        ]),
+        then: std::sync::OnceLock::new(),
+    });
+    let (_root, mut held, snapshot, sandbox, mut receiver, sender) = held_answered_for_test(
+        false,
+        "\n[background]\nenabled = true\n",
+        std::sync::Arc::clone(&provider) as std::sync::Arc<dyn meka_provider::Provider>,
+        Vec::new(),
+    )
+    .await;
+    // The sub-agent's call waits before it sends its turn, so the session's own next round is
+    // asked for ahead of the sub-agent's first.
+    let turn = std::sync::Arc::new(meka_runtime::tree::Held::default());
+    held.runtime()
+        .hold_children_for_test(meka_runtime::tree::ChildHolds {
+            turn: Some(std::sync::Arc::clone(&turn)),
+            ..Default::default()
+        });
+    let mut screen =
+        settled_screen_for_test(&mut held, snapshot, sandbox, &mut receiver, sender).await;
+    screen.start(Typed::Words("delegate".to_string()));
+    pump_until(&mut screen, &mut receiver, |screen| {
+        drawn_with(screen, "PARENT_SAID") == 1 && !screen.is_busy()
+    })
+    .await;
+    turn.open.notify_one();
+    tokio::time::timeout(Duration::from_secs(30), provider.first.streams_reach(3))
+        .await
+        .expect("the sub-agent is asked for its reply");
+    let child = *screen.children.iter().next().expect("a sub-agent at work");
+    // Two more of the session's sub-agents, neither the one on view: one to leave words for,
+    // one to remove.
+    let session = screen.held.session().id().expect("a stored session");
+    let store = screen.held.runtime().store_for_test();
+    let beside = crate::tests::stored_subagent(&store, session, "BESIDE_TASK").await;
+    let removed = crate::tests::stored_subagent(&store, session, "REMOVED_TASK").await;
+    let steer = |call: &str, to: Uuid, message: &str| {
+        meka_agent::testing::tool_round(vec![meka_agent::testing::call(
+            call,
+            "agent_steer",
+            serde_json::json!({"id": to.to_string(), "message": message}),
+        )])
+    };
+    let more = meka_provider::mock::MockProvider::from_rounds(vec![
+        steer("s2", child, "STEERED_WORDS"),
+        meka_provider::mock::text_round("PARENT_STEERED"),
+        // The sub-agent's, once it has read what was steered in.
+        meka_provider::mock::text_round("CHILD_READ_IT"),
+        // The session's, told that its sub-agent has finished.
+        meka_provider::mock::text_round("PARENT_HEARD"),
+        steer("s3", beside, "WORDS_FOR_ANOTHER"),
+        steer("s4", child, "LATER_WORDS"),
+        meka_provider::mock::text_round("PARENT_LEFT_MORE"),
+    ]);
+    assert!(provider.then.set(more).is_ok());
+    screen
+        .run_command_line(format!("/subagent show {child}"))
+        .await;
+    // What the watch tells of the words steered in, and how often it attaches.
+    let mut told_of_the_steered = Vec::new();
+    let mut attached = 0;
+    let mut counting = |event: UiEvent| {
+        match &event {
+            UiEvent::Subagent {
+                told: subagent::Told::Attached(_),
+                ..
+            } => attached += 1,
+            UiEvent::Subagent {
+                told: subagent::Told::Event(told),
+                ..
+            } => {
+                if let SessionEvent::Inbox(change) = &**told
+                    && change.item.body.contains("STEERED_WORDS")
+                {
+                    told_of_the_steered.push(change.item.state());
+                }
+            }
+            _ => {}
+        }
+        Some(event)
+    };
+    let mut follow = async |screen: &mut Screen<'_>, done: &dyn Fn(&Screen<'_>) -> bool| {
+        pump_each(screen, &mut receiver, &mut counting, done).await;
+    };
+    follow(&mut screen, &|screen| {
+        drawn_in_view(screen, "CHILD_TASK") == 1
+    })
+    .await;
+    screen.start(Typed::Words("steer it".to_string()));
+    follow(&mut screen, &|screen| {
+        drawn_with(screen, "PARENT_STEERED") == 1 && !screen.is_busy()
+    })
+    .await;
+    gate.cancel();
+    follow(&mut screen, &|screen| {
+        view_says(screen).contains(" · finished")
+            && drawn_with(screen, "PARENT_HEARD") == 1
+            && !screen.is_busy()
+    })
+    .await;
+    // What becomes of another session is none of the view's: one removed does not take the
+    // view with it, and words left for another are not drawn in it.
+    screen
+        .held
+        .runtime()
+        .catalog()
+        .delete(removed)
+        .await
+        .expect("another sub-agent is removed");
+    // Words left now are told behind everything the watch held of the run.
+    screen.start(Typed::Words("leave it a word".to_string()));
+    follow(&mut screen, &|screen| {
+        drawn_in_view(screen, "LATER_WORDS") == 1 && !screen.is_busy()
+    })
+    .await;
+    assert_eq!(drawn_in_view(&screen, "WORDS_FOR_ANOTHER"), 0);
+    assert_eq!(
+        told_of_the_steered,
+        [
+            meka_base::inbox::InboxState::Pending,
+            meka_base::inbox::InboxState::Appended,
+            meka_base::inbox::InboxState::Delivered
+        ],
+        "as they arrived, as they were read and as the turn that read them ended, each once"
+    );
+    assert_eq!(attached, 1, "one run, attached to once");
+    assert_eq!(drawn_in_view(&screen, "STEERED_WORDS"), 1);
+    assert_eq!(drawn_in_view(&screen, "CHILD_READ_IT"), 1);
+}
+
+/// Have `screen`'s session delegate, and open the view of its sub-agent once that sub-agent has
+/// asked `provider` for its reply, so that its task is on record and the view's first read has a
+/// page to bring. That read is kept back: handed back with the sub-agent, as
+/// [`pump_without_the_history`] keeps it.
+async fn view_with_its_first_read_kept_back(
+    screen: &mut Screen<'_>,
+    receiver: &mut tokio::sync::mpsc::UnboundedReceiver<UiEvent>,
+    provider: &meka_provider::mock::MockProvider,
+) -> (Uuid, Vec<UiEvent>) {
+    screen.start(Typed::Words("delegate".to_string()));
+    tokio::time::timeout(Duration::from_secs(30), provider.streams_reach(2))
+        .await
+        .expect("the sub-agent is asked for its reply");
+    pump_until(screen, receiver, |screen| !screen.children.is_empty()).await;
+    let child = *screen.children.iter().next().expect("a sub-agent at work");
+    screen
+        .run_command_line(format!("/subagent show {child}"))
+        .await;
+    let mut kept_back = Vec::new();
+    pump_without_the_history(screen, receiver, &mut kept_back, |screen| {
+        view_on(screen).pane.is_reading()
+    })
+    .await;
+    (child, kept_back)
+}
+
+/// Bring `screen`, on a session scripted to delegate ([`spawning_rounds`]) with its sub-agent's
+/// reply behind `gate`, to the view of that sub-agent as its session is held where it begins to
+/// close: the gate opened, its turn has ended, its stream is still open, and nothing more is told
+/// on it. The sub-agent, and the hold, which lets its session go once told to.
+async fn view_a_sub_agent_held_closing(
+    screen: &mut Screen<'_>,
+    receiver: &mut tokio::sync::mpsc::UnboundedReceiver<UiEvent>,
+    gate: &tokio_util::sync::CancellationToken,
+) -> (Uuid, std::sync::Arc<meka_runtime::tree::Held>) {
+    let closing = std::sync::Arc::new(meka_runtime::tree::Held::default());
+    screen
+        .held
+        .runtime()
+        .hold_children_for_test(meka_runtime::tree::ChildHolds {
+            closing: Some(std::sync::Arc::clone(&closing)),
+            ..Default::default()
+        });
+    screen.start(Typed::Words("delegate".to_string()));
+    pump_until(screen, receiver, |screen| !screen.children.is_empty()).await;
+    let child = *screen.children.iter().next().expect("a sub-agent at work");
+    screen
+        .run_command_line(format!("/subagent show {child}"))
+        .await;
+    pump_until(screen, receiver, |screen| {
+        drawn_in_view(screen, "CHILD_TASK") == 1 && !view_on(screen).pane.is_reading()
+    })
+    .await;
+    gate.cancel();
+    tokio::time::timeout(Duration::from_secs(30), closing.reached.notified())
+        .await
+        .expect("the sub-agent's session begins to close");
+    (child, closing)
+}
+
+/// Words left for a sub-agent that no stream told its view, written as its run ended, are drawn
+/// waiting once the run has: the watch says what waits each time it finds the sub-agent not
+/// running. A run that ended with everything handed over reads nothing of its history again.
+#[tokio::test]
+async fn a_view_draws_the_words_left_as_its_sub_agent_s_run_ended() {
+    let (gate, child_reply) = gated_reply("CHILD_SAID");
+    let (_root, mut held, snapshot, sandbox, mut receiver, sender) =
+        held_scripted_for_test(false, "", spawning_rounds(child_reply), Vec::new()).await;
+    let mut screen =
+        settled_screen_for_test(&mut held, snapshot, sandbox, &mut receiver, sender).await;
+    let (child, closing) = view_a_sub_agent_held_closing(&mut screen, &mut receiver, &gate).await;
+    let left =
+        meka_store::inbox::NewInboxItem::from_parts(child, InboxClass::Steer, None, "LEFT_UNHEARD")
+            .expect("an item");
+    screen
+        .held
+        .runtime()
+        .store_for_test()
+        .inbox_store()
+        .enqueue(left)
+        .await
+        .expect("left in its inbox");
+    let read = view_on(&screen).pane.history_generation();
+    closing.open.notify_one();
+    pump_until(&mut screen, &mut receiver, |screen| {
+        drawn_in_view(screen, "LEFT_UNHEARD") == 1 && view_says(screen).contains(" · finished")
+    })
+    .await;
+    pump_until(&mut screen, &mut receiver, |screen| !screen.is_busy()).await;
+    assert_eq!(drawn_in_view(&screen, "LEFT_UNHEARD"), 1, "drawn once");
+    assert_eq!(
+        view_on(&screen).pane.history_generation(),
+        read,
+        "its history is not read again"
+    );
+    assert_eq!(drawn_in_view(&screen, "CHILD_SAID"), 1);
+}
+
+/// A run that ends on a row history leaves out, a failure while the sub-agent reasoned, whose
+/// cut reply a repair follows, has handed its view everything: the view reads nothing again, so
+/// what it drew stays, the failure's own reason among it, which no record keeps. A view opened
+/// on that sub-agent afterwards holds its log to the end too, and reads nothing again when the
+/// sub-agent is found not running once more.
+#[tokio::test]
+async fn a_run_that_ends_on_a_row_history_leaves_out_is_not_read_again() {
+    let gate = tokio_util::sync::CancellationToken::new();
+    let child_reply = vec![
+        meka_provider::mock::MockEvent::Hold { gate: gate.clone() },
+        meka_provider::mock::MockEvent::ThinkingDelta {
+            text: "CHILD_THOUGHT".to_string(),
+        },
+        meka_provider::mock::MockEvent::Fail {
+            message: "REASON_IT_FAILED".to_string(),
+        },
+    ];
+    let (_root, mut held, snapshot, sandbox, mut receiver, sender) =
+        held_scripted_for_test(false, "", spawning_rounds(child_reply), Vec::new()).await;
+    let mut screen =
+        settled_screen_for_test(&mut held, snapshot, sandbox, &mut receiver, sender).await;
+    let (child, closing) = view_a_sub_agent_held_closing(&mut screen, &mut receiver, &gate).await;
+    let read = view_on(&screen).pane.history_generation();
+    closing.open.notify_one();
+    pump_until(&mut screen, &mut receiver, |screen| {
+        view_says(screen).contains(" · finished") && !screen.is_busy()
+    })
+    .await;
+    assert_eq!(
+        view_on(&screen).pane.history_generation(),
+        read,
+        "its history is not read again"
+    );
+    assert_eq!(drawn_in_view(&screen, "REASON_IT_FAILED"), 1);
+
+    screen.close_overlay();
+    screen
+        .run_command_line(format!("/subagent show {child}"))
+        .await;
+    pump_until(&mut screen, &mut receiver, |screen| {
+        drawn_in_view(screen, "CHILD_TASK") == 1 && !view_on(screen).pane.is_reading()
+    })
+    .await;
+    let read = view_on(&screen).pane.history_generation();
+    let log_end = screen
+        .held
+        .runtime()
+        .store_for_test()
+        .last_log_row(child)
+        .await
+        .expect("the log's end");
+    let view = view_on(&screen).number();
+    screen.handle_ui(UiEvent::Subagent {
+        view,
+        told: subagent::Told::Idle { log_end },
+    });
+    assert_eq!(
+        view_on(&screen).pane.history_generation(),
+        read,
+        "found not running again, it reads nothing again"
+    );
+}
+
+/// A run that fails while the history read for its view is still on its way keeps what it told:
+/// the view takes it once that read lands, the failure's reason with it, and reads nothing in
+/// its place, since no record holds a run's own words.
+#[tokio::test]
+async fn a_run_that_ends_behind_the_first_read_of_its_view_keeps_what_it_told() {
+    let gate = tokio_util::sync::CancellationToken::new();
+    let child_reply = vec![
+        meka_provider::mock::MockEvent::Hold { gate: gate.clone() },
+        meka_provider::mock::MockEvent::Fail {
+            message: "REASON_IT_FAILED".to_string(),
+        },
+    ];
+    let provider = std::sync::Arc::new(meka_provider::mock::MockProvider::from_rounds(
+        spawning_rounds(child_reply),
+    ));
+    let (_root, mut held, snapshot, sandbox, mut receiver, sender) = held_answered_for_test(
+        false,
+        "",
+        std::sync::Arc::clone(&provider) as std::sync::Arc<dyn meka_provider::Provider>,
+        Vec::new(),
+    )
+    .await;
+    let mut screen =
+        settled_screen_for_test(&mut held, snapshot, sandbox, &mut receiver, sender).await;
+    let (_, mut kept_back) =
+        view_with_its_first_read_kept_back(&mut screen, &mut receiver, &provider).await;
+    gate.cancel();
+    pump_without_the_history(&mut screen, &mut receiver, &mut kept_back, |screen| {
+        view_says(screen).contains(" · finished") && !screen.is_busy()
+    })
+    .await;
+    assert_eq!(kept_back.len(), 1, "one read, and none in its place");
+    for event in kept_back.drain(..) {
+        screen.handle_ui(event);
+    }
+    assert!(!view_on(&screen).pane.is_reading());
+    assert_eq!(drawn_in_view(&screen, "REASON_IT_FAILED"), 1);
+    assert_eq!(drawn_in_view(&screen, "CHILD_TASK"), 1);
+}
+
+/// A view found behind its sub-agent's log while a read of its history is still on its way is
+/// held against the log once that read has landed, and reads what is recorded again then: the
+/// row no stream handed it is drawn, and what the run said is drawn once.
+#[tokio::test]
+async fn a_view_behind_its_log_reads_again_once_the_read_on_its_way_lands() {
+    let (gate, child_reply) = gated_reply("CHILD_SAID");
+    let provider = std::sync::Arc::new(meka_provider::mock::MockProvider::from_rounds(
+        spawning_rounds(child_reply),
+    ));
+    let (_root, mut held, snapshot, sandbox, mut receiver, sender) = held_answered_for_test(
+        false,
+        "",
+        std::sync::Arc::clone(&provider) as std::sync::Arc<dyn meka_provider::Provider>,
+        Vec::new(),
+    )
+    .await;
+    let closing = std::sync::Arc::new(meka_runtime::tree::Held::default());
+    held.runtime()
+        .hold_children_for_test(meka_runtime::tree::ChildHolds {
+            closing: Some(std::sync::Arc::clone(&closing)),
+            ..Default::default()
+        });
+    let mut screen =
+        settled_screen_for_test(&mut held, snapshot, sandbox, &mut receiver, sender).await;
+    let (child, mut kept_back) =
+        view_with_its_first_read_kept_back(&mut screen, &mut receiver, &provider).await;
+    gate.cancel();
+    tokio::time::timeout(Duration::from_secs(30), closing.reached.notified())
+        .await
+        .expect("the sub-agent's session begins to close");
+    // A row in its log that no stream tells of.
+    screen
+        .held
+        .runtime()
+        .store_for_test()
+        .save_event_marking_inbox(
+            child,
+            &meka_base::conversation::Event::Append(meka_base::conversation::Message::user(
+                "UNSEEN_ROW",
+            )),
+            &[],
+            None,
+        )
+        .await
+        .expect("a row is written");
+    closing.open.notify_one();
+    pump_without_the_history(&mut screen, &mut receiver, &mut kept_back, |screen| {
+        view_says(screen).contains(" · finished") && !screen.is_busy()
+    })
+    .await;
+    assert_eq!(
+        kept_back.len(),
+        1,
+        "nothing is read while a read is on its way"
+    );
+    for event in kept_back.drain(..) {
+        screen.handle_ui(event);
+    }
+    pump_until(&mut screen, &mut receiver, |screen| {
+        drawn_in_view(screen, "UNSEEN_ROW") == 1 && !view_on(screen).pane.is_reading()
+    })
+    .await;
+    for drawn_once in ["UNSEEN_ROW", "CHILD_SAID", "CHILD_TASK"] {
+        assert_eq!(drawn_in_view(&screen, drawn_once), 1, "{drawn_once}");
+    }
+}
+
+/// What the watch tells of a sub-agent that was removed takes its view with it, and so does the
+/// removal itself, told while the sub-agent does not run. What was selected in the view goes
+/// with the view: nothing of it is lit on the session's transcript.
+#[tokio::test]
+async fn a_sub_agent_that_is_removed_takes_its_view_with_it() {
+    let (_root, mut held, snapshot, sandbox, mut receiver, sender) = held_on_for_test(true).await;
+    let session = held.session().id().expect("a stored session");
+    let store = held.runtime().store_for_test();
+    let child = crate::tests::stored_subagent(&store, session, "CHILD_TASK").await;
+    let mut screen =
+        settled_screen_for_test(&mut held, snapshot, sandbox, &mut receiver, sender).await;
+    screen
+        .run_command_line(format!("/subagent show {child}"))
+        .await;
+    pump_until(&mut screen, &mut receiver, |screen| {
+        drawn_in_view(screen, "CHILD_TASK") == 1
+    })
+    .await;
+    screen_rows(&mut screen);
+    let mouse = |kind, column| MouseEvent {
+        kind,
+        column,
+        row: 1,
+        modifiers: crossterm::event::KeyModifiers::NONE,
+    };
+    screen.handle_mouse(mouse(MouseEventKind::Down(MouseButton::Left), 2));
+    screen.handle_mouse(mouse(MouseEventKind::Drag(MouseButton::Left), 12));
+    assert!(
+        view_on(&screen)
+            .pane
+            .selection
+            .is_some_and(|selection| selection.dragged),
+        "words of the view are selected"
+    );
+    screen
+        .held
+        .runtime()
+        .catalog()
+        .delete(child)
+        .await
+        .expect("the sub-agent is removed");
+    pump_until(&mut screen, &mut receiver, |screen| {
+        !matches!(screen.overlay, Some(Overlay::Subagent(_)))
+    })
+    .await;
+    assert!(panel_shows(&mut screen).contains("The sub-agent is no longer stored"));
+    assert!(screen.shown().selection.is_none(), "and nothing stays lit");
+}
+
+/// `/subagent` lists the sub-agents of the session held, its own under each, by id, state and
+/// task; the pick opens the view of one, which shows what is recorded of a sub-agent that has
+/// finished; `q` closes it and Esc goes back to the list, the cursor on the one left.
+#[tokio::test]
+async fn the_sub_agents_of_the_session_are_picked_from_a_list_and_read_in_a_view() {
+    let (_root, mut held, snapshot, sandbox, mut receiver, sender) = held_on_for_test(true).await;
+    let session = held.session().id().expect("a stored session");
+    let store = held.runtime().store_for_test();
+    let older = crate::tests::stored_subagent(&store, session, "OLDER_TASK").await;
+    let nested = crate::tests::stored_subagent(&store, older, "NESTED_TASK").await;
+    let newer = crate::tests::stored_subagent(&store, session, "NEWER_TASK").await;
+    let mut screen =
+        settled_screen_for_test(&mut held, snapshot, sandbox, &mut receiver, sender).await;
+    screen.run_command_line("/subagent".to_string()).await;
+    let short = |id: Uuid| id.to_string()[..meka_base::text::ID_PREFIX].to_string();
+    let rows = screen_rows(&mut screen);
+    let listed: Vec<&String> = rows.iter().filter(|row| row.contains("finished")).collect();
+    assert_eq!(listed, [
+        &format!("  {}    finished  NEWER_TASK", short(newer)),
+        &format!("  {}    finished  OLDER_TASK", short(older)),
+        &format!("    {}  finished  NESTED_TASK", short(nested)),
+    ]);
+    // The second row's pick: the older one.
+    let Some(Overlay::Panel { panel, .. }) = screen.overlay.as_mut() else {
+        panic!("the list is open");
+    };
+    panel.pick_next();
+    screen.pick_panel().await;
+    pump_until(&mut screen, &mut receiver, |screen| {
+        drawn_in_view(screen, "OLDER_TASK") == 1
+    })
+    .await;
+    assert_eq!(view_on(&screen).id(), older);
+    let rows = screen_rows(&mut screen);
+    assert_eq!(
+        rows.last().map(String::as_str),
+        Some(
+            format!(
+                "  {} · finished · OLDER_TASK  PgUp/PgDn scroll · Esc back · q close",
+                short(older)
+            )
+            .as_str()
+        )
+    );
+    assert!(
+        rows.iter()
+            .any(|row| row.contains("OLDER_TASK") && row.starts_with('▎')),
+        "its task is drawn as the prompt it was: {rows:#?}"
+    );
+    assert_eq!(drawn_with(&screen, "OLDER_TASK"), 0, "not on the session's");
+    // What a command asked earlier answers now is said above the last row, and the view stays.
+    screen.reply("SAID_BEHIND_THE_VIEW.");
+    assert_eq!(view_on(&screen).id(), older);
+    assert!(
+        screen_rows(&mut screen)
+            .iter()
+            .any(|row| row.contains("SAID_BEHIND_THE_VIEW")),
+        "drawn above the view's last row"
+    );
+    // Esc: back to the list, the cursor on the one the view was of.
+    let escape = KeyEvent::new(KeyCode::Esc, crossterm::event::KeyModifiers::NONE);
+    assert_eq!(
+        action_for(&escape, screen.focus(), screen.composer_state()),
+        Action::Subagent(SubagentAction::Back)
+    );
+    screen.back_to_subagents().await;
+    screen.pick_panel().await;
+    assert_eq!(view_on(&screen).id(), older, "the cursor was on it");
+    // `q`: the view goes, and the session's transcript is back.
+    screen.close_overlay();
+    assert!(screen.overlay.is_none());
+    assert!(
+        screen_rows(&mut screen)
+            .iter()
+            .any(|row| row.contains("SAID_BEFORE")),
+        "the session's own conversation"
+    );
+}
+
+/// Bring `screen` to the view of `child` over two conversations that each run past the screen
+/// in thinking blocks, so each has somewhere to scroll to, either way, and blocks to open: what
+/// acts on the wrong one of them shows. The session's own is let go of for its blocks, so no
+/// prompt of it sticks at its top, and stands ten rows above its end; the rows it draws there
+/// are handed back, for what it draws once the view is closed to be held against.
+async fn view_over_long_conversations(
+    screen: &mut Screen<'_>,
+    receiver: &mut tokio::sync::mpsc::UnboundedReceiver<UiEvent>,
+    child: Uuid,
+) -> Vec<String> {
+    let fill = |pane: &mut Pane| {
+        for block in 0..40 {
+            pane.transcript.push(Item::Thinking {
+                text: format!("THOUGHT_{block}\n\n").repeat(9),
+                estimate: None,
+                ended: true,
+            });
+        }
+    };
+    screen.pane.transcript.forget_session();
+    fill(&mut screen.pane);
+    screen_rows(screen);
+    screen.pane.viewport.scroll_by(-10);
+    let behind = screen_rows(screen);
+    screen
+        .run_command_line(format!("/subagent show {child}"))
+        .await;
+    pump_until(screen, receiver, |screen| {
+        drawn_in_view(screen, "CHILD_TASK") == 1
+    })
+    .await;
+    fill(screen.shown_mut());
+    screen_rows(screen);
+    behind
+}
+
+/// Where `pane` stands: whether it follows its end, whether it is near its top, where its cursor
+/// is, what its two toggles last set, and which of its items show open.
+fn standing(pane: &Pane) -> (bool, bool, Option<usize>, bool, bool, Vec<bool>) {
+    (
+        pane.viewport.is_following(),
+        pane.viewport.is_near_top(),
+        pane.viewport.cursor().map(|stop| stop.index),
+        pane.transcript.thinking_shown(),
+        pane.transcript.tools_expanded(),
+        pane.transcript
+            .drawn()
+            .map(|entry| entry.expanded)
+            .collect(),
+    )
+}
+
+/// The keys of the view of a sub-agent act on the conversation on view, each of them, and the
+/// session's own, behind it, stays as it was; any key lets go of what was selected in the view,
+/// and what is pasted goes nowhere.
+#[tokio::test]
+async fn the_keys_act_on_the_conversation_on_view() {
+    let (_root, mut held, snapshot, sandbox, mut receiver, sender) = held_on_for_test(true).await;
+    let session = held.session().id().expect("a stored session");
+    let store = held.runtime().store_for_test();
+    let child = crate::tests::stored_subagent(&store, session, "CHILD_TASK").await;
+    let mut screen =
+        settled_screen_for_test(&mut held, snapshot, sandbox, &mut receiver, sender).await;
+    let drawn_behind = view_over_long_conversations(&mut screen, &mut receiver, child).await;
+    let mut terminal =
+        ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 20)).expect("a terminal");
+    let behind = standing(&screen.pane);
+    let (none, control, alt) = (
+        crossterm::event::KeyModifiers::NONE,
+        crossterm::event::KeyModifiers::CONTROL,
+        crossterm::event::KeyModifiers::ALT,
+    );
+    for (code, modifiers) in [
+        (KeyCode::PageUp, none),
+        (KeyCode::Home, control),
+        (KeyCode::PageDown, none),
+        (KeyCode::End, control),
+        (KeyCode::Up, alt),
+        (KeyCode::Up, alt),
+        (KeyCode::Down, alt),
+        (KeyCode::Enter, none),
+        (KeyCode::Char('t'), control),
+        (KeyCode::Char('o'), control),
+    ] {
+        let before = (standing(screen.shown()), screen_rows(&mut screen));
+        screen
+            .handle_key(KeyEvent::new(code, modifiers), &mut terminal)
+            .await;
+        let after = (standing(screen.shown()), screen_rows(&mut screen));
+        assert_ne!(before, after, "{modifiers:?} {code:?} acts on the view");
+        assert_eq!(
+            standing(&screen.pane),
+            behind,
+            "{modifiers:?} {code:?} leaves the session's alone"
+        );
+    }
+    screen.shown_mut().selection = Some(Selection {
+        anchor: (0, 0),
+        head: (4, 4),
+        dragged: true,
+    });
+    screen
+        .handle_key(KeyEvent::new(KeyCode::Char('x'), none), &mut terminal)
+        .await;
+    assert!(
+        screen.shown().selection.is_none(),
+        "a key lets the view's selection go"
+    );
+    screen.paste("PASTED".to_string());
+    assert!(screen.composer.is_empty(), "a paste has nowhere to go");
+    screen.close_overlay();
+    assert_eq!(screen_rows(&mut screen), drawn_behind);
+}
+
+/// The pointer acts on the conversation on view: it lights the block it is over until it is
+/// gone, the wheel scrolls the sub-agent's conversation, the bar of the prompt stuck at its top
+/// brings that prompt back, the pill returns to its end, a click opens a block of it, and a drag
+/// lights its words, which copy as its rows do. The session's own conversation, behind it, stays as
+/// it was.
+#[tokio::test]
+async fn the_pointer_acts_on_the_conversation_on_view() {
+    let (_root, mut held, snapshot, sandbox, mut receiver, sender) = held_on_for_test(true).await;
+    let session = held.session().id().expect("a stored session");
+    let store = held.runtime().store_for_test();
+    let child = crate::tests::stored_subagent(&store, session, "CHILD_TASK").await;
+    let mut screen =
+        settled_screen_for_test(&mut held, snapshot, sandbox, &mut receiver, sender).await;
+    let drawn_behind = view_over_long_conversations(&mut screen, &mut receiver, child).await;
+    let at = |kind, column: usize, row: usize| MouseEvent {
+        kind,
+        column: u16::try_from(column).expect("a column"),
+        row: u16::try_from(row).expect("a row"),
+        modifiers: crossterm::event::KeyModifiers::NONE,
+    };
+    let press = MouseEventKind::Down(MouseButton::Left);
+    let frame = |screen: &mut Screen<'_>| {
+        let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 20))
+            .expect("a terminal");
+        terminal
+            .draw(|frame| screen.draw(frame))
+            .expect("the screen is drawn");
+        terminal.backend().buffer().clone()
+    };
+
+    // The last block on screen, by its row.
+    let last_block = |screen: &mut Screen<'_>| {
+        let shown = screen_rows(screen);
+        shown
+            .iter()
+            .rposition(|row| row.starts_with("• Thinking"))
+            .unwrap_or_else(|| panic!("a block is drawn: {shown:#?}"))
+    };
+
+    let block = last_block(&mut screen);
+    let unlit = frame(&mut screen);
+    assert!(
+        screen.pill.is_none(),
+        "the view is at its end, wherever the session's own stands"
+    );
+    screen.handle_mouse(at(MouseEventKind::Moved, 10, block));
+    assert_ne!(
+        frame(&mut screen),
+        unlit,
+        "the block under the pointer lights"
+    );
+    screen.forget_pointer();
+    assert_eq!(frame(&mut screen), unlit, "and goes dark with the pointer");
+
+    screen.handle_mouse(at(MouseEventKind::ScrollUp, 10, block));
+    assert!(
+        !screen.shown().viewport.is_following(),
+        "the wheel scrolls it"
+    );
+    screen_rows(&mut screen);
+    screen.handle_mouse(at(MouseEventKind::ScrollDown, 10, block));
+    assert!(screen.shown().viewport.is_following(), "and back down");
+
+    // The bar of the prompt stuck at the top: a press brings the prompt back under it.
+    let shown = screen_rows(&mut screen);
+    assert!(
+        shown[0].contains("CHILD_TASK"),
+        "its prompt is stuck: {shown:#?}"
+    );
+    screen.handle_mouse(at(press, 10, 0));
+    assert!(
+        !screen.shown().viewport.is_following(),
+        "the bar scrolls to it"
+    );
+    assert!(screen.shown().selection.is_none(), "and selects nothing");
+    let shown = screen_rows(&mut screen);
+    let pill = shown
+        .iter()
+        .position(|row| row.contains("back to bottom"))
+        .unwrap_or_else(|| panic!("the pill is out: {shown:#?}"));
+    let column = shown[pill]
+        .find("back to bottom")
+        .expect("the pill's words");
+    screen.handle_mouse(at(press, shown[pill][..column].chars().count(), pill));
+    assert!(screen.shown().viewport.is_following(), "back at its end");
+
+    // A code row copies as its code alone, without the row of padding above it.
+    screen.shown_mut().transcript.push(Item::Text {
+        text: "```\nCODE_WORDS\n```".to_string(),
+        streaming: false,
+    });
+    let shown = screen_rows(&mut screen);
+    let code = shown
+        .iter()
+        .position(|row| row.contains("CODE_WORDS"))
+        .unwrap_or_else(|| panic!("the code is drawn: {shown:#?}"));
+    screen.handle_mouse(at(press, 0, code - 1));
+    screen.handle_mouse(at(MouseEventKind::Drag(MouseButton::Left), 99, code));
+    let lit = frame(&mut screen);
+    assert!(
+        lit[(4, u16::try_from(code).expect("a row"))]
+            .modifier
+            .contains(ratatui::style::Modifier::REVERSED),
+        "the selection is lit"
+    );
+    screen.remember_drawn(&lit);
+    let selection = screen.shown().selection.expect("a selection");
+    assert_eq!(screen.selected_text(selection), "CODE_WORDS");
+
+    let block = last_block(&mut screen);
+    let opened = |pane: &Pane| {
+        pane.transcript
+            .drawn()
+            .filter(|entry| entry.expanded)
+            .count()
+    };
+    let before = opened(screen.shown());
+    screen.handle_mouse(at(press, 4, block));
+    screen.handle_mouse(at(MouseEventKind::Up(MouseButton::Left), 4, block));
+    assert_eq!(
+        opened(screen.shown()),
+        before + 1,
+        "a click opens the block"
+    );
+
+    assert!(screen.pane.selection.is_none());
+    screen.close_overlay();
+    assert_eq!(
+        screen_rows(&mut screen),
+        drawn_behind,
+        "the session's own is as it was"
+    );
+}
+
+/// What `/subagent` says when there is nothing to pick or the words name none: a session with no
+/// row yet, a session that spawned none, a prefix no sub-agent of the session begins with, even
+/// one another session's begins with, and a move under way.
+#[tokio::test]
+async fn subagent_says_why_there_is_nothing_to_watch() {
+    let (_root, mut held, snapshot, sandbox, mut receiver, sender) = held_for_test().await;
+    let mut screen =
+        settled_screen_for_test(&mut held, snapshot, sandbox, &mut receiver, sender).await;
+    screen.run_command_line("/subagent".to_string()).await;
+    assert!(panel_shows(&mut screen).contains("No active session yet"));
+    drop(screen);
+
+    let (_root, mut held, snapshot, sandbox, mut receiver, sender) = held_on_for_test(true).await;
+    let store = held.runtime().store_for_test();
+    let other = store
+        .create_session(None, "mock".to_string())
+        .await
+        .expect("another session");
+    let elsewhere = crate::tests::stored_subagent(&store, other, "ANOTHER_SESSION_S").await;
+    let mut screen =
+        settled_screen_for_test(&mut held, snapshot, sandbox, &mut receiver, sender).await;
+    screen.run_command_line("/subagent".to_string()).await;
+    assert!(panel_shows(&mut screen).contains("No sub-agents"));
+    for prefix in [elsewhere.to_string(), "zz".to_string()] {
+        screen
+            .run_command_line(format!("/subagent show {prefix}"))
+            .await;
+        assert!(
+            !matches!(screen.overlay, Some(Overlay::Subagent(_))),
+            "no view opens for '{prefix}'"
+        );
+    }
+    screen
+        .run_command_line(format!("/subagent show {elsewhere}"))
+        .await;
+    let shown = panel_shows(&mut screen);
+    assert!(
+        shown.contains(&format!("No sub-agent matching '{elsewhere}'")),
+        "{shown}"
+    );
+    // As a `/fork` asked a moment ago leaves the screen.
+    screen.switching = Some(SwitchTo::Fork);
+    screen.waiting_on = Some(Request::Command("/fork").named());
+    screen.waits.asked();
+    screen.run_command_line("/subagent".to_string()).await;
+    let shown = panel_shows(&mut screen);
+    assert!(
+        shown.contains("`/subagent` cannot run while `/fork` is under way"),
+        "{shown}"
+    );
+}
+
+/// What was read for a view since closed is dropped: a page read for the first view does not
+/// land in the second, though both panes ask under the same number, and what its watch tells
+/// does not close the second. What the session's own pane reads still lands there, behind the
+/// view. A watch that failed takes the view it watches for with it, and why is said.
+#[tokio::test]
+async fn what_is_read_for_a_view_since_closed_is_dropped() {
+    let (_root, mut held, snapshot, sandbox, mut receiver, sender) = held_on_for_test(true).await;
+    let session = held.session().id().expect("a stored session");
+    let store = held.runtime().store_for_test();
+    let child = crate::tests::stored_subagent(&store, session, "CHILD_TASK").await;
+    let mut screen =
+        settled_screen_for_test(&mut held, snapshot, sandbox, &mut receiver, sender).await;
+    let page = |words: &str| HistoryPage {
+        entries: vec![Recorded {
+            position: RowPosition(1),
+            turn_id: None,
+            written_in: None,
+            at: chrono::Utc::now(),
+            row: Row::Message {
+                body: std::sync::Arc::new(meka_base::conversation::Message::user(words)),
+                reply: None,
+            },
+            preview: None,
+        }],
+        more: false,
+        position: RowPosition(1),
+    };
+    let landing = |pane, words: &str, generation| UiEvent::HistoryPage {
+        pane,
+        above: true,
+        page: page(words),
+        tasks: Vec::new(),
+        pictures: std::collections::HashMap::new(),
+        generation,
+    };
+    for _ in 0..2 {
+        screen.close_overlay();
+        screen
+            .run_command_line(format!("/subagent show {child}"))
+            .await;
+        pump_until(&mut screen, &mut receiver, |screen| {
+            drawn_in_view(screen, "CHILD_TASK") == 1
+        })
+        .await;
+    }
+    let (first, second) = (1, view_on(&screen).number());
+    assert_eq!(second, 2, "the second view opened");
+    let generation = view_on(&screen).pane.history_generation();
+    screen.handle_ui(landing(
+        PaneKey::Subagent(first),
+        "READ_FOR_THE_FIRST",
+        generation,
+    ));
+    assert_eq!(drawn_in_view(&screen, "READ_FOR_THE_FIRST"), 0);
+    // Nor does a page read for a window the second view has let go of since.
+    screen.handle_ui(landing(
+        PaneKey::Subagent(second),
+        "READ_FOR_A_WINDOW_LET_GO",
+        generation - 1,
+    ));
+    assert_eq!(drawn_in_view(&screen, "READ_FOR_A_WINDOW_LET_GO"), 0);
+    screen.handle_ui(UiEvent::Subagent {
+        view: first,
+        told: subagent::Told::Ended(subagent::Ended::Gone),
+    });
+    assert_eq!(view_on(&screen).number(), second, "the second view stays");
+    // The session's own page lands on the session's pane, and nothing of it in the view.
+    let generation = screen.pane.history_generation();
+    screen.handle_ui(landing(
+        PaneKey::Session,
+        "READ_FOR_THE_SESSION",
+        generation,
+    ));
+    assert_eq!(drawn_with(&screen, "READ_FOR_THE_SESSION"), 1);
+    assert_eq!(drawn_in_view(&screen, "READ_FOR_THE_SESSION"), 0);
+    // And the watch of the view on screen is heard: one that failed takes its view with it, and
+    // why is said.
+    screen.handle_ui(UiEvent::Subagent {
+        view: second,
+        told: subagent::Told::Ended(subagent::Ended::Failed(meka_base::error::MekaError::Usage(
+            "WHY_THE_WATCH_ENDED".to_string(),
+        ))),
+    });
+    assert!(
+        !matches!(screen.overlay, Some(Overlay::Subagent(_))),
+        "the view goes"
+    );
+    assert!(panel_shows(&mut screen).contains("WHY_THE_WATCH_ENDED"));
+    // With no view open, what is read for one lands nowhere.
+    screen.handle_ui(landing(PaneKey::Subagent(second), "READ_FOR_NOBODY", 1));
+    assert_eq!(drawn_with(&screen, "READ_FOR_NOBODY"), 0);
+}
+
+/// A stop reaches what runs before it closes the view of a sub-agent: with a `!command` running
+/// it kills the command and the view stays, with a turn running it stops the turn and the view
+/// stays, and with nothing running it closes the view. A question put while the view is open
+/// takes the view's place.
+#[tokio::test]
+async fn a_stop_reaches_what_runs_before_it_closes_the_view() {
+    let (_gate, reply) = gated_reply("SAID");
+    let (_root, mut held, snapshot, sandbox, mut receiver, sender) =
+        held_scripted_for_test(true, "", vec![reply], Vec::new()).await;
+    let session = held.session().id().expect("a stored session");
+    let store = held.runtime().store_for_test();
+    let child = crate::tests::stored_subagent(&store, session, "CHILD_TASK").await;
+    let mut screen =
+        settled_screen_for_test(&mut held, snapshot, sandbox, &mut receiver, sender).await;
+    let view_is_open = |screen: &Screen<'_>| matches!(screen.overlay, Some(Overlay::Subagent(_)));
+    screen
+        .run_command_line(format!("/subagent show {child}"))
+        .await;
+    screen.shell = Some(ShellRun {
+        id: 0,
+        started: Instant::now(),
+        stop: tokio_util::sync::CancellationToken::new(),
+        pid: None,
+        ended: false,
+    });
+    screen.interrupt();
+    assert!(screen.shell.is_none(), "the command is killed");
+    assert!(view_is_open(&screen), "and the view stays");
+
+    screen.start(Typed::Words("go".to_string()));
+    pump_until(&mut screen, &mut receiver, |screen| {
+        screen.pane.transcript.turn_running()
+    })
+    .await;
+    screen.interrupt();
+    assert!(view_is_open(&screen), "the stop is the turn's");
+    pump_until(&mut screen, &mut receiver, |screen| !screen.is_busy()).await;
+
+    screen.interrupt();
+    assert!(!view_is_open(&screen), "with nothing running, it closes");
+
+    screen
+        .run_command_line(format!("/subagent show {child}"))
+        .await;
+    assert!(view_is_open(&screen));
+    screen.ask(Question::Approval(ApprovalRequest {
+        tool_name: "file_write".to_string(),
+        input: serde_json::json!({"path": "notes.txt"}),
+        subagent_id: None,
+        prompt: PromptId(Uuid::new_v4()),
+        turn: None,
+    }));
+    assert!(screen.overlay_is_question(), "asked in the view's place");
+}
+
+/// Watching a sub-agent changes nothing it does: an attempt whose stream breaks while it
+/// reasons is tried again with its view open, as it is with nobody watching.
+#[tokio::test]
+async fn a_sub_agent_watched_as_it_reasons_keeps_its_retry() {
+    let gate = tokio_util::sync::CancellationToken::new();
+    let mut rounds = spawning_rounds(vec![
+        meka_provider::mock::MockEvent::Hold { gate: gate.clone() },
+        meka_provider::mock::MockEvent::ThinkingDelta {
+            text: "CHILD_THOUGHT".to_string(),
+        },
+        meka_provider::mock::MockEvent::FailStream {
+            message: "the stream broke".to_string(),
+        },
+    ]);
+    // The sub-agent's second attempt, ahead of the session's own last round.
+    rounds.insert(2, meka_provider::mock::text_round("CHILD_SAID"));
+    let (_root, mut held, snapshot, sandbox, mut receiver, sender) =
+        held_scripted_for_test(false, "", rounds, Vec::new()).await;
+    let mut screen =
+        settled_screen_for_test(&mut held, snapshot, sandbox, &mut receiver, sender).await;
+    let (_, closing) = view_a_sub_agent_held_closing(&mut screen, &mut receiver, &gate).await;
+    closing.open.notify_one();
+    pump_until(&mut screen, &mut receiver, |screen| {
+        view_says(screen).contains(" · finished") && !screen.is_busy()
+    })
+    .await;
+    assert_eq!(drawn_in_view(&screen, "CHILD_SAID"), 1, "tried again");
+}
+
+/// Words that wait for a sub-agent at work when its view opens are drawn waiting, once: they
+/// were left before the watch attached, so no stream tells of them.
+#[tokio::test]
+async fn a_view_opened_on_a_sub_agent_at_work_draws_the_words_that_wait_for_it() {
+    let (_gate, child_reply) = gated_reply("CHILD_SAID");
+    let provider = std::sync::Arc::new(meka_provider::mock::MockProvider::from_rounds(
+        spawning_rounds(child_reply),
+    ));
+    let (_root, mut held, snapshot, sandbox, mut receiver, sender) = held_answered_for_test(
+        false,
+        "",
+        std::sync::Arc::clone(&provider) as std::sync::Arc<dyn meka_provider::Provider>,
+        Vec::new(),
+    )
+    .await;
+    let mut screen =
+        settled_screen_for_test(&mut held, snapshot, sandbox, &mut receiver, sender).await;
+    screen.start(Typed::Words("delegate".to_string()));
+    tokio::time::timeout(Duration::from_secs(30), provider.streams_reach(2))
+        .await
+        .expect("the sub-agent is asked for its reply");
+    pump_until(&mut screen, &mut receiver, |screen| {
+        !screen.children.is_empty()
+    })
+    .await;
+    let child = *screen.children.iter().next().expect("a sub-agent at work");
+    let left = meka_store::inbox::NewInboxItem::from_parts(
+        child,
+        InboxClass::Followup,
+        None,
+        "WAITS_ALREADY",
+    )
+    .expect("an item");
+    screen
+        .held
+        .runtime()
+        .store_for_test()
+        .inbox_store()
+        .enqueue(left)
+        .await
+        .expect("left in its inbox");
+    screen
+        .run_command_line(format!("/subagent show {child}"))
+        .await;
+    pump_until(&mut screen, &mut receiver, |screen| {
+        drawn_in_view(screen, "CHILD_TASK") == 1 && !view_on(screen).pane.is_reading()
+    })
+    .await;
+    assert_eq!(drawn_in_view(&screen, "WAITS_ALREADY"), 1, "drawn waiting");
+}
+
+/// The watch of a view closed while its sub-agent runs ends with the view: nothing more is told
+/// for it, whatever the sub-agent goes on to say.
+#[tokio::test]
+async fn a_view_closed_while_its_sub_agent_runs_is_told_nothing_more() {
+    let (gate, child_reply) = gated_reply("CHILD_SAID");
+    let (_root, mut held, snapshot, sandbox, mut receiver, sender) =
+        held_scripted_for_test(false, "", spawning_rounds(child_reply), Vec::new()).await;
+    let mut screen =
+        settled_screen_for_test(&mut held, snapshot, sandbox, &mut receiver, sender).await;
+    screen.start(Typed::Words("delegate".to_string()));
+    pump_until(&mut screen, &mut receiver, |screen| {
+        !screen.children.is_empty()
+    })
+    .await;
+    let child = *screen.children.iter().next().expect("a sub-agent at work");
+    screen
+        .run_command_line(format!("/subagent show {child}"))
+        .await;
+    pump_until(&mut screen, &mut receiver, |screen| {
+        drawn_in_view(screen, "CHILD_TASK") == 1 && !view_on(screen).pane.is_reading()
+    })
+    .await;
+    // What its watch had told is taken first; then the sub-agent goes on to say its reply and
+    // end.
+    screen.close_overlay();
+    while let Ok(event) = receiver.try_recv() {
+        screen.handle_ui(event);
+    }
+    gate.cancel();
+    let mut told = 0;
+    let counting = |event: UiEvent| {
+        told += usize::from(matches!(event, UiEvent::Subagent { .. }));
+        Some(event)
+    };
+    pump_each(&mut screen, &mut receiver, counting, |screen| {
+        drawn_with(screen, "PARENT_SAID") == 1 && !screen.is_busy()
+    })
+    .await;
+    assert_eq!(told, 0, "its watch ended with it");
+}
+
+/// The view pages through its sub-agent's history as the session's transcript does through its
+/// own: the page above is read as the view nears its top, and the page below, which the bound on
+/// the window let go of, as it nears its end again. Each lands in the view.
+#[tokio::test]
+async fn the_view_reads_the_pages_of_its_sub_agent_s_history_as_it_scrolls() {
+    let (_root, mut held, snapshot, sandbox, mut receiver, sender) = held_on_for_test(true).await;
+    let session = held.session().id().expect("a stored session");
+    let store = held.runtime().store_for_test();
+    let child = crate::tests::stored_subagent(&store, session, "OLDEST_ROW").await;
+    let said = |words: String| {
+        meka_base::conversation::Event::Append(meka_base::conversation::Message::user(words))
+    };
+    // Rows a sweep left no row at, as many as the window holds: the page they are on fills it.
+    let swept = store
+        .save_events_atomic_marking_inbox(
+            child,
+            (0..crate::model::HISTORY_WINDOW_ROWS)
+                .map(|_| said("SWEPT".to_string()))
+                .collect(),
+            &[],
+            None,
+        )
+        .await
+        .expect("the rows are written")
+        .0;
+    store
+        .run_sql_for_test(&format!(
+            "DELETE FROM messages WHERE id BETWEEN {} AND {}",
+            swept.first().expect("a row"),
+            swept.last().expect("a row")
+        ))
+        .await;
+    // One row beside the oldest, then the newest page, full.
+    for row in 0..=crate::model::HISTORY_PAGE_ROWS {
+        store
+            .save_event_marking_inbox(child, &said(format!("ROW_{row}.")), &[], None)
+            .await
+            .expect("a row is written");
+    }
+    let newest = format!("ROW_{}.", crate::model::HISTORY_PAGE_ROWS);
+    let mut screen =
+        settled_screen_for_test(&mut held, snapshot, sandbox, &mut receiver, sender).await;
+    screen
+        .run_command_line(format!("/subagent show {child}"))
+        .await;
+    pump_until(&mut screen, &mut receiver, |screen| {
+        drawn_in_view(screen, &newest) == 1
+    })
+    .await;
+    assert_eq!(drawn_in_view(&screen, "OLDEST_ROW"), 0, "a page above");
+    screen_rows(&mut screen);
+    screen.shown_mut().viewport.scroll_to_top();
+    screen.pump_history();
+    pump_until(&mut screen, &mut receiver, |screen| {
+        drawn_in_view(screen, "OLDEST_ROW") == 1
+    })
+    .await;
+    assert_eq!(
+        drawn_in_view(&screen, &newest),
+        0,
+        "the window let the newest page go"
+    );
+    // The two rows left fit the screen, which is thus near its end too.
+    screen_rows(&mut screen);
+    screen.pump_history();
+    pump_until(&mut screen, &mut receiver, |screen| {
+        drawn_in_view(screen, &newest) == 1
+    })
+    .await;
+    assert_eq!(drawn_with(&screen, &newest), 0, "not in the session's");
+    assert!(
+        view_on(&screen).pane.transcript.is_attached(),
+        "the page went below: the window ends where the log does again"
+    );
 }

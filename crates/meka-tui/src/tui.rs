@@ -27,9 +27,11 @@ pub(crate) mod commands;
 pub(crate) mod held;
 pub(crate) mod input;
 pub(crate) mod model;
+pub(crate) mod pane;
 pub(crate) mod panel;
 pub(crate) mod screen;
 pub(crate) mod sessions;
+pub(crate) mod subagent;
 pub(crate) mod view;
 
 use std::{path::PathBuf, sync::Arc};
@@ -301,7 +303,6 @@ async fn go(
         ui_receiver: receiver,
         sender,
         logs,
-        transcript,
         snapshot,
         opening,
         sandbox_state: sandbox,
@@ -325,6 +326,7 @@ async fn go(
     // has given the terminal back, and the panic is reported once the way out is taken.
     let ran = futures::FutureExt::catch_unwind(std::panic::AssertUnwindSafe(screen::run_screen(
         launch,
+        transcript,
         &mut held,
         interruptions,
     )))

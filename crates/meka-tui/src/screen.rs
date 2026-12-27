@@ -24,12 +24,10 @@ use meka_host::{
 };
 use meka_runtime::{
     event::{
-        Answer, ChildEvent, CompactionEvent, Event as SessionEvent, HistoryChange, PromptEvent,
-        PromptId, PromptKind, PromptOutcome, Recorded, Row, RowPosition, SessionRecord, Snapshot,
-        TurnEvent,
+        Answer, ChildEvent, CompactionEvent, Event as SessionEvent, PromptEvent, PromptId,
+        PromptKind, PromptOutcome, Recorded, Row, SessionRecord, Snapshot, TurnEvent,
     },
     handle::{SettingChange, TurnInput},
-    history::{HistoryEdge, HistoryPage},
     tree::TaskFilter,
 };
 use ratatui::{
@@ -42,17 +40,19 @@ use ratatui::{
 use uuid::Uuid;
 
 use super::{
-    channel::{self, ApprovalDecision, ApprovalRequest, UiEvent, UiSender},
+    channel::{self, ApprovalDecision, ApprovalRequest, PaneKey, UiEvent, UiSender},
     commands::{Answerer, Request, SlashCommand, parse_slash_command, unknown_command_message},
     held::{Held, Posted, Read, RenderStarted, SwitchTo, Typed},
     input::{
-        Action, Completer, Composer, ComposerState, DrawnText, Focus, SessionsAction, action_for,
-        shorten_path_with_tilde,
+        Action, Completer, Composer, ComposerState, DrawnText, Focus, SessionsAction,
+        SubagentAction, action_for, shorten_path_with_tilde,
     },
     model::{Item, Transcript},
+    pane::{self, Pane, Remaining, Selection, WholeRead, history_end},
     panel::{BodyScroll, Choice, Panel},
     sessions::{Sessions, SessionsAsk},
-    view::{self, StatusFacts, Viewport},
+    subagent,
+    view::{self, StatusFacts},
 };
 
 /// Log lines kept for `/log`: enough to read back a turn's worth, little enough to hold.
@@ -75,32 +75,14 @@ const COMPOSER_SHARE: u16 = 3;
 const PANEL_SHARE: u16 = 2;
 /// Rows of the composer's block above and below its text.
 const COMPOSER_PADDING: u16 = 1;
-/// A drag over the transcript: where it started and where the pointer is, in the frame's
-/// coordinates, and whether it moved at all, which is what tells a drag from a click.
-#[derive(Debug, Clone, Copy)]
-struct Selection {
-    anchor: (u16, u16),
-    head: (u16, u16),
-    dragged: bool,
-}
-
-impl Selection {
-    /// The selection's ends in reading order: the earlier row first, the earlier column on one row.
-    fn ordered(self) -> ((u16, u16), (u16, u16)) {
-        let (a, b) = (self.anchor, self.head);
-        if (a.1, a.0) <= (b.1, b.0) {
-            (a, b)
-        } else {
-            (b, a)
-        }
-    }
-}
 /// The hint when a question is taken off the screen unanswered.
 const QUESTION_WITHDRAWN_HINT: &str = "The question was withdrawn";
 /// The hint while Enter waits on an image being read; it goes when the image lands.
 const IMAGE_READING_HINT: &str = "An image is still being read";
 /// What the sessions screen says of a session it lists that is no longer stored.
 const NO_LONGER_STORED: &str = "No longer stored";
+/// What the screen says as the view of a sub-agent goes because the sub-agent was removed.
+const SUBAGENT_GONE: &str = "The sub-agent is no longer stored";
 /// The sessions the sessions screen reads at a time: the first of them are on screen while the
 /// rest are read.
 const SESSIONS_PAGE_ROWS: u32 = 200;
@@ -115,26 +97,48 @@ const SHELL_DRAIN_GRACE: Duration = Duration::from_secs(2);
 const SHELL_OUTPUT_KEEP_BYTES: usize = meka_base::text::MIB;
 /// And to this many lines, since every line is a row of layout whatever its length.
 const SHELL_OUTPUT_KEEP_LINES: usize = 10_000;
-/// A question takes no answer this soon after opening: a key already on its way to the composer,
-/// Enter above all, would otherwise land on the first choice, which allows.
+/// A question takes no answer this soon after opening: a key already on its way to what was on
+/// screen, Enter above all, would otherwise land on the first choice, which allows.
 const QUESTION_GRACE: Duration = Duration::from_millis(350);
 
 /// Whether a key is held back because the question it would reach, when `asking` says one is on
-/// screen, opened less than [`QUESTION_GRACE`] ago. The safe keys pass. So does text typed into a
-/// form's field: it is not an answer, it shows in the field and can be taken back, where a key
-/// swallowed here is gone, and the Enter that would send it is the one that waits. A panel's
-/// letters are its picks, so on a panel every key but the safe ones waits.
+/// screen, opened less than [`QUESTION_GRACE`] ago: it was pressed for what the question took
+/// the place of, so it answers nothing, Esc no more than Enter, since a decline fails a call
+/// nobody looked at. What passes is what answers nothing. A redraw does. So does text typed into
+/// a form's field: it shows in the field and can be taken back, where a key swallowed here is
+/// gone, and the Enter that would send it is the one that waits; a panel's letters are its
+/// picks, so on a panel they wait. And so does a stop, when `stops` says the key is one
+/// ([`is_a_stop`]). `action` is what the key does to the question.
 fn held_by_question_grace(
     asking: bool,
     opened: Option<Instant>,
     focus: Focus,
     action: Action,
+    stops: bool,
 ) -> bool {
     asking
         && opened.is_some_and(|opened| opened.elapsed() < QUESTION_GRACE)
-        && !matches!(action, Action::Escape | Action::Interrupt | Action::Redraw)
+        && action != Action::Redraw
+        && !(action == Action::Interrupt && stops)
         && !matches!((focus, action), (Focus::Question, Action::Edit))
 }
+
+/// A question as it opened.
+#[derive(Debug, Clone, Copy)]
+struct QuestionOpened {
+    /// When, for the grace it takes no answer in.
+    at: Instant,
+    /// What it took the place of, which a key pressed as it opened was meant for.
+    over: Focus,
+}
+
+/// Whether `key` is a stop where it was pressed, for the grace of a question that took the place of
+/// `over`: something runs for a stop to reach, as `composer` says, and the key stops it there. Over
+/// a list or a field Ctrl+C only closes, it would have left what runs alone.
+fn is_a_stop(key: &KeyEvent, over: Focus, composer: ComposerState) -> bool {
+    composer.busy && action_for(key, over, composer) == Action::Interrupt
+}
+
 /// A listing shown in a panel is cut to its last bytes past this; a task's outcome is the one
 /// that can run to its 64 MiB bound.
 const PANEL_TEXT_KEEP_BYTES: usize = meka_base::text::MIB;
@@ -147,7 +151,6 @@ pub(crate) struct ScreenLaunch {
     pub(crate) sender: UiSender,
     /// `tracing` lines, routed here by the relay so none lands on the terminal.
     pub(crate) logs: meka_host::relay::ScreenLogs,
-    pub(crate) transcript: Transcript,
     /// The session held, as the screen attached to it: taken once the history it is read up to
     /// is drawn.
     pub(crate) snapshot: Box<Snapshot>,
@@ -171,10 +174,14 @@ pub(crate) struct ScreenLaunch {
     pub(crate) wheel_rows: usize,
 }
 
-/// The newest row history holds of the session `snapshot` was taken of, which its first page is
-/// read up to; none for a session with nothing recorded yet.
-fn history_end(snapshot: &Snapshot) -> Option<i64> {
-    (snapshot.session.id().is_some() && snapshot.position.0 > 0).then_some(snapshot.position.0)
+/// What the pane reads the history of `held`'s session through, landing on `sender`.
+fn history_source<'a>(held: &'a Held, sender: &'a UiSender) -> pane::Source<'a> {
+    pane::Source {
+        runtime: held.runtime(),
+        session_id: held.session().id(),
+        sender,
+        key: PaneKey::Session,
+    }
 }
 
 /// The banner the session `snapshot` was taken of opens on: the name and the build, for a
@@ -202,7 +209,7 @@ enum PanelKind {
     /// A tool call waiting on the answer.
     Approval(ApprovalRequest),
     /// The command line each choice runs, in the order drawn: a skill to run, a memory, a task
-    /// or a schedule to show.
+    /// or a schedule to show, a sub-agent to watch.
     Run(Vec<String>),
     /// The configured MCP servers offered, in the order drawn; the pick offers what to do with
     /// one.
@@ -477,6 +484,9 @@ enum Overlay {
     Elicitation(Elicitation),
     /// The sessions screen, which takes the whole screen while it is open.
     Sessions(Box<Sessions>),
+    /// The view of a sub-agent, whose conversation takes the transcript's place and whose last row
+    /// takes the composer's and the status row's.
+    Subagent(Box<subagent::View>),
 }
 
 /// One field of an elicitation form.
@@ -658,45 +668,13 @@ impl Waits {
     }
 }
 
-/// History read whole, and why: what the read does once it lands.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum WholeRead {
-    /// The session the screen opened on: the rows the screen drew as it opened stay.
-    Opening,
-    /// The session a switch moved to, the one left let go of already.
-    Moving,
-    /// The session held, read again under a rewind or a row that could not be read back: what a
-    /// turn said is drawn again from the record.
-    Again,
-}
-
-/// A whole read of history on its way, and what waits for it: the snapshot to take once the page
-/// it was read up to is drawn, and what the reader posted meanwhile, in order.
-struct Reading {
-    generation: u64,
-    kind: WholeRead,
-    attach: Option<Box<Snapshot>>,
-    waiting: std::collections::VecDeque<Read>,
-}
-
-/// History read whole, as it lands.
-struct Landed {
-    generation: u64,
-    log_end: Option<i64>,
-    page: HistoryPage,
-    turns: Vec<meka_base::turn::TurnRecord>,
-    tasks: Vec<meka_base::task::BackgroundTask>,
-    pictures: Option<std::collections::HashMap<String, meka_host::render::tui::Picture>>,
-    /// What waits in the session's inbox.
-    waiting: Vec<meka_base::inbox::InboxItem>,
-}
-
 /// The screen's state between frames.
 struct Screen<'held> {
     launch: ScreenLaunch,
     /// The session the screen holds, and what is asked of it.
     held: &'held mut Held,
-    viewport: Viewport,
+    /// The conversation of the session held.
+    pane: Pane,
     composer: Composer,
     overlay: Option<Overlay>,
     skill_watch: meka_base::skills::SkillNameWatch,
@@ -740,6 +718,9 @@ struct Screen<'held> {
     /// Bumped when the sessions screen opens, so a page of its listing read for one since closed
     /// is dropped when it lands rather than listed on the one open now.
     sessions_generation: u64,
+    /// How many views of a sub-agent have been opened: the number of the last, which what is read
+    /// for a view answers under, so what lands for one since closed is dropped.
+    subagent_views: u64,
     /// The sessions whose removal the sessions screen asked for and the catalog has not answered
     /// yet. The screen's, since a removal outlasts the sessions screen that asked for it: one
     /// opened meanwhile gives those sessions no key, so no resume lands on a session about to go.
@@ -752,13 +733,8 @@ struct Screen<'held> {
     next_shell_run: u64,
     /// The hint on the row above the composer, and when it was given.
     hint: Option<(String, Instant)>,
-    /// When the open question was asked, for the grace it takes no answer in.
-    question_opened: Option<Instant>,
-    /// Bumped when the window is thrown away (a reload, a jump back to the bottom), so a page
-    /// read for the old window is dropped when it lands rather than put into the new one.
-    history_generation: u64,
-    /// The drag in progress or just finished over the transcript.
-    selection: Option<Selection>,
+    /// The last question put on screen, as it opened: what its grace is measured by.
+    question_opened: Option<QuestionOpened>,
     /// Whether the pointer is on the stuck prompt's bar, which lights it.
     sticky_hovered: bool,
     /// Where the pointer was at the last mouse event, and when: the back-to-bottom pill lights
@@ -784,10 +760,6 @@ struct Screen<'held> {
     /// click in the block puts the cursor in the text, and the wheel over it scrolls a text that
     /// has rows out of view.
     composer_drawn: Option<(Rect, DrawnText)>,
-    /// A page of history is on its way; one read at a time, so two scrolls do not ask twice.
-    history_loading: bool,
-    /// History read whole, on its way.
-    reading: Option<Reading>,
     /// The background tasks and sub-agents running for this session, as last counted.
     work: view::RunningWork,
     /// Where the last frame drew multi-column emoji, so the next frame rewrites the cells after
@@ -798,7 +770,7 @@ struct Screen<'held> {
 }
 
 impl<'held> Screen<'held> {
-    fn new(mut launch: ScreenLaunch, held: &'held mut Held) -> Self {
+    fn new(mut launch: ScreenLaunch, transcript: Transcript, held: &'held mut Held) -> Self {
         let skill_watch = meka_base::skills::SkillNameWatch::new(launch.skill_roots.clone());
         let recall = launch.recall.take();
         let opening = launch.opening.take();
@@ -807,7 +779,7 @@ impl<'held> Screen<'held> {
             record: snapshot.session.clone(),
             launch,
             held,
-            viewport: Viewport::new(),
+            pane: Pane::new(transcript),
             composer: Composer::new(recall),
             overlay: None,
             skill_watch,
@@ -827,14 +799,13 @@ impl<'held> Screen<'held> {
             shown_working: (0, 0),
             questions: std::collections::VecDeque::new(),
             sessions_generation: 0,
+            subagent_views: 0,
             removing: std::collections::HashSet::new(),
             waiting_to_leave: None,
             shell: None,
             next_shell_run: 0,
             hint: None,
             question_opened: None,
-            history_generation: 0,
-            selection: None,
             sticky_hovered: false,
             pointer: None,
             next_attachment: 0,
@@ -844,8 +815,6 @@ impl<'held> Screen<'held> {
             composer_drawn: None,
             pill: None,
             overlay_area: None,
-            history_loading: false,
-            reading: None,
             work: view::RunningWork::default(),
             wide_cells: Vec::new(),
             dirty: true,
@@ -860,214 +829,31 @@ impl<'held> Screen<'held> {
         screen
     }
 
-    /// Read the page of history above the window.
-    fn request_page_above(&mut self) {
-        if self.history_loading
-            || self.reading.is_some()
-            || !self.launch.transcript.has_more_above()
-        {
-            return;
-        }
-        let Some(session_id) = self.held.session().id() else {
-            return;
-        };
-        let Some(before) = self
-            .launch
-            .transcript
-            .window_floor()
-            .or_else(|| self.launch.transcript.log_end().map(|end| end + 1))
-        else {
-            return;
-        };
-        self.history_loading = true;
-        let generation = self.history_generation;
-        let runtime = self.held.runtime().clone();
-        let sender = self.launch.sender.clone();
-        tokio::spawn(async move {
-            let page = read_page(
-                &runtime,
-                session_id,
-                HistoryEdge::Before(Some(RowPosition(before))),
-            )
-            .await;
-            let tasks = read_tasks(&runtime, session_id).await;
-            let pictures = page_pictures(&runtime, session_id, &page).await;
-            channel::send(&sender, UiEvent::HistoryPage {
-                above: true,
-                page,
-                tasks,
-                pictures,
-                generation,
-            });
-        });
-    }
-
-    /// Read the page of history below the window, toward the row the screen opened at.
-    fn request_page_below(&mut self) {
-        if self.history_loading || self.reading.is_some() || self.launch.transcript.is_attached() {
-            return;
-        }
-        let (Some(session_id), Some(ceiling)) = (
-            self.held.session().id(),
-            self.launch.transcript.window_ceiling(),
-        ) else {
-            return;
-        };
-        self.history_loading = true;
-        let generation = self.history_generation;
-        let runtime = self.held.runtime().clone();
-        let sender = self.launch.sender.clone();
-        tokio::spawn(async move {
-            let page = read_page(
-                &runtime,
-                session_id,
-                HistoryEdge::After(RowPosition(ceiling)),
-            )
-            .await;
-            let tasks = read_tasks(&runtime, session_id).await;
-            let pictures = page_pictures(&runtime, session_id, &page).await;
-            channel::send(&sender, UiEvent::HistoryPage {
-                above: false,
-                page,
-                tasks,
-                pictures,
-                generation,
-            });
-        });
-    }
-
-    /// Read the session's history whole, as `kind` asks: its newest page up to where the stream
-    /// has handed over, or, for a session just attached to, up to `attach`'s position, and the
-    /// snapshot taken once that page is drawn. What the reader posts meanwhile waits behind it.
+    /// Read the session's history whole, as `kind` asks; see [`Pane::read_whole`].
     fn read_whole(&mut self, kind: WholeRead, attach: Option<Box<Snapshot>>) {
-        self.history_generation += 1;
-        self.history_loading = false;
-        let generation = self.history_generation;
-        let through = match &attach {
-            Some(snapshot) => history_end(snapshot),
-            None => self
-                .launch
-                .transcript
-                .handed_through()
-                .map(|position| position.0)
-                .or_else(|| self.launch.transcript.log_end()),
-        };
-        // What waited behind the read this one replaces follows this one, but for a move: what
-        // waited then is the session left's.
-        let waiting = match (kind, self.reading.take()) {
-            (WholeRead::Opening | WholeRead::Again, Some(replaced)) => replaced.waiting,
-            (WholeRead::Moving, _) | (_, None) => std::collections::VecDeque::new(),
-        };
-        self.reading = Some(Reading {
-            generation,
-            kind,
-            attach,
-            waiting,
-        });
-        let (Some(session_id), Some(end)) = (self.held.session().id(), through) else {
-            self.landed(Landed {
-                generation,
-                log_end: None,
-                page: empty_page(),
-                turns: Vec::new(),
-                tasks: Vec::new(),
-                pictures: None,
-                waiting: Vec::new(),
-            });
-            return;
-        };
-        let runtime = self.held.runtime().clone();
-        let sender = self.launch.sender.clone();
-        tokio::spawn(async move {
-            let turns = match runtime.catalog().turns(session_id, None, usize::MAX).await {
-                Ok(turns) => turns.turns,
-                Err(error) => {
-                    tracing::warn!("failed to read the session's turns: {error}");
-                    Vec::new()
-                }
-            };
-            let page = read_page(
-                &runtime,
-                session_id,
-                HistoryEdge::Before(Some(RowPosition(end + 1))),
-            )
-            .await;
-            let tasks = read_tasks(&runtime, session_id).await;
-            let pictures = page_pictures(&runtime, session_id, &page).await;
-            let waiting = match runtime.catalog().inbox(session_id).await {
-                Ok(waiting) => waiting,
-                Err(error) => {
-                    tracing::warn!("failed to read what waits in the session's inbox: {error}");
-                    Vec::new()
-                }
-            };
-            channel::send(&sender, UiEvent::Reloaded {
-                log_end: Some(end),
-                page,
-                turns,
-                tasks,
-                pictures,
-                waiting,
-                generation,
-            });
-        });
+        let remaining =
+            self.pane
+                .read_whole(kind, attach, history_source(self.held, &self.launch.sender));
+        if let Some(remaining) = remaining {
+            self.take_remaining(remaining);
+        }
     }
 
-    /// History read whole has landed: drawn, then the snapshot it was read for taken, then what
-    /// waited for it, and the work beside the turn counted again.
-    fn landed(&mut self, landed: Landed) {
-        let Landed {
-            generation,
-            log_end,
-            page,
-            turns,
-            tasks,
-            pictures,
-            waiting,
-        } = landed;
-        if self
-            .reading
-            .as_ref()
-            .is_none_or(|reading| reading.generation != generation)
-        {
-            return;
-        }
-        let Some(reading) = self.reading.take() else {
-            return;
-        };
-        let transcript = &mut self.launch.transcript;
-        match reading.kind {
-            WholeRead::Again => transcript.reset(log_end),
-            WholeRead::Opening | WholeRead::Moving => transcript.set_log_end(log_end),
-        }
-        transcript.set_turn_records(turns);
-        transcript.remember_background_tasks(tasks);
-        if let Some(pictures) = pictures {
-            transcript.set_pictures(pictures);
-        }
-        transcript.load_history_above(page);
-        self.viewport.scroll_to_bottom();
-        if let Some(snapshot) = reading.attach {
+    /// Take what is left of a whole read whose page is drawn: the snapshot it was read for, what
+    /// waits in the session's inbox, then what waited for the read, and count the work beside the
+    /// turn again.
+    fn take_remaining(&mut self, remaining: Remaining) {
+        let Remaining {
+            attach,
+            inbox,
+            reads,
+        } = remaining;
+        if let Some(snapshot) = attach {
             self.attached(*snapshot);
         }
-        // What waits for a turn to read it is drawn waiting, as the words typed during a turn
-        // are, whoever left it and whenever: no row holds it until a turn reads it.
-        for item in waiting {
-            if item.state() == meka_base::inbox::InboxState::Pending
-                && matches!(item.origin, meka_base::inbox::InboxOrigin::Sent { .. })
-                && !self.launch.transcript.draws_inbox_item(item.id)
-            {
-                self.launch.transcript.push(Item::Prompt {
-                    text: item.body.trim().to_string(),
-                    class: Some(item.class),
-                    inbox_id: Some(item.id),
-                    delivered: false,
-                    ran_under: super::model::RanUnder::Pending,
-                });
-            }
-        }
+        self.pane.show_waiting(inbox);
         // A read that asks for history again holds the rest behind it.
-        for read in reading.waiting {
+        for read in reads {
             self.take_or_hold(read);
         }
         self.count_work();
@@ -1086,7 +872,7 @@ impl<'held> Screen<'held> {
         let prompts = snapshot.prompts.clone();
         let event = SessionEvent::Attached(Box::new(snapshot));
         self.activity.take(&event);
-        self.launch.transcript.take(&event);
+        self.pane.transcript.take(&event);
         for prompt in prompts {
             self.prompt_opened(prompt);
         }
@@ -1096,8 +882,8 @@ impl<'held> Screen<'held> {
     fn finish(&mut self) {
         // A start that was never answered gives back what it took.
         self.give_back_sent();
-        self.launch.transcript.flush_turn_end();
-        self.launch.transcript.settle_unopened_prompts();
+        self.pane.transcript.flush_turn_end();
+        self.pane.transcript.settle_unopened_prompts();
         self.typed = None;
         self.activity = view::Activity::Working;
         self.compacting = false;
@@ -1118,31 +904,51 @@ impl<'held> Screen<'held> {
         }
     }
 
-    /// History changed under the screen: read it again, up to where the stream has handed over.
+    /// History changed under the screen: read it again, up to the last row the transcript holds.
     fn reload(&mut self) {
         self.read_whole(WholeRead::Again, None);
     }
 
+    /// The pane on screen: the sub-agent's while its view is open, and the session's otherwise.
+    /// What is done to the conversation as it is shown (scrolled, folded, picked from, copied)
+    /// is done to it; what the session tells is taken by the session's own, shown or not.
+    fn shown(&self) -> &Pane {
+        match &self.overlay {
+            Some(Overlay::Subagent(view)) => &view.pane,
+            _ => &self.pane,
+        }
+    }
+
+    /// [`Self::shown`], to act on.
+    fn shown_mut(&mut self) -> &mut Pane {
+        match &mut self.overlay {
+            Some(Overlay::Subagent(view)) => &mut view.pane,
+            _ => &mut self.pane,
+        }
+    }
+
+    /// [`Self::shown_mut`], with what it reads its history through.
+    fn shown_with_source(&mut self) -> (&mut Pane, pane::Source<'_>) {
+        let sender = &self.launch.sender;
+        match &mut self.overlay {
+            Some(Overlay::Subagent(view)) => {
+                let source = view.source(self.held.runtime(), sender);
+                (&mut view.pane, source)
+            }
+            _ => (&mut self.pane, history_source(self.held, sender)),
+        }
+    }
+
     /// Ask for the page the view is about to need, if any.
     fn pump_history(&mut self) {
-        if self.viewport.is_near_top() {
-            self.request_page_above();
-        }
-        if !self.launch.transcript.is_attached() && self.viewport.is_near_bottom() {
-            self.request_page_below();
-        }
+        let (pane, source) = self.shown_with_source();
+        pane.pump_history(source);
     }
 
     /// Return to the bottom: the tail under the last page of the log, following new output.
     fn back_to_bottom(&mut self) {
-        if !self.launch.transcript.is_attached() {
-            self.launch.transcript.drop_window();
-            // A page still being read was for the window just dropped.
-            self.history_generation += 1;
-            self.history_loading = false;
-            self.request_page_above();
-        }
-        self.viewport.scroll_to_bottom();
+        let (pane, source) = self.shown_with_source();
+        pane.back_to_bottom(source);
         self.dirty = true;
     }
 
@@ -1183,13 +989,14 @@ impl<'held> Screen<'held> {
     }
 
     /// Say `line` where what is open is not to be taken away by an answer, which may land long
-    /// after its command: as a hint above a question, which closing would answer, or on the
-    /// sessions screen's own row, whose marks and place would go with it. Answers whether it was
-    /// said there. A question nobody waits on any more is closed first, so what its asker said
-    /// as it went is said in its place.
+    /// after its command: as a hint above a question, which closing would answer, above the last
+    /// row of the view of a sub-agent, which is being read, or on the sessions screen's own row,
+    /// whose marks and place would go with it. Answers whether it was said there. A question
+    /// nobody waits on any more is closed first, so what its asker said as it went is said in
+    /// its place.
     fn say_over_overlay(&mut self, line: &str) -> bool {
         self.close_stopped_question();
-        if self.overlay_is_question() {
+        if self.overlay_is_question() || matches!(self.overlay, Some(Overlay::Subagent(_))) {
             self.show_hint(line.to_string());
             return true;
         }
@@ -1202,8 +1009,8 @@ impl<'held> Screen<'held> {
     }
 
     /// A picker whose every choice is a command line to run: the label and what it is, and the
-    /// line Enter runs for it.
-    fn open_run_picker(&mut self, rows: Vec<(String, Option<String>, String)>) {
+    /// line Enter runs for it; the cursor on the `picked`th.
+    fn open_run_picker(&mut self, rows: Vec<(String, Option<String>, String)>, picked: usize) {
         let lines = rows.iter().map(|(_, _, line)| line.clone()).collect();
         let choices = rows
             .into_iter()
@@ -1214,9 +1021,93 @@ impl<'held> Screen<'held> {
             })
             .collect();
         self.open_panel(
-            Panel::with_choices(Vec::new(), choices, 0),
+            Panel::with_choices(Vec::new(), choices, picked),
             PanelKind::Run(lines),
         );
+    }
+
+    /// The sub-agents of the session held, its own under each; none, and why is said, for a
+    /// session with no row yet or a listing that fails.
+    async fn subagents(&mut self) -> Option<Vec<subagent::Subagent>> {
+        let Some(session) = self.held.session().id() else {
+            self.reply("No active session yet");
+            return None;
+        };
+        match subagent::listed(self.held.runtime(), session).await {
+            Ok(listed) => Some(listed),
+            Err(error) => {
+                self.reply(format!("Failed to list sub-agents: {error}"));
+                None
+            }
+        }
+    }
+
+    /// `/subagent`: a picker over the sub-agents of the session held, whose pick opens the view
+    /// of one, the cursor on `picked` when it is among them.
+    async fn list_subagents(&mut self, picked: Option<Uuid>) {
+        let Some(subagents) = self.subagents().await else {
+            return;
+        };
+        if subagents.is_empty() {
+            self.reply("No sub-agents");
+            return;
+        }
+        let at = picked
+            .and_then(|picked| subagents.iter().position(|subagent| subagent.id == picked))
+            .unwrap_or(0);
+        let rows = subagents
+            .iter()
+            .map(|subagent| {
+                let said = [subagent.state(), &one_line(&subagent.task, 120)];
+                (
+                    format!("{}{}", "  ".repeat(subagent.depth), subagent.short_id),
+                    Some(said.join("  ").trim_end().to_string()),
+                    format!("/subagent show {}", subagent.short_id),
+                )
+            })
+            .collect();
+        self.open_run_picker(rows, at);
+    }
+
+    /// `/subagent show <id>`: the view of the sub-agent of the session held whose id `prefix`
+    /// begins.
+    async fn show_subagent(&mut self, prefix: &str) {
+        let Some(subagents) = self.subagents().await else {
+            return;
+        };
+        match subagent::named(&subagents, prefix) {
+            Ok(subagent) => self.open_subagent(subagent.clone()),
+            Err(refusal) => self.reply(refusal),
+        }
+    }
+
+    /// Open the view of `subagent`, in place of whatever is open.
+    fn open_subagent(&mut self, subagent: subagent::Subagent) {
+        // What the pointer lit and selected on the session's transcript goes: the view covers
+        // it.
+        self.forget_pointer();
+        self.pane.selection = None;
+        self.subagent_views += 1;
+        let view = subagent::View::open(
+            subagent,
+            self.subagent_views,
+            self.pane.transcript.settings(),
+            self.held.runtime(),
+            &self.launch.sender,
+        );
+        self.overlay = Some(Overlay::Subagent(Box::new(view)));
+        self.overlay_area = None;
+        self.dirty = true;
+    }
+
+    /// Esc on the view of a sub-agent: back to the list it was picked from, the cursor on it.
+    async fn back_to_subagents(&mut self) {
+        let Some(Overlay::Subagent(view)) = &self.overlay else {
+            return;
+        };
+        let left = view.id();
+        self.close_overlay();
+        self.list_subagents(Some(left)).await;
     }
 
     /// `/session`: the sessions screen over the stored sessions. The first page of the listing is
@@ -1482,7 +1373,7 @@ impl<'held> Screen<'held> {
     }
 
     fn push(&mut self, item: Item) {
-        self.launch.transcript.push(item);
+        self.pane.transcript.push(item);
         self.dirty = true;
     }
 
@@ -1505,11 +1396,16 @@ impl<'held> Screen<'held> {
     /// cross: an answer the holder owes it, a switch's and a render's among them, or a whole read
     /// that is not the opening one.
     fn waits_on_its_own(&self) -> bool {
-        self.waits.is_owed()
-            || self
-                .reading
-                .as_ref()
-                .is_some_and(|reading| reading.kind != WholeRead::Opening)
+        self.waits.is_owed() || self.pane.is_reloading()
+    }
+
+    /// The directory the paths on screen are shown against: the one the sub-agent on view works
+    /// in, or the session's.
+    fn shown_directory(&self) -> PathBuf {
+        match &self.overlay {
+            Some(Overlay::Subagent(view)) => view.directory(),
+            _ => self.directory(),
+        }
     }
 
     /// The session held, as it runs now.
@@ -1563,13 +1459,14 @@ impl<'held> Screen<'held> {
             Some(Overlay::Panel { .. }) => Focus::Panel,
             Some(Overlay::Elicitation(_)) => Focus::Question,
             Some(Overlay::Sessions(sessions)) => sessions.focus(),
+            Some(Overlay::Subagent(_)) => Focus::Subagent,
             None => self.composer.focus(),
         }
     }
 
     fn composer_state(&self) -> ComposerState {
         ComposerState {
-            cursor: self.viewport.cursor().is_some(),
+            cursor: self.shown().viewport.cursor().is_some(),
             busy: self.working_since().is_some(),
             ..self.composer.state()
         }
@@ -1594,6 +1491,19 @@ impl<'held> Screen<'held> {
         )
     }
 
+    /// Whether `key`, which does `action` where it lands, in `focus`, waits out the grace of the
+    /// question on screen.
+    fn question_holds(&self, key: &KeyEvent, focus: Focus, action: Action) -> bool {
+        let opened = self.question_opened;
+        held_by_question_grace(
+            self.overlay_is_question(),
+            opened.map(|opened| opened.at),
+            focus,
+            action,
+            opened.is_some_and(|opened| is_a_stop(key, opened.over, self.composer_state())),
+        )
+    }
+
     /// Put a question to the user, or hold it until the one on screen is answered.
     fn ask(&mut self, question: Question) {
         if self.overlay_is_question() {
@@ -1604,13 +1514,17 @@ impl<'held> Screen<'held> {
     }
 
     fn open_question(&mut self, question: Question) {
+        let over = self.focus();
         match question {
             Question::Approval(request) => self.open_approval(request),
             Question::Elicitation { prompt, responder } => {
                 self.open_elicitation(prompt, responder);
             }
         }
-        self.question_opened = Some(Instant::now());
+        self.question_opened = Some(QuestionOpened {
+            at: Instant::now(),
+            over,
+        });
     }
 
     /// Open the next question waiting, once nothing is being asked; one whose turn has moved on
@@ -1670,9 +1584,9 @@ impl<'held> Screen<'held> {
                 self.dirty = true;
             }
             UiEvent::McpServers(servers) => {
-                // Answered off the screen's task, so a question or the sessions screen may have
-                // opened meanwhile: the picker never takes its place, and the servers are said
-                // there instead, as an answer is ([`Self::answer`]).
+                // Answered off the screen's task, so a question, the sessions screen or the view
+                // of a sub-agent may have opened meanwhile: the picker never takes its place, and
+                // the servers are said there instead, as an answer is ([`Self::answer`]).
                 let listed: Vec<String> = servers
                     .iter()
                     .map(|server| format!("{} ({})", server.name, server.state))
@@ -1694,42 +1608,69 @@ impl<'held> Screen<'held> {
                     PanelKind::McpServers(names),
                 );
             }
-            UiEvent::Reloaded {
-                log_end,
-                page,
-                turns,
-                tasks,
-                pictures,
-                waiting,
-                generation,
-            } => self.landed(Landed {
-                generation,
-                log_end,
-                page,
-                turns,
-                tasks,
-                pictures: Some(pictures),
-                waiting,
-            }),
+            UiEvent::Reloaded { pane, landed } => match pane {
+                PaneKey::Session => {
+                    if let Some(remaining) = self.pane.landed(*landed) {
+                        self.take_remaining(remaining);
+                    }
+                }
+                PaneKey::Subagent(number) => {
+                    if let Some((view, source)) = self.subagent_view(number) {
+                        view.landed(*landed, source);
+                    }
+                }
+            },
             UiEvent::HistoryPage {
+                pane,
                 above,
                 page,
                 tasks,
                 pictures,
                 generation,
             } => {
-                if generation != self.history_generation {
-                    return;
-                }
-                self.history_loading = false;
-                self.launch.transcript.remember_background_tasks(tasks);
-                self.launch.transcript.set_pictures(pictures);
-                if above {
-                    self.launch.transcript.load_history_above(page);
-                } else {
-                    self.launch.transcript.load_history_below(page);
+                let pane = match pane {
+                    PaneKey::Session => Some(&mut self.pane),
+                    PaneKey::Subagent(number) => {
+                        self.subagent_view(number).map(|(view, _)| &mut view.pane)
+                    }
+                };
+                if let Some(pane) = pane {
+                    pane.take_page(above, page, tasks, pictures, generation);
                 }
             }
+            UiEvent::Subagent { view, told } => self.subagent_told(view, told),
+        }
+    }
+
+    /// The view of a sub-agent numbered `number`, if it is the one open, with what its pane reads
+    /// its history through.
+    fn subagent_view(&mut self, number: u64) -> Option<(&mut subagent::View, pane::Source<'_>)> {
+        let sender = &self.launch.sender;
+        match &mut self.overlay {
+            Some(Overlay::Subagent(view)) if view.number() == number => {
+                let source = view.source(self.held.runtime(), sender);
+                Some((&mut **view, source))
+            }
+            _ => None,
+        }
+    }
+
+    /// What the watch of a sub-agent tells: taken by the view it watches for, if that is still
+    /// the one open. A watch that has ended takes its view with it, and how it ended is said.
+    fn subagent_told(&mut self, number: u64, told: subagent::Told) {
+        let Some((view, source)) = self.subagent_view(number) else {
+            return;
+        };
+        let Some(ended) = view.told(told, source) else {
+            return;
+        };
+        self.close_overlay();
+        let sentence = match ended {
+            subagent::Ended::Gone => Some(SUBAGENT_GONE.to_string()),
+            subagent::Ended::Failed(error) => super::held::refusal(&error),
+        };
+        if let Some(sentence) = sentence {
+            self.reply(sentence);
         }
     }
 
@@ -1747,7 +1688,7 @@ impl<'held> Screen<'held> {
                 // them already.
                 self.typed = None;
                 if let Some(sent) = self.sent.take().filter(|sent| !sent.offered) {
-                    self.launch.transcript.offer_pictures(sent.pictures());
+                    self.pane.transcript.offer_pictures(sent.pictures());
                 }
                 self.waits.admitted(turn);
             }
@@ -1769,9 +1710,8 @@ impl<'held> Screen<'held> {
     /// Take what the reader of the session held posted, or hold it behind the whole read on its
     /// way, which it follows: the one door a read passes, whether it arrives or waited.
     fn take_or_hold(&mut self, read: Read) {
-        match self.reading.as_mut() {
-            Some(reading) => reading.waiting.push_back(read),
-            None => self.take_read(read),
+        if let Some(read) = self.pane.hold(read) {
+            self.take_read(read);
         }
     }
 
@@ -1794,7 +1734,7 @@ impl<'held> Screen<'held> {
                 if let Some(sent) = self.sent.as_mut().filter(|sent| !sent.offered) {
                     sent.offered = true;
                     let pictures = sent.pictures();
-                    self.launch.transcript.offer_pictures(pictures);
+                    self.pane.transcript.offer_pictures(pictures);
                 }
                 self.waits.started(opening.turn_id);
                 // Each turn's clock starts at its own start.
@@ -1831,7 +1771,7 @@ impl<'held> Screen<'held> {
             _ => {}
         }
         self.activity.take(event);
-        self.launch.transcript.take(event);
+        self.pane.transcript.take(event);
         match event {
             SessionEvent::Turn(TurnEvent::Ended(closing)) => {
                 self.waits.ended(closing.turn_id);
@@ -1839,11 +1779,7 @@ impl<'held> Screen<'held> {
                 self.activity = view::Activity::Working;
                 self.compacting = false;
             }
-            // Rows the stream did not hand over, or taken back: read again up to where it has.
-            SessionEvent::HistoryChanged {
-                because: HistoryChange::Rewound | HistoryChange::Unread,
-                ..
-            } => self.reload(),
+            _ if pane::reads_again(event) => self.reload(),
             _ => {}
         }
         self.count_work();
@@ -1853,7 +1789,7 @@ impl<'held> Screen<'held> {
     /// run in the background counted as the sub-agent it is, and its sub-agents at work.
     fn count_work(&mut self) {
         let work = view::RunningWork {
-            tasks: self.launch.transcript.background_tasks_running(),
+            tasks: self.pane.transcript.background_tasks_running(),
             subagents: self.children.len(),
         };
         if work != self.work {
@@ -1898,18 +1834,9 @@ impl<'held> Screen<'held> {
     /// a whole read already drew waiting is drawn once.
     fn queued(&mut self, item: meka_base::inbox::InboxItem) {
         if let Some((row, _)) = self.typed.take_if(|(_, words)| *words == item.body) {
-            self.launch.transcript.remove_item(row);
+            self.pane.transcript.remove_item(row);
         }
-        if self.launch.transcript.draws_inbox_item(item.id) {
-            return;
-        }
-        self.push(Item::Prompt {
-            text: item.body.trim().to_string(),
-            class: Some(item.class),
-            inbox_id: Some(item.id),
-            delivered: false,
-            ran_under: super::model::RanUnder::Pending,
-        });
+        self.pane.transcript.show_waiting(&item);
     }
 
     /// The words held through a switch or a render, now that the holder has left them for what
@@ -1919,11 +1846,11 @@ impl<'held> Screen<'held> {
         let mut held = self.holding.take().unwrap_or_default().into_iter();
         let first = first_starts.then(|| held.next()).flatten();
         for (row, _) in held {
-            self.launch.transcript.remove_item(row);
+            self.pane.transcript.remove_item(row);
         }
         if let Some((row, words)) = first {
-            self.launch.transcript.remove_item(row);
-            let row = self.launch.transcript.push(Item::Prompt {
+            self.pane.transcript.remove_item(row);
+            let row = self.pane.transcript.push(Item::Prompt {
                 text: words.clone(),
                 class: None,
                 inbox_id: None,
@@ -1961,16 +1888,16 @@ impl<'held> Screen<'held> {
             self.children.clear();
             self.waits.flight = None;
             self.waits.ours = None;
-            self.launch.transcript.forget_session();
+            self.pane.transcript.forget_session();
             if let Some(banner) = banner(&snapshot, self.launch.revision) {
-                self.launch.transcript.open_on(banner);
+                self.pane.transcript.open_on(banner);
             }
-            self.read_whole(WholeRead::Moving, Some(snapshot));
+            self.read_whole(WholeRead::StartingOver, Some(snapshot));
             if removes && let Some(left) = left {
                 self.remove(vec![left]);
             }
         }
-        self.launch.transcript.settle_switch();
+        self.pane.transcript.settle_switch();
         self.let_go_of_held_words(words_start);
     }
 
@@ -2302,7 +2229,7 @@ impl<'held> Screen<'held> {
                 kind: PanelKind::OpenUrl(question),
                 ..
             } => self.answer_url(question, 2),
-            Overlay::Panel { .. } | Overlay::Sessions(_) => {}
+            Overlay::Panel { .. } | Overlay::Sessions(_) | Overlay::Subagent(_) => {}
             Overlay::Elicitation(elicitation) => elicitation
                 .responder
                 .answer(self.held, ElicitationResponse::Decline),
@@ -2369,7 +2296,7 @@ impl<'held> Screen<'held> {
                     Answer::Elicitation(ElicitationResponse::Decline),
                 ),
                 Overlay::Elicitation(elicitation) => elicitation.responder.withdraw(self.held),
-                Overlay::Panel { .. } | Overlay::Sessions(_) => {}
+                Overlay::Panel { .. } | Overlay::Sessions(_) | Overlay::Subagent(_) => {}
             }
             self.show_hint(QUESTION_WITHDRAWN_HINT);
         }
@@ -2402,23 +2329,22 @@ impl<'held> Screen<'held> {
         gone
     }
 
-    async fn handle_key(&mut self, key: KeyEvent, terminal: &mut DefaultTerminal) {
+    async fn handle_key(
+        &mut self,
+        key: KeyEvent,
+        terminal: &mut ratatui::Terminal<impl ratatui::backend::Backend>,
+    ) {
         if key.kind == crossterm::event::KeyEventKind::Release {
             return;
         }
         self.dirty = true;
-        self.selection = None;
+        self.shown_mut().selection = None;
         if let Some(Overlay::Sessions(sessions)) = self.overlay.as_mut() {
             sessions.clear_notice();
         }
         let focus = self.focus();
         let action = action_for(&key, focus, self.composer_state());
-        if held_by_question_grace(
-            self.overlay_is_question(),
-            self.question_opened,
-            focus,
-            action,
-        ) {
+        if self.question_holds(&key, focus, action) {
             return;
         }
         match action {
@@ -2433,43 +2359,35 @@ impl<'held> Screen<'held> {
                     self.submit().await;
                 }
                 Focus::Composer => self.submit().await,
-                // The sessions screen's Enter is an action of its own.
+                // The sessions screen's Enter is an action of its own, and the view of a
+                // sub-agent sends nothing.
                 Focus::Sessions
                 | Focus::SessionsFilter
                 | Focus::SessionsTitle
-                | Focus::SessionsQuestion => {}
+                | Focus::SessionsQuestion
+                | Focus::Subagent => {}
             },
             Action::Newline => self.composer.newline(),
             Action::CyclePermission => self.cycle_permission(),
-            Action::Interrupt => {
-                if !self.is_busy()
-                    && matches!(
-                        self.overlay,
-                        Some(Overlay::Panel { .. } | Overlay::Sessions(_))
-                    )
-                {
-                    self.dismiss_overlay();
-                } else {
-                    self.interrupt();
-                }
-            }
+            Action::Interrupt => self.interrupt(),
             Action::Leave => self.leave(),
             Action::Escape => match focus {
                 Focus::Panel | Focus::Question => self.dismiss_overlay(),
                 Focus::Search => self.composer.close_search(),
                 Focus::Completion => self.composer.close_completion(),
                 Focus::Composer => {
-                    if self.viewport.cursor().is_some() {
-                        self.viewport.set_cursor(None);
+                    if self.pane.viewport.cursor().is_some() {
+                        self.pane.viewport.set_cursor(None);
                     } else {
                         self.back_to_bottom();
                     }
                 }
-                // The sessions screen's Esc is an action of its own.
+                // The sessions screen's Esc is an action of its own, and so is the view's.
                 Focus::Sessions
                 | Focus::SessionsFilter
                 | Focus::SessionsTitle
-                | Focus::SessionsQuestion => {}
+                | Focus::SessionsQuestion
+                | Focus::Subagent => {}
             },
             Action::RecallPrevious => self.composer.recall_previous(),
             Action::RecallNext => self.composer.recall_next(),
@@ -2494,32 +2412,38 @@ impl<'held> Screen<'held> {
             // that shows all of its message leaves them to the transcript.
             Action::ScrollUp => match self.overlay.as_mut() {
                 Some(Overlay::Panel { panel, .. }) => {
-                    panel.page_previous(self.viewport.page().unsigned_abs());
+                    panel.page_previous(self.pane.viewport.page().unsigned_abs());
                 }
                 Some(Overlay::Elicitation(elicitation)) if elicitation.scroll.is_scrollable() => {
                     elicitation
                         .scroll
-                        .page_up(self.viewport.page().unsigned_abs());
+                        .page_up(self.pane.viewport.page().unsigned_abs());
                 }
-                _ => self.viewport.scroll_by(-self.viewport.page()),
+                _ => {
+                    let viewport = &mut self.shown_mut().viewport;
+                    viewport.scroll_by(-viewport.page());
+                }
             },
             Action::ScrollDown => match self.overlay.as_mut() {
                 Some(Overlay::Panel { panel, .. }) => {
-                    panel.page_next(self.viewport.page().unsigned_abs());
+                    panel.page_next(self.pane.viewport.page().unsigned_abs());
                 }
                 Some(Overlay::Elicitation(elicitation)) if elicitation.scroll.is_scrollable() => {
                     elicitation
                         .scroll
-                        .page_down(self.viewport.page().unsigned_abs());
+                        .page_down(self.pane.viewport.page().unsigned_abs());
                 }
-                _ => self.viewport.scroll_by(self.viewport.page()),
+                _ => {
+                    let viewport = &mut self.shown_mut().viewport;
+                    viewport.scroll_by(viewport.page());
+                }
             },
             Action::ScrollTop => match self.overlay.as_mut() {
                 Some(Overlay::Panel { panel, .. }) => panel.pick_first(),
                 Some(Overlay::Elicitation(elicitation)) if elicitation.scroll.is_scrollable() => {
                     elicitation.scroll.scroll_to_top();
                 }
-                _ => self.viewport.scroll_to_top(),
+                _ => self.shown_mut().viewport.scroll_to_top(),
             },
             Action::ScrollBottom => match self.overlay.as_mut() {
                 Some(Overlay::Panel { panel, .. }) => panel.pick_last(),
@@ -2529,41 +2453,40 @@ impl<'held> Screen<'held> {
                 _ => self.back_to_bottom(),
             },
             Action::CursorPrevious => {
-                let next = self
+                let pane = self.shown_mut();
+                let next = pane
                     .viewport
-                    .cursor_before(&self.launch.transcript, self.viewport.cursor());
+                    .cursor_before(&pane.transcript, pane.viewport.cursor());
                 if next.is_some() {
-                    self.viewport.set_cursor(next);
+                    pane.viewport.set_cursor(next);
                 }
             }
             Action::CursorNext => {
-                if let Some(current) = self.viewport.cursor() {
-                    let next = self.viewport.cursor_after(&self.launch.transcript, current);
-                    self.viewport.set_cursor(next);
+                let pane = self.shown_mut();
+                if let Some(current) = pane.viewport.cursor() {
+                    let next = pane.viewport.cursor_after(&pane.transcript, current);
+                    pane.viewport.set_cursor(next);
                 }
             }
             Action::ToggleItem => {
-                if let Some(stop) = self.viewport.cursor() {
-                    match self.viewport.run_under_cursor() {
-                        Some(run) => self.viewport.toggle_run(run),
-                        None => {
-                            if let Some(id) = self.viewport.id_at(stop.index)
-                                && self.launch.transcript.toggle_item(id)
-                            {
-                                self.viewport.keep_in_place(stop.index);
-                            }
-                        }
+                let pane = self.shown_mut();
+                if let Some(stop) = pane.viewport.cursor() {
+                    match pane.viewport.run_under_cursor() {
+                        Some(run) => pane.viewport.toggle_run(run),
+                        None => pane.toggle_at(stop.index),
                     }
                 }
             }
             Action::ToggleThinking => {
-                let shown = !self.launch.transcript.thinking_shown();
-                self.launch.transcript.set_thinking_shown(shown);
+                let transcript = &mut self.shown_mut().transcript;
+                let shown = !transcript.thinking_shown();
+                transcript.set_thinking_shown(shown);
             }
             Action::ToggleTools => {
-                let expanded = !self.launch.transcript.tools_expanded();
-                self.launch.transcript.set_tools_expanded(expanded);
-                self.viewport.forget_run_choices();
+                let pane = self.shown_mut();
+                let expanded = !pane.transcript.tools_expanded();
+                pane.transcript.set_tools_expanded(expanded);
+                pane.viewport.forget_run_choices();
             }
             Action::CycleSendClass => {
                 self.launch.send_class = match self.launch.send_class {
@@ -2578,7 +2501,6 @@ impl<'held> Screen<'held> {
                 // waits for the answer, and a terminal that gives none (a harness, some links)
                 // leaves the screen stuck until the next key. The terminal is cleared outright
                 // and a blank frame drawn, so the next frame rewrites every cell.
-                use ratatui::backend::Backend as _;
                 let cleared = terminal
                     .backend_mut()
                     .clear_region(ratatui::backend::ClearType::All)
@@ -2588,12 +2510,14 @@ impl<'held> Screen<'held> {
                 }
             }
             Action::Sessions(action) => self.act_on_sessions(action),
+            Action::Subagent(SubagentAction::Close) => self.close_overlay(),
+            Action::Subagent(SubagentAction::Back) => self.back_to_subagents().await,
             Action::Edit => match focus {
                 Focus::Panel => self.edit_panel(key).await,
                 Focus::Question => self.edit_question(key),
                 Focus::Search => self.composer.edit_search(key),
                 Focus::Completion | Focus::Composer => {
-                    self.viewport.set_cursor(None);
+                    self.pane.viewport.set_cursor(None);
                     self.composer.edit(key);
                     self.suggest();
                 }
@@ -2602,8 +2526,9 @@ impl<'held> Screen<'held> {
                         sessions.type_key(key);
                     }
                 }
-                // A key the sessions screen gives no meaning to does nothing there.
-                Focus::Sessions | Focus::SessionsQuestion => {}
+                // A key the sessions screen or the view of a sub-agent gives no meaning to does
+                // nothing there.
+                Focus::Sessions | Focus::SessionsQuestion | Focus::Subagent => {}
             },
         }
     }
@@ -2632,18 +2557,29 @@ impl<'held> Screen<'held> {
         }
     }
 
-    /// Esc or Ctrl+C while something runs: climb the ladder a turn climbs, so the second press
-    /// stops the background tasks and the third leaves. Ctrl+C when idle clears a composer with
-    /// text in it.
+    /// Ctrl+C, or Esc while something runs. A running `!command` is killed and nothing else is
+    /// touched, whatever is open and whether or not a turn runs. Otherwise, with nothing the screen
+    /// waits on, the press closes a panel, the sessions screen or the view of a sub-agent, or
+    /// clears a composer with text in it. In every other case it climbs the ladder a turn climbs:
+    /// the first press stops the turn, the second the background tasks, and the third leaves.
     fn interrupt(&mut self) {
         // A running command is the first thing a stop reaches; the ladder is the turn's.
         if let Some(mut run) = self.shell.take() {
             run.kill();
             return;
         }
-        if !self.is_busy() && !self.composer.is_empty() && self.overlay.is_none() {
-            self.composer.clear();
-            return;
+        if !self.is_busy() {
+            if matches!(
+                self.overlay,
+                Some(Overlay::Panel { .. } | Overlay::Sessions(_) | Overlay::Subagent(_))
+            ) {
+                self.dismiss_overlay();
+                return;
+            }
+            if !self.composer.is_empty() && self.overlay.is_none() {
+                self.composer.clear();
+                return;
+            }
         }
         self.press(false);
     }
@@ -2833,7 +2769,7 @@ impl<'held> Screen<'held> {
         if !attachments.is_empty() {
             let mut rows = Vec::new();
             if !trimmed.is_empty() {
-                rows.push(self.launch.transcript.push(Item::Prompt {
+                rows.push(self.pane.transcript.push(Item::Prompt {
                     text: trimmed.clone(),
                     class: None,
                     inbox_id: None,
@@ -2843,7 +2779,7 @@ impl<'held> Screen<'held> {
             }
             for attachment in &attachments {
                 rows.push(
-                    self.launch
+                    self.pane
                         .transcript
                         .push(Item::Image(attachment.picture.clone())),
                 );
@@ -2890,7 +2826,7 @@ impl<'held> Screen<'held> {
             return;
         };
         for row in sent.rows {
-            self.launch.transcript.remove_item(row);
+            self.pane.transcript.remove_item(row);
         }
         self.composer.give_back(sent.attachments);
         if self.composer.text().is_empty() {
@@ -2904,7 +2840,7 @@ impl<'held> Screen<'held> {
     fn start(&mut self, typed: Typed) {
         self.waiting_on = None;
         if let Typed::Words(words) = &typed {
-            let row = self.launch.transcript.push(Item::Prompt {
+            let row = self.pane.transcript.push(Item::Prompt {
                 text: words.clone(),
                 class: None,
                 inbox_id: None,
@@ -2978,7 +2914,7 @@ impl<'held> Screen<'held> {
         self.switching = Some(to);
         self.holding = Some(Vec::new());
         // What opening the session says may be drawn before the switch.
-        self.launch.transcript.expect_switch();
+        self.pane.transcript.expect_switch();
         self.held.switch(to);
         self.waits.asked();
         self.mark_busy();
@@ -3021,13 +2957,16 @@ impl<'held> Screen<'held> {
     /// looked (a switch at the session's state, an invocation at its start once rendered) and the
     /// words typed meanwhile would wait for it rather than reach the turn. A command the screen
     /// answers: never, but `/session` while the screen moves, since the sessions screen takes no
-    /// key until it has.
+    /// key until it has, and `/subagent`, since the sub-agents it would show are those of the
+    /// session being left.
     fn refusal_now(&self, command: &SlashCommand, line: &str) -> Option<String> {
         let busy = match command {
             SlashCommand::Fork
             | SlashCommand::SkillInvoke { .. }
             | SlashCommand::McpPrompt { .. } => self.is_busy(),
-            SlashCommand::Session => self.switching.is_some(),
+            SlashCommand::Session
+            | SlashCommand::SubagentList
+            | SlashCommand::SubagentShow { .. } => self.switching.is_some(),
             command => command.answered_by() == Answerer::Host && self.waits_on_its_own(),
         };
         self.refusal_while_busy(Request::Command(line), busy)
@@ -3051,9 +2990,8 @@ impl<'held> Screen<'held> {
         if self.waits.is_owed() {
             return self.waiting_on.clone();
         }
-        self.reading
-            .as_ref()
-            .is_some_and(|reading| reading.kind != WholeRead::Opening)
+        self.pane
+            .is_reloading()
             .then(|| "a reload of the transcript".to_string())
     }
 
@@ -3064,7 +3002,7 @@ impl<'held> Screen<'held> {
     /// with.
     fn send_while_busy(&mut self, text: String) {
         if let Some(holding) = &mut self.holding {
-            let row = self.launch.transcript.push(Item::Prompt {
+            let row = self.pane.transcript.push(Item::Prompt {
                 text: text.clone(),
                 class: Some(InboxClass::Followup),
                 inbox_id: None,
@@ -3114,6 +3052,8 @@ impl<'held> Screen<'held> {
                 PanelKind::Info,
             ),
             SlashCommand::Session => self.open_sessions().await,
+            SlashCommand::SubagentList => self.list_subagents(None).await,
+            SlashCommand::SubagentShow { id } => self.show_subagent(&id).await,
             SlashCommand::Permission(None) => {
                 let current = self
                     .live()
@@ -3256,7 +3196,7 @@ impl<'held> Screen<'held> {
                             )
                         })
                         .collect();
-                    self.open_run_picker(rows);
+                    self.open_run_picker(rows, 0);
                 }
             }
             SlashCommand::MemoryList => {
@@ -3277,7 +3217,7 @@ impl<'held> Screen<'held> {
                                 )
                             })
                             .collect();
-                        self.open_run_picker(rows);
+                        self.open_run_picker(rows, 0);
                     }
                     Err(error) => self.reply(error.to_string()),
                 }
@@ -3330,7 +3270,7 @@ impl<'held> Screen<'held> {
                                 )
                             })
                             .collect();
-                        self.open_run_picker(rows);
+                        self.open_run_picker(rows, 0);
                     }
                     Err(error) => self.reply(error.to_string()),
                 },
@@ -3419,7 +3359,7 @@ impl<'held> Screen<'held> {
                                 )
                             })
                             .collect();
-                        self.open_run_picker(rows);
+                        self.open_run_picker(rows, 0);
                     }
                     Err(error) => self.reply(error.to_string()),
                 },
@@ -3627,10 +3567,11 @@ impl<'held> Screen<'held> {
         let area = self.transcript_area;
         let over_transcript = (mouse.row >= area.y && mouse.row < area.y + area.height)
             .then(|| usize::from(mouse.row - area.y));
-        if self.viewport.set_hover_row(over_transcript) {
+        if self.shown_mut().viewport.set_hover_row(over_transcript) {
             self.dirty = true;
         }
-        let on_sticky = over_transcript == Some(0) && self.viewport.sticky_prompt().is_some();
+        let on_sticky =
+            over_transcript == Some(0) && self.shown().viewport.sticky_prompt().is_some();
         if on_sticky != self.sticky_hovered {
             self.sticky_hovered = on_sticky;
             self.dirty = true;
@@ -3663,7 +3604,7 @@ impl<'held> Screen<'held> {
                     elicitation.scroll.scroll_by(-wheel);
                 }
                 _ if over_scrolling_composer => self.scroll_composer(-wheel),
-                _ => self.viewport.scroll_by(-wheel),
+                _ => self.shown_mut().viewport.scroll_by(-wheel),
             },
             MouseEventKind::ScrollDown => match self.overlay.as_mut() {
                 Some(Overlay::Panel { panel, .. }) if over_overlay => panel.scroll_by(wheel),
@@ -3673,7 +3614,7 @@ impl<'held> Screen<'held> {
                     elicitation.scroll.scroll_by(wheel);
                 }
                 _ if over_scrolling_composer => self.scroll_composer(wheel),
-                _ => self.viewport.scroll_by(wheel),
+                _ => self.shown_mut().viewport.scroll_by(wheel),
             },
             // A press starts a selection; whether it was a click is known at the release.
             MouseEventKind::Down(MouseButton::Left) => {
@@ -3683,9 +3624,10 @@ impl<'held> Screen<'held> {
                 }
                 // The bar at the top: a click brings its prompt to the row under it, and the
                 // prompt before takes the bar, so clicking on walks back prompt by prompt.
-                if on_sticky && let Some((_, start)) = self.viewport.sticky_prompt() {
-                    self.viewport.scroll_to(start.saturating_sub(1));
-                    self.selection = None;
+                if on_sticky && let Some((_, start)) = self.shown().viewport.sticky_prompt() {
+                    let pane = self.shown_mut();
+                    pane.viewport.scroll_to(start.saturating_sub(1));
+                    pane.selection = None;
                     return;
                 }
                 // Anywhere in the composer's block: its padding and its gutter are the text's
@@ -3694,8 +3636,8 @@ impl<'held> Screen<'held> {
                     && block.contains(Position::new(mouse.column, mouse.row))
                 {
                     let last_row = (text.y + text.height).saturating_sub(1).max(text.y);
-                    self.selection = None;
-                    self.viewport.set_cursor(None);
+                    self.pane.selection = None;
+                    self.pane.viewport.set_cursor(None);
                     self.composer.place_cursor(
                         mouse.row.clamp(text.y, last_row) - text.y,
                         mouse.column.saturating_sub(text.x),
@@ -3703,14 +3645,14 @@ impl<'held> Screen<'held> {
                     self.suggest();
                     return;
                 }
-                self.selection = over_transcript.map(|_| Selection {
+                self.shown_mut().selection = over_transcript.map(|_| Selection {
                     anchor: (mouse.column, mouse.row),
                     head: (mouse.column, mouse.row),
                     dragged: false,
                 });
             }
             MouseEventKind::Drag(MouseButton::Left) => {
-                if let Some(selection) = self.selection.as_mut() {
+                if let Some(selection) = self.shown_mut().selection.as_mut() {
                     let last_row = (area.y + area.height).saturating_sub(1).max(area.y);
                     selection.head = (mouse.column, mouse.row.clamp(area.y, last_row));
                     selection.dragged = true;
@@ -3719,7 +3661,7 @@ impl<'held> Screen<'held> {
             // Released after a drag: the selection is copied and stays lit until the next key
             // or press. Released where it was pressed: the click toggles the item under it.
             MouseEventKind::Up(MouseButton::Left) => {
-                let Some(selection) = self.selection else {
+                let Some(selection) = self.shown().selection else {
                     return;
                 };
                 if selection.dragged {
@@ -3733,15 +3675,13 @@ impl<'held> Screen<'held> {
                         ));
                     }
                 } else {
-                    self.selection = None;
+                    let pane = self.shown_mut();
+                    pane.selection = None;
                     if let Some(row) = over_transcript {
-                        if let Some(run) = self.viewport.run_at_row(row) {
-                            self.viewport.toggle_run(run);
-                        } else if let Some(index) = self.viewport.item_at_row(row)
-                            && let Some(id) = self.viewport.id_at(index)
-                            && self.launch.transcript.toggle_item(id)
-                        {
-                            self.viewport.keep_in_place(index);
+                        if let Some(run) = pane.viewport.run_at_row(row) {
+                            pane.viewport.toggle_run(run);
+                        } else if let Some(index) = pane.viewport.item_at_row(row) {
+                            pane.toggle_at(index);
                         }
                     }
                 }
@@ -3778,7 +3718,10 @@ impl<'held> Screen<'held> {
                         cell.symbol().to_string()
                     })
                     .collect();
-                (cells, self.viewport.row_copy(usize::from(y - area.y)))
+                (
+                    cells,
+                    self.shown().viewport.row_copy(usize::from(y - area.y)),
+                )
             })
             .collect();
         text_between(&rows, column_of(from.0), column_of(to.0))
@@ -3791,7 +3734,7 @@ impl<'held> Screen<'held> {
 
     /// Light the selection on the frame: the cells between its ends, reversed.
     fn light_selection(&self, frame: &mut Frame<'_>) {
-        let Some(selection) = self.selection.filter(|selection| selection.dragged) else {
+        let Some(selection) = self.shown().selection.filter(|selection| selection.dragged) else {
             return;
         };
         let area = self.transcript_area;
@@ -3896,7 +3839,8 @@ impl<'held> Screen<'held> {
         // paste as much as outside one; the composer's lines end in `\n`.
         let text = text.replace("\r\n", "\n").replace('\r', "\n");
         // A form's field takes the paste as one line, and so does the sessions screen's while one
-        // is being typed; a panel has nowhere to put one.
+        // is being typed; a panel has nowhere to put one, and neither has the view of a
+        // sub-agent.
         match self.overlay.as_mut() {
             Some(Overlay::Elicitation(elicitation)) => {
                 super::input::paste_line(&mut elicitation.answer, &text);
@@ -3908,7 +3852,7 @@ impl<'held> Screen<'held> {
                 self.dirty = true;
                 return;
             }
-            Some(Overlay::Panel { .. }) => return,
+            Some(Overlay::Panel { .. } | Overlay::Subagent(_)) => return,
             None => {}
         }
         self.dirty = true;
@@ -3963,7 +3907,7 @@ impl<'held> Screen<'held> {
         if self.pointer.take().is_none() {
             return;
         }
-        self.viewport.set_hover_row(None);
+        self.shown_mut().viewport.set_hover_row(None);
         self.sticky_hovered = false;
         self.dirty = true;
     }
@@ -3977,14 +3921,15 @@ impl<'held> Screen<'held> {
         }
     }
 
-    /// The working row's word and how long the work has run, while something runs: the turn's
-    /// activity, stilled to a wait while a question is open, or the `!command`.
+    /// The working row's word and how long the work has run, while something runs: a wait while a
+    /// question is open, which Esc would answer and not stop; otherwise the `!command`, or the
+    /// turn's activity.
     fn working_row(&self) -> Option<(view::Activity, Duration)> {
         let since = self.working_since()?;
-        let activity = if !self.is_busy() {
-            view::Activity::Shell
-        } else if self.overlay_is_question() {
+        let activity = if self.overlay_is_question() {
             view::Activity::Waiting
+        } else if !self.is_busy() {
+            view::Activity::Shell
         } else if self.compacting && self.activity == view::Activity::Working {
             view::Activity::Compacting
         } else {
@@ -4022,6 +3967,10 @@ impl<'held> Screen<'held> {
             self.refresh_wide_symbols(frame);
             return;
         }
+        if matches!(self.overlay, Some(Overlay::Subagent(_))) {
+            self.draw_subagent(frame, area);
+            return;
+        }
         let status_height = 1;
         // A blank row between the transcript and what sits under it, always, so neither the field
         // nor the working row sits flush against the last line of the answer; the back-to-bottom
@@ -4037,7 +3986,7 @@ impl<'held> Screen<'held> {
             1 + gap + least_composer + 2 * padding + status_height <= area.height
         };
         let gap = 1 + u16::from(working.is_some());
-        let prompt_padding = self.launch.transcript.prompt_padding();
+        let prompt_padding = self.pane.transcript.prompt_padding();
         let padding = if prompt_padding != PromptPadding::None && fits(gap, COMPOSER_PADDING) {
             COMPOSER_PADDING
         } else {
@@ -4067,8 +4016,8 @@ impl<'held> Screen<'held> {
         let bottom_height = match &mut self.overlay {
             Some(Overlay::Panel { panel, .. }) => panel.height(area.width as usize, most_panel),
             Some(Overlay::Elicitation(elicitation)) => elicitation.height(most_panel),
-            // Drawn above, in place of everything laid out here.
-            Some(Overlay::Sessions(_)) => return,
+            // Each drawn above, in place of everything laid out here.
+            Some(Overlay::Sessions(_) | Overlay::Subagent(_)) => return,
             None if self.composer.search.is_some() => 1 + chrome_rows + status_height,
             None => {
                 self.composer.height(
@@ -4102,19 +4051,7 @@ impl<'held> Screen<'held> {
         };
         self.transcript_area = transcript_area;
 
-        self.viewport
-            .draw(frame, transcript_area, &self.launch.transcript);
-        if let Some((line, _)) = self.viewport.sticky_prompt() {
-            view::draw_sticky_prompt(
-                frame,
-                Rect {
-                    height: 1.min(transcript_area.height),
-                    ..transcript_area
-                },
-                line,
-                self.sticky_hovered,
-            );
-        }
+        self.draw_shown(frame, transcript_area);
         // The pill sits on the blank row, or on the working row while there is one, so it never
         // hangs in the air above the words that say the agent is at work.
         let mut pill_row = Rect {
@@ -4127,27 +4064,8 @@ impl<'held> Screen<'held> {
             taken =
                 view::draw_working_row(frame, pill_row, activity, *elapsed, self.shown_working.1);
         }
-        self.pill = (gap > 0 && !self.viewport.is_following()).then(|| {
-            let mut pill = view::draw_back_to_bottom(frame, pill_row, taken, false);
-            // Over a block that starts half a row down, the cells under the pill are its foot,
-            // and the pointer and a press there are on the pill.
-            pill.height += u16::from(half_row_above);
-            pill
-        });
-        let pill_hovered = self
-            .pointer
-            .is_some_and(|((column, row), _)| view::is_on_pill(self.pill, column, row));
-        if pill_hovered {
-            view::draw_back_to_bottom(frame, pill_row, taken, true);
-        }
-        // On the same row, clear of the status row's readings, and of whatever panel or question
-        // stands in the composer's place.
-        if let Some((hint, _)) = self.hint.as_ref().filter(|_| gap > 0) {
-            let taken = self.pill.map_or(taken, |pill| {
-                taken.max((pill.x + pill.width).saturating_sub(pill_row.x))
-            });
-            view::draw_hint(frame, pill_row, hint, taken);
-        }
+        let pill_hovered =
+            self.draw_pill_and_hint(frame, (gap > 0).then_some(pill_row), taken, half_row_above);
 
         match &mut self.overlay {
             Some(Overlay::Panel { panel, .. }) => {
@@ -4167,7 +4085,8 @@ impl<'held> Screen<'held> {
                 );
                 self.overlay_area = Some(bottom_area);
             }
-            Some(Overlay::Sessions(_)) => {}
+            // Each drawn above, in place of everything laid out here.
+            Some(Overlay::Sessions(_) | Overlay::Subagent(_)) => {}
             None => {
                 self.overlay_area = None;
                 let composer_area = Rect {
@@ -4309,6 +4228,92 @@ impl<'held> Screen<'held> {
         self.refresh_wide_symbols(frame);
     }
 
+    /// Draw the pane on screen in `area`, and on the bar at its top the prompt that scrolled off.
+    fn draw_shown(&mut self, frame: &mut Frame<'_>, area: Rect) {
+        let pane = self.shown_mut();
+        pane.viewport.draw(frame, area, &pane.transcript);
+        if let Some((line, _)) = self.shown().viewport.sticky_prompt() {
+            view::draw_sticky_prompt(
+                frame,
+                Rect {
+                    height: 1.min(area.height),
+                    ..area
+                },
+                line,
+                self.sticky_hovered,
+            );
+        }
+    }
+
+    /// Draw the back-to-bottom pill and the hint on `row`, the row under the transcript, clear of
+    /// the `taken` columns at its start, or neither on a screen with no such row. The pill is
+    /// there while the view does not follow the bottom, and lit under the pointer, which is what
+    /// this answers.
+    fn draw_pill_and_hint(
+        &mut self,
+        frame: &mut Frame<'_>,
+        row: Option<Rect>,
+        taken: u16,
+        half_row_above: bool,
+    ) -> bool {
+        let Some(row) = row else {
+            self.pill = None;
+            return false;
+        };
+        self.pill = (!self.shown().viewport.is_following()).then(|| {
+            let mut pill = view::draw_back_to_bottom(frame, row, taken, false);
+            // Over a block that starts half a row down, the cells under the pill are its foot,
+            // and the pointer and a press there are on the pill.
+            pill.height += u16::from(half_row_above);
+            pill
+        });
+        let pill_hovered = self
+            .pointer
+            .is_some_and(|((column, at), _)| view::is_on_pill(self.pill, column, at));
+        if pill_hovered {
+            view::draw_back_to_bottom(frame, row, taken, true);
+        }
+        // On the same row, clear of the status row's readings, and of whatever stands in the
+        // composer's place.
+        if let Some((hint, _)) = self.hint.as_ref() {
+            let taken = self.pill.map_or(taken, |pill| {
+                taken.max((pill.x + pill.width).saturating_sub(row.x))
+            });
+            view::draw_hint(frame, row, hint, taken);
+        }
+        pill_hovered
+    }
+
+    /// The view of a sub-agent: its conversation where the session's is, the pill and the hint on
+    /// the blank row under it, and its last row where the composer and the status row are.
+    fn draw_subagent(&mut self, frame: &mut Frame<'_>, area: Rect) {
+        let last_row = Rect {
+            y: area.y + area.height.saturating_sub(1),
+            height: 1,
+            ..area
+        };
+        let blank_row = Rect {
+            y: last_row.y.saturating_sub(1),
+            ..last_row
+        };
+        let transcript_area = Rect {
+            height: area.height.saturating_sub(2),
+            ..area
+        };
+        self.transcript_area = transcript_area;
+        self.overlay_area = None;
+        self.draw_shown(frame, transcript_area);
+        self.draw_pill_and_hint(frame, Some(blank_row), 0, false);
+        if let Some(Overlay::Subagent(view)) = &self.overlay {
+            frame.render_widget(
+                Paragraph::new(view.last_row(usize::from(area.width))),
+                last_row,
+            );
+        }
+        self.light_selection(frame);
+        self.refresh_wide_symbols(frame);
+    }
+
     /// Rewrite the cells after the multi-column emoji the last frame drew, and note where this
     /// one drew them; see [`view::wide_symbols`].
     fn refresh_wide_symbols(&mut self, frame: &mut Frame<'_>) {
@@ -4376,105 +4381,6 @@ fn text_between(rows: &[(Vec<String>, draw::RowCopy)], from: usize, to: usize) -
         started = true;
     }
     text
-}
-
-/// A page of the session's history at `edge`; an empty one, said in the log, when it cannot be
-/// read.
-async fn read_page(
-    runtime: &meka_runtime::process::Runtime,
-    session: Uuid,
-    edge: HistoryEdge,
-) -> HistoryPage {
-    match runtime
-        .catalog()
-        .history(session, edge, super::model::HISTORY_PAGE_ROWS)
-        .await
-    {
-        Ok(page) => page,
-        Err(error) => {
-            tracing::warn!("failed to read the session's history: {error}");
-            empty_page()
-        }
-    }
-}
-
-/// A page of history with nothing on it.
-fn empty_page() -> HistoryPage {
-    HistoryPage {
-        entries: Vec::new(),
-        more: false,
-        position: RowPosition(0),
-    }
-}
-
-/// The session's task rows, which a replayed report names its tasks by.
-async fn read_tasks(
-    runtime: &meka_runtime::process::Runtime,
-    session: Uuid,
-) -> Vec<meka_base::task::BackgroundTask> {
-    match runtime
-        .tasks()
-        .list(TaskFilter {
-            session: Some(session),
-            status: None,
-        })
-        .await
-    {
-        Ok(tasks) => tasks,
-        Err(error) => {
-            tracing::warn!("failed to read the background tasks for the history: {error}");
-            Vec::new()
-        }
-    }
-}
-
-/// The pictures of the images a page of history holds as references, read from the session's
-/// blobs and decoded off the screen's thread, so a resumed session draws its images as the live
-/// one did.
-async fn page_pictures(
-    runtime: &meka_runtime::process::Runtime,
-    session: Uuid,
-    page: &HistoryPage,
-) -> std::collections::HashMap<String, draw::Picture> {
-    let hashes: std::collections::BTreeSet<String> = page
-        .entries
-        .iter()
-        .filter_map(|entry| match &entry.row {
-            Row::Message { body, .. } => Some(body),
-            _ => None,
-        })
-        .flat_map(|message| &message.content)
-        .filter_map(|block| match block {
-            meka_base::conversation::ContentBlock::Image {
-                source: meka_base::image::ImageSource::Blob { hash, .. },
-            } => Some(hash.clone()),
-            _ => None,
-        })
-        .collect();
-    let mut blobs = Vec::new();
-    for hash in hashes {
-        match runtime.catalog().blob(session, &hash).await {
-            Ok(blob) => blobs.push((hash, blob.bytes)),
-            Err(error) => tracing::warn!("failed to read an image of the history: {error}"),
-        }
-    }
-    if blobs.is_empty() {
-        return std::collections::HashMap::new();
-    }
-    let decoded = tokio::task::spawn_blocking(move || {
-        blobs
-            .into_iter()
-            .map(|(hash, bytes)| (hash, draw::Picture::from_bytes(&bytes)))
-            .collect()
-    })
-    .await;
-    match decoded {
-        Ok(pictures) => pictures,
-        Err(error) => {
-            tracing::warn!("failed to decode the images of the history: {error}");
-            std::collections::HashMap::new()
-        }
-    }
 }
 
 /// Put `text` on the clipboard, both ways there are: an OSC 52 sequence, which the terminal
@@ -4663,22 +4569,19 @@ static KEYBOARD_ENHANCED: AtomicBool = AtomicBool::new(false);
 /// which one that is gone does not.
 fn draw_screen(screen: &mut Screen<'_>, terminal: &mut DefaultTerminal) -> bool {
     screen.dirty = false;
-    // Ahead of the layout, so the frame in which a thinking block ends draws it folded; and only
-    // while the view follows the bottom, so a block a reader scrolled up to stays under them.
-    if screen.viewport.is_following() {
-        screen.launch.transcript.fold_streamed_thinking();
-    }
     // The frame's slow part, laying the transcript out at the width it is drawn at, is done before
     // the update opens. At a new size ratatui clears the terminal ahead of the frame, inside the
     // update, and a terminal holds an update only so long before it shows what it has, which
     // would be the cleared screen while the layout ran.
-    screen.viewport.set_working_directory(screen.directory());
-    match terminal.size() {
-        Ok(size) => screen
-            .viewport
-            .lay_out_all(&screen.launch.transcript, usize::from(size.width)),
-        Err(error) => tracing::debug!("failed to read the terminal's size: {error}"),
-    }
+    let width = match terminal.size() {
+        Ok(size) => Some(usize::from(size.width)),
+        Err(error) => {
+            tracing::debug!("failed to read the terminal's size: {error}");
+            None
+        }
+    };
+    let directory = screen.shown_directory();
+    screen.shown_mut().lay_out(directory, width);
     let mut out = std::io::stdout();
     let synchronized =
         crossterm::execute!(out, crossterm::terminal::BeginSynchronizedUpdate).is_ok();
@@ -4806,25 +4709,28 @@ fn leave_terminal(mut terminal: std::mem::ManuallyDrop<DefaultTerminal>) {
     }
 }
 
-/// Run the screen until the user leaves or the host loop ends.
+/// Run the screen, its session's transcript opening as `transcript` stands, until the user leaves
+/// or the host loop ends.
 pub(crate) async fn run_screen(
     launch: ScreenLaunch,
+    transcript: Transcript,
     held: &mut Held,
     interruptions: &mut Interruptions,
 ) -> anyhow::Result<()> {
-    run_screen_on(launch, held, interruptions, enter_terminal).await
+    run_screen_on(launch, transcript, held, interruptions, enter_terminal).await
 }
 
 /// [`run_screen`] on the terminal `enter` takes, which it takes before anything starts: a screen
 /// that cannot take it starts no turn, and its failure is the run's.
 async fn run_screen_on(
     launch: ScreenLaunch,
+    transcript: Transcript,
     held: &mut Held,
     interruptions: &mut Interruptions,
     enter: impl FnOnce(bool) -> std::io::Result<std::mem::ManuallyDrop<DefaultTerminal>>,
 ) -> anyhow::Result<()> {
     let mut terminal = enter(launch.mouse)?;
-    let mut screen = Screen::new(launch, held);
+    let mut screen = Screen::new(launch, transcript, held);
     let mut events = crossterm::event::EventStream::new();
     let mut tick = tokio::time::interval(FRAME_INTERVAL);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);

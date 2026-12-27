@@ -261,7 +261,7 @@ pub(crate) const HISTORY_PAGE_ROWS: usize = 200;
 
 /// One page of the log as the window holds it: the rows it covers, and how many entries they
 /// became, so a page can be dropped whole.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug)]
 struct Page {
     first_row: i64,
     last_row: i64,
@@ -278,10 +278,19 @@ struct Page {
     /// page loads second draws it unless the first already has.
     starts_with_turn_end: bool,
     ends_with_turn_end: bool,
+    /// The results on the page whose calls are on an older page: what the page owes the pages
+    /// above it, each time one of them is put there.
+    owed: Vec<PageResult>,
 }
 
-/// A tool result a page held without its call, kept for the older page the call is on.
-struct OrphanResult {
+/// A tool result as a page of the log holds it. A call on its own page takes it; one whose call
+/// is on an older page stays with its page ([`Page::owed`]).
+#[derive(Debug)]
+struct PageResult {
+    /// The id of the call it answers.
+    call: String,
+    /// The entry of the call it was given to, while the window holds that entry.
+    given_to: Option<u64>,
     text: String,
     images: usize,
     is_error: bool,
@@ -305,10 +314,15 @@ pub(crate) struct Transcript {
     /// The log's last row when the screen opened or reloaded; the tail begins after it, and a
     /// page is never read past it. `None` for a session with no rows yet.
     log_end: Option<i64>,
-    /// Results whose calls lie on a page not yet loaded, by tool call id.
-    orphan_results: std::collections::HashMap<String, OrphanResult>,
     tail: Vec<Entry>,
+    /// The turns whose end the stream told, which the tail closed. One of them can have its first
+    /// rows on the log's last page, and that page does not close it again.
+    closed_on_tail: std::collections::HashSet<Uuid>,
     settings: Settings,
+    /// Whether the session is only watched: what is sent to it comes from elsewhere, so the
+    /// transcript draws it from what the session tells, where the screen that sends draws it as
+    /// it is sent.
+    watched: bool,
     /// The session's task rows, for the direction a replayed report says; see
     /// [`Self::remember_background_tasks`].
     background_tasks: Vec<meka_base::task::BackgroundTask>,
@@ -375,9 +389,10 @@ impl Transcript {
             more_above: false,
             attached: true,
             log_end: None,
-            orphan_results: std::collections::HashMap::new(),
             tail: Vec::new(),
+            closed_on_tail: std::collections::HashSet::new(),
             settings,
+            watched: false,
             background_tasks: Vec::new(),
             turn_records: std::collections::HashMap::new(),
             turn_level: None,
@@ -430,6 +445,19 @@ impl Transcript {
     /// call expanded suspends.
     pub(crate) fn folds_steps(&self) -> bool {
         self.settings.fold_steps && !self.tools_expanded
+    }
+
+    /// The transcript of a session the screen only watches, which sends it nothing.
+    pub(crate) fn watching(settings: Settings) -> Self {
+        Self {
+            watched: true,
+            ..Self::new(settings)
+        }
+    }
+
+    /// What the transcript started from, which one opened beside it starts from too.
+    pub(crate) fn settings(&self) -> &Settings {
+        &self.settings
     }
 
     /// How much of their gray the composer and every sent prompt have above and below the words.
@@ -697,14 +725,13 @@ impl Transcript {
     pub(crate) fn reset(&mut self, log_end: Option<i64>) {
         self.window.clear();
         self.pages.clear();
-        self.more_above = log_end.is_some();
         self.attached = true;
         self.below_checklist = None;
-        self.log_end = log_end;
-        self.orphan_results.clear();
+        self.set_log_end(log_end);
         self.turn_records.clear();
         self.turn_started = None;
         self.pending_turn_end = None;
+        self.closed_on_tail.clear();
         self.tail.retain(|entry| match entry.item {
             Item::Banner { .. }
             | Item::SessionId { .. }
@@ -756,6 +783,7 @@ impl Transcript {
         self.turn_level = None;
         self.held_checklist = None;
         self.background_tasks.clear();
+        self.live = events::Live::default();
         self.reset(None);
         self.awaiting_first_page = true;
     }
@@ -786,17 +814,21 @@ impl Transcript {
     pub(crate) fn drop_window(&mut self) {
         self.window.clear();
         self.pages.clear();
-        self.orphan_results.clear();
         self.more_above = self.log_end.is_some();
         self.attached = true;
         self.below_checklist = None;
         self.revision += 1;
     }
 
-    /// Where the screen opened: the log's end, which the first page is read down from.
+    /// Where the screen opened: the log's end, which the first page is read down from. The
+    /// transcript holds the log through it from now on, though the page's last entry may be an
+    /// earlier row.
     pub(crate) fn set_log_end(&mut self, log_end: Option<i64>) {
         self.log_end = log_end;
         self.more_above = log_end.is_some();
+        if let Some(log_end) = log_end {
+            self.handed(meka_runtime::event::RowPosition(log_end));
+        }
     }
 
     fn rows_held(&self) -> usize {
@@ -806,34 +838,40 @@ impl Transcript {
             .sum()
     }
 
-    /// Give the calls on a freshly built older page the results a newer page held for them.
-    fn attach_orphans(&mut self, entries: &mut [Entry]) {
-        if self.orphan_results.is_empty() {
-            return;
-        }
-        // A result follows its call, so an orphan from the page below belongs to the last call
-        // with its id that has none, which matters on a backend that reuses ids round to round. A
-        // compaction's steps carry their own results.
+    /// Give the calls on a freshly built older page, before it is put above the window, the
+    /// results the pages below it owe them.
+    fn take_owed_results(&mut self, entries: &mut [Entry]) {
+        // A result follows its call, and a round's results stand in its calls' order: the last
+        // call with an id that has no result takes the last result on the nearest page below that
+        // no call was given, which matters on a backend that reuses ids. A compaction's steps
+        // carry their own results.
         for entry in entries
             .iter_mut()
             .rev()
             .filter(|entry| entry.compaction.is_none())
         {
-            let orphan = match &entry.item {
-                Item::ToolCall {
-                    id, result: None, ..
-                } => self.orphan_results.remove(id),
-                _ => None,
+            let Item::ToolCall {
+                id, result: None, ..
+            } = &entry.item
+            else {
+                continue;
             };
-            if let Some(orphan) = orphan {
-                settle_call(
-                    &mut entry.item,
-                    orphan.text,
-                    orphan.images,
-                    orphan.is_error,
-                    orphan.display.as_ref(),
-                );
-            }
+            let Some(owed) = self
+                .pages
+                .iter_mut()
+                .flat_map(|page| page.owed.iter_mut().rev())
+                .find(|owed| owed.call == *id && owed.given_to.is_none())
+            else {
+                continue;
+            };
+            owed.given_to = Some(entry.id);
+            settle_call(
+                &mut entry.item,
+                owed.text.clone(),
+                owed.images,
+                owed.is_error,
+                owed.display.as_ref(),
+            );
         }
     }
 
@@ -885,7 +923,7 @@ impl Transcript {
         }
     }
 
-    /// Fold the thinking items opened for their stream that have ended. The screen asks while the
+    /// Fold the thinking items opened for their stream that have ended. The pane asks while the
     /// view follows the bottom, so an item a reader scrolled up to stays open under them; one no
     /// longer held is let go.
     pub(crate) fn fold_streamed_thinking(&mut self) {
@@ -1517,6 +1555,23 @@ impl Transcript {
                     && !meka_runtime::tree::runs_a_worker(&task.tool)
             })
             .count()
+    }
+
+    /// Draw `item` as waiting when it is words left in the session's inbox that still wait for a
+    /// turn to read them, and no row draws it yet.
+    pub(crate) fn show_waiting(&mut self, item: &meka_base::inbox::InboxItem) {
+        if item.state() == meka_base::inbox::InboxState::Pending
+            && matches!(item.origin, meka_base::inbox::InboxOrigin::Sent { .. })
+            && !self.draws_inbox_item(item.id)
+        {
+            self.push(Item::Prompt {
+                text: item.body.trim().to_string(),
+                class: Some(item.class),
+                inbox_id: Some(item.id),
+                delivered: false,
+                ran_under: RanUnder::Pending,
+            });
+        }
     }
 
     /// Whether the tail draws the inbox item `id` as a prompt.

@@ -14,6 +14,35 @@ pub(crate) fn rows_of(terminal: &ratatui::Terminal<ratatui::backend::TestBackend
         .collect()
 }
 
+/// A sub-agent of `parent` in `store`, given `task` as its first words.
+pub(crate) async fn stored_subagent(
+    store: &meka_store::Store,
+    parent: uuid::Uuid,
+    task: &str,
+) -> uuid::Uuid {
+    let (child, _lock) = store
+        .create_child_session_for_test(
+            parent,
+            None,
+            Vec::new(),
+            None,
+            "read".to_string(),
+            "mock".to_string(),
+        )
+        .await
+        .expect("a sub-agent's row");
+    store
+        .save_event_marking_inbox(
+            child,
+            &meka_base::conversation::Event::Append(meka_base::conversation::Message::user(task)),
+            &[],
+            None,
+        )
+        .await
+        .expect("its task saved");
+    child
+}
+
 /// The config's spelling of each class is the inbox's, value for value.
 #[test]
 fn the_send_classes_spell_the_inbox_classes() {

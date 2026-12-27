@@ -1098,7 +1098,7 @@ async fn a_page_above_goes_in_front_and_keeps_the_ids_below_it_through_the_runti
     assert!(matches!(&shown[0], Item::Text { text, .. } if text == "Earlier."));
     assert!(
         matches!(&shown[1], Item::ToolCall { result: Some(result), .. } if result == "a b"),
-        "the orphaned result found its call: {shown:?}"
+        "the result found its call: {shown:?}"
     );
     let after: Vec<u64> = read.drawn().map(|entry| entry.id).collect();
     assert_eq!(
@@ -2059,6 +2059,19 @@ async fn a_result_from_the_page_below_goes_to_its_own_call_through_the_runtime()
         assert_eq!(results, expected, "{why}");
         fixture.done().await;
     }
+    // And a result the call on its own page took is owed to no call above it: of two calls with
+    // one id, the earlier, on the page above, stays unanswered.
+    let fixture = Fixture::new().await;
+    let rows = fixture
+        .write(None, vec![shell(), shell(), answered("call_0", "second")])
+        .await;
+    let reads = [Read::Above(rows[1]), Read::Above(0)];
+    let read = fixture.drawing(transcript, |_| {}, &reads).await;
+    assert_eq!(results(&read), [
+        ("call_0".to_string(), None),
+        shows("call_0", "second")
+    ]);
+    fixture.done().await;
 }
 
 /// A result alone on its page, its call on the page above and a later call of the same id on the
@@ -2096,6 +2109,218 @@ async fn a_result_read_above_the_window_waits_for_its_own_call_through_the_runti
         Some("second".to_string())
     ]);
     fixture.done().await;
+}
+
+/// The calls `transcript` draws, each by its id with the result it shows.
+fn results(transcript: &Transcript) -> Vec<(String, Option<String>)> {
+    items_of(transcript)
+        .into_iter()
+        .filter_map(|item| match item {
+            Item::ToolCall { id, result, .. } => Some((id, result)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// What [`results`] says of call `id` once it shows `words` as its result.
+fn shows(id: &str, words: &str) -> (String, Option<String>) {
+    (id.to_string(), Some(words.to_string()))
+}
+
+/// The result of call `id`, saying `words`, as a command that failed leaves it: an error that
+/// names how the command ended and holds an image.
+fn failed(id: &str, words: &str) -> ContentBlock {
+    ContentBlock::ToolResult {
+        tool_use_id: id.to_string(),
+        content: vec![
+            ToolResultContent::Text {
+                text: words.to_string(),
+            },
+            ToolResultContent::Image {
+                source: ImageSource::Base64 {
+                    media_type: "image/png".into(),
+                    data: png(),
+                },
+            },
+        ],
+        is_error: true,
+        display: Some(ResultDisplay {
+            exit_code: Some(2),
+            ..ResultDisplay::default()
+        }),
+    }
+}
+
+/// A call whose result is on the page below it keeps the result for as long as that page is held:
+/// the call's page, let go of at the top as the window moves down and read again above, finds it
+/// again, where a call with no result there would be taken for one that never ran. A result a
+/// call has is no other call's: an earlier call of the same id that nothing answered stays
+/// unanswered. A call read below the window, as the reader goes down, is answered by the page
+/// read below it, whole, and drawn again.
+#[tokio::test]
+async fn a_call_s_page_read_back_above_finds_the_result_the_page_below_holds_through_the_runtime() {
+    // Five pages, the first four each ending on a call the next one answers; any two of the
+    // last three fill the window between them. The second also holds a call of a turn still
+    // open, which nothing answered, under the id the third page's call has.
+    let half = super::super::HISTORY_WINDOW_ROWS / 2 - 2;
+    let mut fixture = Fixture::new().await;
+    let (first, open, last) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    fixture.turn(first, Some(TurnStatus::Succeeded)).await;
+    fixture.turn(open, None).await;
+    fixture.turn(last, Some(TurnStatus::Succeeded)).await;
+    fixture
+        .write(Some(first), vec![
+            asked("one?"),
+            Event::Append(calls("old")),
+        ])
+        .await;
+    let second = fixture
+        .write(Some(first), vec![answered("old", "was"), said("One.")])
+        .await;
+    fixture
+        .write(Some(open), vec![
+            asked("two?"),
+            Event::Append(calls("late")),
+        ])
+        .await;
+    fixture
+        .write(Some(last), vec![
+            asked("three?"),
+            Event::Append(calls("ran")),
+        ])
+        .await;
+    let third = fixture.write(Some(last), vec![answered("ran", "ok")]).await;
+    fixture.gap(half).await;
+    fixture
+        .write(Some(last), vec![Event::Append(calls("late"))])
+        .await;
+    let fourth = fixture
+        .write(Some(last), vec![answered("late", "done")])
+        .await;
+    fixture.gap(half).await;
+    let fourth_end = fixture
+        .write(Some(last), vec![Event::Append(calls("last"))])
+        .await;
+    let fifth = fixture
+        .write(Some(last), vec![append(Role::User, vec![failed(
+            "last", "end",
+        )])])
+        .await;
+    fixture.gap(half).await;
+    let end = fixture.write(Some(last), vec![said("Three.")]).await;
+    let unanswered = ("late".to_string(), None);
+    let up = [
+        Read::Above(fifth[0]),
+        Read::Above(fourth[0]),
+        Read::Above(third[0]),
+        Read::Above(second[0]),
+    ];
+    let read = fixture.drawing(transcript, |_| {}, &up).await;
+    assert!(!read.is_attached(), "the newest pages went");
+    assert_eq!(results(&read), [
+        unanswered.clone(),
+        shows("ran", "ok"),
+        shows("late", "done")
+    ]);
+    // Down a page, which lets the second go at the top, and up again: the second page's call
+    // finds its result on the third, and its unanswered call takes nothing of the fourth's,
+    // which the third page's call was given as the fourth was read below it.
+    let down = [up.as_slice(), &[Read::Below(fourth_end[0])]].concat();
+    let back = [down.as_slice(), &[Read::Above(second[0])]].concat();
+    let read = fixture.drawing(transcript, |_| {}, &back).await;
+    assert_eq!(results(&read), [
+        unanswered.clone(),
+        shows("ran", "ok"),
+        shows("late", "done")
+    ]);
+    // Down to the end, which lets the third go too, and all the way up: the third page's call
+    // finds its result on the fourth, a page read below the window.
+    let to_the_end = [down.as_slice(), &[Read::Below(end[0])]].concat();
+    let read = fixture.drawing(transcript, |_| {}, &to_the_end).await;
+    assert_eq!(
+        results(&read),
+        [shows("last", "end")],
+        "the fourth page's call, read below the window, is answered by the page read below it"
+    );
+    let call_last = |read: &Transcript| {
+        drawn(read)
+            .into_iter()
+            .find(|(item, ..)| matches!(item, Item::ToolCall { id, .. } if id == "last"))
+            .expect("the call is drawn")
+    };
+    let (answered_below, .., redrawn_at) = call_last(&read);
+    let whole = fixture.drawn_whole().await;
+    assert_eq!(
+        answered_below,
+        call_last(&whole).0,
+        "as a read of the whole log draws it"
+    );
+    let (.., drawn_at) = call_last(&fixture.drawing(transcript, |_| {}, &down).await);
+    assert!(redrawn_at > drawn_at, "and it is drawn again, answered");
+    let to_the_top = [to_the_end.as_slice(), &[
+        Read::Above(third[0]),
+        Read::Above(second[0]),
+        Read::Above(0),
+    ]]
+    .concat();
+    let read = fixture.drawing(transcript, |_| {}, &to_the_top).await;
+    assert_eq!(
+        results(&read),
+        [
+            shows("old", "was"),
+            unanswered,
+            shows("ran", "ok"),
+            shows("late", "done")
+        ],
+        "read back above, each call has its own result"
+    );
+    fixture.done().await;
+}
+
+/// The calls of one round, their results on the page below, each take their own, and are drawn as
+/// a read of the whole log draws them: an error that names how its command ended and holds an
+/// image, a call nothing answered, which takes none. Two calls a backend gave one id each take
+/// their own too, which only the page between them and their results tells apart.
+#[tokio::test]
+async fn the_calls_of_one_round_each_take_their_own_result_from_the_page_below_through_the_runtime()
+{
+    for (first, second, second_answered) in [
+        ("left", "right", true),
+        ("left", "right", false),
+        ("call_0", "call_0", true),
+    ] {
+        let fixture = Fixture::new().await;
+        let command = |words: &str| serde_json::json!({ "command": words });
+        let mut answers = vec![failed(first, "FIRST")];
+        if second_answered {
+            answers.push(result(second, "SECOND", None));
+        }
+        let rows = fixture
+            .write(None, vec![
+                append(Role::Assistant, vec![
+                    call(first, "shell_execute", command("false")),
+                    call(second, "shell_execute", command("ls")),
+                ]),
+                append(Role::User, answers),
+            ])
+            .await;
+        let reads = [Read::Above(rows[1]), Read::Above(0)];
+        let paged = fixture.drawing(transcript, |_| {}, &reads).await;
+        assert_eq!(results(&paged), [
+            shows(first, "FIRST"),
+            (
+                second.to_string(),
+                second_answered.then(|| "SECOND".to_string())
+            )
+        ]);
+        // Calls that share an id are told apart only where their results are on another page:
+        // on one page every result goes to the last call with its id.
+        if first != second {
+            let whole = fixture.drawn_whole().await;
+            assert_eq!(items_of(&paged), items_of(&whole));
+        }
+        fixture.done().await;
+    }
 }
 
 #[tokio::test]

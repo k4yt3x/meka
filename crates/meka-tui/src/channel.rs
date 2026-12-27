@@ -55,6 +55,14 @@ pub(crate) struct McpServerRow {
     pub(crate) state: String,
 }
 
+/// Which pane a read of history is for: the one of the session the screen holds, or a sub-agent
+/// view's, by the number of the view, so a read for a view since closed is dropped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PaneKey {
+    Session,
+    Subagent(u64),
+}
+
 /// What the screen's loop receives.
 pub(crate) enum UiEvent {
     /// What the holder of the session posts: what its reader read, and what the commands the
@@ -71,31 +79,22 @@ pub(crate) enum UiEvent {
     LevelRefused(meka_base::permission::Permission),
     /// Each MCP server with its state, for the picker a bare `/mcp` opens.
     McpServers(Vec<McpServerRow>),
-    /// History read whole, as the screen opens a session, moves to one or reads one again: the
-    /// newest page up to `log_end`, and what its rows are drawn with.
+    /// History read whole for a pane: the session's, as the screen opens it, moves to another or
+    /// reads it again, or a sub-agent's, for its view.
     Reloaded {
-        log_end: Option<i64>,
-        page: meka_runtime::history::HistoryPage,
-        /// The session's recorded turns, which close each turn's rows on the replay.
-        turns: Vec<meka_base::turn::TurnRecord>,
-        /// The session's task rows, as on [`Self::HistoryPage`].
-        tasks: Vec<meka_base::task::BackgroundTask>,
-        /// The pictures of the images the page holds, by the hash they rest under.
-        pictures: std::collections::HashMap<String, meka_host::render::tui::Picture>,
-        /// What waits in the session's inbox for a turn to read it, which no row holds yet.
-        waiting: Vec<meka_base::inbox::InboxItem>,
-        /// The window it was read for; the screen drops a read for a window it has let go of.
-        generation: u64,
+        pane: PaneKey,
+        landed: Box<super::pane::Landed>,
     },
-    /// A page of history the screen asked for, above the window or below it.
+    /// A page of history a pane asked for, above the window or below it.
     HistoryPage {
+        pane: PaneKey,
         above: bool,
         page: meka_runtime::history::HistoryPage,
         /// The session's task rows as of the read, for the direction a replayed report says.
         tasks: Vec<meka_base::task::BackgroundTask>,
-        /// The pictures of the images the page holds, as on [`Self::Reloaded`].
+        /// The pictures of the images the page holds, by the hash they rest under.
         pictures: std::collections::HashMap<String, meka_host::render::tui::Picture>,
-        /// The window it was read for, as on [`Self::Reloaded`].
+        /// The window it was read for; a pane drops a page read for a window it has let go of.
         generation: u64,
     },
     /// An image read for the composer off the screen's thread, under the id its chip holds, or
@@ -109,6 +108,12 @@ pub(crate) enum UiEvent {
     ShellFinished {
         run: u64,
         output: Result<ShellOutput, String>,
+    },
+    /// What the watch of the sub-agent a view shows tells, under the number of the view it watches
+    /// for; the screen drops what a view since closed is told.
+    Subagent {
+        view: u64,
+        told: super::subagent::Told,
     },
     /// A page of the listing the sessions screen reads, past its first.
     SessionsPage {
