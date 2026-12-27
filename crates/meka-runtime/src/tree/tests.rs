@@ -4905,6 +4905,100 @@ async fn observing_a_sub_agent_after_a_shutdown_is_refused_as_leaving() {
     assert!(matches!(refused, Err(MekaError::Leaving)), "{refused:?}");
 }
 
+/// An observer that waits for a sub-agent's next run is attached as the run's session opens: its
+/// snapshot holds no turn and stands where the log did before the run, and the run is told to it
+/// whole, from its turn's start and its first row to the session's close.
+#[tokio::test(start_paused = true)]
+async fn an_observer_waiting_for_a_sub_agent_s_next_run_is_told_the_run_whole() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let (root, _, child) = a_root_with_a_child(&install, &scripts, &runtime, |child| {
+        vec![
+            follow_up_round("f1", child),
+            text_round("asked"),
+            follow_up_round("f2", child),
+            text_round("asked again"),
+        ]
+    })
+    .await;
+    scripts.give(child, vec![
+        text_round("first run"),
+        text_round("second run"),
+    ]);
+    let mut events = watch(&root).await;
+    within(root.start(says("delegate")))
+        .await
+        .expect("admitted");
+    until_ended(&mut events).await;
+    let log_end = within(runtime.catalog().history(
+        child,
+        crate::history::HistoryEdge::Before(None),
+        1,
+    ))
+    .await
+    .expect("its history")
+    .position;
+    assert!(log_end.0 > 0, "its first run is on record");
+
+    let waiting = runtime.observe_next_run(child, Observer::default());
+    within(root.start(says("again"))).await.expect("admitted");
+    let mut watching = within(waiting).await.expect("attached as the run opened");
+    let Event::Attached(snapshot) = &*next(&mut watching).await.event else {
+        panic!("the snapshot comes first");
+    };
+    assert!(snapshot.turn.is_none(), "ahead of its turn");
+    assert_eq!(snapshot.position, log_end, "and of every row of the run");
+    let seen = until_closed(&mut watching).await;
+    let started = where_is(&seen, |event| {
+        matches!(event, Event::Turn(TurnEvent::Started(_)))
+    });
+    let opening = where_is(&seen, |event| matches!(event, Event::Recorded(_)));
+    assert!(started < opening, "its start, then its rows: {seen:?}");
+    let Event::Recorded(opening) = &*seen[opening] else {
+        unreachable!("found as a row");
+    };
+    assert!(
+        matches!(&opening.row, crate::event::Row::Message { body, .. }
+            if body.role == meka_base::conversation::Role::User),
+        "its opening message first: {opening:?}"
+    );
+    assert!(opening.position > log_end, "a row of this run");
+    assert!(seen.iter().any(|event| is_turn_end(event)), "{seen:?}");
+    until_ended(&mut events).await;
+}
+
+/// Only a sub-agent has a next run to wait for: a root nothing holds here and an id that names no
+/// session are refused as not loaded, and a sub-agent's is refused as the process leaving once it
+/// is, whether it waited already or asks then.
+#[tokio::test(start_paused = true)]
+async fn waiting_for_a_next_run_is_refused_for_what_has_none() {
+    let install = Install::new();
+    let scripts = Scripts::new();
+    let runtime = install.runtime(&scripts).await;
+    let root = stored(&install, &runtime).await;
+    let child = a_child_of(&install, &runtime, root).await;
+
+    for id in [root, Uuid::new_v4()] {
+        let refused = within(runtime.observe_next_run(id, Observer::default()))
+            .await
+            .map(|_| "attached");
+        assert!(
+            matches!(refused, Err(MekaError::SessionNotLoaded(named)) if named == id),
+            "{refused:?}"
+        );
+    }
+    let waiting = runtime.observe_next_run(child, Observer::default());
+    runtime.clone().shutdown().await;
+    for refused in [
+        within(waiting).await,
+        within(runtime.observe_next_run(child, Observer::default())).await,
+    ] {
+        let refused = refused.map(|_| "attached");
+        assert!(matches!(refused, Err(MekaError::Leaving)), "{refused:?}");
+    }
+}
+
 // `agent_steer` and `agent_delete`, through the port.
 
 /// A call of `agent_steer` on `child` saying `message`, cutting in when `interrupt`.

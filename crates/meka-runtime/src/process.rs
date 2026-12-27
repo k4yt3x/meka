@@ -59,7 +59,9 @@ use super::{
     observer::{Observer, Subscription},
     prompt::{Asking, ClientAnswers, Desk},
     schedules::SessionSchedules,
-    session::{self, Profiles, Residency, SessionParts, Stays, TurnSlot, TurnSlots},
+    session::{
+        self, Profiles, Residency, SessionParts, Stays, TurnSlot, TurnSlots, WaitingObserver,
+    },
     sink::{Intake, Report, Sink},
     stream::{Entering, ProcessStream, Sharing, Tee},
     tree::{ChildEngine, Children, SessionChildren, SessionRuns},
@@ -977,16 +979,7 @@ impl Runtime {
         let mut residents = self.process.registry.lock();
         residents.index_written();
         let leaving = residents.closed;
-        let attached = residents
-            .by_id
-            .get(&id)
-            .filter(|resident| resident.serves())
-            .map(|resident| {
-                (
-                    resident.handle.attach_quietly(observer),
-                    resident.handle.clone(),
-                )
-            });
+        let attached = residents.attach(id, observer).ok();
         drop(residents);
         let (answer, pending) = answer_later();
         if attached.is_none() && leaving {
@@ -996,15 +989,79 @@ impl Runtime {
         let store = self.process.assembly.store.clone();
         tokio::spawn(async move {
             let answered = match attached {
-                Some((attached, to)) => match attached.await {
-                    answered if never_served(&to, &answered) => Err(not_resident(&store, id).await),
-                    answered => answered,
-                },
+                Some(attached) => attached.answered(&store, id).await,
                 None => Err(not_resident(&store, id).await),
             };
             reply(answer, answered);
         });
         pending
+    }
+
+    /// Watch session `id` as [`Self::observe`] does while it is resident here, and otherwise, a
+    /// sub-agent's, from its next run: attached as that run's session opens, ahead of the turn its
+    /// parent's call sends it, so the subscription's first event is the session with no turn in
+    /// flight and the run is told to it whole. With nothing resident it is refused first as a
+    /// session's place here is ([`MekaError::OpensNoSession`], [`MekaError::Leaving`]), then, any
+    /// id but a sub-agent's, by its row as [`Self::observe`] refuses it: it has no run to wait
+    /// for. A wait let go of unattached is refused as leaving at a shutdown, and by the row
+    /// otherwise; dropping the answer ends the wait.
+    pub fn observe_next_run(&self, id: Uuid, observer: Observer) -> Pending<Subscription> {
+        let (mut answer, pending) = answer_later();
+        let store = self.process.assembly.store.clone();
+        let mut residents = self.process.registry.lock();
+        residents.index_written();
+        let observer = match residents.attach(id, observer) {
+            Ok(attached) => {
+                drop(residents);
+                tokio::spawn(async move { reply(answer, attached.answered(&store, id).await) });
+                return pending;
+            }
+            Err(observer) => observer,
+        };
+        if let Err(refused) = residents.admit_a_session() {
+            drop(residents);
+            reply(answer, Err(refused));
+            return pending;
+        }
+        // Kept in the step that found nothing serving, ahead of the row's read: a run that
+        // opened during the read would open without it.
+        let (attach, attached) = oneshot::channel();
+        residents.keep_for_next_run(id, WaitingObserver {
+            observer,
+            answer: attach,
+        });
+        drop(residents);
+        let registry = Arc::clone(&self.process.registry);
+        tokio::spawn(async move {
+            let answered = match not_resident(&store, id).await {
+                MekaError::SubagentNotRunning(_) => tokio::select! {
+                    attached = attached => match attached {
+                        Ok(answered) => answered,
+                        // Let go of unattached: by a shutdown, or with the parts of a session
+                        // that never took them.
+                        Err(_) if registry.lock().closed => Err(MekaError::Leaving),
+                        Err(_) => Err(not_resident(&store, id).await),
+                    },
+                    // Dropped with this task, it is waited for no longer.
+                    () = answer.closed() => return,
+                },
+                refused => Err(refused),
+            };
+            reply(answer, answered);
+        });
+        pending
+    }
+
+    /// How many observers wait for sub-agent `id`'s next run, for a test that sends it once one
+    /// does.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn waiting_for_test(&self, id: Uuid) -> usize {
+        self.process
+            .registry
+            .lock()
+            .waiting
+            .get(&id)
+            .map_or(0, Vec::len)
     }
 
     /// How many sessions the registry holds, in every phase.
@@ -1090,6 +1147,7 @@ impl Registry {
     fn released_at_shutdown(&self) -> Vec<(SessionHandle, AbortHandle)> {
         let mut residents = self.lock();
         residents.closed = true;
+        residents.waiting.clear();
         residents
             .by_id
             .values()
@@ -1212,6 +1270,27 @@ struct Residents {
     /// The process opens no session at all, as one made for a command: the catalog's claims on
     /// stored sessions are all it admits.
     opens_none: bool,
+    /// The observers that wait for a sub-agent's next run, by its id, until its session is handed
+    /// them with its parts ([`Runtime::child_parts`]).
+    waiting: HashMap<Uuid, Vec<WaitingObserver>>,
+}
+
+/// An attach sent to a session resident here, under the registry's lock.
+struct SentAttach {
+    answer: Pending<Subscription>,
+    /// The session it was sent to, which [`never_served`] asks of its answer.
+    to: SessionHandle,
+}
+
+impl SentAttach {
+    /// What the session answers; one that never served it is resident no longer, and session
+    /// `id` is refused by its row.
+    async fn answered(self, store: &Store, id: Uuid) -> Result<Subscription> {
+        match self.answer.await {
+            answered if never_served(&self.to, &answered) => Err(not_resident(store, id).await),
+            answered => answered,
+        }
+    }
 }
 
 /// A session resident here.
@@ -1293,6 +1372,28 @@ impl Residents {
         let key = self.next;
         self.next = self.next.wrapping_add(1);
         key
+    }
+
+    /// Send session `id` the attach of `observer`, when it serves whoever asks for it; the
+    /// observer is handed back otherwise.
+    fn attach(&self, id: Uuid, observer: Observer) -> std::result::Result<SentAttach, Observer> {
+        match self.by_id.get(&id).filter(|resident| resident.serves()) {
+            Some(resident) => Ok(SentAttach {
+                answer: resident.handle.attach_quietly(observer),
+                to: resident.handle.clone(),
+            }),
+            None => Err(observer),
+        }
+    }
+
+    /// Keep `observer` for the session sub-agent `id` runs in next. Every observer whose wait has
+    /// ended meanwhile is let go of here, whichever sub-agent it waited for.
+    fn keep_for_next_run(&mut self, id: Uuid, observer: WaitingObserver) {
+        self.waiting.retain(|_, waiting| {
+            waiting.retain(|waiting| !waiting.answer.is_closed());
+            !waiting.is_empty()
+        });
+        self.waiting.entry(id).or_default().push(observer);
     }
 
     /// Index by id the sessions told their ids since they were registered.
@@ -1465,7 +1566,8 @@ impl Runtime {
     /// idleness, its registry its parent's listing, which it does not follow. Told on the process
     /// stream as a sub-agent's, a spawn's as created, the tee built last and told open at once: the
     /// call has opened it whole, nothing of its record waits on its own task, and its residency is
-    /// told ahead of the start its parent tells.
+    /// told ahead of the start its parent tells. With the observers that waited for it to run
+    /// ([`Self::observe_next_run`]), which it attaches as it opens.
     pub(super) fn child_parts(
         &self,
         engine: ChildEngine,
@@ -1475,6 +1577,13 @@ impl Runtime {
         parent_call: session::ParentCall,
     ) -> SessionParts {
         let opening = self.process.opening();
+        let waiting = self
+            .process
+            .registry
+            .lock()
+            .waiting
+            .remove(&row.id)
+            .unwrap_or_default();
         let ChildEngine {
             agent,
             conversation,
@@ -1535,6 +1644,7 @@ impl Runtime {
             write_order: wiring.write_order,
             children: Children::new(wiring.heard),
             parent_call: Some(parent_call),
+            waiting,
             tee,
         }
     }
@@ -2442,6 +2552,7 @@ impl Opening {
             arrivals,
             children,
             parent_call: None,
+            waiting: Vec::new(),
         }
     }
 }

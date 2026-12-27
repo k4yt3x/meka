@@ -755,6 +755,7 @@ impl Setup {
             arrivals,
             children: crate::tree::Children::new(tokio::sync::mpsc::unbounded_channel().1),
             parent_call: None,
+            waiting: Vec::new(),
         };
         (parts, store, provider, row, mcp, reports_sender)
     }

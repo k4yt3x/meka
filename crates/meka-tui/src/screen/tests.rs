@@ -3845,14 +3845,16 @@ impl meka_provider::Provider for ScriptedInTwo {
     }
 }
 
-/// The view of a sub-agent that has finished follows it when its parent sends it more work: what
-/// it said before is read again from its history, once, and what it says now is drawn as it says
-/// it.
+/// The view of a sub-agent that has finished follows it when its parent sends it more work, where
+/// its reader left it: what it said before stays as the view holds it, scrolled where it was and
+/// nothing of it read again, and what it says now is drawn as it says it.
 #[tokio::test]
 async fn the_view_of_a_finished_sub_agent_follows_it_when_it_is_sent_more_work() {
+    // A first run taller than the screen, so the view can be scrolled away from its end.
+    let first_run = format!("FIRST_RUN\n\n{}", "MORE_OF_IT\n\n".repeat(40));
     let provider = std::sync::Arc::new(ScriptedInTwo {
         first: meka_provider::mock::MockProvider::from_rounds(spawning_rounds(
-            meka_provider::mock::text_round("FIRST_RUN"),
+            meka_provider::mock::text_round(&first_run),
         )),
         then: std::sync::OnceLock::new(),
     });
@@ -3882,11 +3884,32 @@ async fn the_view_of_a_finished_sub_agent_follows_it_when_it_is_sent_more_work()
         .run_command_line(format!("/subagent show {}", child.id))
         .await;
     pump_until(&mut screen, &mut receiver, |screen| {
-        drawn_in_view(screen, "FIRST_RUN") == 1
+        drawn_in_view(screen, "FIRST_RUN") == 1 && !view_on(screen).pane.is_reading()
     })
     .await;
     assert!(view_says(&screen).contains(" · finished"));
-    // Its parent sends it more work, which it holds its answer to.
+    // Its reader scrolls up to what it said first.
+    screen_rows(&mut screen);
+    screen.shown_mut().viewport.scroll_to_top();
+    screen_rows(&mut screen);
+    assert!(!screen.shown().viewport.is_following(), "scrolled up");
+    let read_for = view_on(&screen).pane.history_generation();
+    let held: Vec<u64> = screen
+        .shown()
+        .transcript
+        .drawn()
+        .map(|entry| entry.id)
+        .collect();
+    // Its parent sends it more work, which it holds its answer to, once the view's watch waits
+    // for its next run.
+    let (runtime, waited_for) = (screen.held.runtime().clone(), child.id);
+    tokio::time::timeout(Duration::from_secs(30), async {
+        while runtime.waiting_for_test(waited_for) == 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the watch waits for the next run");
     let (gate, second_run) = gated_reply("SECOND_RUN");
     let more = meka_provider::mock::MockProvider::from_rounds(vec![
         meka_agent::testing::tool_round(vec![meka_agent::testing::call(
@@ -3903,9 +3926,29 @@ async fn the_view_of_a_finished_sub_agent_follows_it_when_it_is_sent_more_work()
         view_says(screen).contains(" · running") && drawn_in_view(screen, "MORE_WORK") == 1
     })
     .await;
-    assert_eq!(drawn_in_view(&screen, "FIRST_RUN"), 1, "read again, once");
+    assert_eq!(drawn_in_view(&screen, "FIRST_RUN"), 1);
     assert_eq!(drawn_in_view(&screen, "CHILD_TASK"), 1);
     assert_eq!(drawn_in_view(&screen, "SECOND_RUN"), 0);
+    assert_eq!(
+        view_on(&screen).pane.history_generation(),
+        read_for,
+        "nothing was read again"
+    );
+    let drawn: Vec<u64> = screen
+        .shown()
+        .transcript
+        .drawn()
+        .map(|entry| entry.id)
+        .collect();
+    assert!(
+        drawn.starts_with(&held),
+        "what the view held stays as it was: {held:?} then {drawn:?}"
+    );
+    screen_rows(&mut screen);
+    assert!(
+        !screen.shown().viewport.is_following(),
+        "and the view stays where its reader left it"
+    );
     gate.cancel();
     pump_until(&mut screen, &mut receiver, |screen| {
         drawn_in_view(screen, "SECOND_RUN") == 1 && view_says(screen).contains(" · finished")

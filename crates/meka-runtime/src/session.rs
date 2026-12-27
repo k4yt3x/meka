@@ -236,6 +236,15 @@ pub(crate) struct SessionParts {
     pub(crate) children: Children,
     /// For a sub-agent's session, the call of its parent's that runs its one turn.
     pub(crate) parent_call: Option<ParentCall>,
+    /// The observers that waited for the session to open, each attached before it serves or
+    /// hears anything.
+    pub(crate) waiting: Vec<WaitingObserver>,
+}
+
+/// An observer that waits for a session to open, and where its attach is answered.
+pub(crate) struct WaitingObserver {
+    pub(crate) observer: Observer,
+    pub(crate) answer: Answer<Subscription>,
 }
 
 /// What a sub-agent's session holds of the call of its parent's that runs its one turn: the turn,
@@ -869,6 +878,8 @@ struct Session {
     arrivals: Arc<SessionArrivals>,
     children: Children,
     parent_call: Option<ParentCall>,
+    /// The observers that waited for the session to open, until it attaches them.
+    waiting: Vec<WaitingObserver>,
     /// The prompts held open for a sub-agent's work, by the sub-agent that asked: told to it as
     /// each opens and closes.
     mirrored: HashMap<PromptId, Uuid>,
@@ -919,6 +930,7 @@ impl Session {
             arrivals,
             children,
             parent_call,
+            waiting,
         } = parts;
         let publisher = Publisher::new(store.clock(), &mark, replay_events);
         let fit_told = profiles.fit(&settings.profile);
@@ -975,6 +987,7 @@ impl Session {
             arrivals,
             children,
             parent_call,
+            waiting,
             mirrored: HashMap::new(),
             #[cfg(any(test, feature = "testing"))]
             abort_after_the_take: false,
@@ -1006,6 +1019,11 @@ impl Session {
         // Told resident once what the opening said is taken, so a record read from then on is what
         // only a session held here shows, its checklist among it.
         self.tee.opened();
+        // Ahead of the loop, which reads a sub-agent's mailbox only once its turn is announced:
+        // each one's snapshot is the session as it opened, and its turn is told to it whole.
+        for WaitingObserver { observer, answer } in std::mem::take(&mut self.waiting) {
+            reply(answer, self.attach(observer).await);
+        }
         while !matches!(self.state, State::Closing { flight: None, .. })
             || self.runs.is_running()
             || self.children.count() > 0

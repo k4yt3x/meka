@@ -161,7 +161,8 @@ fn id_width(subagents: &[Subagent], resolvable: &[String]) -> usize {
 /// What the watch of a sub-agent tells the view it watches for.
 #[derive(Debug)]
 pub(crate) enum Told {
-    /// It runs here: the snapshot the watch attached with, which its history is read up to.
+    /// It runs here: the snapshot the watch attached with, which its history is read up to
+    /// unless the view holds it already.
     Attached(Box<Snapshot>),
     /// What it told since, or what waits in its inbox while it does not run.
     Event(Arc<Event>),
@@ -212,83 +213,111 @@ fn the_watch() -> Observer {
 /// here, hand on what it tells, say when it does not run, and end once it is removed or cannot be
 /// read. Each time it finds the sub-agent not running it says where its log ends and what waits in
 /// its inbox, read behind its subscription to the process, so nothing written between two things
-/// it listens to is lost to the view.
+/// it listens to is lost to the view; and it waits for the next run where the runtime attaches it
+/// as that run opens, so the view is told the run whole and reads nothing again to follow it. A
+/// run that opened before the wait began is attached to as it stands, and the view reads what it
+/// lacks of it.
 fn watch(runtime: Runtime, id: Uuid, view: u64, sender: UiSender, stop: CancellationToken) {
     tokio::spawn(async move {
         let tell = |told| channel::send(&sender, UiEvent::Subagent { view, told });
-        loop {
-            // Subscribed ahead of the attach, so a sub-agent that starts between an attach
-            // refused and the wait for its next start is not waited for forever; and anew for
+        'watching: loop {
+            // Subscribed ahead of the attach, so what is left for a sub-agent, or its removal,
+            // between an attach refused and the wait for its next run is not lost; and anew for
             // each wait, since one kept across a run would hand over, once the run ended, the
             // inbox changes the run's own stream told as they were made.
             let mut process = runtime.subscribe(ReadFrom::Now);
-            let attached = tokio::select! {
+            let mut attached = tokio::select! {
                 attached = runtime.observe(id, the_watch()) => attached,
                 () = stop.cancelled() => return,
             };
-            match attached {
-                Ok(mut subscription) => {
-                    loop {
-                        let published = tokio::select! {
-                            published = subscription.next() => published,
-                            () = stop.cancelled() => return,
-                        };
-                        let Some(published) = published else {
-                            break;
-                        };
-                        match &*published.event {
-                            Event::Attached(snapshot) => tell(Told::Attached(snapshot.clone())),
-                            _ => tell(Told::Event(published.event)),
-                        }
+            if matches!(attached, Err(MekaError::SubagentNotRunning(_))) {
+                // A log that cannot be read ends the watch: a view left open would show, as the
+                // whole of the conversation, what it happened to hold.
+                match log_end(&runtime, id).await {
+                    Ok(log_end) => tell(Told::Idle { log_end }),
+                    Err(error) => {
+                        tell(Told::Ended(error.into()));
+                        return;
                     }
-                    // The run has ended: whether another has started since is asked again,
-                    // behind a subscription that holds nothing of this one.
-                    continue;
                 }
+                for item in pane::read_inbox(&runtime, id).await {
+                    tell(Told::Event(Arc::new(Event::Inbox(InboxChange::arrived(
+                        item, None,
+                    )))));
+                }
+                let mut next_run = runtime.observe_next_run(id, the_watch());
+                // Whether a session of it is open: what the process tells of its inbox then, the
+                // session's own stream tells.
+                let mut resident = false;
+                attached = loop {
+                    tokio::select! {
+                        // In the order they were told: what the process says of the sub-agent
+                        // before its run opens is not the run's own stream's to say.
+                        biased;
+                        told = process.next() => {
+                            match told.as_ref().map(|published| &*published.event) {
+                                Some(ProcessEvent::Resident { id: opened, .. })
+                                    if *opened == id =>
+                                {
+                                    resident = true;
+                                }
+                                // A session of it was let go while the watch waits: of a run
+                                // that opened before the wait began, of one that never took its
+                                // turn, or of the run the watch followed, told released behind
+                                // its close. What it left is looked for again.
+                                Some(ProcessEvent::Released { id: released, .. })
+                                    if *released == id =>
+                                {
+                                    continue 'watching;
+                                }
+                                Some(ProcessEvent::SessionDeleted { id: deleted })
+                                    if *deleted == id =>
+                                {
+                                    tell(Told::Ended(Ended::Gone));
+                                    return;
+                                }
+                                // Words left for it while it does not run, which no stream of its
+                                // own tells.
+                                Some(ProcessEvent::Inbox {
+                                    session, change, ..
+                                }) if *session == id && !resident => {
+                                    tell(Told::Event(Arc::new(Event::Inbox(change.clone()))));
+                                }
+                                // What was lost may have been its removal, or words left for it:
+                                // both are looked for again.
+                                Some(ProcessEvent::Gap { .. }) => continue 'watching,
+                                Some(_) => {}
+                                None => return,
+                            }
+                        }
+                        attached = &mut next_run => break attached,
+                        () = stop.cancelled() => return,
+                    }
+                };
+            }
+            match attached {
+                Ok(mut subscription) => loop {
+                    let published = tokio::select! {
+                        published = subscription.next() => published,
+                        () = stop.cancelled() => return,
+                    };
+                    // The run has ended: whether another has started since is asked again, behind
+                    // a subscription that holds none of the inbox changes this one told.
+                    let Some(published) = published else {
+                        break;
+                    };
+                    match &*published.event {
+                        Event::Attached(snapshot) => tell(Told::Attached(snapshot.clone())),
+                        _ => tell(Told::Event(published.event)),
+                    }
+                },
+                // No run took the attach: one is looked for again.
                 Err(MekaError::SubagentNotRunning(_)) => {}
                 // The process is leaving, and the screen with it.
                 Err(MekaError::Leaving) => return,
                 Err(error) => {
                     tell(Told::Ended(error.into()));
                     return;
-                }
-            }
-            // A log that cannot be read ends the watch: a view left open would show, as the whole
-            // of the conversation, what it happened to hold.
-            match log_end(&runtime, id).await {
-                Ok(log_end) => tell(Told::Idle { log_end }),
-                Err(error) => {
-                    tell(Told::Ended(error.into()));
-                    return;
-                }
-            }
-            for item in pane::read_inbox(&runtime, id).await {
-                tell(Told::Event(Arc::new(Event::Inbox(InboxChange::arrived(
-                    item, None,
-                )))));
-            }
-            loop {
-                let told = tokio::select! {
-                    told = process.next() => told,
-                    () = stop.cancelled() => return,
-                };
-                match told.as_ref().map(|published| &*published.event) {
-                    Some(ProcessEvent::Resident { id: resident, .. }) if *resident == id => break,
-                    Some(ProcessEvent::SessionDeleted { id: deleted }) if *deleted == id => {
-                        tell(Told::Ended(Ended::Gone));
-                        return;
-                    }
-                    // Words left for it while it does not run, which no stream of its own tells.
-                    Some(ProcessEvent::Inbox {
-                        session, change, ..
-                    }) if *session == id => {
-                        tell(Told::Event(Arc::new(Event::Inbox(change.clone()))));
-                    }
-                    // What was lost may have been its start, or its removal, which the attach
-                    // then finds.
-                    Some(ProcessEvent::Gap { .. }) => break,
-                    Some(_) => {}
-                    None => return,
                 }
             }
         }
@@ -382,11 +411,15 @@ impl View {
             Told::Attached(snapshot) => {
                 self.subagent.running = true;
                 self.subagent.directory = snapshot.session.settings.directory.clone();
-                self.pane.transcript.forget_session();
-                let remaining =
-                    self.pane
-                        .read_whole(WholeRead::StartingOver, Some(snapshot), source);
-                self.take_remaining(remaining, source);
+                if self.stands_at(&snapshot) {
+                    self.pane.transcript.take(&Event::Attached(snapshot));
+                } else {
+                    self.pane.transcript.forget_session();
+                    let remaining =
+                        self.pane
+                            .read_whole(WholeRead::StartingOver, Some(snapshot), source);
+                    self.take_remaining(remaining, source);
+                }
             }
             Told::Event(event) => self.take(Read::Event(event), source),
             Told::Idle { log_end } => {
@@ -397,6 +430,16 @@ impl View {
             Told::Ended(ended) => return Some(ended),
         }
         None
+    }
+
+    /// Whether the view stands where `snapshot` was taken: handed the sub-agent's log through the
+    /// snapshot's position and no further, with no read of it on its way. The session tells every
+    /// row after that position, so such a view takes the snapshot as it is, where its reader left
+    /// it, and reads nothing; one handed less lacks rows, and one handed more would be told them
+    /// twice. Where a view stands once a run has ended, as the next run opens.
+    fn stands_at(&self, snapshot: &Snapshot) -> bool {
+        !self.pane.is_reading()
+            && pane::history_end(snapshot) == self.pane.transcript.holds_through()
     }
 
     /// Read what is recorded of a sub-agent found not running, which nothing runs to tell the view,

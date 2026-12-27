@@ -23,7 +23,8 @@ pub(crate) enum WholeRead {
     Opening,
     /// A conversation read from nothing: the pane has let go of what it held, and what waited
     /// behind a read on its way goes with it. The session a switch moved to, or a sub-agent's
-    /// conversation, each time its view attaches to it or finds its log ahead.
+    /// conversation, each time its view attaches to it without holding its log or finds its log
+    /// ahead.
     StartingOver,
     /// The session shown, read again under a rewind or a row that could not be read back: what a
     /// turn said is drawn again from the record.
