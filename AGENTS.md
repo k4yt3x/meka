@@ -696,6 +696,10 @@ examples of what the model sees elsewhere, such as its tool list; a context-bloc
 acts on nowhere is omitted, not stated as empty; nothing is said twice. Before adding a sentence,
 check whether a refusal, the tool list or another section already carries it.
 
+Meka's own system prompt states how the harness works and nothing else: no persona, no purpose, no
+conduct. Those are the operator's, through standing instructions. A wire that requires an identity
+line supplies it in its own provider module, never in the prompt builder.
+
 The prompt cache is judged within a session: a request prefix that changes between two requests of
 one session is a defect. A one-time rewrite when a new release starts is accepted, so tools and
 sections are ordered by what reads logically to the model (a search ahead of the load it feeds), and
