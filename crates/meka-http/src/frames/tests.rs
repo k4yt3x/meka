@@ -130,7 +130,7 @@ fn closing(ending: TurnEnding) -> TurnClosing {
         ended_at: Utc::now(),
         ending,
         tree_usage: TurnUsage::default(),
-        refusal_text: None,
+        explanation: None,
         prompt_withdrawn: false,
         source: TurnSource::Client,
         position: RowPosition(9),
@@ -923,10 +923,10 @@ fn held(events: Vec<Event>) -> Option<std::result::Result<TurnResponse, ProblemD
     events.iter().find_map(|event| answer.read(event))
 }
 
-/// The notices Meka said reach the response, and a refusal's words are kept apart from the
-/// reply and said only on a refusal.
+/// The notices Meka said reach the response, and what the provider said of the stop the turn
+/// ended on is kept apart from the reply and said only when it said.
 #[test]
-fn a_reply_carries_its_notices_and_only_a_refusal_its_words() {
+fn a_reply_carries_its_notices_and_what_its_provider_said_of_its_stop() {
     let started = Event::Turn(TurnEvent::Started(opening(
         TurnSource::Client,
         OpenedOn::Nothing,
@@ -940,7 +940,7 @@ fn a_reply_carries_its_notices_and_only_a_refusal_its_words() {
         StopReason::Refusal,
         TurnUsage::default(),
     ));
-    refused.refusal_text = Some("policy violation".to_string());
+    refused.explanation = Some("policy violation".to_string());
     let answer = held(vec![
         started.clone(),
         notice.clone(),
@@ -948,7 +948,7 @@ fn a_reply_carries_its_notices_and_only_a_refusal_its_words() {
     ])
     .expect("answered")
     .expect("a turn that ran");
-    assert_eq!(answer.refusal_text.as_deref(), Some("policy violation"));
+    assert_eq!(answer.stop_explanation.as_deref(), Some("policy violation"));
     assert_eq!(answer.notices.len(), 1);
     assert_eq!(answer.notices[0].level, "warn");
     assert_eq!(answer.notices[0].text, "auto-denied tool");
@@ -959,13 +959,14 @@ fn a_reply_carries_its_notices_and_only_a_refusal_its_words() {
     ])
     .expect("answered")
     .expect("a turn that ran");
-    assert_eq!(answer.refusal_text, None);
+    assert_eq!(answer.stop_explanation, None);
 }
 
-/// The words a reply says are neither its refusal nor a notice: the notices Meka said reach the
-/// response, and a refusal's words are kept apart from the reply and said only on a refusal.
+/// The words a reply says are neither its stop's explanation nor a notice: the notices Meka said
+/// reach the response, and what the provider said of the stop is kept apart from the reply and
+/// said only when it said.
 #[test]
-fn a_reply_s_own_words_are_neither_its_refusal_nor_a_notice() {
+fn a_reply_s_own_words_are_neither_its_stop_s_explanation_nor_a_notice() {
     let said = "I cannot help with that.";
     let answered = |ending: TurnClosing| {
         held(vec![
@@ -1012,13 +1013,13 @@ fn a_reply_s_own_words_are_neither_its_refusal_nor_a_notice() {
         StopReason::Refusal,
         TurnUsage::default(),
     ));
-    refused.refusal_text = Some("policy violation".to_string());
+    refused.explanation = Some("policy violation".to_string());
     let answer = answered(refused);
-    assert_eq!(answer.refusal_text.as_deref(), Some("policy violation"));
+    assert_eq!(answer.stop_explanation.as_deref(), Some("policy violation"));
     assert_eq!(answer.notices.len(), 1);
     assert_eq!(answer.notices[0].level, "warn");
     assert_eq!(answer.notices[0].text, "auto-denied tool");
-    assert_eq!(answered(succeeded()).refusal_text, None);
+    assert_eq!(answered(succeeded()).stop_explanation, None);
 }
 
 /// A held turn answers from what its events said, its opening and its ending, and with nothing
@@ -2000,9 +2001,9 @@ fn a_prompt_nobody_could_answer_names_this_host_s_remedy() {
     assert_eq!(advisory.data["text"], "Compacted.");
 }
 
-/// A turn's end says how it ended: how it stopped and what it spent, why it was stopped, or what
-/// it failed on as the problem a response carries; each with the position and a fallback's
-/// profile.
+/// A turn's end says how it ended: how it stopped, with what its provider said of that, and what
+/// it spent, why it was stopped, or what it failed on as the problem a response carries; each
+/// with the position and a fallback's profile.
 #[test]
 fn a_turn_s_end_says_how_it_ended() {
     let mut finished = succeeded();
@@ -2013,7 +2014,17 @@ fn a_turn_s_end_says_how_it_ended() {
     assert_eq!(data["usage"]["input_tokens"], 7);
     assert_eq!(data["position"], 9);
     assert_eq!(data["profile"], "backup");
-    assert!(data.get("refusal_text").is_none());
+    assert!(data.get("stop_explanation").is_none());
+
+    let mut refused = closing(TurnEnding::succeeded(
+        StopReason::Refusal,
+        TurnUsage::default(),
+    ));
+    refused.explanation = Some("Safeguards flagged this message.".to_string());
+    let (event_type, data) = terminal_parts(&refused, SESSION, false);
+    assert_eq!(event_type, SseEventType::TurnFinished);
+    assert_eq!(data["stop_reason"], "refusal");
+    assert_eq!(data["stop_explanation"], "Safeguards flagged this message.");
 
     let mut stopped = closing(TurnEnding::canceled(
         TurnUsage::default(),

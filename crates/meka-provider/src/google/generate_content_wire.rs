@@ -417,12 +417,18 @@ pub(super) struct SseState {
     fields: ProviderFields,
 }
 
-/// How a reply said it ended.
+/// How a reply said it ended, with what the endpoint said about that for a person to read.
 enum Ending {
-    /// A candidate's `finishReason`.
-    Finished(String),
-    /// The `blockReason` of a prompt the endpoint blocked.
-    Blocked(String),
+    /// A candidate's `finishReason`, and the `finishMessage` beside it as the endpoint sent it.
+    Finished {
+        word: String,
+        message: Option<serde_json::Value>,
+    },
+    /// The `blockReason` of a prompt the endpoint blocked, and the `blockReasonMessage` beside it.
+    Blocked {
+        reason: String,
+        explanation: Option<String>,
+    },
 }
 
 /// A block between its first part and what ends it: a part of another kind, a part that carries
@@ -654,10 +660,14 @@ impl SseState {
     /// its tools wherever the call came.
     pub(super) fn message_end(&mut self) -> Option<Vec<StreamEvent>> {
         let stop = match self.ending.take()? {
-            Ending::Finished(word) => finish_stop(&word, self.held_a_call),
-            Ending::Blocked(reason) => Stop {
+            Ending::Finished { word, message } => finish_stop(&word, message, self.held_a_call),
+            Ending::Blocked {
+                reason,
+                explanation,
+            } => Stop {
                 reason: StopReason::ContentFilter,
                 word: Some(reason),
+                explanation,
                 details: None,
             },
         };
@@ -707,20 +717,28 @@ pub(super) fn process_event(
     for part in parts {
         state.part(part, &mut out);
     }
-    if let Some(word) = candidate
+    let finished = candidate
         .and_then(|candidate| candidate.get("finishReason"))
-        .and_then(serde_json::Value::as_str)
-    {
+        .and_then(serde_json::Value::as_str);
+    if let Some(word) = finished {
         state.close_open(&mut out);
-        state.ending = Some(Ending::Finished(word.to_string()));
+        state.ending = Some(Ending::Finished {
+            word: word.to_string(),
+            message: candidate
+                .and_then(|candidate| candidate.get("finishMessage"))
+                .filter(|message| !message.is_null())
+                .cloned(),
+        });
     }
     // The candidate stands for the message, so what it carries beyond its content and how it ended
-    // is the message's own.
+    // is the message's own. A `finishMessage` beside the `finishReason` is said of the stop,
+    // which keeps it.
+    let ending: &[&str] = match finished {
+        Some(_) => &["content", "finishReason", "finishMessage"],
+        None => &["content", "finishReason"],
+    };
     if let Some(candidate) = candidate
-        && restate(
-            &mut state.message_fields,
-            fields_beyond(candidate, &["content", "finishReason"]),
-        )
+        && restate(&mut state.message_fields, fields_beyond(candidate, ending))
     {
         out.push(StreamEvent::MessageFields(state.message_fields.clone()));
     }
@@ -729,13 +747,16 @@ pub(super) fn process_event(
     // `promptFeedback`: the reply ends there, filtered, with nothing in it. The shape is the one
     // the public API documents; it is not captured here.
     if candidate.is_none()
-        && let Some(reason) = response
-            .get("promptFeedback")
-            .and_then(|feedback| feedback.get("blockReason"))
+        && let Some(feedback) = response.get("promptFeedback")
+        && let Some(reason) = feedback
+            .get("blockReason")
             .and_then(serde_json::Value::as_str)
     {
         state.close_open(&mut out);
-        state.ending = Some(Ending::Blocked(reason.to_string()));
+        state.ending = Some(Ending::Blocked {
+            reason: reason.to_string(),
+            explanation: Stop::explanation_in(feedback.get("blockReasonMessage")),
+        });
     }
 
     if let Some(usage) = response
@@ -786,8 +807,9 @@ fn usage_from(usage: &serde_json::Value) -> TokenUsage {
     }
 }
 
-/// How a reply ended: its `finishReason` as the word, classed for the loop.
-fn finish_stop(word: &str, held_a_call: bool) -> Stop {
+/// How a reply ended: its `finishReason` as the word, classed for the loop, with the
+/// `finishMessage` beside it as its explanation and, as sent, in its details.
+fn finish_stop(word: &str, message: Option<serde_json::Value>, held_a_call: bool) -> Stop {
     let reason = match word {
         "STOP" if held_a_call => StopReason::ToolUse,
         "STOP" => StopReason::EndTurn,
@@ -805,7 +827,9 @@ fn finish_stop(word: &str, held_a_call: bool) -> Stop {
     Stop {
         reason,
         word: Some(word.to_string()),
-        details: None,
+        explanation: Stop::explanation_in(message.as_ref()),
+        details: message
+            .map(|message| serde_json::Map::from_iter([("finishMessage".to_string(), message)])),
     }
 }
 

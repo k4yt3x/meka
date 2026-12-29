@@ -1882,21 +1882,39 @@ async fn every_reply_records_how_it_stopped() {
 }
 
 /// A reply with nothing in it is recorded as it came, with nothing of Meka's in it, and a
-/// surface is told by an event of its own; a refusal with no words ends the turn as a refusal
-/// with none, and one with words carries them.
+/// surface is told by an event of its own; a refusal ends the turn as a refusal with what its
+/// provider said of why, which the reply's record keeps, and with nothing said of why when the
+/// provider said nothing, whatever the model wrote. What a provider says of a reply that ended as
+/// an answer is the record's alone.
 #[tokio::test]
-async fn an_empty_reply_is_recorded_as_it_came_and_a_refusal_carries_only_the_models_words() {
+async fn an_empty_reply_is_recorded_as_it_came_and_a_refusal_carries_its_providers_explanation() {
     use meka_provider::mock::MockStopReason;
     let (agent, _provider, store, session_id, recorder) = agent_with_session(vec![
-        vec![MockEvent::MessageEnd {
-            stop_reason: MockStopReason::Refusal,
-        }],
+        vec![
+            MockEvent::Explanation {
+                text: "Safeguards flagged this message.".to_string(),
+            },
+            MockEvent::MessageEnd {
+                stop_reason: MockStopReason::Refusal,
+            },
+        ],
         vec![
             MockEvent::Text {
                 text: "I won't do that.".to_string(),
             },
             MockEvent::MessageEnd {
                 stop_reason: MockStopReason::Refusal,
+            },
+        ],
+        vec![
+            MockEvent::Text {
+                text: "Done.".to_string(),
+            },
+            MockEvent::Explanation {
+                text: "The model stopped.".to_string(),
+            },
+            MockEvent::MessageEnd {
+                stop_reason: MockStopReason::EndTurn,
             },
         ],
     ])
@@ -1912,10 +1930,19 @@ async fn an_empty_reply_is_recorded_as_it_came_and_a_refusal_carries_only_the_mo
         .expect("the turn runs");
     assert_eq!(outcome, TurnOutcome {
         stop_reason: StopReason::Refusal,
-        refusal_text: None,
+        explanation: Some("Safeguards flagged this message.".to_string()),
     });
     let replies = recorded_replies(&store, session_id).await;
     assert!(replies[0].0.content.is_empty(), "{replies:?}");
+    assert_eq!(
+        replies[0]
+            .1
+            .as_ref()
+            .and_then(|record| record.stop.as_ref())
+            .and_then(|stop| stop.explanation.as_deref()),
+        Some("Safeguards flagged this message."),
+        "{replies:?}"
+    );
     let events = recorder.events();
     assert!(
         events
@@ -1936,7 +1963,26 @@ async fn an_empty_reply_is_recorded_as_it_came_and_a_refusal_carries_only_the_mo
         )
         .await
         .expect("the turn runs");
-    assert_eq!(outcome.refusal_text.as_deref(), Some("I won't do that."));
+    assert_eq!(outcome, TurnOutcome::of(StopReason::Refusal));
+    let outcome = agent
+        .run_turn(
+            &mut messages,
+            crate::TurnInput::from_parts("once more".to_string(), Vec::new()).expect("a prompt"),
+            crate::TurnCancellation::new(),
+        )
+        .await
+        .expect("the turn runs");
+    assert_eq!(outcome, TurnOutcome::of(StopReason::EndTurn));
+    let replies = recorded_replies(&store, session_id).await;
+    assert_eq!(
+        replies
+            .last()
+            .and_then(|(_, record)| record.as_ref())
+            .and_then(|record| record.stop.as_ref())
+            .and_then(|stop| stop.explanation.as_deref()),
+        Some("The model stopped."),
+        "{replies:?}"
+    );
 }
 
 /// A reply that ended, with a stop landing before the turn read its end, is recorded as it

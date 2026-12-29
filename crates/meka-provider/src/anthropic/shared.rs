@@ -687,8 +687,9 @@ pub(super) fn parse_claude_stop_reason(reason: &str) -> StopReason {
 }
 
 /// How a Claude reply ended, from the `message_delta` that says so: its `stop_reason` classed, the
-/// word itself, and beside it `stop_details` (a refusal's category and explanation) and
-/// `stop_sequence` when the delta carries them.
+/// word itself, the explanation `stop_details` gives for a person to read, and beside them
+/// `stop_details` (a refusal's category and explanation) and `stop_sequence` as the delta carries
+/// them.
 fn claude_stop(delta: &serde_json::Value, word: &str) -> Stop {
     let details: serde_json::Map<String, serde_json::Value> = ["stop_details", "stop_sequence"]
         .into_iter()
@@ -702,6 +703,7 @@ fn claude_stop(delta: &serde_json::Value, word: &str) -> Stop {
     Stop {
         reason: parse_claude_stop_reason(word),
         word: Some(word.to_string()),
+        explanation: Stop::explanation_in(delta.pointer("/stop_details/explanation")),
         details: (!details.is_empty()).then_some(details),
     }
 }

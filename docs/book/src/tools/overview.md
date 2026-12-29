@@ -350,8 +350,9 @@ conversation_read({"start": 47, "limit": 3})
 - `scratchpad`: save the output to a scratchpad entry instead of returning it inline.
 
 A reply that did not end as an answer or a round of calls is read with how it stopped under it,
-`[stop: max_tokens]` for one cut at the output limit, and one cut short before its provider said
-with what cut it, `[cut: interrupted]`. A reply's words that follow its reasoning or a call are
+`[stop: max_tokens]` for one cut at the output limit, with what its provider said about the stop
+after the class when it said, `[stop: refusal: <explanation>]`, and one cut short before its
+provider said with what cut it, `[cut: interrupted]`. A reply's words that follow its reasoning or a call are
 read under `[text]`, and reasoning with no words in it (sealed, with no summary) is left out.
 
 After a compaction, the summary message reminds the agent that these tools exist. Large tool outputs appear as `<large-output>` references in both `conversation_search` and `conversation_read` results (rather than inlining the full payload); read their full content with `scratchpad_read`.

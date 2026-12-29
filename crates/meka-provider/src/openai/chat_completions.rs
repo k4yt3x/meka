@@ -907,6 +907,7 @@ fn chat_stop(choice: &serde_json::Value, finish_reason: &str) -> Stop {
     Stop {
         reason: parse_openai_stop_reason(finish_reason),
         word: Some(finish_reason.to_string()),
+        explanation: None,
         details,
     }
 }

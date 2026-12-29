@@ -208,6 +208,94 @@ async fn mock_provider_complete_on_exhausted_script_is_empty() {
     assert_eq!(stop.reason, StopReason::EndTurn);
 }
 
+/// A scripted explanation is the explanation of the stop the end after it states, streamed and
+/// whole alike: one scripted after the end is no stop's, in its round or a later one.
+#[tokio::test]
+async fn a_scripted_explanation_is_its_round_s_stop_s_on_both_paths() {
+    let declined = || {
+        vec![
+            MockEvent::Explanation {
+                text: "Flagged.".into(),
+            },
+            MockEvent::MessageEnd {
+                stop_reason: MockStopReason::Refusal,
+            },
+        ]
+    };
+    let late = || {
+        vec![
+            MockEvent::MessageEnd {
+                stop_reason: MockStopReason::EndTurn,
+            },
+            MockEvent::Explanation {
+                text: "Too late.".into(),
+            },
+        ]
+    };
+    let ended = || {
+        vec![MockEvent::MessageEnd {
+            stop_reason: MockStopReason::EndTurn,
+        }]
+    };
+    let provider = MockProvider::from_rounds(vec![
+        declined(),
+        late(),
+        ended(),
+        declined(),
+        late(),
+        ended(),
+    ]);
+    let declined_stop = crate::Stop {
+        explanation: Some("Flagged.".to_string()),
+        ..crate::Stop::of(StopReason::Refusal)
+    };
+
+    let (tx, mut rx) = mpsc::channel(8);
+    provider
+        .stream(
+            CompletionRequest::new("", &[], &[]),
+            tx,
+            CancellationToken::new(),
+        )
+        .await
+        .expect("stream");
+    assert!(matches!(
+        rx.recv().await,
+        Some(StreamEvent::MessageEnd { stop }) if stop == declined_stop
+    ));
+    assert!(rx.recv().await.is_none(), "the explanation is no event");
+    for _ in 0..2 {
+        let (tx, mut rx) = mpsc::channel(8);
+        provider
+            .stream(
+                CompletionRequest::new("", &[], &[]),
+                tx,
+                CancellationToken::new(),
+            )
+            .await
+            .expect("stream");
+        assert!(matches!(
+            rx.recv().await,
+            Some(StreamEvent::MessageEnd { stop }) if stop == crate::Stop::of(StopReason::EndTurn)
+        ));
+    }
+
+    for expected in [
+        declined_stop,
+        crate::Stop::of(StopReason::EndTurn),
+        crate::Stop::of(StopReason::EndTurn),
+    ] {
+        let crate::Completion { stop, .. } = provider
+            .complete(
+                CompletionRequest::new("", &[], &[]),
+                CancellationToken::new(),
+            )
+            .await
+            .expect("complete");
+        assert_eq!(stop, expected);
+    }
+}
+
 /// `ThinkingDelta` + `ThinkingComplete` map straight through to the same-named `StreamEvent`
 /// variants. The agent loop collapses the pair into a single `EngineEvent::ThinkingBlock`, which
 /// ACP renders as a `SessionUpdate::AgentThoughtChunk` notification.

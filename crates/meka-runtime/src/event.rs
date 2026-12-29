@@ -262,7 +262,9 @@ pub struct TurnClosing {
     /// its sub-agents', and what ran beside it in the same tree meanwhile (a background run's,
     /// a detached sub-agent's); `ending` has the turn's own.
     pub tree_usage: TurnUsage,
-    pub refusal_text: Option<String>,
+    /// Live only: what the provider said, for a person to read, about the stop that left the
+    /// turn's last reply unfinished; the reply's record keeps it.
+    pub explanation: Option<String>,
     pub prompt_withdrawn: bool,
     /// Who opened it, as its `Started` said.
     pub source: TurnSource,

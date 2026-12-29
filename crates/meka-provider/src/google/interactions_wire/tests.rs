@@ -1232,6 +1232,7 @@ async fn a_text_reply_is_its_signed_thought_and_its_words() {
     assert_eq!(reply.stop, Stop {
         reason: StopReason::EndTurn,
         word: Some("completed".to_string()),
+        explanation: None,
         details: None,
     });
     assert_eq!(reply.model.as_deref(), Some("gemini-4-hydrogen"));
@@ -2224,6 +2225,7 @@ fn an_interaction_s_status_is_how_the_reply_ended() {
             Stop {
                 reason,
                 word: status.map(str::to_string),
+                explanation: None,
                 details: None,
             },
             "{status:?} with_a_call={with_a_call}"

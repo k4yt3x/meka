@@ -314,8 +314,45 @@ fn a_boundary_lists_its_loaded_tools_by_name() {
     );
 }
 
+/// An explanation is a string with something in it, without the whitespace around it: a
+/// provider with nothing to say states `null`, a blank string or nothing, and a value of another
+/// type is no explanation either. A surface says the explanation of a stop that left the reply
+/// unfinished, and none of a reply that ended as an answer or as a round of calls.
+#[test]
+fn an_explanation_is_a_string_that_says_something() {
+    let stated = serde_json::json!(" Flagged.\n");
+    assert_eq!(
+        Stop::explanation_in(Some(&stated)).as_deref(),
+        Some("Flagged.")
+    );
+    for reason in StopReason::ALL {
+        let stop = Stop {
+            explanation: Stop::explanation_in(Some(&stated)),
+            ..Stop::of(reason)
+        };
+        let said = !matches!(reason, StopReason::EndTurn | StopReason::ToolUse);
+        assert_eq!(reason.left_the_reply_unfinished(), said, "{reason}");
+        assert_eq!(
+            stop.said_explanation(),
+            said.then_some("Flagged."),
+            "{reason}"
+        );
+    }
+    for nothing in [
+        serde_json::Value::Null,
+        serde_json::json!(""),
+        serde_json::json!(" \n"),
+        serde_json::json!(7),
+        serde_json::json!({"text": "Flagged."}),
+    ] {
+        assert_eq!(Stop::explanation_in(Some(&nothing)), None, "{nothing}");
+    }
+    assert_eq!(Stop::explanation_in(None), None);
+}
+
 /// A reply that did not end as an answer or a round of calls is exported with how it stopped,
-/// and one cut short with what cut it, as `conversation_read` reads them.
+/// what its provider said of that after the class when it said, and one cut short with what cut
+/// it, as `conversation_read` reads them.
 #[test]
 fn the_export_says_how_a_reply_stopped_when_it_did_not_end_as_an_answer() {
     let record = |stop: Option<StopReason>, cut: Option<ReplyCut>| ReplyRecord {
@@ -326,11 +363,19 @@ fn the_export_says_how_a_reply_stopped_when_it_did_not_end_as_an_answer() {
         usage: None,
         provider_fields: None,
     };
+    let declined = ReplyRecord {
+        stop: Some(Stop {
+            explanation: Some("Safeguards flagged this message.".to_string()),
+            ..Stop::of(StopReason::Refusal)
+        }),
+        ..record(None, None)
+    };
     let events = [
         (
             Event::Append(Message::assistant_text("half")),
             record(Some(StopReason::MaxTokens), None),
         ),
+        (Event::Append(Message::assistant_text("no")), declined),
         (
             Event::Append(Message::assistant_text("so far")),
             record(None, Some(ReplyCut::Interrupted)),
@@ -347,6 +392,10 @@ fn the_export_says_how_a_reply_stopped_when_it_did_not_end_as_an_answer() {
     );
     assert!(
         markdown.contains("half\n\n*[stop: max_tokens]*"),
+        "{markdown}"
+    );
+    assert!(
+        markdown.contains("no\n\n*[stop: refusal: Safeguards flagged this message.]*"),
         "{markdown}"
     );
     assert!(
@@ -2095,13 +2144,17 @@ fn record(
 
 /// A turn that ran a compaction alone ends as its last reply stopped, the summarizer's ahead of
 /// the checkpoint's, except that a round that stopped for its calls ended on nothing left to
-/// run, since the compaction ran them; a reply that recorded no stop ended as an answer.
+/// run, since the compaction ran them; a reply that recorded no stop ended as an answer. What
+/// the provider said of a stop that left that reply unfinished is the turn's to say.
 #[test]
 fn a_compaction_turn_ends_as_its_last_reply_stopped() {
     let replied = |reason: Option<StopReason>| RecordedMessage {
         message: Message::assistant_text("words"),
         reply: Some(ReplyRecord {
-            stop: reason.map(Stop::of),
+            stop: reason.map(|reason| Stop {
+                explanation: Some(format!("why {reason}")),
+                ..Stop::of(reason)
+            }),
             cut: None,
             model: None,
             profile: None,
@@ -2116,15 +2169,19 @@ fn a_compaction_turn_ends_as_its_last_reply_stopped() {
         true,
     );
     assert_eq!(compaction.last_stop(), StopReason::EndTurn);
+    assert_eq!(compaction.last_stop_explanation(), None);
     compaction.checkpoint = vec![
         replied(Some(StopReason::MaxTokens)),
         replied(Some(StopReason::ToolUse)),
     ];
     assert_eq!(compaction.last_stop(), StopReason::EndTurn);
+    assert_eq!(compaction.last_stop_explanation(), None);
     compaction.summarizer = vec![replied(Some(StopReason::Refusal))];
     assert_eq!(compaction.last_stop(), StopReason::Refusal);
+    assert_eq!(compaction.last_stop_explanation(), Some("why refusal"));
     compaction.summarizer = vec![replied(None)];
     assert_eq!(compaction.last_stop(), StopReason::EndTurn);
+    assert_eq!(compaction.last_stop_explanation(), None);
 }
 
 /// The note names what the checkpoint wrote, because a memory is durable and instance-scoped:
@@ -2620,7 +2677,8 @@ fn every_key_a_message_row_writes_is_required() {
 #[test]
 fn every_key_an_event_row_writes_is_required() {
     let reply = serde_json::json!({
-        "stop": {"reason": "end_turn", "word": "end_turn", "details": {"a": 1}},
+        "stop": {"reason": "end_turn", "word": "end_turn", "explanation": "e",
+                 "details": {"a": 1}},
         "cut": "stopped",
         "model": "m",
         "profile": "p",

@@ -89,6 +89,12 @@ pub enum MockEvent {
     Place {
         place: u64,
     },
+    /// What the provider says about the stop for a person to read, as Claude says why its
+    /// safeguards declined: the explanation of the stop the `MessageEnd` after it states, and of
+    /// none when no `MessageEnd` follows it in its round.
+    Explanation {
+        text: String,
+    },
     MessageEnd {
         stop_reason: MockStopReason,
     },
@@ -514,6 +520,8 @@ impl Provider for MockProvider {
         let mut thinking = String::new();
         let mut pending_tool: Option<(String, String)> = None;
         let mut stop_reason = StopReason::EndTurn;
+        let mut stated_explanation = None;
+        let mut explanation = None;
         let mut notices = Vec::new();
         let mut usage = TokenUsage::default();
 
@@ -677,9 +685,13 @@ impl Provider for MockProvider {
                         });
                     }
                 }
+                MockEvent::Explanation { text } => stated_explanation = Some(text),
                 MockEvent::MessageEnd {
                     stop_reason: reason,
-                } => stop_reason = reason.into(),
+                } => {
+                    stop_reason = reason.into();
+                    explanation = stated_explanation.take();
+                }
                 MockEvent::Usage { input_tokens } => usage.input_tokens = input_tokens,
             }
         }
@@ -698,7 +710,11 @@ impl Provider for MockProvider {
         }
 
         // Classed as every whole-reply parser classes it, a refusal block making a refusal.
-        let stop = crate::Stop::of(stop_reason).with_refusal_of(&content);
+        let stop = crate::Stop {
+            explanation,
+            ..crate::Stop::of(stop_reason)
+        }
+        .with_refusal_of(&content);
         Ok(crate::Completion {
             message: Message {
                 role: Role::Assistant,
@@ -909,6 +925,8 @@ struct ScriptedStream {
     place: u64,
     /// The id and name of the call in progress at each place, which its end repeats.
     calls: std::collections::HashMap<u64, (String, String)>,
+    /// The explanation the script stated for the stop its `MessageEnd` is yet to state.
+    explanation: Option<String>,
 }
 
 impl ScriptedStream {
@@ -956,8 +974,15 @@ impl ScriptedStream {
                 self.place = place;
                 StreamEvent::Place(place)
             }
+            MockEvent::Explanation { text } => {
+                self.explanation = Some(text);
+                return None;
+            }
             MockEvent::MessageEnd { stop_reason } => StreamEvent::MessageEnd {
-                stop: crate::Stop::of(stop_reason.into()),
+                stop: crate::Stop {
+                    explanation: self.explanation.take(),
+                    ..crate::Stop::of(stop_reason.into())
+                },
             },
             MockEvent::Usage { input_tokens } => StreamEvent::Usage(TokenUsage {
                 input_tokens,

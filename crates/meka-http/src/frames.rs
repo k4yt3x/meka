@@ -961,8 +961,8 @@ pub(crate) fn terminal_parts(
                     json!(ending.stop_reason.map(StopReason::name)),
                 ),
             ]);
-            if let Some(text) = &closing.refusal_text {
-                data.insert("refusal_text".into(), json!(text));
+            if let Some(explanation) = &closing.explanation {
+                data.insert("stop_explanation".into(), json!(explanation));
             }
             data.insert(
                 "usage".into(),
@@ -1430,7 +1430,7 @@ impl HeldAnswer {
         .ended(&closing.ending, closing.ended_at.to_rfc3339());
         Ok(TurnResponse {
             record: TurnView::new(&record, api_wording),
-            refusal_text: closing.refusal_text.clone(),
+            stop_explanation: closing.explanation.clone(),
             messages: self.rows.iter().map(recorded_history_item).collect(),
             notices: std::mem::take(&mut self.notices),
         })

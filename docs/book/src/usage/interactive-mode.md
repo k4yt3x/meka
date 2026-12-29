@@ -147,6 +147,18 @@ turn the same way, so the scrollback says when each one ended. A reply inside th
 calls and stopped the same way says so in a row of its own, `Reply hit the output limit`, since its
 calls run and the turn goes on.
 
+When the provider says why a reply stopped, as Claude does when its safeguards decline a request,
+its sentence is a warning row of its own under the reply, in the provider's words, live and on a
+resume. A link in it reads as its words and then where it goes:
+
+```
+! Cyber safeguards flagged this message. If this is legitimate security work, you can apply for the Cyber Verification Program: https://…
+• Declined by the model at 19:17 after 1s
+```
+
+A reply that held nothing to read and made no call, and whose provider said nothing of why, says
+`The model returned no answer` instead.
+
 ## Expanding and collapsing
 
 Reasoning shows as one dimmed `• Thinking · …` row: the first words of the block once it has

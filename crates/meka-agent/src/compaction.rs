@@ -1663,6 +1663,7 @@ impl Agent {
                 .collect::<Vec<_>>()
                 .join("\n\n");
             let stop_reason = stop.reason;
+            let explanation = stop.said_explanation().map(str::to_string);
             replies.push(meka_base::conversation::RecordedMessage {
                 message: summary_message.clone(),
                 reply: Some(self.reply_record(Some(stop), None, model, &usage, response_fields)),
@@ -1684,9 +1685,14 @@ impl Agent {
                 return Err(MekaError::Interrupted);
             }
             if asked_again {
-                return Err(MekaError::Provider(
-                    "provider returned an empty summary".to_string(),
-                ));
+                // With what the provider said about the stop, when it said: a summary its
+                // safeguards declined is empty for that reason.
+                return Err(MekaError::Provider(match explanation {
+                    Some(explanation) => {
+                        format!("provider returned an empty summary: {explanation}")
+                    }
+                    None => "provider returned an empty summary".to_string(),
+                }));
             }
             // A reply that is all thinking ended before its answer, as a turn's can; it is asked
             // again once, with the nudge a turn gets, before the compaction fails.

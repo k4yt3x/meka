@@ -617,6 +617,7 @@ fn the_ledger_is_append_only() {
             "thinking_blocks_record_a_thought_signature",
             8772862175996257174_u64,
         ),
+        ("stops_record_their_explanation", 1765779841476605064_u64),
     ];
     /// Every column-zero item of `production` that a step can name, by a call, as a value or
     /// as a constant it reads, whatever its visibility, with its text: an item the digest
@@ -8656,4 +8657,308 @@ fn a_0_97_archive_is_read_as_it_is() {
         crate::export::SESSION_EXPORT_FORMAT_VERSION
     );
     assert_eq!(export.brought_from, Some(ARCHIVE_FORMAT_0_97));
+}
+
+/// A reply recorded before 0.100 takes its stop's explanation from where its wire left it, read
+/// as the wires read one: Claude's from the `stop_details` its stop kept, a generateContent
+/// candidate's from the `finishMessage` among its message's fields, which moves into the stop's
+/// details, and a blocked prompt's from the `promptFeedback` its response kept. An explanation
+/// a stop names already is kept; what gives none, a blank one or no string leaves the stop as it
+/// is; a message field of that name under a lower-case stop word is another wire's and stays;
+/// the rounds a compaction's record keeps, on a boundary and on one that failed, are converted
+/// as a reply's own row is, and a repair's copy of a message keeps its field; no other row is
+/// written, and a second run writes nothing.
+#[test]
+fn stops_record_their_explanation_from_where_each_wire_left_it() {
+    let mut connection = store_as_0_42_left_it();
+    stopped_before(&mut connection, "stops_record_their_explanation");
+    plant_session(&connection, "s");
+    type Row = (Option<&'static str>, Option<&'static str>);
+    let converted: [Row; 4] = [
+        (
+            Some(
+                r#"{"stop":{"reason":"refusal","word":"refusal","details":{"stop_details":{"type":"refusal","category":"cyber","explanation":"Flagged.\n"}}},"model":"m"}"#,
+            ),
+            None,
+        ),
+        (
+            Some(r#"{"stop":{"reason":"content_filter","word":"SAFETY"}}"#),
+            Some(r#"{"finishMessage":" The reply was flagged. ","safetyRatings":[1]}"#),
+        ),
+        (
+            Some(r#"{"stop":{"reason":"unknown","word":"OTHER","explanation":"kept"}}"#),
+            Some(r#"{"finishMessage":7}"#),
+        ),
+        (
+            Some(
+                r#"{"stop":{"reason":"content_filter","word":"PROHIBITED_CONTENT"},"provider_fields":{"promptFeedback":{"blockReason":"PROHIBITED_CONTENT","blockReasonMessage":"Blocked."}}}"#,
+            ),
+            None,
+        ),
+    ];
+    let untouched: [Row; 9] = [
+        (
+            Some(
+                r#"{"stop":{"reason":"refusal","explanation":"kept","details":{"stop_details":{"explanation":"other"}}}}"#,
+            ),
+            None,
+        ),
+        (
+            Some(
+                r#"{"stop":{"reason":"refusal","details":{"stop_details":{"type":"refusal","category":null,"explanation":null}}}}"#,
+            ),
+            None,
+        ),
+        (
+            Some(
+                r#"{"stop":{"reason":"refusal","details":{"stop_details":{"explanation":"  "}}}}"#,
+            ),
+            None,
+        ),
+        (
+            Some(r#"{"stop":{"reason":"refusal","details":{"stop_details":{"explanation":7}}}}"#),
+            None,
+        ),
+        (
+            Some(r#"{"stop":{"reason":"end_turn","word":"end_turn"}}"#),
+            None,
+        ),
+        (
+            Some(
+                r#"{"cut":"failed","provider_fields":{"stop_details":{"explanation":"elsewhere"}}}"#,
+            ),
+            Some(r#"{"finishMessage":"no stop took it"}"#),
+        ),
+        (
+            Some(r#"{"stop":{"reason":"content_filter","word":"content_filter"}}"#),
+            Some(r#"{"finishMessage":"a gateway's"}"#),
+        ),
+        (
+            Some(
+                r#"{"stop":{"reason":"content_filter","word":"content_filter"},"provider_fields":{"promptFeedback":{"blockReasonMessage":"a gateway's"}}}"#,
+            ),
+            None,
+        ),
+        (None, Some(r#"{"finishMessage":"a row with no record"}"#)),
+    ];
+    for (reply, fields) in converted.iter().chain(&untouched) {
+        connection
+            .execute(
+                "INSERT INTO messages (session_id, kind, content, created_at, reply, \
+                 provider_fields) VALUES ('s', 'assistant', '[]', 'now', ?1, ?2)",
+                rusqlite::params![reply, fields],
+            )
+            .expect("a reply to carry forward");
+    }
+    let rows = |connection: &rusqlite::Connection| -> Vec<(Option<String>, Option<String>)> {
+        connection
+            .prepare("SELECT reply, provider_fields FROM messages ORDER BY id")
+            .expect("prepare")
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .expect("query")
+            .collect::<rusqlite::Result<_>>()
+            .expect("rows")
+    };
+    let declined_round = serde_json::json!({
+        "role": "assistant", "content": [],
+        "reply": {"stop": {"reason": "refusal", "word": "refusal",
+            "details": {"stop_details": {"explanation": "Flagged."}}}},
+    });
+    let filtered_round = serde_json::json!({
+        "role": "assistant", "content": [{"type": "text", "text": "{\"finishMessage\":1}"}],
+        "provider_fields": {"finishMessage": "Filtered."},
+        "reply": {"stop": {"reason": "content_filter", "word": "SAFETY"}},
+    });
+    let summary =
+        serde_json::json!({"role": "user", "content": [{"type": "summary", "text": "s"}]});
+    let boundary = serde_json::json!({"CompactBoundary": {
+        "summary": summary, "replaced_count": 1,
+        "checkpoint": [declined_round], "summarizer": [filtered_round],
+    }});
+    let failed = serde_json::json!({"CompactionFailed": {
+        "trigger": "manual", "summarizer": [declined_round, declined_round],
+    }});
+    let repair = serde_json::json!({"Repair": {"replaced_count": 1, "messages": [
+        {"role": "assistant", "content": [], "provider_fields": {"finishMessage": "Filtered."}},
+    ]}});
+    for (kind, content) in [
+        ("compact_boundary", &boundary),
+        ("compaction_failed", &failed),
+        ("repair", &repair),
+    ] {
+        plant_message_of_kind(&connection, "s", kind, &content.to_string());
+    }
+    let events = |connection: &rusqlite::Connection| -> Vec<serde_json::Value> {
+        connection
+            .prepare("SELECT content FROM messages WHERE kind != 'assistant' ORDER BY id")
+            .expect("prepare")
+            .query_map([], |row| row.get::<_, String>(0))
+            .expect("query")
+            .map(|content| serde_json::from_str(&content.expect("content")).expect("json"))
+            .collect()
+    };
+    let transaction = connection.transaction().expect("transaction");
+    stops_record_their_explanation(&transaction).expect("the step");
+    transaction.commit().expect("commit");
+    let once = rows(&connection);
+    let explained = serde_json::json!({
+        "role": "assistant", "content": [],
+        "reply": {"stop": {"reason": "refusal", "word": "refusal", "explanation": "Flagged.",
+            "details": {"stop_details": {"explanation": "Flagged."}}}},
+    });
+    let moved = serde_json::json!({
+        "role": "assistant", "content": [{"type": "text", "text": "{\"finishMessage\":1}"}],
+        "reply": {"stop": {"reason": "content_filter", "word": "SAFETY",
+            "explanation": "Filtered.", "details": {"finishMessage": "Filtered."}}},
+    });
+    let converted_events = events(&connection);
+    assert_eq!(converted_events, [
+        serde_json::json!({"CompactBoundary": {
+            "summary": summary, "replaced_count": 1,
+            "checkpoint": [explained], "summarizer": [moved],
+        }}),
+        serde_json::json!({"CompactionFailed": {
+            "trigger": "manual", "summarizer": [explained, explained],
+        }}),
+        repair,
+    ]);
+    let json = |text: &Option<String>| -> Option<serde_json::Value> {
+        text.as_deref()
+            .map(|text| serde_json::from_str(text).expect("json"))
+    };
+    assert_eq!(
+        json(&once[0].0),
+        Some(serde_json::json!({
+            "stop": {
+                "reason": "refusal",
+                "word": "refusal",
+                "explanation": "Flagged.",
+                "details": {"stop_details": {
+                    "type": "refusal", "category": "cyber", "explanation": "Flagged.\n",
+                }},
+            },
+            "model": "m",
+        }))
+    );
+    assert_eq!(once[0].1, None);
+    assert_eq!(
+        json(&once[1].0),
+        Some(serde_json::json!({"stop": {
+            "reason": "content_filter",
+            "word": "SAFETY",
+            "explanation": "The reply was flagged.",
+            "details": {"finishMessage": " The reply was flagged. "},
+        }}))
+    );
+    assert_eq!(
+        json(&once[1].1),
+        Some(serde_json::json!({"safetyRatings": [1]}))
+    );
+    assert_eq!(
+        json(&once[2].0),
+        Some(serde_json::json!({"stop": {
+            "reason": "unknown",
+            "word": "OTHER",
+            "explanation": "kept",
+            "details": {"finishMessage": 7},
+        }}))
+    );
+    assert_eq!(once[2].1, None, "a message with no field left has none");
+    assert_eq!(
+        json(&once[3].0),
+        Some(serde_json::json!({
+            "stop": {
+                "reason": "content_filter",
+                "word": "PROHIBITED_CONTENT",
+                "explanation": "Blocked.",
+            },
+            "provider_fields": {"promptFeedback": {
+                "blockReason": "PROHIBITED_CONTENT", "blockReasonMessage": "Blocked.",
+            }},
+        }))
+    );
+    for (row, (reply, fields)) in once[converted.len()..].iter().zip(untouched) {
+        assert_eq!(
+            (row.0.as_deref(), row.1.as_deref()),
+            (reply, fields),
+            "left as it is"
+        );
+    }
+
+    let transaction = connection.transaction().expect("transaction");
+    stops_record_their_explanation(&transaction).expect("a replay");
+    transaction.commit().expect("commit");
+    assert_eq!(rows(&connection), once, "a replay is a no-op");
+    assert_eq!(events(&connection), converted_events, "a replay is a no-op");
+}
+
+/// An archive 0.98 or 0.99 wrote is brought forward with each reply's stop taking its
+/// explanation, and a candidate's `finishMessage`, as the ledger gives a store's; an event with
+/// no record is left alone, and a second pass changes nothing.
+#[test]
+fn an_archive_s_stops_take_their_explanation() {
+    let declined = serde_json::json!({"stop": {
+        "reason": "refusal",
+        "word": "refusal",
+        "details": {"stop_details": {
+            "type": "refusal", "category": "cyber", "explanation": "Flagged.",
+        }},
+    }});
+    let filtered = serde_json::json!({"stop": {"reason": "content_filter", "word": "SAFETY"}});
+    let mut document = serde_json::json!({
+        "format_version": ARCHIVE_FORMAT_0_99,
+        "sessions": [{"events": [
+            {"at": "a", "event": {"Append": {"role": "assistant", "content": []}},
+             "reply": declined},
+            {"at": "b", "event": {"Append": {"role": "user", "content": []}}, "reply": null},
+            {"at": "c", "event": "Unsign"},
+            {"at": "d", "event": {"Append": {"role": "assistant", "content": [],
+                "provider_fields": {"finishMessage": "Filtered.", "index": 0}}},
+             "reply": filtered},
+            {"at": "e", "event": {"Append": {"role": "assistant", "content": [],
+                "provider_fields": {"finishMessage": "Filtered."}}},
+             "reply": filtered},
+            {"at": "f", "event": {"CompactBoundary": {
+                "summary": {"role": "user", "content": []}, "replaced_count": 1,
+                "summarizer": [{"role": "assistant", "content": [],
+                    "provider_fields": {"finishMessage": "Filtered."}, "reply": filtered}],
+            }}},
+        ]}],
+    });
+    let current = u64::from(crate::export::SESSION_EXPORT_FORMAT_VERSION);
+    assert!(bring_archive_forward(&mut document, current));
+    assert_eq!(document["format_version"], current);
+    let events = &document["sessions"][0]["events"];
+    assert_eq!(events[0]["reply"]["stop"]["explanation"], "Flagged.");
+    assert_eq!(
+        events[0]["reply"]["stop"]["details"], declined["stop"]["details"],
+        "the details stay as the provider sent them"
+    );
+    assert!(events[1]["reply"].is_null());
+    assert_eq!(events[2].get("reply"), None);
+    let taken = serde_json::json!({
+        "reason": "content_filter",
+        "word": "SAFETY",
+        "explanation": "Filtered.",
+        "details": {"finishMessage": "Filtered."},
+    });
+    assert_eq!(events[3]["reply"]["stop"], taken);
+    assert_eq!(
+        events[3]["event"]["Append"]["provider_fields"],
+        serde_json::json!({"index": 0})
+    );
+    assert_eq!(events[4]["reply"]["stop"], taken);
+    assert_eq!(
+        events[4]["event"]["Append"].get("provider_fields"),
+        None,
+        "a message with no field left has none"
+    );
+    assert_eq!(
+        events[5]["event"]["CompactBoundary"]["summarizer"],
+        serde_json::json!([{"role": "assistant", "content": [], "reply": {"stop": taken}}]),
+        "a compaction's rounds are converted as a reply's own event is"
+    );
+    let once = document.clone();
+    explain_stops_in_archive_0_100(&mut document);
+    assert_eq!(document, once, "a replay is a no-op");
 }

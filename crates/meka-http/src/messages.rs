@@ -261,6 +261,11 @@ pub(crate) struct StopView {
     /// The provider's own word for it, as sent.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) word: Option<String>,
+    /// What the provider said about the stop for a person to read, in its own words: why its
+    /// safeguards declined, or why its filter stopped the reply. Omitted when it said nothing of
+    /// the kind.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) explanation: Option<String>,
     /// What the provider said about the stop beside its word, under its own names.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(value_type = Option<Object>)]
@@ -273,6 +278,7 @@ impl From<&meka_base::conversation::ReplyRecord> for ReplyView {
             stop: record.stop.as_ref().map(|stop| StopView {
                 reason: stop.reason.name().to_string(),
                 word: stop.word.clone(),
+                explanation: stop.explanation.clone(),
                 details: stop.details.clone(),
             }),
             cut: record.cut.map(|cut| cut.name().to_string()),

@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- The screen shows why a reply was declined or filtered, in the provider's own words.
+- HTTP replies carry `stop.explanation`, and a finished turn `stop_explanation`.
+- `--oneshot` says the provider's explanation on stderr, and as `stop_explanation` in its report.
+- An editor is told the provider's explanation as a warning notice, live and on a load.
+- A sub-agent's report, `conversation_read` and a Markdown export say the provider's explanation.
+- A compaction whose summary the provider declined fails with the provider's explanation.
+
+### Changed
+
+- **Breaking:** A Gemini reply's `finishMessage` is in its `stop.details` in the HTTP history.
+- Session archives are `format_version` 34; older archives are brought forward on import.
+
+### Removed
+
+- **Breaking:** Remove `refusal_text` from HTTP turns and the one-shot report: the text holds it.
+
+### Fixed
+
+- The thinking row drops a control character that reasoning spells as an HTML entity.
+
 ## [0.99.0] - 2026-12-27
 
 ### Added

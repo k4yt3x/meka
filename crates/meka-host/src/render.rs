@@ -256,7 +256,31 @@ fn collapse_to_line(text: &str) -> String {
 /// styles and its escapes stripped. The row cuts the runs at its own edge, so the one marker on the
 /// screen is the screen's own.
 fn thinking_preview_runs(thinking: &str) -> Vec<markdown::OwnedCompound> {
-    markdown::inline_runs(&sanitize_to_line(&collapse_to_line(thinking), usize::MAX))
+    let mut runs =
+        markdown::inline_runs(&sanitize_to_line(&collapse_to_line(thinking), usize::MAX));
+    // The parser turns an entity back into the character it spells, `&#x202E;` into the override
+    // the line was just cleared of, so each run it read is held to the rule its input was.
+    for run in &mut runs {
+        run.text = sanitize_to_line(&run.text, usize::MAX);
+    }
+    runs
+}
+
+/// What a provider said about a stop, as a row of the screen says it: on one line, its markdown
+/// read as an answer's is, so a link reads as its words and then where it goes, and its escapes
+/// stripped. The row wraps it in the one style it is drawn in, so emphasis is not kept.
+pub fn explanation_line(explanation: &str) -> String {
+    let stated = collapse_to_line(&meka_base::text::sanitize_stream_text(explanation));
+    let read: String = markdown::inline_runs(&stated)
+        .into_iter()
+        .map(|run| run.text)
+        .collect();
+    // The parser turns an entity back into the character it spells, `&#x202E;` into the override
+    // the text was just cleared of, so what it read is held to the rule its input was.
+    let read = collapse_to_line(&meka_base::text::sanitize_stream_text(&read));
+    // Words that are markdown's structure alone, a rule or an opened fence, read as nothing, and
+    // are said as written.
+    if read.is_empty() { stated } else { read }
 }
 
 /// How much of a schedule's prompt the stage direction quotes, in columns: enough to

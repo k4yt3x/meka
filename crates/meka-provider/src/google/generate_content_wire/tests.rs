@@ -416,6 +416,7 @@ async fn a_call_is_read_behind_the_signature_its_part_carries() {
     assert_eq!(reply.stop, Stop {
         reason: StopReason::ToolUse,
         word: Some("STOP".to_string()),
+        explanation: None,
         details: None,
     });
     assert_eq!(reply.model.as_deref(), Some("gemini-4-neon"));
@@ -448,6 +449,7 @@ async fn text_in_two_frames_is_one_block_ahead_of_its_signature() {
     assert_eq!(reply.stop, Stop {
         reason: StopReason::EndTurn,
         word: Some("STOP".to_string()),
+        explanation: None,
         details: None,
     });
     assert_eq!(reply.usage, TokenUsage {
@@ -774,9 +776,9 @@ async fn what_nothing_else_holds_is_kept_with_the_message_and_the_response() {
 }
 
 /// A prompt the endpoint blocks is answered with no candidate and the reason in `promptFeedback`:
-/// the reply ends filtered, the block reason its word, with nothing in it and nothing to retry, and
-/// the feedback is kept with the response's fields. The shape is the public API's documented one;
-/// it was not captured.
+/// the reply ends filtered, the block reason its word and the message beside it its explanation,
+/// with nothing in it and nothing to retry, and the feedback is kept with the response's fields.
+/// The shape is the public API's documented one; it was not captured.
 #[tokio::test]
 async fn a_blocked_prompt_ends_the_reply_filtered_with_nothing_in_it() {
     let feedback = json!({
@@ -806,6 +808,7 @@ async fn a_blocked_prompt_ends_the_reply_filtered_with_nothing_in_it() {
     assert_eq!(reply.stop, Stop {
         reason: StopReason::ContentFilter,
         word: Some("PROHIBITED_CONTENT".to_string()),
+        explanation: Some("The prompt could not be submitted.".to_string()),
         details: None,
     });
     assert_eq!(reply.usage.input_tokens, 12);
@@ -831,7 +834,9 @@ async fn a_blocked_prompt_ends_the_reply_filtered_with_nothing_in_it() {
 }
 
 /// How a reply ended is its `finishReason`, classed for the loop with the word kept: `STOP` ends
-/// the turn, or hands it to the tools when the reply held a call.
+/// the turn, or hands it to the tools when the reply held a call. The `finishMessage` beside it
+/// is said of the stop, which keeps it as sent in its details and reads its explanation from it;
+/// the candidate's own fields hold the rest.
 #[test]
 fn a_finish_reason_is_how_the_reply_ended() {
     let ended = |word: &str, parts: serde_json::Value| {
@@ -862,12 +867,51 @@ fn a_finish_reason_is_how_the_reply_ended() {
         assert_eq!(ended(word, words.clone()), Stop {
             reason,
             word: Some(word.to_string()),
+            explanation: None,
             details: None,
         });
     }
     let called = json!([{"functionCall": {"name": "t", "args": {}, "id": "c"}}]);
     assert_eq!(ended("STOP", called.clone()).reason, StopReason::ToolUse);
     assert_eq!(ended("MAX_TOKENS", called).reason, StopReason::MaxTokens);
+
+    let captured = Captured {
+        model: "gemini-4-neon",
+        response_id: "r",
+        trace_id: "t",
+    };
+    let mut flagged = captured.frame(words, Some("SAFETY"), json!({}));
+    flagged["response"]["candidates"][0]["finishMessage"] = json!(" The reply was flagged.\n");
+    flagged["response"]["candidates"][0]["index"] = json!(0);
+    let mut state = SseState::default();
+    let events = process_event(&flagged, &mut state).expect("the frame decodes");
+    let fields: Vec<&ProviderFields> = events
+        .iter()
+        .filter_map(|event| match event {
+            StreamEvent::MessageFields(fields) => Some(fields),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        fields,
+        [&serde_json::Map::from_iter([(
+            "index".to_string(),
+            json!(0)
+        )])],
+        "{events:?}"
+    );
+    match state.message_end().as_deref() {
+        Some([StreamEvent::MessageEnd { stop }]) => assert_eq!(stop, &Stop {
+            reason: StopReason::ContentFilter,
+            word: Some("SAFETY".to_string()),
+            explanation: Some("The reply was flagged.".to_string()),
+            details: Some(serde_json::Map::from_iter([(
+                "finishMessage".to_string(),
+                json!(" The reply was flagged.\n"),
+            )])),
+        }),
+        other => panic!("no end: {other:?}"),
+    }
 }
 
 /// A reply is classed when its stream ends, not at the frame that says how it ended: parts in a
@@ -898,6 +942,7 @@ async fn a_call_after_the_finish_reason_still_ends_the_reply_for_its_tools() {
     assert_eq!(reply.stop, Stop {
         reason: StopReason::ToolUse,
         word: Some("STOP".to_string()),
+        explanation: None,
         details: None,
     });
 }

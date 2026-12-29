@@ -6,9 +6,11 @@ use std::{borrow::Cow, collections::HashMap};
 
 use meka_base::{
     checklist::ChecklistItem,
-    conversation::{CompactionRecord, ContentBlock, Message, ReplyRecord, ResultDisplay, Role},
+    conversation::{
+        CompactionRecord, ContentBlock, Message, ReplyRecord, ResultDisplay, Role, Stop,
+    },
     image::ImageSource,
-    ports::FireLateness,
+    ports::{FireLateness, NoticeLevel},
     task::BackgroundTask,
     text::sanitize_stream_text,
     turn::TurnRecord,
@@ -85,9 +87,15 @@ pub(crate) fn draw_row(recorded: &Recorded, stored: &Stored<'_>) -> Vec<Drawn> {
         drawn.push(Drawn::Item(Item::note(note)));
     }
     let blocks = Blocks::of(recorded, stored);
-    // Said of a reply that ended answering nothing, as the live screen says it; one cut short did
-    // not end, and its turn's row says what cut it.
-    let no_answer = message.holds_no_answer() && !blocks.cut;
+    // What the provider said about a stop that left the reply unfinished, which says why a reply
+    // that answered nothing did.
+    let explanation = reply
+        .as_ref()
+        .and_then(|reply| reply.stop.as_ref())
+        .and_then(Stop::said_explanation);
+    // Said of a reply that ended answering nothing with no word of why, as the live screen says
+    // it; one cut short did not end, and its turn's row says what cut it.
+    let no_answer = message.holds_no_answer() && !blocks.cut && explanation.is_none();
     let mut checklist = None;
     for block in drawn_content(message).iter() {
         match block {
@@ -104,6 +112,12 @@ pub(crate) fn draw_row(recorded: &Recorded, stored: &Stored<'_>) -> Vec<Drawn> {
         blocks.draw(block, None, &mut drawn);
     }
     drawn.extend(checklist.take().map(Drawn::Checklist));
+    if let Some(explanation) = explanation {
+        drawn.push(Drawn::Item(Item::Notice {
+            level: NoticeLevel::Warn,
+            text: meka_host::render::explanation_line(explanation),
+        }));
+    }
     if no_answer {
         drawn.push(Drawn::Item(Item::note(NO_ANSWER)));
     }

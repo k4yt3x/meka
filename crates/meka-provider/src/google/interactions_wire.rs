@@ -982,6 +982,7 @@ fn interaction_stop(status: Option<&str>, held_a_call: bool) -> Stop {
     Stop {
         reason,
         word: status.map(str::to_string),
+        explanation: None,
         details: None,
     }
 }

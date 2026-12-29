@@ -2079,6 +2079,45 @@ async fn a_summary_with_no_text_is_asked_for_once_more() {
     );
 }
 
+/// A summary the provider declined, twice, fails the compaction with what the provider said of
+/// the stop, so the failure says why there is no summary.
+#[tokio::test]
+async fn a_declined_summary_fails_the_compaction_with_what_the_provider_said() {
+    let declined = || {
+        vec![
+            MockEvent::Explanation {
+                text: "Safeguards flagged this message.".to_string(),
+            },
+            MockEvent::MessageEnd {
+                stop_reason: MockStopReason::Refusal,
+            },
+        ]
+    };
+    let provider = Arc::new(MockProvider::from_rounds(vec![declined(), declined()]));
+    let (agent, store) = agent_with_checkpoint(provider.clone(), false).await;
+    agent.cells().session_id.set(
+        store
+            .create_session(None, "test-profile".to_string())
+            .await
+            .expect("create session"),
+    );
+    let mut messages = conversation();
+    let error = agent
+        .compact_session(
+            &mut messages,
+            CompactRequest::new(CompactionTrigger::Manual),
+            CancellationToken::new(),
+        )
+        .await
+        .expect_err("a declined summary fails it");
+    assert!(
+        error
+            .to_string()
+            .ends_with("provider returned an empty summary: Safeguards flagged this message."),
+        "{error}"
+    );
+}
+
 /// A summary of whitespace alone says as little as one with no text: it is asked for once more,
 /// one that follows with words around its whitespace is taken, and a second blank one fails the
 /// compaction with the window as it was.

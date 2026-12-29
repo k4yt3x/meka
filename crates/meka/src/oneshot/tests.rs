@@ -93,7 +93,7 @@ fn ended(usage: TurnUsage) -> TurnClosing {
         ended_at: chrono::Utc::now(),
         ending: meka_base::turn::TurnEnding::succeeded(StopReason::EndTurn, usage),
         tree_usage: usage,
-        refusal_text: None,
+        explanation: None,
         prompt_withdrawn: false,
         source: meka_base::turn::TurnSource::Client,
         position: RowPosition(1),

@@ -10,6 +10,35 @@ takes `meka.db` alone can therefore carry a schema version its tables have not c
 Meka checks for that on open and refuses the store rather than running against it. Copy the `-wal`
 and `-shm` companions with the file.
 
+## 0.99 to 0.100
+
+The store moves forward on its first open, behind the automatic backup, so that a reply's stop can
+record what its provider said about it for a person to read. A reply recorded before the upgrade
+takes its explanation from where its provider's words were kept: Claude's `stop_details`, a
+Gemini candidate's `finishMessage`, a blocked Gemini prompt's `promptFeedback`. 0.99 refuses a
+store 0.100 has opened; downgrading means restoring the backup the upgrade took. Session archives
+are `format_version` 34; a 0.99 archive (33) is brought forward on import, and 0.99 refuses a 34.
+
+**`refusal_text` is gone, and `stop_explanation` says why a reply stopped.** The streaming
+`turn.finished` event, the blocking `POST /turns` answer and the `--oneshot --format json` report
+no longer carry `refusal_text`. It held the model's own words on a refusal, which the reply
+already carries: they stream as `assistant_text.delta`, are the `text` and `refusal` blocks of the
+turn's `messages`, and are the report's `text`. A client that showed `refusal_text` shows the
+reply's text, and reads `stop_reason` to know the reply was declined.
+
+What the provider said about the stop is new on the same three as `stop_explanation`, and on every
+reply in the history as `reply.stop.explanation`: why Claude's safeguards declined a request, in
+Claude's words. It is omitted when the provider said nothing of the kind, and `stop_explanation`
+also when the turn's last reply ended as an answer. Before, a client could read it only from a
+Claude reply's `reply.stop.details.stop_details.explanation`, which is still there.
+
+**A Gemini reply's `finishMessage` moved.** On `google-ai-subscription`, the `finishMessage` a
+candidate carries beside its `finishReason` is said of the stop, so the history shows it as
+`reply.stop.details.finishMessage`, and as `reply.stop.explanation` when it is a sentence; it was
+among the message's own `provider_fields`. The upgrade moves the ones the store holds.
+
+Nothing in `config.toml` changes shape.
+
 ## 0.98 to 0.99
 
 **A Chat Completions tool call without its `type`.** `openai-chat-completions` runs a tool call

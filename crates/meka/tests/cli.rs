@@ -6190,6 +6190,49 @@ fn a_oneshot_warns_of_an_empty_answer_and_of_one_cut_at_the_output_limit() {
     }
 }
 
+/// A run whose reply its provider declined says why, in the provider's words: after the warning
+/// on stderr for a plain run, whose stdout holds nothing and which says nothing more of the empty
+/// answer, and as `stop_explanation` beside `stop_reason` in the report.
+#[test]
+fn a_oneshot_says_what_the_provider_said_of_a_declined_reply() {
+    let script = r#"[[{"type":"explanation","text":"Safeguards flagged this message."},
+                     {"type":"message_end","stop_reason":"refusal"}]]"#;
+    let install = Install::new();
+    write_provider_config(&install, "alpha", &["alpha"]);
+    install.write_script(script);
+    let output = install
+        .meka(&["--oneshot", "-p", "hi"])
+        .env("RUST_LOG", WITHOUT_SANDBOX_ADVISORIES)
+        .output()
+        .expect("run Meka");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "");
+    assert_eq!(
+        log_lines(&stderr),
+        ["WARN meka::oneshot: the model declined to answer: Safeguards flagged this message."],
+        "{stderr}"
+    );
+
+    install.write_script(script);
+    let output = install
+        .meka(&["--oneshot", "-p", "hi", "--format", "json"])
+        .output()
+        .expect("run Meka");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).expect("a report");
+    assert_eq!(report["stop_reason"], "refusal");
+    assert_eq!(
+        report["stop_explanation"],
+        "Safeguards flagged this message."
+    );
+    assert_eq!(report["text"], "");
+}
+
 /// Meka's default log filter with the sandbox's advisories left out, for a test that reads all of
 /// stderr: they are facts about the system the suite runs on (a Windows host without AppContainer
 /// says one on every run), not about what the run did.

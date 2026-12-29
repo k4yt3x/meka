@@ -1993,6 +1993,61 @@ async fn a_thinking_block_with_no_words_is_no_step_through_the_runtime() {
     fixture.done().await;
 }
 
+/// A reply whose provider said why it was left unfinished says so in the provider's words, as a
+/// warning, in place of the note that it answered nothing; one that also wrote words says it
+/// under them. The words are a provider's, so what would steer the terminal is taken out of
+/// them, and their markdown is read as an answer's is, a link as its words and where it goes.
+/// What a provider says of a reply that ended as an answer is not said, and such a reply with
+/// nothing in it is still said to have answered nothing.
+#[tokio::test]
+async fn a_stop_s_explanation_is_said_in_place_of_no_answer_through_the_runtime() {
+    let stopped = |reason: StopReason, explanation: &str| ReplyRecord {
+        stop: Some(Stop {
+            explanation: Some(explanation.to_string()),
+            ..Stop::of(reason)
+        }),
+        ..record(None, None)
+    };
+    let declined = |explanation: &str| stopped(StopReason::Refusal, explanation);
+    let said = |words: &str| Item::Notice {
+        level: meka_base::ports::NoticeLevel::Warn,
+        text: words.to_string(),
+    };
+    let fixture = Fixture::new().await;
+    fixture
+        .reply(
+            None,
+            message(Role::Assistant, Vec::new()),
+            declined("Safeguards \u{1b}[31mflagged this message."),
+        )
+        .await;
+    fixture
+        .reply(
+            None,
+            message(Role::Assistant, vec![text("Partway")]),
+            declined("And [this one](https://a.example/b)."),
+        )
+        .await;
+    fixture
+        .reply(
+            None,
+            message(Role::Assistant, Vec::new()),
+            stopped(StopReason::EndTurn, "The model stopped."),
+        )
+        .await;
+    let read = fixture.drawn_whole().await;
+    assert_eq!(items_of(&read), vec![
+        said("Safeguards flagged this message."),
+        Item::Text {
+            text: "Partway".to_string(),
+            streaming: false,
+        },
+        said("And this one (https://a.example/b)."),
+        Item::note("The model returned no answer"),
+    ]);
+    fixture.done().await;
+}
+
 #[tokio::test]
 async fn a_reply_cut_before_it_answered_is_not_said_to_have_answered_nothing_through_the_runtime() {
     let fixture = Fixture::new().await;

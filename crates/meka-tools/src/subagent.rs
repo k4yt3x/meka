@@ -126,9 +126,18 @@ pub struct StartedChild {
 /// How a child's turn ended, as the call that ran it reports it.
 pub struct ChildEnding {
     /// How the turn stopped, or the error it failed with.
-    pub outcome: Result<meka_base::conversation::StopReason>,
+    pub outcome: Result<ChildStop>,
     /// The last words the child said, when it said any.
     pub last_text: Option<String>,
+}
+
+/// How a child's turn stopped.
+pub struct ChildStop {
+    /// The class of its last reply's stop.
+    pub reason: meka_base::conversation::StopReason,
+    /// What the child's provider said about that stop, as a surface says it; see
+    /// [`meka_base::conversation::Stop::said_explanation`].
+    pub explanation: Option<String>,
 }
 
 /// A port with no child sessions behind it, for a test whose agent never spawns: a start and a
@@ -1025,7 +1034,7 @@ fn worker_report(
                 true,
             ));
         }
-        Ok(stop_reason) => stop_line(stop_reason),
+        Ok(stop) => stopped_lines(stop.reason, stop.explanation.as_deref()),
     };
     let report = ending
         .last_text
@@ -1033,12 +1042,24 @@ fn worker_report(
     let output = if redirected {
         report
     } else {
-        format!(
-            "Agent: {agent_id}\n{scope_lines}\n{stopped}{report}",
-            stopped = stopped.unwrap_or_default()
-        )
+        format!("Agent: {agent_id}\n{scope_lines}\n{stopped}{report}")
     };
     Ok(ToolOutput::text(output, false))
+}
+
+/// What a report opens with when the sub-agent's last reply did not end as an answer: how it
+/// stopped, then what its provider said about that, when it said.
+fn stopped_lines(
+    stop_reason: meka_base::conversation::StopReason,
+    explanation: Option<&str>,
+) -> String {
+    let Some(line) = stop_line(stop_reason) else {
+        return String::new();
+    };
+    match explanation {
+        Some(explanation) => format!("{line}Its provider said: {explanation}\n"),
+        None => line.to_string(),
+    }
 }
 
 /// The line a report opens with when the sub-agent's last reply did not end as an answer.

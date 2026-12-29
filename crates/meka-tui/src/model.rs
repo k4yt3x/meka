@@ -151,7 +151,8 @@ pub(crate) enum Item {
     },
 }
 
-/// What the screen says of a reply that held nothing to read and no call, live and on a replay.
+/// What the screen says of a reply that held nothing to read and no call, and whose provider said
+/// nothing of why, live and on a replay.
 const NO_ANSWER: &str = "The model returned no answer";
 
 impl Item {

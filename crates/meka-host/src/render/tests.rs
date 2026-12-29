@@ -860,6 +860,44 @@ fn zero_measured_format_characters_cannot_evade_the_width_cap() {
     }
 }
 
+/// A provider's explanation is said on one line with its markdown read as an answer's is: a link
+/// as its words and then where it goes, emphasis as its words alone, and nothing that would
+/// steer the terminal. Plain prose with a bare address comes through as written.
+#[test]
+fn an_explanation_s_links_read_as_their_words_and_where_they_go() {
+    assert_eq!(
+        super::explanation_line(
+            "Blocked by filters. You can [send feedback](https://a.example/x#y) or read [our \
+             policies](https://b.example/p).\nIt was \u{1b}[31mnot\u{1b}[0m *your* fault."
+        ),
+        "Blocked by filters. You can send feedback (https://a.example/x#y) or read our policies \
+         (https://b.example/p). It was not your fault."
+    );
+    let plain = "Safeguards flagged this message. You can apply for the Verification Program: \
+                 https://support.example.com/en/articles/14604842-verification-program.";
+    assert_eq!(super::explanation_line(plain), plain);
+    // A script's joiners and marks are its letters, and stay.
+    assert_eq!(super::explanation_line("नमस्ते"), "नमस्ते");
+    // Words that are markdown's structure alone are said as written.
+    assert_eq!(super::explanation_line("---"), "---");
+}
+
+/// An entity is a character again once the markdown is read, so what it spells is taken out
+/// after the reading as it is before: an override, an escape and its sequence never reach the
+/// row, in an explanation or in the thinking preview.
+#[test]
+fn an_entity_spells_nothing_that_steers_the_terminal() {
+    assert_eq!(
+        super::explanation_line("Blocked &#x202E;gnp.exe &#x1b;[2Jnow\u{1b}[31m."),
+        "Blocked gnp.exe now."
+    );
+    let preview: String = super::thinking_preview_runs("Read &#x202E;gnp.exe **now**")
+        .into_iter()
+        .map(|run| run.text)
+        .collect();
+    assert_eq!(preview, "Read gnp.exe now");
+}
+
 /// A reasoning summary's `**Bold header**` reaches the row as a bold run, not as asterisks,
 /// and nothing past the header inherits the emphasis.
 #[test]

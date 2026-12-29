@@ -657,7 +657,7 @@ You can export any session as a Markdown file:
 meka session export 550e8400-e29b-41d4-a716-446655440000
 ```
 
-This writes `session-550e8400-e29b-41d4-a716-446655440000.md` in the current directory with the full conversation. User and assistant messages are rendered as Markdown sections, while tool calls and results are wrapped in collapsible `<details>` blocks. A reply that did not end as an answer or a round of calls is marked with how it stopped, `[stop: max_tokens]`, or what cut it short, `[cut: interrupted]`. The export always covers the **entire** session, including turns that were later hidden from the model by [compaction](interactive-mode.md#compact) (each compaction point is marked with its summary, and a compaction that failed or was stopped with what ended it and the memories its checkpoint saved).
+This writes `session-550e8400-e29b-41d4-a716-446655440000.md` in the current directory with the full conversation. User and assistant messages are rendered as Markdown sections, while tool calls and results are wrapped in collapsible `<details>` blocks. A reply that did not end as an answer or a round of calls is marked with how it stopped, `[stop: max_tokens]`, with what its provider said about the stop after it when it said, or what cut it short, `[cut: interrupted]`. The export always covers the **entire** session, including turns that were later hidden from the model by [compaction](interactive-mode.md#compact) (each compaction point is marked with its summary, and a compaction that failed or was stopped with what ended it and the memories its checkpoint saved).
 
 To write to a specific file:
 

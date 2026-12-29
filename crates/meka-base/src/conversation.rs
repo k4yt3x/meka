@@ -272,18 +272,26 @@ impl CompactionRecord {
     /// answer, and so did one that stopped for its calls, since the compaction ran them and the
     /// turn ended on nothing left to run.
     pub fn last_stop(&self) -> StopReason {
-        match self
-            .summarizer
+        match self.last_reply_stop().map(|stop| stop.reason) {
+            None | Some(StopReason::ToolUse) => StopReason::EndTurn,
+            Some(reason) => reason,
+        }
+    }
+
+    /// What the provider said about the stop [`Self::last_stop`] classes, as a surface says it;
+    /// see [`Stop::said_explanation`].
+    pub fn last_stop_explanation(&self) -> Option<&str> {
+        self.last_reply_stop().and_then(Stop::said_explanation)
+    }
+
+    /// The stop its last reply recorded, the summarizer's or else the checkpoint's.
+    fn last_reply_stop(&self) -> Option<&Stop> {
+        self.summarizer
             .iter()
             .rev()
             .chain(self.checkpoint.iter().rev())
             .find_map(|round| round.reply.as_ref())
             .and_then(|reply| reply.stop.as_ref())
-            .map(|stop| stop.reason)
-        {
-            None | Some(StopReason::ToolUse) => StopReason::EndTurn,
-            Some(reason) => reason,
-        }
     }
 
     /// What the compaction was, in one line: the sentence for what set it going, then what differs
@@ -480,6 +488,12 @@ impl StopReason {
             Self::Unknown => "unknown",
         }
     }
+
+    /// Whether a reply that stopped this way was left unfinished: it ended neither as an answer
+    /// nor as a round of calls, which a surface says of it.
+    pub const fn left_the_reply_unfinished(self) -> bool {
+        !matches!(self, Self::EndTurn | Self::ToolUse)
+    }
 }
 
 impl std::fmt::Display for StopReason {
@@ -530,9 +544,15 @@ pub struct Stop {
     /// none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub word: Option<String>,
+    /// What the provider said about the stop for a person to read, in its own words: why Claude's
+    /// safeguards declined, or why a Gemini candidate finished or a prompt was blocked. Each wire
+    /// reads it from where its protocol keeps it, through [`Self::explanation_in`]; absent when
+    /// the provider said nothing of the kind. A surface says [`Self::said_explanation`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub explanation: Option<String>,
     /// What the provider said about the stop beside its word, under its own names: Claude's
     /// `stop_details` and `stop_sequence`, the Responses `incomplete_details`, OpenRouter's
-    /// `native_finish_reason`.
+    /// `native_finish_reason`, a generateContent candidate's `finishMessage`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub details: Option<serde_json::Map<String, serde_json::Value>>,
 }
@@ -544,8 +564,29 @@ impl Stop {
         Self {
             reason,
             word: None,
+            explanation: None,
             details: None,
         }
+    }
+
+    /// The explanation `stated` holds when it is one: a string with something in it, which a
+    /// provider that has nothing to say leaves `null` or out. Without the whitespace around it,
+    /// since every reader says it inside a line of its own.
+    pub fn explanation_in(stated: Option<&serde_json::Value>) -> Option<String> {
+        stated
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|explanation| !explanation.is_empty())
+            .map(str::to_string)
+    }
+
+    /// The explanation a surface says: that of a stop that left the reply unfinished. What a
+    /// provider says about a reply that ended as an answer or as a round of calls is recorded and
+    /// not said, as nothing is said of such a stop.
+    pub fn said_explanation(&self) -> Option<&str> {
+        self.explanation
+            .as_deref()
+            .filter(|_| self.reason.left_the_reply_unfinished())
     }
 
     /// `self`, classed a refusal when the reply carries the words the model declined in and
@@ -592,14 +633,19 @@ pub struct ReplyRecord {
 impl ReplyRecord {
     /// How the reply ended when it did not end as an answer or a round of calls, as a reader of
     /// the conversation labels it: `[cut: <cut>]` for one cut short, `[stop: <class>]` for another
-    /// stop.
+    /// stop, with the provider's explanation after the class when it gave one.
     pub fn unfinished_label(&self) -> Option<String> {
         if let Some(cut) = self.cut {
             return Some(format!("[cut: {cut}]"));
         }
-        let reason = self.stop.as_ref()?.reason;
-        (!matches!(reason, StopReason::EndTurn | StopReason::ToolUse))
-            .then(|| format!("[stop: {reason}]"))
+        let stop = self.stop.as_ref()?;
+        let reason = stop.reason;
+        reason
+            .left_the_reply_unfinished()
+            .then(|| match stop.said_explanation() {
+                Some(explanation) => format!("[stop: {reason}: {explanation}]"),
+                None => format!("[stop: {reason}]"),
+            })
     }
 }
 
@@ -3143,27 +3189,6 @@ impl Message {
                 .content
                 .iter()
                 .any(|block| matches!(block, ContentBlock::ToolUse { .. }))
-    }
-
-    /// The words a reply that ended as a refusal declined in: the refusal it returned, else the
-    /// text it wrote before the stop, the blocks a blank line apart. `None` when it wrote nothing.
-    pub fn refusal_words(&self) -> Option<String> {
-        let content = self.shown_content();
-        let words = |refusal: bool| {
-            content
-                .iter()
-                .filter_map(|block| match block {
-                    ContentBlock::Refusal { text, .. } if refusal => Some(text.trim()),
-                    ContentBlock::Text { text, .. } if !refusal => Some(text.trim()),
-                    _ => None,
-                })
-                .filter(|text| !text.is_empty())
-                .collect::<Vec<_>>()
-                .join("\n\n")
-        };
-        [words(true), words(false)]
-            .into_iter()
-            .find(|words| !words.is_empty())
     }
 
     /// The words a user message sent as the model read them, a blank line between blocks: typed

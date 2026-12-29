@@ -7141,15 +7141,15 @@ fn write_only_token_cannot_read_sessions() {
     assert_eq!(problem["type"], "https://meka.bot/errors/auth-scope");
 }
 
-/// `stop_reason = refusal` flows through the blocking response.  The mock provider emits
-/// `StopReason::Refusal("")` (empty refusal text), and `assemble_response` suppresses the
-/// `refusal_text` field via `skip_serializing_if` when empty, so this test asserts the
-/// stop_reason channel without exercising the refusal_text payload.
+/// A refusal flows through the blocking response: its class as `stop_reason`, what the provider
+/// said of the stop as `stop_explanation` and on the reply's own `stop`, and the model's words as
+/// the reply's text alone.
 #[test]
-fn refusal_stop_reason_propagates_through_blocking_response() {
+fn a_refusal_and_its_explanation_propagate_through_the_blocking_response() {
     let script = serde_json::json!([
         [
             { "type": "text", "text": "I can't help with that." },
+            { "type": "explanation", "text": "Safeguards flagged this message." },
             { "type": "message_end", "stop_reason": "refusal" }
         ]
     ]);
@@ -7174,8 +7174,17 @@ fn refusal_stop_reason_propagates_through_blocking_response() {
         body["stop_reason"], "refusal",
         "stop_reason must propagate the refusal terminal state",
     );
-    // The assistant's pre-refusal text (the mock sent it as a normal text delta before the
-    // message_end:refusal) is in `messages`; clients show it beside `refusal_text`.
+    assert_eq!(body["stop_explanation"], "Safeguards flagged this message.");
+    let stops: Vec<&serde_json::Value> = body["messages"]
+        .as_array()
+        .expect("messages")
+        .iter()
+        .filter_map(|item| item.get("reply")?.get("stop"))
+        .collect();
+    assert_eq!(stops.len(), 1, "{body}");
+    assert_eq!(stops[0]["reason"], "refusal");
+    assert_eq!(stops[0]["explanation"], "Safeguards flagged this message.");
+    // The text the model wrote before the stop is the reply's, and the explanation is none of it.
     assert_eq!(assistant_text(&body), "I can't help with that.");
 }
 
@@ -7815,11 +7824,11 @@ fn openapi_spec_documents_403_409_and_no_stale_404_on_delete() {
 
 /// Every `Option<T>` in the wire-shape structs is absent (not `null`) when `None`. `cwd` on GET is
 /// always populated (it defaults to the server's cwd), so the cleaner assertion is to check
-/// `display_summary` and `refusal_text` on a turn that produces neither.
+/// `display_summary` and `stop_explanation` on a turn that produces neither.
 #[test]
 fn option_fields_are_absent_not_null_when_unset() {
-    // mock_simple_turn produces a turn with no tool calls and no refusal; refusal_text
-    // and display_summary should both be absent from the JSON.
+    // mock_simple_turn produces a turn with no tool calls whose provider says nothing of its stop;
+    // stop_explanation and display_summary should both be absent from the JSON.
     let harness = ServeTestHarness::spawn("", mock_simple_turn());
     let create = harness
         .request(reqwest::Method::POST, "/v1/sessions")
@@ -7848,10 +7857,10 @@ fn option_fields_are_absent_not_null_when_unset() {
         .expect("turn");
     assert_eq!(response.status(), 200);
     let body_text = response.text().expect("text");
-    // refusal_text must be absent (not serialized as null) on non-refusal outcomes.
+    // stop_explanation must be absent (not serialized as null) when the provider gave none.
     assert!(
-        !body_text.contains("\"refusal_text\":null"),
-        "refusal_text must be absent (not null) on non-refusal turns; body was:\n{body_text}",
+        !body_text.contains("\"stop_explanation\""),
+        "stop_explanation must be absent when the provider gave none; body was:\n{body_text}",
     );
     // Verify that the SessionResponse.cwd field on GET is a string, not null.
     let get = harness

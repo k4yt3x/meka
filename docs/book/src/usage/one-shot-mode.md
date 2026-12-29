@@ -85,9 +85,11 @@ meka --oneshot -p "how many files are here?" --format json
 }
 ```
 
-`stop_reason` is `end_turn`, `tool_use`, `max_tokens`, `context_window`, `refusal` (with
-`refusal_text` beside it when the model wrote words), `content_filter`, `unknown` (a stop the
-provider named that Meka has no class for) or `interrupted`. `session_id` is omitted, not `null`,
+`stop_reason` is `end_turn`, `tool_use`, `max_tokens`, `context_window`, `refusal`,
+`content_filter`, `unknown` (a stop the provider named that Meka has no class for) or
+`interrupted`. `stop_explanation` is beside it when the provider said why the reply stopped, in
+the provider's own words, such as why Claude's safeguards declined the request; a plain run says
+it on stderr after its warning. `session_id` is omitted, not `null`,
 for a turn interrupted before the session existed, which is the one way a run prints a report
 without one, and a call in `tool_calls` carries `unparsed` only when its arguments did not parse,
 as the HTTP history's `tool_use` does; every other field is always present. `text` is the assistant's text with the rounds joined by a blank line,

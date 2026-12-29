@@ -1638,6 +1638,7 @@ fn responses_stop(response: &serde_json::Value, ended: &str) -> Stop {
     Stop {
         reason,
         word: word.map(str::to_string),
+        explanation: None,
         details: incomplete_details.map(|details| {
             serde_json::Map::from_iter([("incomplete_details".to_string(), details.clone())])
         }),

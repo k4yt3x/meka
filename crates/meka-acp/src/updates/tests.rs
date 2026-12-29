@@ -144,7 +144,7 @@ fn closing_of(
             usage: TurnUsage::default(),
         },
         tree_usage: TurnUsage::default(),
-        refusal_text: None,
+        explanation: None,
         prompt_withdrawn: false,
         position: RowPosition(9),
         failure: failure.map(Arc::new),
@@ -833,6 +833,65 @@ fn a_replay_of_a_reply_row_sends_what_it_holds_as_the_live_turn_did() {
         "thinks Weighing it.\n\n[redacted thinking]",
         "says I can't help with that.",
     ]);
+}
+
+/// What a provider said of a stop that left a reply unfinished is told under the reply as a
+/// warning, by the row a live turn wrote, its parts drawn or not, and by a replay of that row
+/// alike; what it said of a reply that ended as an answer is not told.
+#[test]
+fn a_stop_s_explanation_is_told_live_and_on_a_replay() {
+    let stopped = |reason: StopReason, preview: Option<Preview>| {
+        let mut declined = row(1, Role::Assistant, vec![MekaBlock::Text {
+            text: "Partway".to_string(),
+            provider_fields: None,
+        }]);
+        declined.preview = preview;
+        if let Row::Message { reply, .. } = &mut declined.row {
+            *reply = Some(meka_base::conversation::ReplyRecord {
+                stop: Some(meka_base::conversation::Stop {
+                    explanation: Some("Safeguards flagged this message.".to_string()),
+                    ..meka_base::conversation::Stop::of(reason)
+                }),
+                cut: None,
+                model: None,
+                profile: None,
+                usage: None,
+                provider_fields: None,
+            });
+        }
+        declined
+    };
+    let declined = |preview: Option<Preview>| stopped(StopReason::Refusal, preview);
+    let told = [
+        "says Partway",
+        "notice [Meka warn] Safeguards flagged this message.",
+    ];
+    let replay = lines(&replayed(&[declined(None)], &Stored {
+        images: &HashMap::new(),
+        tasks: &[],
+    }));
+    assert_eq!(replay, told);
+
+    let mut updates = translator();
+    updates.take(&started(TurnSource::Client, OpenedOn::Nothing));
+    assert_eq!(lines(&updates.take(&Event::Recorded(declined(None)))), told);
+
+    // A row whose parts were drawn as they streamed says only what the parts did not.
+    let mut updates = translator();
+    updates.take(&started(TurnSource::Client, OpenedOn::Nothing));
+    updates.take(&Event::Part(PartEvent::Delta {
+        part: part(1, 0),
+        delta: PartDelta::Text("Partway".to_string()),
+    }));
+    let row = declined(Some(Preview::Message(MessageRef(1))));
+    assert_eq!(lines(&updates.take(&Event::Recorded(row))), told[1..]);
+
+    let answered = [stopped(StopReason::EndTurn, None)];
+    let replay = lines(&replayed(&answered, &Stored {
+        images: &HashMap::new(),
+        tasks: &[],
+    }));
+    assert_eq!(replay, told[..1]);
 }
 
 /// A replay shows an image a prompt or a tool result holds with the bytes the store holds for

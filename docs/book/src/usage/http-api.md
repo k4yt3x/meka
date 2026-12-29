@@ -241,7 +241,7 @@ On every response and event this API sends, a field that has no value is omitted
 as `null`. On a session that means `last_turn` until a turn has begun, `inbox_pending`,
 `requests_pending` and `checklist` on a session this server does not hold, `working_directory` when the row recorded none, `permission` when the session
 is not loaded and its row records no level, and `parent_id`, which only a sub-agent's session
-carries. The same rule gives a turn its `refusal_text` only on a refusal and a tool call its
+carries. The same rule gives a turn its `stop_explanation` only when its provider gave one and a tool call its
 `display_summary` only when the tool has a label. It is also why `meka session show --format json`
 prints the same object for the same record: the row's fields are one shape shared by both
 surfaces, and `capabilities`, `turn_in_flight`, `inbox_pending`, `requests_pending` and `checklist`
@@ -676,7 +676,9 @@ beside those Meka reads, such as a Responses message's `phase` or a Claude text 
 such as OpenRouter's `reasoning_details` on Chat Completions; a streamed reply's are folded as the
 provider's own client folds them, so it reads as the same reply sent whole. A reply also carries
 `reply`, what its provider said about it: `stop` (`reason`, the class `stop_reason` names, `word`,
-the provider's own stop value, and `details`, what it said beside the word), `cut` for a reply
+the provider's own stop value, `explanation`, what it said about the stop for a person to read,
+such as why Claude's safeguards declined, and `details`, what it said beside the word under its
+own names), `cut` for a reply
 stopped, interrupted or failed before it ended, `model`, `profile`, `usage` as Meka counts it, and
 `provider_fields`, the rest of the response as returned: its id, the raw usage, and whatever else it
 said about the completion, without what restates the request. A reply with nothing in it is recorded
@@ -884,8 +886,11 @@ Key fields:
   joined. `supports_reasoning_stream` governs only the `thinking.delta` and `thinking.redacted`
   events.
 - **`notices`**: provider advisories and warnings about approvals refused without asking.
-- **`refusal_text`**: present only when `stop_reason` is `"refusal"` and the model wrote words: its
-  refusal, else the text it wrote before the stop.
+- **`stop_explanation`**: what the provider said, for a person to read, about the stop
+  `stop_reason` classes, in the provider's own words: why its safeguards declined the request, or
+  why its filter stopped the reply. It is the last reply's `reply.stop.explanation`, and is omitted
+  when the provider said nothing of the kind or the reply ended as an answer. Show it beside the
+  turn's end; it is not the model's words, which are the reply's text.
 
 ## Streaming response
 
@@ -899,7 +904,7 @@ Every resident session has one event feed. Everything a turn emits goes on it, w
 |-------|---------|------|
 | `turn.started` | `turn_id`, `session_id`, `started_at`, `source` (`"client"`, `"inbox"` with `item_ids`, `"schedule"` with `item_ids` and `schedule_ids` for a turn opened on schedules' fires alone, `"background"`, `"compaction"` for the checkpoint turn `POST /compact` runs, or `"parent"` with `parent_id` and `tool_call_id` on a sub-agent's feed) | Turn begins |
 | `message.appended` | `role`, `content`, `turn_id`, `session_id` | A user-role message carrying words entered the conversation: the message the turn opened with, whoever opened it, the one an interrupt appends after a cut answer, or the one that follows a reply with what arrived while it was written. `content` is the message's blocks as `GET /history` types them (`turn_context`, `text`, `invocation`, `resource`, `scheduled`, `background_report`, `inbox`, `image` by `hash`) |
-| `turn.finished` | `turn_id`, `session_id`, `stop_reason`, `usage`, `position`, optional `refusal_text`, `profile` when a [fallback profile](sessions.md#fallback-profiles) served the turn | Turn completed successfully |
+| `turn.finished` | `turn_id`, `session_id`, `stop_reason`, `usage`, `position`, `stop_explanation` when the provider said why the reply stopped, `profile` when a [fallback profile](sessions.md#fallback-profiles) served the turn | Turn completed successfully |
 | `turn.failed` | `turn_id`, `session_id`, `error` (Problem Detail shape), `position`, `message_withdrawn` when the turn began, `profile` when a fallback profile served the turn | Turn failed mid-stream |
 | `turn.canceled` | `turn_id`, `session_id`, `reason` (`"client"` for `POST /cancel`, `"server_shutdown"`, `"abandoned"` when a held turn's request had been gone for the grace with nobody else listening, or, on a turn read later, when whoever held its session let the session go mid-turn (a screen moving to another session, an editor closing it), `"sse_lag"` when the only consumer fell behind and the turn was stopped for it, or `"parent"` on a sub-agent's feed, whose turn stops with its parent's), `position`, `message_withdrawn` when the turn began, `profile` when a fallback profile served the turn | Turn was canceled |
 | `turn.nudged` | `kind`, `text`, `turn_id`, `session_id` | The turn went on past the model's reply: Meka wrote `text` into the conversation as a user-role message to send the model back to work, `kind` `visible_reply` after a reply with no visible text, `checklist` after one that left checklist items open |
@@ -1023,7 +1028,7 @@ curl -N -H "Authorization: Bearer $TOKEN" \
      "http://localhost:8080/v1/sessions/$SESSION/feed"
 ```
 
-Ids run across the whole session and the ring spans turns, so an id from an earlier turn is an ordinary position: everything after it replays, the later turns' terminals included. When a turn is in flight as you attach, the feed opens with a `turn.started` carrying `"resumed": true` and the `turn_id` you joined, which is how to tell "my stream resumed" from "a newer turn started while I was away"; that event is synthesized rather than replayed, so it carries no `id:` and no `started_at`, but it names the turn's `source` (with its `item_ids`, and its `schedule_ids` for a schedule's turn). Every prompt still parked, turn or no turn, comes next as the `approval.requested` or `elicitation.requested` you answer it by, also without an `id:`, for a reader the replay may not hand it to: one joining with no `Last-Event-ID`, or one resuming from a position the ring no longer reaches; its opening is not handed again when the replay reaches it, and a reader resuming from a position the ring still holds was handed it already or is replayed it. The turn's `message.appended` follows them the same way, marked `"resumed": true` and without an `id:`, for a reader that has not had it: one joining, or one resuming from behind it after the ring let it go. A reader the replay hands it to, or one resuming from past it, is not handed it again. So a client joining mid-turn reads the reply under the message it answers; it is the opening as first announced, and what the turn appended since is read from `GET /history`. Everything after it is the real thing. With no turn in flight there is nothing to re-issue, and the most recent turn's terminal is handed over when the ring no longer holds it, so a client that reconnects late still learns the outcome, after the session was let go or the server restarted too; that terminal is then the one the turn's record holds, with its error as `GET /turns` words it and no `refusal_text`.
+Ids run across the whole session and the ring spans turns, so an id from an earlier turn is an ordinary position: everything after it replays, the later turns' terminals included. When a turn is in flight as you attach, the feed opens with a `turn.started` carrying `"resumed": true` and the `turn_id` you joined, which is how to tell "my stream resumed" from "a newer turn started while I was away"; that event is synthesized rather than replayed, so it carries no `id:` and no `started_at`, but it names the turn's `source` (with its `item_ids`, and its `schedule_ids` for a schedule's turn). Every prompt still parked, turn or no turn, comes next as the `approval.requested` or `elicitation.requested` you answer it by, also without an `id:`, for a reader the replay may not hand it to: one joining with no `Last-Event-ID`, or one resuming from a position the ring no longer reaches; its opening is not handed again when the replay reaches it, and a reader resuming from a position the ring still holds was handed it already or is replayed it. The turn's `message.appended` follows them the same way, marked `"resumed": true` and without an `id:`, for a reader that has not had it: one joining, or one resuming from behind it after the ring let it go. A reader the replay hands it to, or one resuming from past it, is not handed it again. So a client joining mid-turn reads the reply under the message it answers; it is the opening as first announced, and what the turn appended since is read from `GET /history`. Everything after it is the real thing. With no turn in flight there is nothing to re-issue, and the most recent turn's terminal is handed over when the ring no longer holds it, so a client that reconnects late still learns the outcome, after the session was let go or the server restarted too; that terminal is then the one the turn's record holds, with its error as `GET /turns` words it and no `stop_explanation`, which the reply's `stop` in the history still holds.
 
 **The feed does not end with a turn.** A client that wants one turn's outcome stops reading at that turn's terminal, or holds `POST /turns` with `stream: true`, whose stream closes after its own turn.
 

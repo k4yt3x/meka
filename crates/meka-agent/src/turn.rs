@@ -7,33 +7,22 @@ use meka_tools::session::CompactRequest;
 use super::*;
 
 /// How an [`Agent::run_turn`] invocation finished cleanly: the class of its last reply's stop, and
-/// on a refusal the model's own words. A stop is `Err(MekaError::Interrupted)` instead, so the
-/// success path holds only turns that ran to an answer.
+/// what the provider said about that stop for a person to read. A stop is
+/// `Err(MekaError::Interrupted)` instead, so the success path holds only turns that ran to an
+/// answer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TurnOutcome {
     pub stop_reason: StopReason,
-    /// On a refusal, the words the model refused in: the refusal it returned, else the text it
-    /// wrote before the stop. `None` when it wrote nothing.
-    pub refusal_text: Option<String>,
+    /// The last reply's [`meka_base::conversation::Stop::said_explanation`].
+    pub explanation: Option<String>,
 }
 
 impl TurnOutcome {
-    /// A turn whose last reply stopped as `stop_reason` and carried no refusal.
+    /// A turn whose last reply stopped as `stop_reason`, with nothing said about why.
     pub const fn of(stop_reason: StopReason) -> Self {
         Self {
             stop_reason,
-            refusal_text: None,
-        }
-    }
-
-    /// A turn that ended on `reply`, which stopped as `stop_reason`.
-    pub(crate) fn of_reply(stop_reason: StopReason, reply: &Message) -> Self {
-        let refusal_text = (stop_reason == StopReason::Refusal)
-            .then(|| reply.refusal_words())
-            .flatten();
-        Self {
-            stop_reason,
-            refusal_text,
+            explanation: None,
         }
     }
 }
@@ -2401,6 +2390,7 @@ impl Agent {
             };
 
             let stop_reason = stop.reason;
+            let explanation = stop.said_explanation().map(str::to_string);
             let record = self.reply_record(Some(stop), None, model, &usage, response_fields);
             self.accept_round(run, sent_len, &usage, progress.cut).await;
 
@@ -2626,7 +2616,10 @@ impl Agent {
                 // No tool calls: the assistant message stands alone and ends the turn. Save it
                 // before returning so the persistent log includes it.
                 self.save_events_atomic(session_id, round_events).await?;
-                return Ok(TurnOutcome::of_reply(stop_reason, &assistant_message));
+                return Ok(TurnOutcome {
+                    stop_reason,
+                    explanation,
+                });
             }
 
             // One that says it simply ended is a provider mislabeling a round, the bug this

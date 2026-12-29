@@ -40,7 +40,7 @@ use meka_store::{
     SessionPatch, SessionSummary, SourceLock, Store, SubAgentLocks, export::SessionExport,
     inbox::Withdrawal as StoreWithdrawal,
 };
-use meka_tools::subagent::ChildEnding;
+use meka_tools::subagent::{ChildEnding, ChildStop};
 use tokio::{
     sync::{mpsc, oneshot, watch},
     task::{JoinError, JoinHandle},
@@ -2690,9 +2690,10 @@ impl Session {
     /// Keep how the latest turn ended, as its row records it, for an observer that missed its end
     /// before the session was let go or its process ended: kept under the id before the first this
     /// opening issues, so a reader resuming from an id of an earlier opening is handed it, and one
-    /// resuming from it is not handed it again. What only the live end knows is not on record: the
-    /// error's own text, a refusal's words, and what the tree spent beside the turn, for which the
-    /// turn's own spend stands. Whether its prompt was taken back is whether the context holds no
+    /// resuming from it is not handed it again. What only the live end knows is not on the turn's
+    /// record: the error's own text, what the provider said about the last reply's stop, which
+    /// that reply's record holds, and what the tree spent beside the turn, for which the turn's
+    /// own spend stands. Whether its prompt was taken back is whether the context holds no
     /// row of the turn, which is what a reader that shows the context goes by. A turn its row
     /// leaves open has no end to keep.
     async fn keep_the_recorded_end(&mut self, turn: meka_base::turn::TurnRecord) {
@@ -2738,7 +2739,7 @@ impl Session {
                 ended_at,
                 tree_usage: ending.usage,
                 ending,
-                refusal_text: None,
+                explanation: None,
                 prompt_withdrawn,
                 source: turn.source,
                 position: self.intake.published_through(),
@@ -4813,7 +4814,10 @@ async fn compact_between_turns(
     let stop = cancellation.token().clone();
     let compacting = agent.compact_between_turns(conversation, request, cancellation, id, ledger);
     let record = prompt::within_turn(id, false, stop, compacting).await?;
-    Ok(TurnOutcome::of(record.last_stop()))
+    Ok(TurnOutcome {
+        stop_reason: record.last_stop(),
+        explanation: record.last_stop_explanation().map(str::to_string),
+    })
 }
 
 /// The session's outcomes not delivered yet, read for a turn to carry when one can: none when the
@@ -4900,12 +4904,15 @@ fn task_died() -> MekaError {
     MekaError::Internal("the turn's task ended before the turn did".to_string())
 }
 
-/// How a sub-agent's turn ended, as the call that ran it reports it: how it stopped, or what it
-/// failed on, and its last words.
+/// How a sub-agent's turn ended, as the call that ran it reports it: how it stopped and what its
+/// provider said about that, or what it failed on, and its last words.
 fn child_ending(outcome: &Outcome, conversation: Option<&Conversation>) -> ChildEnding {
     ChildEnding {
         outcome: match outcome {
-            Outcome::Returned(Ok(outcome)) => Ok(outcome.stop_reason),
+            Outcome::Returned(Ok(outcome)) => Ok(ChildStop {
+                reason: outcome.stop_reason,
+                explanation: outcome.explanation.clone(),
+            }),
             Outcome::Returned(Err(error)) => Err(error.clone()),
             Outcome::Died { .. } => Err(task_died()),
         },
@@ -4943,8 +4950,8 @@ fn closing_of(
     source: TurnSource,
 ) -> TurnClosing {
     let recorded = || turn.ended.clone().or_else(|| turn.ledger.ending());
-    let (ending, refusal_text, error) = match outcome {
-        Outcome::Returned(Ok(outcome)) => (recorded(), outcome.refusal_text, None),
+    let (ending, explanation, error) = match outcome {
+        Outcome::Returned(Ok(outcome)) => (recorded(), outcome.explanation, None),
         Outcome::Returned(Err(error)) => (recorded(), None, Some(error)),
         Outcome::Died { settlement, .. } => (
             settlement
@@ -4978,7 +4985,7 @@ fn closing_of(
         ended_at,
         ending,
         tree_usage,
-        refusal_text,
+        explanation,
         prompt_withdrawn: turn.ledger.took_its_prompt_back(),
         source,
         position,

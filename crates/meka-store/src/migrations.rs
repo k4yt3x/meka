@@ -728,7 +728,224 @@ const MIGRATIONS: &[Migration] = &[
         name: "thinking_blocks_record_a_thought_signature",
         step: Step::Sql(""),
     },
+    // 0.100 records what a provider says about a reply's stop for a person to read as the stop's
+    // `explanation`, which a build before it drops. A reply recorded before holds the sentence
+    // where its wire left it: Claude's inside the `stop_details` its stop kept, a generateContent
+    // candidate's `finishMessage` among the message's own fields, and a blocked prompt's inside
+    // the `promptFeedback` its response kept. Each stop takes its explanation from there, and a
+    // `finishMessage` moves into the stop's details, where 0.100 keeps one: a reply's own row,
+    // and each round a compaction's record keeps. A repair's copy of a message has no stop to
+    // take a `finishMessage`, and keeps it.
+    Migration {
+        name: "stops_record_their_explanation",
+        step: Step::Rust(stops_record_their_explanation),
+    },
 ];
+
+/// The explanation `stated` holds, as the wires read one from 0.100 on: a string with something
+/// in it, without the whitespace around it.
+fn explanation_0_100(stated: Option<&serde_json::Value>) -> Option<String> {
+    stated
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|explanation| !explanation.is_empty())
+        .map(str::to_string)
+}
+
+/// Whether `stop` is one the generateContent wire recorded: its word is a `finishReason` or a
+/// `blockReason`, an upper-case enum name, where Chat Completions, the other wire that keeps
+/// fields of the message's own, states a lower-case `finish_reason`.
+fn is_generate_content_stop_0_100(stop: &serde_json::Map<String, serde_json::Value>) -> bool {
+    stop.get("word")
+        .and_then(serde_json::Value::as_str)
+        .is_some_and(|word| {
+            !word.is_empty()
+                && word
+                    .chars()
+                    .all(|character| character.is_ascii_uppercase() || character == '_')
+        })
+}
+
+/// A reply's record, and the fields of its message's own, as 0.100 writes them: the stop's
+/// details take the `finishMessage` a generateContent candidate carried among the message's
+/// fields, and a stop that names no explanation takes the one its provider gave, Claude's from
+/// the `stop_details` the stop kept, a candidate's from its `finishMessage`, a blocked prompt's
+/// from the `promptFeedback` its response kept. `false` when nothing changed.
+fn explain_stop_0_100(
+    reply: &mut serde_json::Value,
+    message_fields: Option<&mut serde_json::Value>,
+) -> bool {
+    let blocked = reply
+        .get("provider_fields")
+        .and_then(|fields| fields.get("promptFeedback"))
+        .and_then(|feedback| feedback.get("blockReasonMessage"))
+        .cloned();
+    let Some(stop) = reply
+        .get_mut("stop")
+        .and_then(serde_json::Value::as_object_mut)
+    else {
+        return false;
+    };
+    let from_google = is_generate_content_stop_0_100(stop);
+    let mut changed = false;
+    // Taken only when the stop's details can hold it, so no shape leaves it in neither place.
+    let takes_message = from_google && stop.get("details").is_none_or(serde_json::Value::is_object);
+    let finish_message = message_fields
+        .and_then(serde_json::Value::as_object_mut)
+        .filter(|fields| {
+            takes_message
+                && fields
+                    .get("finishMessage")
+                    .is_some_and(|message| !message.is_null())
+        })
+        .and_then(|fields| fields.shift_remove("finishMessage"));
+    if let Some(message) = &finish_message {
+        let details = stop
+            .entry("details")
+            .or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()));
+        if let Some(details) = details.as_object_mut() {
+            details.insert("finishMessage".to_string(), message.clone());
+        }
+        changed = true;
+    }
+    if stop.contains_key("explanation") {
+        return changed;
+    }
+    let explanation = explanation_0_100(
+        stop.get("details")
+            .and_then(|details| details.get("stop_details"))
+            .and_then(|stated| stated.get("explanation")),
+    )
+    .or_else(|| explanation_0_100(finish_message.as_ref()))
+    .or_else(|| explanation_0_100(blocked.as_ref()).filter(|_| from_google));
+    if let Some(explanation) = explanation {
+        stop.insert("explanation".to_string(), explanation.into());
+        changed = true;
+    }
+    changed
+}
+
+/// A round a compaction's record keeps, a message with its reply's record beside its own fields,
+/// as 0.100 writes it; see [`explain_stop_0_100`]. `false` when nothing changed.
+fn explain_round_0_100(round: &mut serde_json::Map<String, serde_json::Value>) -> bool {
+    // A copy, so the record and the message's fields, two keys of one object, are held at once.
+    let Some(mut reply) = round.get("reply").filter(|reply| !reply.is_null()).cloned() else {
+        return false;
+    };
+    if !explain_stop_0_100(&mut reply, round.get_mut("provider_fields")) {
+        return false;
+    }
+    // A message whose last field the stop took has none of its own, which a round leaves out.
+    if round
+        .get("provider_fields")
+        .and_then(serde_json::Value::as_object)
+        .is_some_and(serde_json::Map::is_empty)
+    {
+        round.shift_remove("provider_fields");
+    }
+    round.insert("reply".to_string(), reply);
+    true
+}
+
+/// Every round `value` holds as 0.100 writes it, wherever it sits: the checkpoint's and the
+/// summarizer's rounds in a compaction's record, on a boundary or on one that failed. A
+/// message's blocks are not descended into, since a call's arguments are the model's data.
+/// Reports whether anything changed.
+fn explain_rounds_0_100(value: &mut serde_json::Value) -> bool {
+    match value {
+        serde_json::Value::Object(object) => {
+            if object.contains_key("role") && object.contains_key("content") {
+                return explain_round_0_100(object);
+            }
+            let mut changed = false;
+            for child in object.values_mut() {
+                changed |= explain_rounds_0_100(child);
+            }
+            changed
+        }
+        serde_json::Value::Array(items) => {
+            let mut changed = false;
+            for item in items {
+                changed |= explain_rounds_0_100(item);
+            }
+            changed
+        }
+        _ => false,
+    }
+}
+
+/// See the ledger entry. Only a row that changes is written, so a replay writes nothing: a stop
+/// that names its explanation keeps it, and a `finishMessage` the stop took is no longer among
+/// the message's fields.
+fn stops_record_their_explanation(transaction: &rusqlite::Transaction<'_>) -> rusqlite::Result<()> {
+    let rows: Vec<(i64, String, Option<String>)> = {
+        let mut statement = transaction.prepare(
+            "SELECT id, reply, provider_fields FROM messages \
+             WHERE reply IS NOT NULL \
+               AND (instr(reply, '\"stop_details\"') > 0 \
+                 OR instr(reply, '\"promptFeedback\"') > 0 \
+                 OR instr(provider_fields, '\"finishMessage\"') > 0)",
+        )?;
+        let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
+        rows.collect::<rusqlite::Result<_>>()?
+    };
+    let encoded = |value: &serde_json::Value| {
+        serde_json::to_string(value)
+            .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))
+    };
+    for (id, reply, message_fields) in rows {
+        let Ok(mut record) = serde_json::from_str::<serde_json::Value>(&reply) else {
+            continue;
+        };
+        let held = message_fields
+            .as_deref()
+            .and_then(|fields| serde_json::from_str::<serde_json::Value>(fields).ok());
+        let mut fields = held.clone();
+        if !explain_stop_0_100(&mut record, fields.as_mut()) {
+            continue;
+        }
+        if fields == held {
+            transaction.execute(
+                "UPDATE messages SET reply = ?1 WHERE id = ?2",
+                rusqlite::params![encoded(&record)?, id],
+            )?;
+            continue;
+        }
+        // A message whose last field the stop took has none of its own, which the column holds
+        // as no value.
+        let left = fields
+            .filter(|fields| fields.as_object().is_some_and(|left| !left.is_empty()))
+            .map(|fields| encoded(&fields))
+            .transpose()?;
+        transaction.execute(
+            "UPDATE messages SET reply = ?1, provider_fields = ?2 WHERE id = ?3",
+            rusqlite::params![encoded(&record)?, left, id],
+        )?;
+    }
+    let compactions: Vec<(i64, String)> = {
+        let mut statement = transaction.prepare(
+            "SELECT id, content FROM messages \
+             WHERE kind IN ('compact_boundary', 'compaction_failed') \
+               AND (instr(content, '\"stop_details\"') > 0 \
+                 OR instr(content, '\"promptFeedback\"') > 0 \
+                 OR instr(content, '\"finishMessage\"') > 0)",
+        )?;
+        let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        rows.collect::<rusqlite::Result<_>>()?
+    };
+    for (id, content) in compactions {
+        let Ok(mut event) = serde_json::from_str::<serde_json::Value>(&content) else {
+            continue;
+        };
+        if explain_rounds_0_100(&mut event) {
+            transaction.execute(
+                "UPDATE messages SET content = ?1 WHERE id = ?2",
+                rusqlite::params![encoded(&event)?, id],
+            )?;
+        }
+    }
+    Ok(())
+}
 
 /// What a session's recorded answers say of a flag they lack: the value the 0.96 reader gave it,
 /// a `#[serde(default)]` on the whole record, under which a client that declared nothing could
@@ -5862,6 +6079,8 @@ const ARCHIVE_FORMAT_0_97_DEVELOPMENT: u64 = 31;
 /// The archive `format_version` 0.97 wrote, whose thinking blocks record no thought signature;
 /// nothing converts.
 const ARCHIVE_FORMAT_0_97: u64 = 32;
+/// The archive `format_version` 0.98 and 0.99 wrote, whose stops record no explanation.
+const ARCHIVE_FORMAT_0_99: u64 = 33;
 
 /// How the text Meka wrote into a user message on another's behalf began before 0.76 typed it,
 /// as 0.76's own renderers wrote it: the header above an inbox item with a named source and
@@ -6409,7 +6628,8 @@ pub fn bring_memory_file_forward(
 /// can only be a person's. Every version last names each key 0.97 reads it with, by
 /// [`name_every_key_in_archive_0_97`], each flag of its sessions' answers and each term of their
 /// specs, by [`name_every_flag_in_archive_0_97`] and [`name_every_term_in_archive_0_97`], and
-/// each redacted image's `item`, by [`name_redacted_items_in_archive_0_97`]. The profile of a
+/// each redacted image's `item`, by [`name_redacted_items_in_archive_0_97`], and gives each stop
+/// the explanation 0.100 records, by [`explain_stops_in_archive_0_100`]. The profile of a
 /// session that names none is the importing installation's to give, by [`archive_profile_0_65`].
 pub(crate) fn bring_archive_forward(document: &mut serde_json::Value, current: u64) -> bool {
     let from = document
@@ -6461,7 +6681,8 @@ pub(crate) fn bring_archive_forward(document: &mut serde_json::Value, current: u
         | Some(ARCHIVE_FORMAT_0_95_DEVELOPMENT)
         | Some(ARCHIVE_FORMAT_0_96)
         | Some(ARCHIVE_FORMAT_0_97_DEVELOPMENT)
-        | Some(ARCHIVE_FORMAT_0_97) => {}
+        | Some(ARCHIVE_FORMAT_0_97)
+        | Some(ARCHIVE_FORMAT_0_99) => {}
         _ => return false,
     }
     require_fields_0_65(document);
@@ -6529,6 +6750,7 @@ pub(crate) fn bring_archive_forward(document: &mut serde_json::Value, current: u
     name_every_flag_in_archive_0_97(document);
     name_every_term_in_archive_0_97(document);
     name_redacted_items_in_archive_0_97(document);
+    explain_stops_in_archive_0_100(document);
     document["format_version"] = current.into();
     true
 }
@@ -6652,6 +6874,63 @@ fn name_redacted_items_in_archive_0_97(document: &mut serde_json::Value) {
         for event in events {
             if let Some(inner) = event.get_mut("event") {
                 redacted_items_0_97(inner);
+            }
+        }
+    }
+}
+
+/// Every reply among an archive's events takes its stop's explanation, and its stop's details the
+/// `finishMessage` its message carried, by [`explain_stop_0_100`], as the ledger gives a store's:
+/// a reply's own event, and each round a compaction's record keeps.
+fn explain_stops_in_archive_0_100(document: &mut serde_json::Value) {
+    let Some(sessions) = document
+        .get_mut("sessions")
+        .and_then(|sessions| sessions.as_array_mut())
+    else {
+        return;
+    };
+    for session in sessions {
+        let Some(events) = session
+            .get_mut("events")
+            .and_then(|events| events.as_array_mut())
+        else {
+            continue;
+        };
+        for event in events {
+            let Some(event) = event.as_object_mut() else {
+                continue;
+            };
+            if let Some(inner) = event.get_mut("event") {
+                explain_rounds_0_100(inner);
+            }
+            // A copy, so the record and the message, two fields of one event, are held at once.
+            let Some(mut reply) = event.get("reply").filter(|reply| !reply.is_null()).cloned()
+            else {
+                continue;
+            };
+            let message = event
+                .get_mut("event")
+                .and_then(|inner| inner.get_mut("Append"))
+                .and_then(serde_json::Value::as_object_mut);
+            let changed = match message {
+                Some(message) => {
+                    let changed =
+                        explain_stop_0_100(&mut reply, message.get_mut("provider_fields"));
+                    // A message whose last field the stop took has none of its own, which an
+                    // archive leaves out.
+                    if message
+                        .get("provider_fields")
+                        .and_then(serde_json::Value::as_object)
+                        .is_some_and(serde_json::Map::is_empty)
+                    {
+                        message.shift_remove("provider_fields");
+                    }
+                    changed
+                }
+                None => explain_stop_0_100(&mut reply, None),
+            };
+            if changed {
+                event.insert("reply".to_string(), reply);
             }
         }
     }

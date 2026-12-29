@@ -646,11 +646,11 @@ pub(crate) struct TurnOptions {
 pub(crate) struct TurnResponse {
     #[serde(flatten)]
     pub(crate) record: meka_runtime::view::TurnView,
-    /// The model's words when `stop_reason` is `refusal` and it wrote any: its refusal, else the
-    /// text it wrote before the stop; omitted otherwise. Mirrors the `refusal_text` field on the
-    /// streaming `turn.finished` event, so blocking and streaming clients share the same shape.
+    /// What the provider said, for a person to read, about the stop `stop_reason` classes: the
+    /// `stop.explanation` of the turn's last reply, omitted when it said nothing of the kind or
+    /// the reply ended as an answer. The streaming `turn.finished` event carries the same field.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) refusal_text: Option<String>,
+    pub(crate) stop_explanation: Option<String>,
     /// What the turn wrote, as `GET /v1/sessions/{id}/history` lists it: the message it opened
     /// with, the assistant's messages and the tool results that answered their calls, and a
     /// compaction where one ran.

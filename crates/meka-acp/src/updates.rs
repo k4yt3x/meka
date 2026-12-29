@@ -978,10 +978,21 @@ impl Updates {
                     _ => false,
                 };
                 match body.role {
-                    Role::Assistant if previewed => {}
                     Role::Assistant => {
-                        let cut = reply.as_ref().is_some_and(|reply| reply.cut.is_some());
-                        self.reply_row(body, &row_message_id(recorded.position), cut, said);
+                        if !previewed {
+                            let cut = reply.as_ref().is_some_and(|reply| reply.cut.is_some());
+                            self.reply_row(body, &row_message_id(recorded.position), cut, said);
+                        }
+                        // What the provider said about a stop that left the reply unfinished: the
+                        // protocol's stop reasons are a closed set with no words beside them, so
+                        // it is told as a notice, live and on a replay.
+                        if let Some(explanation) = reply
+                            .as_ref()
+                            .and_then(|reply| reply.stop.as_ref())
+                            .and_then(meka_base::conversation::Stop::said_explanation)
+                        {
+                            self.say_notice(meka_base::ports::Notice::warn(explanation), said);
+                        }
                     }
                     Role::User => {
                         let from = said.len();

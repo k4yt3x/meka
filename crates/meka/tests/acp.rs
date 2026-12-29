@@ -6018,6 +6018,40 @@ fn acp_empty_refusal_stops_as_a_refusal_and_streams_no_words() {
     );
 }
 
+/// A refusal its provider explained tells the editor why: the provider's sentence as a warning
+/// `notice` for a client that advertised `session.notices`, none of it as the model's words, and
+/// the prompt still answers `refusal`.
+#[test]
+fn acp_tells_what_the_provider_said_of_a_refusal_as_a_warning_notice() {
+    let script = serde_json::json!([[
+        { "type": "explanation", "text": "Safeguards flagged this message." },
+        { "type": "message_end", "stop_reason": "refusal" }
+    ]]);
+    let mut harness = AcpTestHarness::spawn_with_capabilities(
+        ACP_INVALID_PARAMS_CONFIG,
+        Some(script),
+        serde_json::json!({"session": {"notices": {}}}),
+    );
+    let session_id = harness.new_session();
+    let id = harness.prompt(&session_id, "do something disallowed");
+    let (updates, response) = harness.collect_updates(&session_id, id);
+    assert_eq!(response["result"]["stopReason"], "refusal", "{response}");
+    let notices: Vec<&serde_json::Value> = updates
+        .iter()
+        .map(|value| &value["params"]["update"])
+        .filter(|update| update["sessionUpdate"] == "notice")
+        .collect();
+    assert_eq!(notices.len(), 1, "{updates:?}");
+    assert_eq!(notices[0]["severity"], "warning");
+    assert_eq!(notices[0]["title"], "Safeguards flagged this message.");
+    assert!(
+        !updates
+            .iter()
+            .any(|value| value["params"]["update"]["sessionUpdate"] == "agent_message_chunk"),
+        "the provider's words are not the model's: {updates:?}",
+    );
+}
+
 /// Tool calls must run off the *presence* of `tool_use` blocks, not the reported stop
 /// reason. Providers mislabel it - OpenAI Codex reports `completed` for a tool turn, and Claude
 /// occasionally reports `end_turn` with `tool_use` present. Here the mock emits a complete

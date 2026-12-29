@@ -2935,10 +2935,10 @@ async fn a_turns_end_names_the_logs_end() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_turns_end_carries_the_models_refusal() {
+async fn a_turns_end_carries_what_the_provider_said_of_its_stop() {
     let session = Setup::new(vec![vec![
-        MockEvent::Text {
-            text: "I will not help with that.".to_string(),
+        MockEvent::Explanation {
+            text: "Safeguards flagged this message.".to_string(),
         },
         MockEvent::MessageEnd {
             stop_reason: MockStopReason::Refusal,
@@ -2952,8 +2952,8 @@ async fn a_turns_end_carries_the_models_refusal() {
         .expect("admitted");
     let (_, ended) = until_ended(&mut events).await;
     assert_eq!(
-        ended.refusal_text.as_deref(),
-        Some("I will not help with that.")
+        ended.explanation.as_deref(),
+        Some("Safeguards flagged this message.")
     );
 }
 

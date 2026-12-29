@@ -382,7 +382,7 @@ impl Run {
                 let report = told.report(session.id(), &closing, stop_reason);
                 write_stdout(&serde_json::to_string(&report)?, "the report")
             } else {
-                told.print_answer(stop_reason)
+                told.print_answer(stop_reason, closing.explanation.as_deref())
             };
             write_error = written.err();
         }
@@ -784,27 +784,38 @@ impl Told {
         Ok(())
     }
 
-    /// Print the plain answer, and what a reader of it alone would miss of how the turn stopped.
-    fn print_answer(&self, stop_reason: Option<StopReason>) -> anyhow::Result<()> {
+    /// Print the plain answer, and what a reader of it alone would miss of how the turn stopped,
+    /// with the `explanation` its provider gave for the stop, which says why a reply that
+    /// answered nothing did.
+    fn print_answer(
+        &self,
+        stop_reason: Option<StopReason>,
+        explanation: Option<&str>,
+    ) -> anyhow::Result<()> {
         let written = print_answer(self.answer.last_block());
-        if self.answer.answered_nothing {
+        if self.answer.answered_nothing && explanation.is_none() {
             tracing::warn!("the model returned no answer");
         }
-        match stop_reason {
-            Some(StopReason::MaxTokens) => tracing::warn!(
-                "the answer stopped at the model's output limit and may be cut short"
-            ),
-            Some(StopReason::ContextWindow) => tracing::warn!(
-                "the answer stopped at the model's context window and may be cut short"
-            ),
-            Some(StopReason::Refusal) => tracing::warn!("the model declined to answer"),
+        let stopped = match stop_reason {
+            Some(StopReason::MaxTokens) => {
+                Some("the answer stopped at the model's output limit and may be cut short")
+            }
+            Some(StopReason::ContextWindow) => {
+                Some("the answer stopped at the model's context window and may be cut short")
+            }
+            Some(StopReason::Refusal) => Some("the model declined to answer"),
             Some(StopReason::ContentFilter) => {
-                tracing::warn!("a content filter stopped the answer, which may be cut short");
+                Some("a content filter stopped the answer, which may be cut short")
             }
             Some(StopReason::Unknown) => {
-                tracing::warn!("the answer stopped for a reason Meka does not recognize");
+                Some("the answer stopped for a reason Meka does not recognize")
             }
-            Some(StopReason::EndTurn | StopReason::ToolUse) | None => {}
+            Some(StopReason::EndTurn | StopReason::ToolUse) | None => None,
+        };
+        match (stopped, explanation) {
+            (Some(stopped), Some(explanation)) => tracing::warn!("{stopped}: {explanation}"),
+            (Some(stopped), None) => tracing::warn!("{stopped}"),
+            (None, _) => {}
         }
         written
     }
@@ -819,8 +830,8 @@ impl Told {
             session_id,
             profile: self.profile,
             stop_reason: stop_reason.map_or("interrupted", |stop_reason| stop_reason.name()),
+            stop_explanation: closing.explanation.clone(),
             text: self.text,
-            refusal_text: closing.refusal_text.clone(),
             tool_calls: self.tool_calls,
             usage: closing.ending.usage,
             notices: self.notices,
@@ -880,10 +891,12 @@ struct TurnReport {
     /// The class the turn's last reply stopped on (`end_turn`, `tool_use`, `max_tokens`,
     /// `context_window`, `refusal`, `content_filter`, `unknown`), or `interrupted`.
     stop_reason: &'static str,
+    /// What the provider said about that stop for a person to read; omitted when it said nothing
+    /// of the kind, when the reply ended as an answer, and for an interrupted turn.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    stop_explanation: Option<String>,
     /// The assistant's text, the rounds joined by a blank line.
     text: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    refusal_text: Option<String>,
     tool_calls: Vec<ToolCallReport>,
     /// What the turn spent, an interrupted one included.
     usage: TurnUsage,

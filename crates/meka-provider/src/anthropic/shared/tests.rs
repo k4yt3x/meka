@@ -2264,7 +2264,9 @@ async fn a_block_kept_as_it_came_survives_a_cut_and_an_unnamed_call_is_one() {
 }
 
 /// A refusal's stop keeps what Claude said beside the word, the category and explanation of
-/// its `stop_details`, for a surface to show; the reply's words stay the model's alone.
+/// its `stop_details`, and states the explanation for a surface to show; the reply's words stay
+/// the model's alone. A refusal that maps to no named category states `null` for both, and its
+/// stop explains nothing, as one with no `stop_details` does.
 #[test]
 fn a_stop_keeps_what_claude_said_beside_its_word() {
     let stop = claude_stop(
@@ -2277,6 +2279,7 @@ fn a_stop_keeps_what_claude_said_beside_its_word() {
     );
     assert_eq!(stop.reason, StopReason::Refusal);
     assert_eq!(stop.word.as_deref(), Some("refusal"));
+    assert_eq!(stop.explanation.as_deref(), Some("no"));
     assert_eq!(
         stop.details,
         Some(serde_json::Map::from_iter([(
@@ -2284,6 +2287,27 @@ fn a_stop_keeps_what_claude_said_beside_its_word() {
             serde_json::json!({"type": "refusal", "category": "cyber", "explanation": "no"}),
         )]))
     );
+
+    let unnamed = serde_json::json!({"type": "refusal", "category": null, "explanation": null});
+    let stop = claude_stop(
+        &serde_json::json!({"stop_reason": "refusal", "stop_details": unnamed}),
+        "refusal",
+    );
+    assert_eq!(stop.explanation, None);
+    assert_eq!(
+        stop.details,
+        Some(serde_json::Map::from_iter([(
+            "stop_details".to_string(),
+            unnamed
+        )]))
+    );
+
+    let stop = claude_stop(
+        &serde_json::json!({"stop_reason": "end_turn", "stop_details": null}),
+        "end_turn",
+    );
+    assert_eq!(stop.explanation, None);
+    assert_eq!(stop.details, None);
 }
 
 #[test]

@@ -1412,6 +1412,38 @@ async fn a_redacted_thought_no_answer_and_a_stop_after_calls_replay_as_drawn_thr
     screen.done().await;
 }
 
+/// A reply its provider declined with a word of why is said live as a replay says it: the
+/// provider's sentence as a warning, and no note that the model returned no answer.
+#[tokio::test(start_paused = true)]
+async fn a_declined_reply_says_why_live_as_a_replay_does_through_the_runtime() {
+    let mut screen = Screen::open(
+        vec![vec![
+            MockEvent::Explanation {
+                text: "Safeguards flagged this message.".to_string(),
+            },
+            MockEvent::MessageEnd {
+                stop_reason: MockStopReason::Refusal,
+            },
+        ]],
+        Vec::new(),
+    )
+    .await;
+    screen.typed("do the thing").await;
+    let drawn = shape(&screen.new);
+    assert!(
+        drawn
+            .iter()
+            .any(|line| line == "notice Warn Safeguards flagged this message."),
+        "{drawn:#?}"
+    );
+    assert!(
+        !drawn.iter().any(|line| line.contains("returned no answer")),
+        "{drawn:#?}"
+    );
+    screen.assert_replays_as_drawn().await;
+    screen.done().await;
+}
+
 /// A fire that ran late is said with how late it ran, which only the live screen knows: from the
 /// fire's item the session told before the row that carries it.
 #[tokio::test(start_paused = true)]
@@ -1717,7 +1749,7 @@ fn closing(status: meka_base::turn::TurnStatus) -> TurnClosing {
             }
         },
         tree_usage: usage,
-        refusal_text: None,
+        explanation: None,
         prompt_withdrawn: false,
         position: RowPosition(0),
         failure: None,
@@ -2983,7 +3015,7 @@ fn ended_at(
         ended_at: at,
         ending,
         tree_usage: meka_base::turn::TurnUsage::default(),
-        refusal_text: None,
+        explanation: None,
         prompt_withdrawn: false,
         source: meka_base::turn::TurnSource::Client,
         position: RowPosition(0),

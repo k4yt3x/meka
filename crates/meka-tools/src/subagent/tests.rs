@@ -671,7 +671,8 @@ fn spec_denials_reconstruct_both_lists() {
 }
 
 /// A worker whose turn failed still names itself, so the parent can follow up on the work it
-/// kept, and one cut at its output limit says so ahead of its words.
+/// kept, one cut at its output limit says so ahead of its words, and one its provider declined
+/// says why in the provider's words.
 #[test]
 fn a_worker_s_report_names_it_however_its_turn_ended() {
     let id = Uuid::new_v4();
@@ -701,7 +702,10 @@ fn a_worker_s_report_names_it_however_its_turn_ended() {
         id,
         "Permission: read",
         ChildEnding {
-            outcome: Ok(meka_base::conversation::StopReason::MaxTokens),
+            outcome: Ok(ChildStop {
+                reason: meka_base::conversation::StopReason::MaxTokens,
+                explanation: None,
+            }),
             last_text: Some("half a report".to_string()),
         },
         false,
@@ -710,6 +714,28 @@ fn a_worker_s_report_names_it_however_its_turn_ended() {
     let text = cut.text_content();
     assert!(text.contains("output limit"), "{text}");
     assert!(text.ends_with("half a report"), "{text}");
+
+    let refused = worker_report(
+        id,
+        "Permission: read",
+        ChildEnding {
+            outcome: Ok(ChildStop {
+                reason: meka_base::conversation::StopReason::Refusal,
+                explanation: Some("Safeguards flagged this message.".to_string()),
+            }),
+            last_text: None,
+        },
+        false,
+    )
+    .expect("report");
+    let text = refused.text_content();
+    assert!(
+        text.ends_with(
+            "\nIt refused the task.\nIts provider said: Safeguards flagged this \
+             message.\n(sub-agent produced no final text)"
+        ),
+        "{text}"
+    );
 
     assert!(matches!(
         worker_report(
@@ -734,7 +760,10 @@ fn a_worker_s_report_names_it_however_its_turn_ended() {
 fn a_redirected_report_carries_no_agent_header() {
     let id = Uuid::new_v4();
     let ending = || ChildEnding {
-        outcome: Ok(meka_base::conversation::StopReason::EndTurn),
+        outcome: Ok(ChildStop {
+            reason: meka_base::conversation::StopReason::EndTurn,
+            explanation: None,
+        }),
         last_text: Some("the findings".to_string()),
     };
     let redirected = worker_report(id, "Permission: read", ending(), true)
