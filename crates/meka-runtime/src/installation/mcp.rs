@@ -280,13 +280,26 @@ pub async fn store_server_secret(
     kind: meka_store::McpCredentialKind,
     secret: &str,
 ) -> Result<()> {
-    let server = require_server(servers, name)?;
-    refuse_a_misplaced_secret(server, kind)?;
+    let endpoint = require_secret_endpoint(servers, name, kind)?;
     token_store
-        .save_mcp_credentials(name, kind, secret, &endpoint_of(server)?)
+        .save_mcp_credentials(name, kind, secret, &endpoint)
         .await?;
     tracing::info!("stored {kind} for '{name}'", kind = kind.label());
     Ok(())
+}
+
+/// The endpoint a secret of `kind` for the server `name` is bound to, or the refusal
+/// [`store_server_secret`] makes of one: a name no server has, a secret the server's
+/// configuration cannot present, a `url` that does not resolve here. A door that reads the
+/// secret, from a person or a pipe, asks this ahead of the read.
+pub fn require_secret_endpoint(
+    servers: &[McpServerConfig],
+    name: &str,
+    kind: meka_store::McpCredentialKind,
+) -> Result<String> {
+    let server = require_server(servers, name)?;
+    refuse_a_misplaced_secret(server, kind)?;
+    endpoint_of(server)
 }
 
 /// Refuse a secret of `kind` on a server whose configuration cannot present it: the states
@@ -421,11 +434,7 @@ pub(crate) async fn obtain_login(
 ) -> Result<McpGrant> {
     let entry = require_server(servers, name)?.clone();
     refuse_a_login_over_a_bearer(token_store, name).await?;
-    if entry.disabled.unwrap_or(false) {
-        return Err(usage_err(format!(
-            "server '{name}' is disabled; enable it first"
-        )));
-    }
+    refuse_a_disabled_server(&entry)?;
     let (config, assumed_auth) = if entry.auth.is_some() {
         (entry.clone(), false)
     } else {
@@ -482,6 +491,54 @@ pub(crate) async fn obtain_login(
         bundle,
         assumed_auth,
     })
+}
+
+/// Refuse a login to a disabled server, which nothing connects.
+fn refuse_a_disabled_server(server: &McpServerConfig) -> Result<()> {
+    if server.disabled.unwrap_or(false) {
+        return Err(usage_err(format!(
+            "server '{name}' is disabled; enable it first",
+            name = server.name
+        )));
+    }
+    Ok(())
+}
+
+/// How a server says it is logged in to, by its entry and what the store holds for it.
+#[derive(Debug, PartialEq, Eq)]
+pub enum StatedLogin {
+    /// The flow of its `[auth]` block. A stdio server too, whose login that flow's door refuses.
+    Flow,
+    /// A bearer is stored and the entry has no block: the bearer is what the server presents.
+    Bearer,
+    /// Neither: an OAuth login and a bearer are both open to it.
+    Unstated,
+}
+
+/// How the server `name` says it is logged in to, for a door that asks a person what the answer
+/// leaves open. What the open ways would refuse is refused here, ahead of that question: a `url`
+/// no bearer can be bound to, and under [`StatedLogin::Unstated`] a disabled server, which no
+/// login connects.
+pub async fn stated_login(
+    servers: &[McpServerConfig],
+    token_store: &TokenStore,
+    name: &str,
+) -> Result<StatedLogin> {
+    let server = require_server(servers, name)?;
+    // A refusal read as an answer: a server that can present no bearer logs in by its flow.
+    if refuse_a_misplaced_secret(server, McpCredentialKind::Bearer).is_err() {
+        return Ok(StatedLogin::Flow);
+    }
+    endpoint_of(server)?;
+    if token_store
+        .load_mcp_credentials(name, McpCredentialKind::Bearer)
+        .await?
+        .is_some()
+    {
+        return Ok(StatedLogin::Bearer);
+    }
+    refuse_a_disabled_server(server)?;
+    Ok(StatedLogin::Unstated)
 }
 
 /// Refuse a login while a bearer is stored for the server. Asked ahead of the flow and again at
@@ -640,6 +697,20 @@ pub struct ServerSecrets {
     pub client_secret: Option<String>,
 }
 
+impl ServerSecrets {
+    /// The kinds of secret given.
+    fn kinds(&self) -> Vec<McpCredentialKind> {
+        let mut kinds = Vec::new();
+        if self.auth_token.is_some() {
+            kinds.push(McpCredentialKind::Bearer);
+        }
+        if self.client_secret.is_some() {
+            kinds.push(McpCredentialKind::ClientSecret);
+        }
+        kinds
+    }
+}
+
 /// Refuse a name no tool prefix can carry, one Meka reserves, or none: the rule the running
 /// manager holds an entry to, asked ahead of the write so the file never holds an entry the next
 /// start refuses.
@@ -704,41 +775,44 @@ fn refuse_client_credentials_without_a_secret(
     Ok(())
 }
 
-/// Write `config` as a new `[[mcp.servers]]` entry and store its secrets: `meka mcp add` once
-/// its flags are resolved, and `POST /v1/mcp`.
-///
-/// The entry is refused when the name is in use or a credential is stored under it, and written
-/// before the secrets so a failed credential write can roll it back; a failure anywhere leaves
-/// the file as it was.
-pub async fn add_server(
-    config: &McpServerConfig,
-    secrets: &ServerSecrets,
-    token_store: &TokenStore,
-    directories: &Directories,
-) -> Result<()> {
+/// Refuse an entry no add writes, by what it states and the `kinds` of secret it comes with: a
+/// name no tool prefix carries, keys that do not fit its transport, and a secret it cannot present
+/// or bind to its endpoint.
+fn refuse_an_unusable_entry(config: &McpServerConfig, kinds: &[McpCredentialKind]) -> Result<()> {
     validate_server_name(&config.name)?;
     validate_server_shape(config)?;
-    refuse_client_credentials_without_a_secret(config, secrets.client_secret.is_some())?;
-    if secrets.auth_token.is_some() {
-        refuse_a_misplaced_secret(config, meka_store::McpCredentialKind::Bearer)?;
-    }
-    if secrets.client_secret.is_some() {
-        refuse_a_misplaced_secret(config, meka_store::McpCredentialKind::ClientSecret)?;
+    refuse_client_credentials_without_a_secret(
+        config,
+        kinds.contains(&McpCredentialKind::ClientSecret),
+    )?;
+    for kind in [McpCredentialKind::Bearer, McpCredentialKind::ClientSecret] {
+        if kinds.contains(&kind) {
+            refuse_a_misplaced_secret(config, kind)?;
+        }
     }
     // The endpoint the secrets are bound to, asked ahead of the write so a `url` this process
     // cannot resolve is refused with nothing to roll back.
-    if secrets.auth_token.is_some() || secrets.client_secret.is_some() {
+    if !kinds.is_empty() {
         endpoint_of(config)?;
     }
-    let name = config.name.as_str();
+    Ok(())
+}
 
-    // Held across this read and the write below, so the two cannot interleave with another
-    // editor's (`device_id::persist` on an ordinary launch included), and released the moment the
-    // write lands; see the `drop` below.
-    // Read ahead of the lock, which is never held across an await: its depth is a thread-local,
-    // and a task resuming on another worker would leave it wrong (see `ConfigFileLock`). Acted on
-    // under the lock, after the duplicate check, so the refusal names what is in the way.
-    let leftover_credential = token_store.has_mcp_credentials(name).await?;
+/// The file as an add of `config` writes it, under the lock it was read under, which the write
+/// is made under too. Refused where `mcp` or `mcp.servers` is not what an entry goes into, the
+/// name is in use, or the edit would leave the file unreadable. `leftover_credential` is read by
+/// the caller, ahead of the lock: the lock is never held across an await, since its depth is a
+/// thread-local and a task resuming on another worker would leave it wrong (see
+/// `ConfigFileLock`).
+fn file_with_entry(
+    config: &McpServerConfig,
+    leftover_credential: bool,
+    directories: &Directories,
+) -> Result<(
+    meka_base::config::ConfigFileLock,
+    std::path::PathBuf,
+    String,
+)> {
     let (config_lock, path, mut document) = super::account::open_document(directories)?;
     let before = document.to_string();
 
@@ -754,6 +828,7 @@ pub async fn add_server(
         .as_array_of_tables_mut()
         .ok_or_else(|| config_err("`mcp.servers` in config.toml is not an array of tables"))?;
 
+    let name = config.name.as_str();
     for existing_entry in servers_array.iter() {
         if existing_entry
             .get("name")
@@ -782,8 +857,45 @@ pub async fn add_server(
     }
 
     servers_array.push(server_config_to_table(config));
+    let edited = reparsed_edit(&before, &document)?;
+    Ok((config_lock, path, edited))
+}
 
-    meka_base::fs::write_file_atomic(&path, &reparsed_edit(&before, &document)?)
+/// What [`add_server`] refuses of `config` ahead of writing it, with `kinds` the secrets it will
+/// come with: asked by a door ahead of reading those secrets, so a person is not asked for one
+/// the add then refuses. It is the add up to its write, and writes nothing.
+pub async fn refuse_an_entry_no_add_takes(
+    config: &McpServerConfig,
+    kinds: &[McpCredentialKind],
+    token_store: &TokenStore,
+    directories: &Directories,
+) -> Result<()> {
+    refuse_an_unusable_entry(config, kinds)?;
+    let leftover_credential = token_store.has_mcp_credentials(&config.name).await?;
+    file_with_entry(config, leftover_credential, directories).map(drop)
+}
+
+/// Write `config` as a new `[[mcp.servers]]` entry and store its secrets: `meka mcp add` once
+/// its flags are resolved, and `POST /v1/mcp`.
+///
+/// The entry is refused when the name is in use or a credential is stored under it, and written
+/// before the secrets so a failed credential write can roll it back; a failure anywhere leaves
+/// the file as it was.
+pub async fn add_server(
+    config: &McpServerConfig,
+    secrets: &ServerSecrets,
+    token_store: &TokenStore,
+    directories: &Directories,
+) -> Result<()> {
+    refuse_an_unusable_entry(config, &secrets.kinds())?;
+    let name = config.name.as_str();
+    let leftover_credential = token_store.has_mcp_credentials(name).await?;
+    // Held across the read and the write below, so the two cannot interleave with another
+    // editor's (`device_id::persist` on an ordinary launch included), and released the moment the
+    // write lands; see the `drop` below.
+    let (config_lock, path, edited) = file_with_entry(config, leftover_credential, directories)?;
+
+    meka_base::fs::write_file_atomic(&path, &edited)
         .map_err(|error| MekaError::io(format!("failed to write config: {error}")))?;
     tracing::info!("added '{name}' to {path}", path = path.display());
 
@@ -1232,7 +1344,7 @@ fn restore_entry(name: &str, table: toml_edit::Table, directories: &Directories)
 /// Two separate rows rather than one, because `--auth-token-stdin` and `--client-secret-stdin` are
 /// mutually exclusive only by the flag rules above; the schema does not depend on that and neither
 /// does this.
-pub async fn store_secrets(
+async fn store_secrets(
     config: &McpServerConfig,
     secrets: &ServerSecrets,
     token_store: &TokenStore,

@@ -37,6 +37,11 @@ candidate carries beside its `finishReason` is said of the stop, so the history 
 `reply.stop.details.finishMessage`, and as `reply.stop.explanation` when it is a sentence; it was
 among the message's own `provider_fields`. The upgrade moves the ones the store holds.
 
+**An OAuth flag beside `--auth-token-stdin`.** `meka mcp add` refuses `--client-id`, `--scope`,
+`--signing-key`, `--signing-algorithm` or `--redirect-port` given with `--auth-token-stdin`. A
+bearer token takes none of them, and 0.99 accepted the flag and dropped it. Remove the flag from
+a script that passes one.
+
 Nothing in `config.toml` changes shape.
 
 ## 0.98 to 0.99

@@ -979,8 +979,10 @@ pub(crate) enum McpAction {
     },
     /// Log in to a server
     ///
-    /// With neither flag, runs the OAuth authorization-code flow. With one, stores the secret read
-    /// from stdin and exits, which is also how an existing one is rotated.
+    /// With neither flag, runs the server's auth flow, OAuth where it has no auth block. A person
+    /// at a terminal is asked instead for the bearer token replacing a stored one, and which way
+    /// to log in where the server states neither. With a flag, stores the secret read from stdin
+    /// and exits, which is also how an existing one is rotated.
     Login {
         /// Server name
         name: String,
@@ -1375,15 +1377,6 @@ impl Cli {
         }
     }
 }
-/// Read a secret from stdin when its `--…-stdin` flag was passed, and return `None` when it was
-/// not.
-pub(crate) fn read_secret_from_stdin(
-    from_stdin: bool,
-    label: &str,
-) -> anyhow::Result<Option<String>> {
-    from_stdin.then(|| read_secret(label)).transpose()
-}
-
 /// Read from stdin the secret a `--…-stdin` flag said is on it.
 ///
 /// A terminal is a person, who is asked for the secret by `label` and types or pastes one line

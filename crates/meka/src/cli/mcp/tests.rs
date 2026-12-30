@@ -1,4 +1,4 @@
-use meka_runtime::installation::mcp::{server_config_to_table, store_secrets};
+use meka_runtime::installation::mcp::server_config_to_table;
 
 use super::*;
 
@@ -15,9 +15,8 @@ fn bare_add(name: &str, location: Option<&str>) -> AddArgs {
         env: Vec::new(),
         header: Vec::new(),
         auth: None,
-        auth_token: None,
+        on_stdin: None,
         client_id: None,
-        client_secret: None,
         signing_key: None,
         signing_algorithm: None,
         scope: Vec::new(),
@@ -107,7 +106,7 @@ fn resolve_rejects_header_on_stdio() {
 #[test]
 fn resolve_rejects_auth_token_with_auth_flag() {
     let mut args = bare_add("srv", Some("https://example.com"));
-    args.auth_token = Some("tok".to_string());
+    args.on_stdin = Some(McpSecretKind::Bearer);
     args.auth = Some(crate::cli::McpAuthKind::OAuth);
     let err = resolve_add_args(args).expect_err("mutually exclusive flags");
     assert!(format!("{err}").contains("cannot be combined"));
@@ -140,50 +139,26 @@ fn resolve_oauth_builds_empty_config_when_no_flags() {
     }
 }
 
+/// A flag of the OAuth family configures an `[auth]` block, so one given with no `--auth` is
+/// refused, beside a bearer token too: accepted there, it would be dropped without a word.
 #[test]
 fn resolve_rejects_oauth_flags_without_auth() {
-    let mut args = bare_add("srv", Some("https://example.com"));
-    args.client_id = Some("id".to_string());
-    let err = resolve_add_args(args).expect_err("orphan oauth flag");
-    assert!(format!("{err}").contains("OAuth-family flags"));
+    for on_stdin in [None, Some(McpSecretKind::Bearer)] {
+        let mut args = bare_add("srv", Some("https://example.com"));
+        args.client_id = Some("id".to_string());
+        args.on_stdin = on_stdin;
+        let err = resolve_add_args(args).expect_err("orphan oauth flag");
+        assert!(format!("{err}").contains("OAuth-family flags"), "{err}");
+    }
 }
 
 #[test]
 fn resolve_auth_token_works_alone() {
     let mut args = bare_add("srv", Some("https://example.com"));
-    args.auth_token = Some("bearer-xyz".to_string());
+    args.on_stdin = Some(McpSecretKind::Bearer);
     let resolved = resolve_add_args(args).expect("should resolve");
-    assert_eq!(resolved.auth_token.as_deref(), Some("bearer-xyz"));
+    assert_eq!(resolved.on_stdin, Some(McpSecretKind::Bearer));
     assert!(resolved.auth.is_none());
-}
-
-/// Neither secret reaches `config.toml`. `run_add` carries them to the store instead, and this
-/// is the function that would put them in the file if anything did.
-#[test]
-fn the_written_table_never_carries_a_secret() {
-    let mut args = bare_add("srv", Some("https://example.com"));
-    args.auth_token = Some("bearer-not-a-real-token".to_string());
-    let resolved = resolve_add_args(args).expect("should resolve");
-    let rendered = server_config_to_table(&resolved_to_server_config(&resolved)).to_string();
-    assert!(
-        !rendered.contains("bearer-not-a-real-token"),
-        "the bearer must not be written to config.toml, got:\n{rendered}"
-    );
-
-    let mut args = bare_add("srv", Some("https://example.com"));
-    args.auth = Some(crate::cli::McpAuthKind::OAuth);
-    args.client_secret = Some("cs-not-a-real-secret".to_string());
-    let resolved = resolve_add_args(args).expect("should resolve");
-    let rendered = server_config_to_table(&resolved_to_server_config(&resolved)).to_string();
-    assert!(
-        !rendered.contains("cs-not-a-real-secret"),
-        "the client secret must not be written to config.toml, got:\n{rendered}"
-    );
-    assert_eq!(
-        resolved.client_secret.as_deref(),
-        Some("cs-not-a-real-secret"),
-        "it must still reach run_add, or it would be silently dropped"
-    );
 }
 
 /// `--auth client_credentials` cannot authenticate without one, so `add` says so at add time
@@ -334,70 +309,80 @@ fn server_named(name: &str) -> McpServerConfig {
     resolved_to_server_config(&resolved)
 }
 
-/// The step between `add` deciding what the secrets are and the store holding them. If it
-/// writes nothing, `mcp add --auth-token-stdin` reports success and the server is
-/// unauthenticated, with the secret gone from stdin and from anywhere else.
-#[tokio::test]
-async fn add_carries_both_secrets_to_the_store_under_their_own_kinds() {
-    use meka_store::McpCredentialKind;
+/// What `meka mcp add` does about a login is decided by its flags and the probe together: a
+/// server that wants authorization is logged in to by the flow a flag or its challenge names,
+/// and only where neither names one is it left for a person to say. `--no-login` sets a login
+/// aside, and so does `--disabled`, since no login connects a disabled server.
+#[test]
+fn an_add_leaves_the_login_to_a_person_only_where_no_flag_or_challenge_names_one() {
+    use crate::cli::McpAuthKind;
 
-    let store = memory_token_store().await;
-    let mut args = bare_add("api", Some("https://example.test/mcp"));
-    args.auth = Some(crate::cli::McpAuthKind::OAuth);
-    args.client_secret = Some("cs-not-a-real-secret".to_string());
-    let resolved = resolve_add_args(args).expect("resolve");
-    store_secrets(
-        &resolved_to_server_config(&resolved),
-        &ServerSecrets {
-            auth_token: resolved.auth_token.clone(),
-            client_secret: resolved.client_secret.clone(),
-        },
-        &store,
-    )
-    .await
-    .expect("store");
-
-    assert_eq!(
-        store
-            .load_mcp_credentials("api", McpCredentialKind::ClientSecret)
-            .await
-            .expect("load")
-            .map(|stored| stored.secret)
-            .as_deref(),
-        Some("cs-not-a-real-secret")
-    );
-
-    let mut args = bare_add("bear", Some("https://example.test/mcp"));
-    args.auth_token = Some("bearer-not-a-real-token".to_string());
-    let resolved = resolve_add_args(args).expect("resolve");
-    store_secrets(
-        &resolved_to_server_config(&resolved),
-        &ServerSecrets {
-            auth_token: resolved.auth_token.clone(),
-            client_secret: resolved.client_secret.clone(),
-        },
-        &store,
-    )
-    .await
-    .expect("store");
-
-    assert_eq!(
-        store
-            .load_mcp_credentials("bear", McpCredentialKind::Bearer)
-            .await
-            .expect("load")
-            .map(|stored| stored.secret)
-            .as_deref(),
-        Some("bearer-not-a-real-token")
-    );
-    assert!(
-        store
-            .load_mcp_credentials("bear", McpCredentialKind::ClientSecret)
-            .await
-            .expect("load")
-            .is_none(),
-        "a bearer must not be filed as a client secret"
-    );
+    #[derive(Clone, Copy, Debug, Default)]
+    struct Flags {
+        auth: Option<McpAuthKind>,
+        no_login: bool,
+        disabled: bool,
+    }
+    let resolved = |flags: Flags| {
+        let mut args = bare_add("srv", Some("https://example.com"));
+        args.auth = flags.auth;
+        args.no_login = flags.no_login;
+        args.disabled = flags.disabled;
+        if flags.auth == Some(McpAuthKind::ClientCredentials) {
+            args.client_id = Some("id".to_string());
+            args.on_stdin = Some(McpSecretKind::ClientSecret);
+        }
+        resolve_add_args(args).expect("resolve")
+    };
+    let unadvertised = ProbeOutcome::AuthRequired {
+        advertises_oauth: false,
+    };
+    let advertised = ProbeOutcome::AuthRequired {
+        advertises_oauth: true,
+    };
+    let bare = Flags::default();
+    let oauth = Flags {
+        auth: Some(McpAuthKind::OAuth),
+        ..bare
+    };
+    let client_credentials = Flags {
+        auth: Some(McpAuthKind::ClientCredentials),
+        ..bare
+    };
+    let no_login = |flags: Flags| Flags {
+        no_login: true,
+        ..flags
+    };
+    let disabled = |flags: Flags| Flags {
+        disabled: true,
+        ..flags
+    };
+    for (flags, probe, expected) in [
+        (bare, &unadvertised, AddLogin::Unstated),
+        (bare, &advertised, AddLogin::Flow),
+        (oauth, &unadvertised, AddLogin::Flow),
+        (client_credentials, &unadvertised, AddLogin::Flow),
+        (no_login(bare), &unadvertised, AddLogin::Skipped),
+        (disabled(bare), &unadvertised, AddLogin::Skipped),
+        (disabled(bare), &advertised, AddLogin::Skipped),
+        (bare, &ProbeOutcome::Open, AddLogin::None),
+        (bare, &ProbeOutcome::Inconclusive, AddLogin::None),
+        (disabled(bare), &ProbeOutcome::Open, AddLogin::None),
+        (oauth, &ProbeOutcome::Open, AddLogin::Flow),
+        (
+            no_login(oauth),
+            &ProbeOutcome::Inconclusive,
+            AddLogin::Skipped,
+        ),
+        (disabled(oauth), &ProbeOutcome::Open, AddLogin::Skipped),
+        (client_credentials, &ProbeOutcome::Open, AddLogin::None),
+    ] {
+        assert_eq!(
+            login_after_add(&resolved(flags), probe),
+            expected,
+            "{flags:?}, {probe:?}"
+        );
+    }
 }
 
 /// `login` is refused for a server with a stored bearer **whichever branch it would take**.

@@ -345,6 +345,183 @@ fn server_named(name: &str) -> McpServerConfig {
     config
 }
 
+/// What an add refuses of an entry can be asked without adding it, by the kinds of the secrets
+/// it will come with: a name in use, a credential a removed server left under the name, a secret
+/// the entry cannot present or lacks, and a file whose `mcp` is not what an entry goes into.
+#[tokio::test]
+async fn what_an_add_refuses_can_be_asked_without_adding() {
+    use meka_store::McpCredentialKind::{Bearer, ClientSecret};
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let config =
+        "[[mcp.servers]]\nname = \"taken\"\ntransport = \"http\"\nurl = \"https://a.test/mcp\"\n";
+    std::fs::write(dir.path().join("config.toml"), config).expect("write config");
+    let directories = meka_base::paths::Directories::new(Some(dir.path().to_path_buf()), None);
+    let broken = tempfile::tempdir().expect("tempdir");
+    std::fs::write(broken.path().join("config.toml"), "mcp = 1\n").expect("write config");
+    let broken = meka_base::paths::Directories::new(Some(broken.path().to_path_buf()), None);
+    let store = memory_token_store().await;
+    store
+        .save_mcp_credentials("stale", Bearer, "b", "https://a.test/mcp")
+        .await
+        .expect("seed");
+    let mut flow = server_named("new");
+    flow.auth = Some(McpAuthConfig::OAuth {
+        client_id: None,
+        scopes: None,
+        redirect_port: None,
+    });
+    let mut client = server_named("new");
+    client.auth = Some(McpAuthConfig::ClientCredentials {
+        client_id: "id".to_string(),
+        scopes: None,
+    });
+    let asked = async |config: &McpServerConfig, kinds: &[McpCredentialKind]| {
+        refuse_an_entry_no_add_takes(config, kinds, &store, &directories)
+            .await
+            .map_err(|error| error.to_string())
+    };
+
+    let refused = asked(&server_named("taken"), &[Bearer])
+        .await
+        .expect_err("in use");
+    assert!(refused.contains("already exists"), "{refused}");
+    let refused = asked(&server_named("stale"), &[]).await.expect_err("left");
+    assert!(refused.contains("meka mcp remove stale"), "{refused}");
+    let refused = asked(&flow, &[Bearer]).await.expect_err("misplaced");
+    assert!(refused.contains("[auth]"), "{refused}");
+    let refused = asked(&client, &[]).await.expect_err("no secret");
+    assert!(refused.contains("no client secret"), "{refused}");
+    let refused = refuse_an_entry_no_add_takes(&server_named("new"), &[], &store, &broken)
+        .await
+        .expect_err("not a table");
+    assert!(refused.to_string().contains("not a table"), "{refused}");
+
+    assert_eq!(asked(&client, &[ClientSecret]).await, Ok(()));
+    assert_eq!(asked(&flow, &[ClientSecret]).await, Ok(()));
+    assert_eq!(asked(&server_named("new"), &[Bearer]).await, Ok(()));
+    assert_eq!(asked(&server_named("new"), &[]).await, Ok(()));
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("config.toml")).expect("read config"),
+        config
+    );
+    assert!(!store.has_mcp_credentials("new").await.expect("probe"));
+}
+
+/// A server states how it is logged in to: by the flow of its `[auth]` block, which a stdio
+/// server's login is left to as well, by the bearer stored for it where it has no block, or not
+/// at all. What the open ways would refuse comes in place of the answer: a `url` no bearer can
+/// be bound to, and a disabled server where a login is still to be chosen.
+#[tokio::test]
+async fn a_server_states_how_it_is_logged_in_to() {
+    use meka_store::McpCredentialKind::Bearer;
+
+    let mut flow = server_named("flow");
+    flow.auth = Some(McpAuthConfig::OAuth {
+        client_id: None,
+        scopes: None,
+        redirect_port: None,
+    });
+    let stdio: McpServerConfig =
+        toml::from_str("name = \"pg\"\ntransport = \"stdio\"\ncommand = \"pg-mcp\"\n")
+            .expect("the fixture parses");
+    let mut off = server_named("off");
+    off.disabled = Some(true);
+    let mut off_held = server_named("off_held");
+    off_held.disabled = Some(true);
+    let mut lost = server_named("lost");
+    lost.url = Some("https://${MEKA_TEST_HOST_NO_ENVIRONMENT_SETS}/mcp".to_string());
+    let servers = [
+        server_named("bare"),
+        server_named("held"),
+        flow,
+        stdio,
+        off,
+        off_held,
+        lost,
+    ];
+    let store = memory_token_store().await;
+    for name in ["held", "flow", "off_held"] {
+        store
+            .save_mcp_credentials(name, Bearer, "b", "https://example.test/mcp")
+            .await
+            .expect("seed");
+    }
+    let stated = async |name: &str| {
+        stated_login(&servers, &store, name)
+            .await
+            .map_err(|error| error.to_string())
+    };
+
+    assert_eq!(stated("bare").await, Ok(StatedLogin::Unstated));
+    assert_eq!(stated("held").await, Ok(StatedLogin::Bearer));
+    assert_eq!(stated("flow").await, Ok(StatedLogin::Flow));
+    assert_eq!(stated("pg").await, Ok(StatedLogin::Flow));
+    assert_eq!(stated("off_held").await, Ok(StatedLogin::Bearer));
+    let refused = stated("off").await.expect_err("disabled");
+    assert!(refused.contains("is disabled"), "{refused}");
+    let refused = stated("lost").await.expect_err("unresolved");
+    assert!(
+        refused.contains("MEKA_TEST_HOST_NO_ENVIRONMENT_SETS"),
+        "{refused}"
+    );
+    let refused = stated("absent").await.expect_err("unknown");
+    assert!(refused.contains("absent"), "{refused}");
+}
+
+/// The step between an add deciding what the secrets are and the store holding them. If it
+/// writes nothing, `mcp add --auth-token-stdin` reports success and the server is
+/// unauthenticated, with the secret gone from stdin and from anywhere else.
+#[tokio::test]
+async fn an_add_carries_each_secret_to_the_store_under_its_own_kind() {
+    use meka_store::McpCredentialKind;
+
+    let store = memory_token_store().await;
+    store_secrets(
+        &server_named("api"),
+        &ServerSecrets {
+            auth_token: None,
+            client_secret: Some("cs-not-a-real-secret".to_string()),
+        },
+        &store,
+    )
+    .await
+    .expect("store");
+    store_secrets(
+        &server_named("bear"),
+        &ServerSecrets {
+            auth_token: Some("bearer-not-a-real-token".to_string()),
+            client_secret: None,
+        },
+        &store,
+    )
+    .await
+    .expect("store");
+
+    let stored = async |name: &str, kind| {
+        store
+            .load_mcp_credentials(name, kind)
+            .await
+            .expect("load")
+            .map(|stored| stored.secret)
+    };
+    assert_eq!(
+        stored("api", McpCredentialKind::ClientSecret)
+            .await
+            .as_deref(),
+        Some("cs-not-a-real-secret")
+    );
+    assert_eq!(
+        stored("bear", McpCredentialKind::Bearer).await.as_deref(),
+        Some("bearer-not-a-real-token")
+    );
+    assert_eq!(
+        stored("bear", McpCredentialKind::ClientSecret).await,
+        None,
+        "a bearer must not be filed as a client secret"
+    );
+}
+
 /// `meka mcp login --auth-token-stdin` is the second door onto the state `mcp add` refuses, so
 /// it applies the same rules. A bearer stored on a server with an `[auth]` block would never be
 /// sent: the flow's own `Authorization` header wins, and the user would be left with a secret

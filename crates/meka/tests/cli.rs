@@ -536,6 +536,23 @@ fn mcp_add_no_login_prints_skip_hint_when_probe_says_auth_required() {
     );
 }
 
+/// `meka mcp add --disabled` adds a server that wants authorization without logging in to it:
+/// no login connects a disabled server, so one run here could only fail and take the entry back
+/// out.
+#[test]
+fn mcp_add_disabled_runs_no_login() {
+    let install = Install::new();
+    let url = spawn_auth_required_mcp();
+    let output = run_isolated(&install, &["mcp", "add", "later", &url, "--disabled"]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    let written = std::fs::read_to_string(install.config_dir().join("config.toml")).expect("read");
+    assert!(
+        written.contains("name = \"later\"") && written.contains("disabled = true"),
+        "{written}"
+    );
+}
+
 /// A key an MCP server's `url` takes from the environment, which `config.toml` expands there so
 /// the file never holds it, stays out of the log when `meka mcp add`'s probe cannot reach the
 /// server: what the probe says of its failure names the server and no URL's query.
@@ -766,6 +783,145 @@ fn mcp_add_oauth_writes_auth_block() {
     assert!(contents.contains("type = \"oauth\""), "{}", contents);
     assert!(contents.contains("read"), "{}", contents);
     assert!(contents.contains("write"), "{}", contents);
+}
+
+/// Meka run with `secret` piped to it and the pipe closed after, as a `--…-stdin` flag reads one.
+fn run_with_piped_secret(install: &Install, args: &[&str], secret: &str) -> std::process::Output {
+    use std::io::Write as _;
+
+    let mut child = install
+        .meka(args)
+        .env("MEKA_MOCK_PROVIDER", "0")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("spawn Meka");
+    child
+        .stdin
+        .take()
+        .expect("stdin")
+        .write_all(format!("{secret}\n").as_bytes())
+        .expect("write the secret");
+    child.wait_with_output().expect("Meka")
+}
+
+/// A secret piped to `meka mcp add` under its `--…-stdin` flag is stored for the server it adds,
+/// under the kind the flag names. A bearer token needs no login; a client secret is the input of
+/// one, which `--no-login` leaves for later.
+#[test]
+fn mcp_add_stores_the_secret_piped_to_it_under_its_own_kind() {
+    let install = Install::new();
+    for (name, flags, kind) in [
+        ("bear", &["--auth-token-stdin"][..], "bearer token"),
+        (
+            "conf",
+            &["--auth", "oauth", "--client-secret-stdin", "--no-login"],
+            "client secret",
+        ),
+    ] {
+        let args = [&["mcp", "add", name, "http://127.0.0.1:9/mcp"], flags].concat();
+        let added = run_with_piped_secret(&install, &args, "piped-secret");
+        let stderr = String::from_utf8_lossy(&added.stderr);
+        assert!(added.status.success(), "{args:?}: {stderr}");
+        assert_eq!(support::mcp_credentials(&install, name), [kind], "{args:?}");
+    }
+    let written = std::fs::read_to_string(install.config_dir().join("config.toml")).expect("read");
+    assert!(!written.contains("piped-secret"), "{written}");
+}
+
+/// A secret `meka mcp login` or `meka mcp add` would refuse is refused ahead of the read: the
+/// command ends with its stdin still open and nothing written to it, where one that read first
+/// would wait on the pipe for a secret it has no use for.
+#[test]
+fn an_mcp_secret_is_refused_before_stdin_is_read() {
+    let install = Install::new();
+    install.write_config(
+        "[[mcp.servers]]\nname = \"flow\"\ntransport = \"http\"\nurl = \
+         \"http://127.0.0.1:9/mcp\"\n\n[mcp.servers.auth]\ntype = \"oauth\"\n",
+    );
+    for (args, refusal) in [
+        (
+            &["mcp", "login", "flow", "--auth-token-stdin"][..],
+            "authenticates through its `[auth]` block",
+        ),
+        (
+            &["mcp", "login", "absent", "--auth-token-stdin"],
+            "no MCP server named 'absent'",
+        ),
+        (
+            &[
+                "mcp",
+                "add",
+                "flow",
+                "http://127.0.0.1:9/mcp",
+                "--auth-token-stdin",
+            ],
+            "server 'flow' already exists",
+        ),
+    ] {
+        let mut child = install
+            .meka(args)
+            .env("MEKA_MOCK_PROVIDER", "0")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .expect("spawn Meka");
+        // Held open and never written to, until the child has ended on its own.
+        let held = child.stdin.take().expect("stdin");
+        let mut status = None;
+        support::wait_until(
+            "the refusal, with stdin still open",
+            std::time::Duration::from_secs(60),
+            || {
+                status = child.try_wait().expect("poll the child");
+                status.is_some()
+            },
+        );
+        drop(held);
+        let output = child.wait_with_output().expect("Meka");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!status.expect("ended").success(), "{args:?}: {stderr}");
+        assert!(stderr.contains(refusal), "{args:?}: {stderr}");
+    }
+    assert!(support::mcp_credentials(&install, "flow").is_empty());
+}
+
+/// With no flag and nobody at a terminal, `meka mcp login` asks nothing: a server with a stored
+/// bearer is refused with the command that drops it, and one that states no way to log in is
+/// taken through OAuth.
+#[test]
+fn mcp_login_with_no_flag_asks_nobody_where_stdin_is_not_a_terminal() {
+    let install = Install::new();
+    install.write_config(
+        "[[mcp.servers]]\nname = \"held\"\ntransport = \"http\"\nurl = \
+         \"http://127.0.0.1:9/mcp\"\n\n[[mcp.servers]]\nname = \"bare\"\ntransport = \
+         \"http\"\nurl = \"http://127.0.0.1:9/mcp\"\n",
+    );
+    let stored = run_with_piped_secret(
+        &install,
+        &["mcp", "login", "held", "--auth-token-stdin"],
+        "piped-secret",
+    );
+    assert!(
+        stored.status.success(),
+        "{}",
+        String::from_utf8_lossy(&stored.stderr)
+    );
+
+    let refused = run_isolated(&install, &["mcp", "login", "held"]);
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(!refused.status.success(), "{stderr}");
+    assert!(stderr.contains("`meka mcp logout held`"), "{stderr}");
+    assert!(!stderr.contains("Enter your"), "{stderr}");
+
+    let flow = run_isolated(&install, &["-v", "mcp", "login", "bare"]);
+    let stderr = String::from_utf8_lossy(&flow.stderr);
+    assert!(!flow.status.success(), "{stderr}");
+    assert!(stderr.contains("assuming OAuth"), "{stderr}");
+    assert!(!stderr.contains("Log in with:"), "{stderr}");
+    assert!(support::mcp_credentials(&install, "bare").is_empty());
 }
 
 /// `meka skill remove` must wait on the store lock, like every other skill door.

@@ -28,7 +28,7 @@ Manage configured servers without editing `config.toml` by hand:
 | `meka mcp enable <name>` | Clear the `disabled` flag, so the server connects on the next start. |
 | `meka mcp reconnect <name>` | Smoke-test a connect; exits non-zero with the error when it fails. |
 | `meka mcp tools <name> [--format json]` | Connect and list every advertised tool with its resolved permission, the chain step that decided it, and whether the current config allows it. Useful for populating `--allow-tool`, `--disable-tool`, or `--tool-permission` overrides without leaving the CLI. Under `json`, the object `GET /v1/mcp/{name}/tools` answers with (`server`, `tools[]` of `raw_name`, `description`, `required_permission`, `permission_source`, `allowed`, `loading`) plus `read_only_hint_declined`. |
-| `meka mcp login <name>` | Drive interactive OAuth. If the server has no `[auth]` block and uses HTTP, assumes `type = "oauth"` and persists the block on success. With `--auth-token-stdin` or `--client-secret-stdin`, stores that secret and exits instead, which is also how you rotate one. A pasted callback the flow cannot read, or one carrying another login's state, is refused and asked for again. |
+| `meka mcp login <name>` | Log in the way the server states. An `[auth]` block's flow is run, interactive OAuth for `type = "oauth"`. An HTTP server with no block is asked about at a terminal: for the bearer token that replaces the one it has stored, or, with none stored, whether to log in with OAuth or a bearer token. OAuth assumes `type = "oauth"` and persists the block on success, and is what runs where stdin is not a terminal. With `--auth-token-stdin` or `--client-secret-stdin`, stores that secret and exits instead, which is also how you rotate one. A pasted callback the flow cannot read, or one carrying another login's state, is refused and asked for again. |
 | `meka mcp logout <name>` | Clear every stored credential for the server, then call the provider's `revocation_endpoint` (RFC 7009) for the OAuth tokens it held, best-effort. |
 
 ### Credentials
@@ -48,6 +48,19 @@ Piped or redirected, the whole stream is the secret. Where stdin is a terminal, 
 $ meka mcp login notion --auth-token-stdin
 Enter your bearer token:
 ```
+
+At a terminal a bearer token needs no flag. `meka mcp login <name>` asks for the token of a server that has one stored, and asks how to log in to one whose entry states nothing; `meka mcp add` asks the same of a server that wants authorization without saying how (see [the probe](#example-notion)):
+
+```console
+$ meka mcp login api
+Log in with:
+  1. OAuth
+  2. Bearer token
+> 2
+Enter your bearer token:
+```
+
+A stored bearer is what such a server presents, so to move it to OAuth, clear the bearer with `meka mcp logout <name>` first. A secret the server cannot present, such as a bearer for a server with an `[auth]` block, is refused before it is asked for or read.
 
 A confidential OAuth client holds two at once: the long-lived client secret it authenticates with, and the refreshable bundle it obtained. Store the secret first, then run `meka mcp login <name>` to complete the flow. Refreshing the bundle leaves the client secret alone.
 
@@ -73,9 +86,9 @@ A credential is used only for the server it was given for: the OAuth tokens a lo
 | `--eager-load-tool <TOOL>` | Raw tool name to eager-load (repeatable). Listed tools skip the `tool_load` round-trip and ship in the cacheable tools-array prefix from turn 1. |
 | `--deferral <MODE>` | Persist `deferral`: `deferred`, `eager` or `hidden`. Omitted, the server inherits `[mcp].deferral`. |
 | `--tool-permission <TOOL=LEVEL>` | Per-tool permission override (repeatable). `LEVEL` is `none`, `read`, `workspace` or `unrestricted`. |
-| `--no-login` | Skip the auto-login an HTTP server's probe would otherwise start; run `meka mcp login <name>` later. |
+| `--no-login` | Skip the login an HTTP server's probe would otherwise start, and the question about it; run `meka mcp login <name>` later. |
 | `--required` | Persist `required = true`, so a turn is refused while this server is not connected. Omitted, the server inherits `[mcp].default_required` and is optional by default. |
-| `--disabled` | Persist `disabled = true`, so the server is skipped entirely at startup. Re-enable with `meka mcp enable <name>`. |
+| `--disabled` | Persist `disabled = true`, so the server is skipped entirely at startup, and run no login for it. Re-enable with `meka mcp enable <name>`. |
 
 ### Example: Notion
 
@@ -84,8 +97,8 @@ succeeds silently and the exit code carries the result. Timestamps and targets a
 
 ```console
 $ meka -v mcp add notion https://mcp.notion.com/mcp
-added 'notion' to ~/.config/meka/config.toml
 probe: 'notion' requires OAuth
+added 'notion' to ~/.config/meka/config.toml
 running OAuth authorization for 'notion' (use --no-login to skip)
 no [auth] block for 'notion'; assuming OAuth authorization_code
 …
@@ -97,17 +110,21 @@ authorized 'notion'
 1. **Probe**: issues an unauthenticated `GET` (3 s timeout, redirects off) and classifies the response per the MCP authorization spec + RFC 6750 + RFC 9728:
 
    - `2xx` → server is open, no login needed.
-   - `401` / `403` with `WWW-Authenticate: Bearer …` → OAuth required. The `resource_metadata="…"` attribute (RFC 9728) is captured at DEBUG.
+   - `401` / `403` with `WWW-Authenticate: Bearer …` → authorization required. A challenge that carries the `resource_metadata="…"` attribute (RFC 9728) states that the server takes OAuth; the attribute is captured at DEBUG.
    - Any other status → couldn't infer, prints the status code.
    - Network failure → prints the error.
 
-2. **Auto-login**: if the probe says OAuth is required (or `--auth oauth` was explicitly set), the OAuth authorization_code flow runs immediately as though the user had chained `meka mcp login <name>` themselves. The synthesized `[auth] = oauth` block is written back to `config.toml` on success.
+2. **Question**: if the probe says authorization is required and nothing says how (no `--auth`, and a challenge with no `resource_metadata`), a person at a terminal is asked whether to log in with OAuth or a bearer token, and a bearer token is asked for and stored with the entry. Where stdin is not a terminal nothing is asked and OAuth is assumed.
 
-3. **Rollback on failure**: if the OAuth flow errors out, the entry we just wrote is purged from `config.toml` (alongside any partial credentials), leaving the user's config clean. The command exits non-zero.
+3. **Write**: the entry is written to `config.toml` only now, so a refusal or Ctrl-C up to here leaves nothing behind.
 
-4. **`--no-login`**: skips step 2. The entry is still persisted and the probe's hint is still printed; run `meka mcp login <name>` when ready. Useful for scripted setup or when you expect to edit `[auth]` by hand.
+4. **Auto-login**: if the probe says authorization is required and no bearer token was given (or `--auth oauth` was explicitly set), the OAuth authorization_code flow runs immediately as though the user had chained `meka mcp login <name>` themselves. The synthesized `[auth] = oauth` block is written back to `config.toml` on success.
 
-The probe and the auto-login only run for HTTP servers, and only when the user didn't provide `--auth-token-stdin` (static bearer) or `--auth` (other than `oauth`). Stdio servers skip both.
+5. **Rollback on failure**: if the OAuth flow errors out or is interrupted, the entry just written is purged from `config.toml` (alongside any partial credentials), leaving the user's config clean. The command exits non-zero.
+
+6. **`--no-login`**: skips steps 2 and 4. The entry is still persisted and the probe's hint is still printed; run `meka mcp login <name>` when ready. Useful for scripted setup or when you expect to edit `[auth]` by hand. `--disabled` skips them too, since no login connects a disabled server.
+
+The probe and the auto-login only run for an HTTP server that was not given its bearer token with `--auth-token-stdin`; under `--auth client_credentials` or `client_credentials_jwt` the login is that block's own flow. Stdio servers skip both.
 
 The authorization URL comes from the server's own metadata, and a login whose URL is not an `http` or `https` URL is refused before it is shown anywhere.
 

@@ -172,6 +172,26 @@ pub(crate) fn wait_for_file_command(file: &str) -> String {
     }
 }
 
+/// The kinds of credential `meka mcp get` reports stored for server `name` and presented to it.
+pub(crate) fn mcp_credentials(install: &Install, name: &str) -> Vec<String> {
+    let shown = install
+        .meka(&["mcp", "get", name, "--format", "json"])
+        .output()
+        .expect("show the server");
+    assert!(
+        shown.status.success(),
+        "{}",
+        String::from_utf8_lossy(&shown.stderr)
+    );
+    let shown: serde_json::Value = serde_json::from_slice(&shown.stdout).expect("a server");
+    shown["credentials"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|kind| kind.as_str().expect("a kind").to_string())
+        .collect()
+}
+
 /// Wait until `check` holds, or give up. Polling rather than sleeping a fixed span: these tests
 /// wait on another process reaching a state, and the only constant that is reliably long enough on
 /// a loaded machine is one that makes the suite slow for everybody.

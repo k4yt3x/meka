@@ -623,7 +623,7 @@ fn prompt_sign_in() -> anyhow::Result<SignIn> {
 }
 
 /// A numbered menu under `title`, asked until a line names one of `options` by its number.
-fn prompt_choice<T: Copy>(title: &str, options: &[(T, String)]) -> anyhow::Result<T> {
+pub(super) fn prompt_choice<T: Copy>(title: &str, options: &[(T, String)]) -> anyhow::Result<T> {
     meka_base::streams::write_stderr_line(title);
     for (index, (_, label)) in options.iter().enumerate() {
         meka_base::streams::write_stderr_line(format!("  {}. {label}", index + 1));

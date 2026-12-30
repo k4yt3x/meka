@@ -6453,16 +6453,7 @@ fn a_secret_read_from_a_terminal_is_one_line_asked_for_and_not_echoed() {
         );
     }
     assert!(is_authenticated(&install, "work"));
-    let server = install
-        .meka(&["mcp", "get", "api", "--format", "json"])
-        .output()
-        .expect("show the server");
-    let server: serde_json::Value = serde_json::from_slice(&server.stdout).expect("a server");
-    assert_eq!(
-        server["credentials"],
-        serde_json::json!(["bearer token"]),
-        "{server}"
-    );
+    assert_eq!(support::mcp_credentials(&install, "api"), ["bearer token"]);
 }
 
 /// A `claude-subscription` account signs in two ways, so a person at the terminal is asked
@@ -6497,4 +6488,110 @@ fn a_person_is_asked_how_a_claude_account_signs_in() {
         "{:#?}",
         run.left
     );
+}
+
+/// An MCP server that states no way to log in is one a person at the terminal is asked about.
+/// The bearer token they choose is asked for and stored, and from then on the server states it:
+/// the next login asks for the token that replaces it and nothing else. OAuth, chosen, runs the
+/// flow and asks for no token.
+#[test]
+fn a_person_is_asked_how_an_mcp_server_is_logged_in_to() {
+    let install = Install::new();
+    install.write_config(
+        "[[mcp.servers]]\nname = \"api\"\ntransport = \"http\"\nurl = \"http://127.0.0.1:9/mcp\"\n\n\
+         [[mcp.servers]]\nname = \"other\"\ntransport = \"http\"\nurl = \
+         \"http://127.0.0.1:9/mcp\"\n",
+    );
+    const MENU: &str = "2. Bearer token";
+    const ASKED: &str = "Enter your bearer token:";
+
+    let run = drive_command(&install, &["mcp", "login", "api"], &[
+        &format!("{AWAITED}{MENU}{AWAITED}2"),
+        &format!("{AWAITED}{ASKED}{AWAITED}TYPED_SECRET"),
+    ]);
+    assert_eq!(run.exit, Some(0), "{:#?}", run.left);
+    assert!(
+        run.left.concat().contains("Log in with:"),
+        "{:#?}",
+        run.left
+    );
+    assert!(
+        !String::from_utf8_lossy(&run.output).contains("TYPED_SECRET"),
+        "{:#?}",
+        run.left
+    );
+    assert_eq!(support::mcp_credentials(&install, "api"), ["bearer token"]);
+
+    let run = drive_command(&install, &["mcp", "login", "api"], &[&format!(
+        "{AWAITED}{ASKED}{AWAITED}ANOTHER_SECRET"
+    )]);
+    assert_eq!(run.exit, Some(0), "{:#?}", run.left);
+    assert!(
+        !run.left.concat().contains("Log in with:"),
+        "{:#?}",
+        run.left
+    );
+    assert_eq!(support::mcp_credentials(&install, "api"), ["bearer token"]);
+
+    // Nothing answers at the server's address, which the flow is the one to find out.
+    let run = drive_command(&install, &["mcp", "login", "other"], &[&format!(
+        "{AWAITED}{MENU}{AWAITED}1"
+    )]);
+    let said = String::from_utf8_lossy(&run.output);
+    assert_eq!(run.exit, Some(1), "{:#?}", run.left);
+    assert!(said.contains("OAuth authorization"), "{:#?}", run.left);
+    assert!(!said.contains(ASKED), "{:#?}", run.left);
+    assert!(support::mcp_credentials(&install, "other").is_empty());
+}
+
+/// `meka mcp add` asks a person how to log in to a server that wants authorization and whose
+/// challenge names no OAuth metadata, ahead of writing anything: the bearer token they choose is
+/// stored with the entry, and an interrupt at the question leaves no entry. A challenge that
+/// names the metadata is the server stating OAuth: nothing is asked and the flow runs.
+#[test]
+fn an_add_asks_how_to_log_in_where_the_server_s_challenge_does_not_say() {
+    let install = Install::new();
+    let challenged = |challenge: &'static str| {
+        let port = support::spawn_http_listener(move |_request| {
+            format!(
+                "HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: {challenge}\r\nContent-Length: \
+                 0\r\n\r\n"
+            )
+        });
+        format!("http://127.0.0.1:{port}/mcp")
+    };
+    let written =
+        || std::fs::read_to_string(install.config_dir().join("config.toml")).unwrap_or_default();
+    const MENU: &str = "2. Bearer token";
+
+    let url = challenged("Bearer realm=\"mcp\"");
+    let run = drive_command(&install, &["mcp", "add", "left", &url], &[&format!(
+        "{AWAITED}{MENU}{AWAITED}\u{3}"
+    )]);
+    assert_ne!(run.exit, Some(0), "{:#?}", run.left);
+    assert!(!written().contains("left"), "{}", written());
+
+    let run = drive_command(&install, &["mcp", "add", "api", &url], &[
+        &format!("{AWAITED}{MENU}{AWAITED}2"),
+        &format!("{AWAITED}Enter your bearer token:{AWAITED}TYPED_SECRET"),
+    ]);
+    assert_eq!(run.exit, Some(0), "{:#?}", run.left);
+    assert!(
+        !String::from_utf8_lossy(&run.output).contains("TYPED_SECRET"),
+        "{:#?}",
+        run.left
+    );
+    assert_eq!(support::mcp_credentials(&install, "api"), ["bearer token"]);
+    assert!(
+        written().contains(&url) && !written().contains("auth"),
+        "{}",
+        written()
+    );
+
+    // Nothing answers where the metadata is said to be, which the flow is the one to find out.
+    let url = challenged("Bearer realm=\"mcp\", resource_metadata=\"http://127.0.0.1:9/meta\"");
+    let run = drive_command(&install, &["mcp", "add", "stated", &url], &[]);
+    let said = String::from_utf8_lossy(&run.output);
+    assert!(said.contains("OAuth authorization"), "{:#?}", run.left);
+    assert!(!said.contains("Log in with:"), "{:#?}", run.left);
 }

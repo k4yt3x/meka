@@ -12,14 +12,15 @@ use meka_runtime::{
     installation::{
         Patch,
         mcp::{
-            PROBE_CONNECT_TIMEOUT, ServerChanges, ServerSecrets, add_server, connect_alone,
-            edit_server, login_server, logout_server, remove_server, require_server, roll_back,
-            server_detail, store_server_secret, usage_err,
+            PROBE_CONNECT_TIMEOUT, ServerChanges, ServerSecrets, StatedLogin, add_server,
+            connect_alone, edit_server, login_server, logout_server, refuse_an_entry_no_add_takes,
+            remove_server, require_secret_endpoint, require_server, roll_back, server_detail,
+            stated_login, store_server_secret, usage_err,
         },
     },
     view::{McpServerView, McpToolView, McpToolsResponse},
 };
-use meka_store::{Store, TokenStore};
+use meka_store::{McpCredentialKind, Store, TokenStore};
 
 use super::TerminalLogin;
 
@@ -459,16 +460,16 @@ pub(crate) struct AddArgs {
     /// Raw `KEY=VALUE` entries from the CLI.
     pub(crate) header: Vec<String>,
     pub(crate) auth: Option<crate::cli::McpAuthKind>,
-    pub(crate) auth_token: Option<String>,
+    /// The secret a flag says is on stdin.
+    pub(crate) on_stdin: Option<McpSecretKind>,
     pub(crate) client_id: Option<String>,
-    pub(crate) client_secret: Option<String>,
     pub(crate) signing_key: Option<String>,
     pub(crate) signing_algorithm: Option<String>,
     pub(crate) scope: Vec<String>,
     pub(crate) redirect_port: Option<u16>,
     pub(crate) permission: Option<String>,
-    /// Skip the auto-login that runs when the probe reports auth-required or when `--auth oauth`
-    /// was explicitly set.
+    /// Skip the login that runs when the probe reports auth-required or when `--auth oauth` was
+    /// explicitly set, and the question a person is asked about it.
     pub(crate) no_login: bool,
     /// Raw tool names to allow-list (only these register).
     pub(crate) allow_tool: Vec<String>,
@@ -506,11 +507,9 @@ struct ResolvedAddArgs {
     url: Option<String>,
     /// Present iff `transport == Http` and `--header` was given.
     headers: Vec<(String, String)>,
-    /// Secrets travel beside the config entry rather than in it, and [`run_add`] writes them to
-    /// the store once the entry that names them is on disk. Neither ever reaches
-    /// [`server_config_to_table`](meka_runtime::installation::mcp::server_config_to_table).
-    auth_token: Option<String>,
-    client_secret: Option<String>,
+    /// The secret a flag says is on stdin, which [`run_add`] reads once nothing refuses the
+    /// entry and hands to the store beside it.
+    on_stdin: Option<McpSecretKind>,
     auth: Option<McpAuthConfig>,
     permission: Option<meka_base::permission::Permission>,
     allowed_tools: Option<Vec<String>>,
@@ -525,138 +524,207 @@ struct ResolvedAddArgs {
 
 /// Run `meka mcp add …`.
 ///
-/// Persists the server into `config.toml`, then for an HTTP server probes the endpoint (RFC 6750 /
-/// RFC 9728) and, when auth is required or `--auth oauth` was passed and `--no-login` was not, runs
-/// the OAuth flow at once. A failed flow purges the entry just written and exits non-zero.
+/// Everything that can refuse the entry or ask a person runs ahead of the write: the flags, the
+/// add's own refusals, the secret a flag says is on stdin, and for an HTTP server the probe of its
+/// endpoint (RFC 6750 / RFC 9728) with the question it can raise. The entry is then written into
+/// `config.toml` with its secret, and the login the probe or `--auth oauth` calls for runs at once
+/// unless `--no-login` was passed. A failed flow purges the entry just written and exits non-zero.
 pub(crate) async fn run_add(
     args: AddArgs,
     overlay: &meka_base::config::McpOverlay,
     token_store: &TokenStore,
     directories: &meka_base::paths::Directories,
-) -> Result<()> {
+) -> anyhow::Result<()> {
     let resolved = resolve_add_args(args)?;
     let config = resolved_to_server_config(&resolved);
-    let secrets = ServerSecrets {
-        auth_token: resolved.auth_token.clone(),
-        client_secret: resolved.client_secret.clone(),
+    // The add's own refusals, ahead of the read: a secret is not asked of a person, nor taken off
+    // a pipe, for an entry the add then refuses.
+    let on_stdin: Vec<McpCredentialKind> = resolved.on_stdin.map(Into::into).into_iter().collect();
+    refuse_an_entry_no_add_takes(&config, &on_stdin, token_store, directories).await?;
+    let mut secrets = ServerSecrets::default();
+    match resolved.on_stdin {
+        Some(kind @ McpSecretKind::Bearer) => {
+            secrets.auth_token = Some(crate::cli::read_secret(kind.label())?);
+        }
+        Some(kind @ McpSecretKind::ClientSecret) => {
+            secrets.client_secret = Some(crate::cli::read_secret(kind.label())?);
+        }
+        None => {}
+    }
+
+    let login = match probe_endpoint(&resolved).await {
+        Some(probe) => login_after_add(&resolved, &probe),
+        None => AddLogin::None,
     };
+    // Asked ahead of the write, where an interrupt has nothing to take back, and after what the
+    // add refuses of an entry that comes with a bearer, the answer the question may get.
+    let mut bearer_asked = false;
+    if login == AddLogin::Unstated && crate::cli::stdin_is_terminal() {
+        let kind = McpSecretKind::Bearer;
+        refuse_an_entry_no_add_takes(&config, &[kind.into()], token_store, directories).await?;
+        if prompt_log_in()? == LogIn::Bearer {
+            secrets.auth_token = Some(super::account::prompt_secret(kind.label())?);
+            bearer_asked = true;
+        }
+    }
+
+    // Listened for from here: ahead of the write, so no interrupt after it is lost, and after the
+    // last question, since a prompt blocks its thread in a read this could not end. The first poll
+    // installs the handler.
+    let mut interrupted = std::pin::pin!(tokio::signal::ctrl_c());
+    tokio::select! {
+        biased;
+        listening = &mut interrupted => {
+            return Err(match listening {
+                Ok(()) => MekaError::Interrupted,
+                Err(error) => MekaError::io(format!("failed to listen for an interrupt: {error}")),
+            }
+            .into());
+        }
+        () = std::future::ready(()) => {}
+    }
     add_server(&config, &secrets, token_store, directories).await?;
 
-    // Stdio has no auth surface, and an HTTP server with a static bearer needs no login either;
-    // everything else gets the probe. These short-circuits return before the Ctrl-C protection
-    // below is needed.
-    if resolved.transport != McpTransport::Http {
-        return Ok(());
-    }
-    if resolved.auth_token.is_some() {
-        return Ok(());
-    }
-    if resolved.url.is_none() {
-        return Ok(());
-    }
-
-    // From here on, anything that goes wrong (natural failure, timeout, Ctrl-C) should leave
-    // config.toml in the "never added" state. Race the probe + auto-login block against SIGINT so
-    // an interrupted user ends up in exactly the same place as a clean `mcp remove`.
+    // From here on, anything that goes wrong (a failed login, a timeout, Ctrl-C) leaves
+    // config.toml in the "never added" state, where a clean `mcp remove` would.
+    let name = resolved.name.as_str();
+    let logged_in = async {
+        match login {
+            AddLogin::None => Ok(()),
+            AddLogin::Skipped => {
+                let flag = if resolved.no_login {
+                    "--no-login"
+                } else {
+                    "--disabled"
+                };
+                tracing::info!(
+                    "skipping auto-login ({flag}); run `meka mcp login {name}` when ready"
+                );
+                Ok(())
+            }
+            AddLogin::Unstated if bearer_asked => Ok(()),
+            AddLogin::Flow | AddLogin::Unstated => {
+                tracing::info!("running OAuth authorization for '{name}' (use --no-login to skip)");
+                // The entry just written, without a round trip through disk.
+                login_server(
+                    std::slice::from_ref(&config),
+                    overlay,
+                    token_store,
+                    name,
+                    Arc::new(TerminalLogin),
+                    directories,
+                )
+                .await
+            }
+        }
+    };
     let result: Result<()> = tokio::select! {
         biased;
-        _ = tokio::signal::ctrl_c() => Err(MekaError::Interrupted),
-        r = probe_then_login(&resolved, overlay, token_store, directories) => r,
+        _ = &mut interrupted => Err(MekaError::Interrupted),
+        result = logged_in => result,
     };
-
-    if let Err(error) = result {
-        match &error {
-            MekaError::Interrupted => {
-                tracing::warn!("interrupted; rolling back '{name}'", name = resolved.name);
-            }
-            other => tracing::warn!(
-                "authorization failed for '{name}': {other}; rolling back the config entry",
-                name = resolved.name
-            ),
-        }
-        return Err(roll_back(&resolved.name, token_store, error, directories).await);
+    let Err(error) = result else {
+        return Ok(());
+    };
+    match &error {
+        MekaError::Interrupted => tracing::warn!("interrupted; rolling back '{name}'"),
+        other => tracing::warn!(
+            "authorization failed for '{name}': {other}; rolling back the config entry"
+        ),
     }
-
-    Ok(())
+    Err(roll_back(name, token_store, error, directories)
+        .await
+        .into())
 }
 
-/// The "everything that can fail post-persist" block: probe, decide whether to auto-login, and run
-/// the OAuth flow when warranted. Extracted so [`run_add`] can race it against a SIGINT handler and
-/// roll back on either error path from one place.
-async fn probe_then_login(
-    resolved: &ResolvedAddArgs,
-    overlay: &meka_base::config::McpOverlay,
-    token_store: &TokenStore,
-    directories: &meka_base::paths::Directories,
-) -> Result<()> {
-    // The caller has already established HTTP transport, no `auth_token` and a URL; an absent URL
-    // here is a bug in that caller, reported rather than panicked on so the rollback still runs.
-    let Some(url) = resolved.url.as_deref() else {
-        return Err(MekaError::Internal(format!(
-            "probe_then_login for '{}' was reached without a URL",
-            resolved.name
-        )));
-    };
+/// What `meka mcp add` does about a login, by its flags and what the probe found.
+#[derive(Debug, PartialEq, Eq)]
+enum AddLogin {
+    /// Nothing calls for one.
+    None,
+    /// One is called for, and `--no-login` set it aside, or `--disabled` did: no login connects
+    /// a disabled server.
+    Skipped,
+    /// The flow the entry states, or OAuth where the server's challenge advertises it.
+    Flow,
+    /// The server wants authorization and neither a flag nor its challenge says how: a person is
+    /// asked, and OAuth is assumed where nobody is there.
+    Unstated,
+}
 
-    let wants_oauth_already = matches!(resolved.auth, Some(McpAuthConfig::OAuth { .. }));
+/// The login `resolved` calls for once its endpoint answered `probe`.
+fn login_after_add(resolved: &ResolvedAddArgs, probe: &ProbeOutcome) -> AddLogin {
+    let states_oauth = matches!(resolved.auth, Some(McpAuthConfig::OAuth { .. }));
+    let wanted = match probe {
+        // Unauthenticated access works, or nothing could be told: only the flow a flag asked for.
+        ProbeOutcome::Open | ProbeOutcome::Inconclusive => states_oauth,
+        ProbeOutcome::AuthRequired { .. } => true,
+    };
+    if !wanted {
+        AddLogin::None
+    } else if resolved.no_login || resolved.disabled {
+        AddLogin::Skipped
+    } else if resolved.auth.is_none()
+        && *probe
+            == (ProbeOutcome::AuthRequired {
+                advertises_oauth: false,
+            })
+    {
+        AddLogin::Unstated
+    } else {
+        AddLogin::Flow
+    }
+}
+
+/// The ways a person logs in to a server that states none.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LogIn {
+    OAuth,
+    Bearer,
+}
+
+/// Which way to log in, asked where neither the server's entry nor its challenge says.
+fn prompt_log_in() -> anyhow::Result<LogIn> {
+    super::account::prompt_choice("Log in with:", &[
+        (LogIn::OAuth, "OAuth".to_string()),
+        (LogIn::Bearer, "Bearer token".to_string()),
+    ])
+}
+
+/// The probe as `run_add` decides on it: the full `McpAuthProbe` is logged, and the auto-login
+/// decision needs only these states.
+#[derive(Debug, PartialEq, Eq)]
+enum ProbeOutcome {
+    Open,
+    /// `advertises_oauth`: the challenge names the RFC 9728 metadata an OAuth login starts from.
+    AuthRequired {
+        advertises_oauth: bool,
+    },
+    Inconclusive,
+}
+
+/// Probe the endpoint `resolved` names, `None` where there is nothing to ask it: a stdio server
+/// has no auth surface, and an HTTP server given its bearer needs no login.
+async fn probe_endpoint(resolved: &ResolvedAddArgs) -> Option<ProbeOutcome> {
+    if resolved.transport != McpTransport::Http || resolved.on_stdin == Some(McpSecretKind::Bearer)
+    {
+        return None;
+    }
+    let url = resolved.url.as_deref()?;
     // Expanded as the connector expands it, or the probe would send a literal `${KEY}` to the
     // host: the one door the server's own rule does not reach. Skipped rather than refused when
     // this shell cannot supply a name, since the server's own runs may, and the entry is written.
     let expansion = meka_base::config::expand_env_vars(url, |name| std::env::var(name).ok());
-    let probe = if expansion.missing.is_empty() && expansion.malformed.is_empty() {
-        probe_and_announce(&resolved.name, &expansion.text).await
-    } else {
-        tracing::warn!(
-            "skipping the auth probe of '{name}': its URL names {variables:?}, which this shell does not \
-             supply",
-            name = resolved.name,
-            variables = [expansion.missing, expansion.malformed].concat()
-        );
-        ProbeOutcome::Inconclusive
-    };
-    let should_login = match probe {
-        // Probe says unauthenticated access works, and the user didn't explicitly ask for OAuth →
-        // nothing to log in to.
-        ProbeOutcome::Open => wants_oauth_already,
-        ProbeOutcome::AuthRequired => true,
-        ProbeOutcome::Inconclusive => wants_oauth_already,
-    };
-
-    if !should_login {
-        return Ok(());
+    if expansion.missing.is_empty() && expansion.malformed.is_empty() {
+        return Some(probe_and_announce(&resolved.name, &expansion.text).await);
     }
-    if resolved.no_login {
-        tracing::info!(
-            "skipping auto-login (--no-login); run `meka mcp login {name}` when ready",
-            name = resolved.name
-        );
-        return Ok(());
-    }
-
-    // The entry just written, without a round trip through disk.
-    let server_config = resolved_to_server_config(resolved);
-    tracing::info!(
-        "running OAuth authorization for '{name}' (use --no-login to skip)",
-        name = resolved.name
+    tracing::warn!(
+        "skipping the auth probe of '{name}': its URL names {variables:?}, which this shell does not \
+         supply",
+        name = resolved.name,
+        variables = [expansion.missing, expansion.malformed].concat()
     );
-    login_server(
-        std::slice::from_ref(&server_config),
-        overlay,
-        token_store,
-        &resolved.name,
-        Arc::new(TerminalLogin),
-        directories,
-    )
-    .await
-}
-
-/// The probe as `run_add` decides on it: the full `McpAuthProbe` is logged, and the auto-login
-/// decision needs only these three states.
-#[derive(Debug, PartialEq, Eq)]
-enum ProbeOutcome {
-    Open,
-    AuthRequired,
-    Inconclusive,
+    Some(ProbeOutcome::Inconclusive)
 }
 
 /// Probe the HTTP endpoint, print a one-line hint, and collapse the probe result into a
@@ -670,11 +738,16 @@ async fn probe_and_announce(name: &str, url: &str) -> ProbeOutcome {
             ProbeOutcome::Open
         }
         McpAuthProbe::AuthRequired { resource_metadata } => {
-            tracing::info!("probe: '{name}' requires OAuth");
-            if let Some(meta) = resource_metadata {
-                tracing::debug!("resource_metadata advertised by '{name}': {meta}");
+            match &resource_metadata {
+                Some(meta) => {
+                    tracing::info!("probe: '{name}' requires OAuth");
+                    tracing::debug!("resource_metadata advertised by '{name}': {meta}");
+                }
+                None => tracing::info!("probe: '{name}' requires authorization"),
             }
-            ProbeOutcome::AuthRequired
+            ProbeOutcome::AuthRequired {
+                advertises_oauth: resource_metadata.is_some(),
+            }
         }
         McpAuthProbe::Unexpected { status } => {
             tracing::warn!("probe: '{name}' answered HTTP {status}; failed to infer auth state");
@@ -687,6 +760,71 @@ async fn probe_and_announce(name: &str, url: &str) -> ProbeOutcome {
             tracing::warn!("probe: failed to reach '{name}': {message}");
             ProbeOutcome::Inconclusive
         }
+    }
+}
+
+/// Run `meka mcp login <name>`: store the secret a flag says is on stdin, or log in the way the
+/// server states. With no flag, the flow of its `[auth]` block runs, or OAuth where it has none.
+/// A person at a terminal is asked instead for the bearer token of a server that has one stored
+/// and no block, which replaces it, and which way to log in where the server states neither.
+pub(crate) async fn run_login(
+    servers: &[McpServerConfig],
+    overlay: &meka_base::config::McpOverlay,
+    token_store: &TokenStore,
+    name: &str,
+    on_stdin: Option<McpSecretKind>,
+    directories: &meka_base::paths::Directories,
+) -> anyhow::Result<()> {
+    let (kind, secret) = if let Some(kind) = on_stdin {
+        // The store's own refusals, ahead of the read: a secret the server cannot present is not
+        // asked of a person, nor taken off a pipe, only to be refused.
+        require_secret_endpoint(servers, name, kind.into())?;
+        (kind, crate::cli::read_secret(kind.label())?)
+    } else if bearer_is_asked(servers, token_store, name).await? {
+        let kind = McpSecretKind::Bearer;
+        (kind, super::account::prompt_secret(kind.label())?)
+    } else {
+        login_server(
+            servers,
+            overlay,
+            token_store,
+            name,
+            Arc::new(TerminalLogin),
+            directories,
+        )
+        .await?;
+        return Ok(());
+    };
+    store_server_secret(servers, token_store, name, kind.into(), &secret).await?;
+    Ok(())
+}
+
+/// Whether `meka mcp login <name>` with no flag takes a bearer token: what the server states,
+/// and the answer of the person at the terminal where it states nothing. Nobody is asked where
+/// stdin is not a terminal, and the server's flow runs.
+async fn bearer_is_asked(
+    servers: &[McpServerConfig],
+    token_store: &TokenStore,
+    name: &str,
+) -> anyhow::Result<bool> {
+    if !crate::cli::stdin_is_terminal() {
+        return Ok(false);
+    }
+    Ok(match stated_login(servers, token_store, name).await? {
+        StatedLogin::Flow => false,
+        StatedLogin::Bearer => true,
+        StatedLogin::Unstated => prompt_log_in()? == LogIn::Bearer,
+    })
+}
+
+/// The secret a `--…-stdin` flag says is on stdin, if one does. Clap refuses both at once.
+fn secret_on_stdin(auth_token_stdin: bool, client_secret_stdin: bool) -> Option<McpSecretKind> {
+    if auth_token_stdin {
+        Some(McpSecretKind::Bearer)
+    } else if client_secret_stdin {
+        Some(McpSecretKind::ClientSecret)
+    } else {
+        None
     }
 }
 
@@ -704,9 +842,8 @@ fn resolve_add_args(args: AddArgs) -> Result<ResolvedAddArgs> {
         env,
         header,
         auth,
-        auth_token,
+        on_stdin,
         client_id,
-        client_secret,
         signing_key,
         signing_algorithm,
         scope,
@@ -788,13 +925,13 @@ fn resolve_add_args(args: AddArgs) -> Result<ResolvedAddArgs> {
     };
 
     let auth_flags_present = client_id.is_some()
-        || client_secret.is_some()
+        || on_stdin == Some(McpSecretKind::ClientSecret)
         || signing_key.is_some()
         || signing_algorithm.is_some()
         || !scope.is_empty()
         || redirect_port.is_some();
 
-    if auth_token.is_some() && auth.is_some() {
+    if on_stdin == Some(McpSecretKind::Bearer) && auth.is_some() {
         return Err(usage_err(
             "`--auth-token-stdin` cannot be combined with `--auth`",
         ));
@@ -808,7 +945,7 @@ fn resolve_add_args(args: AddArgs) -> Result<ResolvedAddArgs> {
             if !header.is_empty() {
                 return Err(usage_err("`--header` is HTTP-only"));
             }
-            if auth_token.is_some() || auth.is_some() || auth_flags_present {
+            if on_stdin.is_some() || auth.is_some() || auth_flags_present {
                 return Err(usage_err("auth flags are HTTP-only"));
             }
 
@@ -822,8 +959,7 @@ fn resolve_add_args(args: AddArgs) -> Result<ResolvedAddArgs> {
                 env,
                 url: None,
                 headers: Vec::new(),
-                auth_token: None,
-                client_secret: None,
+                on_stdin,
                 auth: None,
                 permission,
                 allowed_tools,
@@ -851,9 +987,8 @@ fn resolve_add_args(args: AddArgs) -> Result<ResolvedAddArgs> {
 
             let auth_config = resolve_auth_config(
                 auth,
-                &auth_token,
+                on_stdin,
                 client_id,
-                &client_secret,
                 signing_key,
                 signing_algorithm,
                 scope,
@@ -868,8 +1003,7 @@ fn resolve_add_args(args: AddArgs) -> Result<ResolvedAddArgs> {
                 env: Vec::new(),
                 url: Some(url),
                 headers,
-                auth_token,
-                client_secret,
+                on_stdin,
                 auth: auth_config,
                 permission,
                 allowed_tools,
@@ -889,18 +1023,12 @@ fn resolve_add_args(args: AddArgs) -> Result<ResolvedAddArgs> {
 /// static-token / no auth). Validates the per-variant required fields so "oauth" doesn't silently
 /// accept an unrelated `--signing-key` and ship a malformed config.
 ///
-/// The two secrets are read but never returned: an [`McpAuthConfig`] is written to `config.toml`,
-/// which is not where a secret goes. They are checked here because this is where the per-variant
-/// rules live, and carried to the store by [`run_add`].
-#[allow(
-    clippy::too_many_arguments,
-    reason = "the eight inputs are the independent auth-related CLI flags; a newtype would only move the destructuring one step upstream"
-)]
+/// `on_stdin`, the secret a flag says is coming, is checked here because this is where the
+/// per-variant rules live; [`run_add`] reads it and carries it to the store.
 fn resolve_auth_config(
     auth: Option<crate::cli::McpAuthKind>,
-    auth_token: &Option<String>,
+    on_stdin: Option<McpSecretKind>,
     client_id: Option<String>,
-    client_secret: &Option<String>,
     signing_key: Option<String>,
     signing_algorithm: Option<String>,
     scope: Vec<String>,
@@ -908,8 +1036,9 @@ fn resolve_auth_config(
 ) -> Result<Option<McpAuthConfig>> {
     use crate::cli::McpAuthKind;
 
+    let client_secret_given = on_stdin == Some(McpSecretKind::ClientSecret);
     let auth_flags_present = client_id.is_some()
-        || client_secret.is_some()
+        || client_secret_given
         || signing_key.is_some()
         || signing_algorithm.is_some()
         || !scope.is_empty()
@@ -917,7 +1046,7 @@ fn resolve_auth_config(
 
     match auth {
         None => {
-            if auth_flags_present && auth_token.is_none() {
+            if auth_flags_present {
                 return Err(usage_err("OAuth-family flags need `--auth`"));
             }
             Ok(None)
@@ -937,7 +1066,7 @@ fn resolve_auth_config(
         Some(McpAuthKind::ClientCredentials) => {
             let client_id = client_id
                 .ok_or_else(|| usage_err("`--auth client_credentials` needs `--client-id`"))?;
-            if client_secret.is_none() {
+            if !client_secret_given {
                 return Err(usage_err(
                     "`--auth client_credentials` needs `--client-secret-stdin`",
                 ));
@@ -961,7 +1090,7 @@ fn resolve_auth_config(
             let signing_key_path = signing_key.ok_or_else(|| {
                 usage_err("`--auth client_credentials_jwt` needs `--signing-key`")
             })?;
-            if client_secret.is_some() {
+            if client_secret_given {
                 return Err(usage_err(
                     "`--auth client_credentials_jwt` signs a JWT and takes no `--client-secret-stdin`",
                 ));
@@ -997,9 +1126,9 @@ fn parse_kv_pairs(flag: &str, pairs: &[String]) -> Result<Vec<(String, String)>>
     Ok(out)
 }
 
-/// An [`McpServerConfig`] equal to what parsing the entry just written to `config.toml` would
-/// yield, so the auto-login path in [`run_add`] can call [`login_server`] without a round trip
-/// through disk.
+/// An [`McpServerConfig`] equal to what parsing the entry `meka mcp add` writes to `config.toml`
+/// would yield, so [`run_add`] can ask the add's refusals of it ahead of the write, and call
+/// [`login_server`] after it without a round trip through disk.
 fn resolved_to_server_config(resolved: &ResolvedAddArgs) -> McpServerConfig {
     let env = if resolved.env.is_empty() {
         None
@@ -1151,47 +1280,15 @@ pub(crate) async fn run_mcp_subcommand(
             auth_token_stdin,
             client_secret_stdin,
         } => {
-            use meka_store::McpCredentialKind;
-
-            // Clap refuses both flags at once, so at most one of these reads stdin.
-            let stored = match (
-                crate::cli::read_secret_from_stdin(
-                    *auth_token_stdin,
-                    McpSecretKind::Bearer.label(),
-                )?,
-                crate::cli::read_secret_from_stdin(
-                    *client_secret_stdin,
-                    McpSecretKind::ClientSecret.label(),
-                )?,
-            ) {
-                (Some(token), _) => Some((McpCredentialKind::Bearer, token)),
-                (None, Some(secret)) => Some((McpCredentialKind::ClientSecret, secret)),
-                (None, None) => None,
-            };
-
-            match stored {
-                Some((kind, secret)) => {
-                    crate::cli::mcp::store_server_secret(
-                        &config.mcp_servers,
-                        &token_store,
-                        name,
-                        kind,
-                        &secret,
-                    )
-                    .await?
-                }
-                None => {
-                    crate::cli::mcp::login_server(
-                        &config.mcp_servers,
-                        &config.mcp_overlay,
-                        &token_store,
-                        name,
-                        Arc::new(TerminalLogin),
-                        &config.directories,
-                    )
-                    .await?
-                }
-            }
+            crate::cli::mcp::run_login(
+                &config.mcp_servers,
+                &config.mcp_overlay,
+                &token_store,
+                name,
+                secret_on_stdin(*auth_token_stdin, *client_secret_stdin),
+                &config.directories,
+            )
+            .await?
         }
         crate::cli::McpAction::Logout { name } => {
             let revocation =
@@ -1232,18 +1329,8 @@ pub(crate) async fn run_mcp_subcommand(
                     env: env.clone(),
                     header: header.clone(),
                     auth: *auth,
-                    // Read here rather than in `run_add` because stdin is a process-wide resource
-                    // and this is the layer that owns it. Clap has already refused both flags at
-                    // once, so at most one of these two reads the stream.
-                    auth_token: crate::cli::read_secret_from_stdin(
-                        *auth_token_stdin,
-                        McpSecretKind::Bearer.label(),
-                    )?,
+                    on_stdin: secret_on_stdin(*auth_token_stdin, *client_secret_stdin),
                     client_id: client_id.clone(),
-                    client_secret: crate::cli::read_secret_from_stdin(
-                        *client_secret_stdin,
-                        McpSecretKind::ClientSecret.label(),
-                    )?,
                     signing_key: signing_key.clone(),
                     signing_algorithm: signing_algorithm.clone(),
                     scope: scope.clone(),
