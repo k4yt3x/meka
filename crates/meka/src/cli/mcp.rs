@@ -12,10 +12,11 @@ use meka_runtime::{
     installation::{
         Patch,
         mcp::{
-            PROBE_CONNECT_TIMEOUT, ServerChanges, ServerSecrets, StatedLogin, add_server,
-            connect_alone, edit_server, login_server, logout_server, refuse_an_entry_no_add_takes,
-            remove_server, require_secret_endpoint, require_server, roll_back, server_detail,
-            stated_login, store_server_secret, usage_err,
+            OpenLogins, OverABearer, PROBE_CONNECT_TIMEOUT, ServerChanges, ServerSecrets,
+            add_server, connect_alone, edit_server, login_server, logout_server, open_logins,
+            refuse_an_entry_no_add_takes, remove_server, replace_login_with_bearer,
+            require_secret_endpoint, require_server, roll_back, server_detail, store_server_secret,
+            usage_err,
         },
     },
     view::{McpServerView, McpToolView, McpToolsResponse},
@@ -613,6 +614,7 @@ pub(crate) async fn run_add(
                     name,
                     Arc::new(TerminalLogin),
                     directories,
+                    OverABearer::Refuse,
                 )
                 .await
             }
@@ -676,14 +678,14 @@ fn login_after_add(resolved: &ResolvedAddArgs, probe: &ProbeOutcome) -> AddLogin
     }
 }
 
-/// The ways a person logs in to a server that states none.
+/// The ways a person logs in to a server, where the choice is theirs.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum LogIn {
     OAuth,
     Bearer,
 }
 
-/// Which way to log in, asked where neither the server's entry nor its challenge says.
+/// Which way to log in, asked where a person may choose.
 fn prompt_log_in() -> anyhow::Result<LogIn> {
     super::account::prompt_choice("Log in with:", &[
         (LogIn::OAuth, "OAuth".to_string()),
@@ -763,10 +765,11 @@ async fn probe_and_announce(name: &str, url: &str) -> ProbeOutcome {
     }
 }
 
-/// Run `meka mcp login <name>`: store the secret a flag says is on stdin, or log in the way the
-/// server states. With no flag, the flow of its `[auth]` block runs, or OAuth where it has none.
-/// A person at a terminal is asked instead for the bearer token of a server that has one stored
-/// and no block, which replaces it, and which way to log in where the server states neither.
+/// Run `meka mcp login <name>`: store the secret a flag says is on stdin, or log the server in.
+/// With no flag, the flow of its `[auth]` block runs, or OAuth where it has none. A person at a
+/// terminal is asked instead which way to log in, OAuth or a bearer token, wherever both are
+/// open, and the one chosen replaces what the server has of the other once its credential is in
+/// hand. Where a bearer token alone is open, on a disabled server with no block, it is asked for.
 pub(crate) async fn run_login(
     servers: &[McpServerConfig],
     overlay: &meka_base::config::McpOverlay,
@@ -775,15 +778,15 @@ pub(crate) async fn run_login(
     on_stdin: Option<McpSecretKind>,
     directories: &meka_base::paths::Directories,
 ) -> anyhow::Result<()> {
-    let (kind, secret) = if let Some(kind) = on_stdin {
+    if let Some(kind) = on_stdin {
         // The store's own refusals, ahead of the read: a secret the server cannot present is not
         // asked of a person, nor taken off a pipe, only to be refused.
         require_secret_endpoint(servers, name, kind.into())?;
-        (kind, crate::cli::read_secret(kind.label())?)
-    } else if bearer_is_asked(servers, token_store, name).await? {
-        let kind = McpSecretKind::Bearer;
-        (kind, super::account::prompt_secret(kind.label())?)
-    } else {
+        let secret = crate::cli::read_secret(kind.label())?;
+        store_server_secret(servers, token_store, name, kind.into(), &secret).await?;
+        return Ok(());
+    }
+    let run_flow = async |over_a_bearer: OverABearer| -> anyhow::Result<()> {
         login_server(
             servers,
             overlay,
@@ -791,30 +794,30 @@ pub(crate) async fn run_login(
             name,
             Arc::new(TerminalLogin),
             directories,
+            over_a_bearer,
         )
         .await?;
-        return Ok(());
+        Ok(())
     };
-    store_server_secret(servers, token_store, name, kind.into(), &secret).await?;
-    Ok(())
-}
-
-/// Whether `meka mcp login <name>` with no flag takes a bearer token: what the server states,
-/// and the answer of the person at the terminal where it states nothing. Nobody is asked where
-/// stdin is not a terminal, and the server's flow runs.
-async fn bearer_is_asked(
-    servers: &[McpServerConfig],
-    token_store: &TokenStore,
-    name: &str,
-) -> anyhow::Result<bool> {
+    let take_bearer = async || -> anyhow::Result<()> {
+        let token = super::account::prompt_secret(McpSecretKind::Bearer.label())?;
+        replace_login_with_bearer(servers, token_store, name, &token, directories)
+            .await?
+            .send()
+            .await;
+        Ok(())
+    };
     if !crate::cli::stdin_is_terminal() {
-        return Ok(false);
+        return run_flow(OverABearer::Refuse).await;
     }
-    Ok(match stated_login(servers, token_store, name).await? {
-        StatedLogin::Flow => false,
-        StatedLogin::Bearer => true,
-        StatedLogin::Unstated => prompt_log_in()? == LogIn::Bearer,
-    })
+    match open_logins(servers, token_store, name).await? {
+        OpenLogins::Flow => run_flow(OverABearer::Refuse).await,
+        OpenLogins::Bearer => take_bearer().await,
+        OpenLogins::Either { over_a_bearer } => match prompt_log_in()? {
+            LogIn::OAuth => run_flow(over_a_bearer).await,
+            LogIn::Bearer => take_bearer().await,
+        },
+    }
 }
 
 /// The secret a `--…-stdin` flag says is on stdin, if one does. Clap refuses both at once.

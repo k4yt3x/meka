@@ -737,8 +737,9 @@ fn account_credential_shell_sentence(
 /// What a credential stored for an MCP server stands in the way of.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum McpCredentialObstacle {
-    /// A stored bearer would override the bundle a login is about to mint.
-    BearerOverridesLogin,
+    /// A bearer is stored for the server, which a login would leave unsent beside the `[auth]`
+    /// block it writes.
+    StoredBearer,
     /// A credential is stored under a name no entry claims, which a new entry would adopt.
     LeftFromRemovedServer,
 }
@@ -747,9 +748,9 @@ impl McpCredentialObstacle {
     /// The refusal, with `remedy` as the door words what clears the credential.
     pub fn sentence(self, server_name: &str, remedy: &str) -> String {
         match self {
-            Self::BearerOverridesLogin => format!(
-                "server '{server_name}' has a stored bearer, which would override the login; drop \
-                 it first with {remedy}"
+            Self::StoredBearer => format!(
+                "server '{server_name}' has a stored bearer, which a login would leave unsent; \
+                 drop it first with {remedy}"
             ),
             Self::LeftFromRemovedServer => format!(
                 "'{server_name}' has a stored credential left over from a removed server; clear it \
@@ -761,7 +762,7 @@ impl McpCredentialObstacle {
     /// The refusal with the shell's remedy.
     pub(crate) fn shell_sentence(self, server_name: &str) -> String {
         let remedy = match self {
-            Self::BearerOverridesLogin => format!("`meka mcp logout {server_name}`"),
+            Self::StoredBearer => format!("`meka mcp logout {server_name}`"),
             Self::LeftFromRemovedServer => format!("`meka mcp remove {server_name}`"),
         };
         self.sentence(server_name, &remedy)

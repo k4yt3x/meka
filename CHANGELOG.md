@@ -18,15 +18,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A Claude account signs in with a long-lived token: `--token-stdin`, or `token` over HTTP.
 - `meka account add` and `login` ask a person how a Claude account signs in.
 - A rejected long-lived token fails with Anthropic's reason and the login to run.
-- `meka mcp login` asks a person how to log in to a server that states no way: OAuth or a bearer.
+- `meka mcp login` at a terminal asks how to log in to a server: OAuth or a bearer token.
 - `meka mcp add` asks the same when the server wants authorization and does not say how.
+- `meka mcp login` replaces a server's bearer with an OAuth login, or the reverse, when chosen.
 
 ### Changed
 
 - **Breaking:** A Gemini reply's `finishMessage` is in its `stop.details` in the HTTP history.
 - Session archives are `format_version` 34; older archives are brought forward on import.
 - A `--…-stdin` flag at a terminal asks for the secret and takes one line, unechoed on Unix.
-- `meka mcp login` at a terminal asks for the bearer token replacing a stored one; it refused.
+- `meka mcp login` at a terminal asks first where it ran an OAuth flow or refused over a bearer.
+- `meka mcp login` at a terminal asks a disabled server with no `[auth]` block for a bearer token.
 
 ### Removed
 
@@ -37,6 +39,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The thinking row drops a control character that reasoning spells as an HTML entity.
 - **Breaking:** `meka mcp add` refuses an OAuth flag beside `--auth-token-stdin`; it dropped it.
 - `meka mcp add --disabled` runs no login, which a disabled server refused, undoing the add.
+- Refusals over a bearer beside an `[auth]` block no longer say the bearer overrides the block.
 
 ## [0.99.0] - 2026-12-27
 

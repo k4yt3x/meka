@@ -147,7 +147,7 @@ fn api_sentence(error: &MekaError) -> Option<String> {
             obstacle,
         } => {
             let remedy = match obstacle {
-                meka_base::error::McpCredentialObstacle::BearerOverridesLogin => {
+                meka_base::error::McpCredentialObstacle::StoredBearer => {
                     format!("`POST /v1/mcp/{server_name}/logout`")
                 }
                 meka_base::error::McpCredentialObstacle::LeftFromRemovedServer => {

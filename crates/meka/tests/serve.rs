@@ -27020,8 +27020,8 @@ fn mcp_credentials_are_managed_over_http() {
     assert_eq!(status, 422, "{body}");
     assert_eq!(
         body["detail"],
-        "server 'remote' would hold both an `auth` block and a stored bearer, which overrides it; \
-         set one or the other"
+        "server 'remote' would hold both an `auth` block and a stored bearer, which is never sent \
+         beside it; set one or the other"
     );
     let (status, body) = send(
         reqwest::Method::POST,
@@ -28949,7 +28949,7 @@ fn removing_the_default_profile_is_refused_while_others_would_remain() {
 }
 
 /// A stored credential in the way of a write is refused naming this API's remedy, where the shell
-/// names its command: a bearer a login would be overridden by, and a credential left under a name
+/// names its command: a bearer a login would leave unsent, and a credential left under a name
 /// no entry claims, which `GET /v1/mcp` lists until `DELETE /v1/mcp/{name}` clears it.
 #[test]
 fn a_stored_credential_in_the_way_names_this_apis_remedy() {

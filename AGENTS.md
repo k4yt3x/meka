@@ -538,10 +538,12 @@ uses inline captures (`{name}`), and a failure reads "failed to <verb>", never "
     command asks for the secret by name, with the terminal's echo off, and takes one line; from a
     pipe or a file it reads the whole stream. A person at a terminal needs no such flag: an
     account's command asks for what its backend takes, and asks which where the backend signs in
-    two ways; `meka mcp login` follows what the server's entry and the store state, and asks
-    which where they state nothing, as `meka mcp add` does where the server's challenge does
-    not say either. A question is put only to a terminal, and every refusal the door would make
-    comes ahead of the question and of the read, so nobody types a secret that is then refused.
+    two ways; `meka mcp login` asks which way to log in wherever a person may choose, as
+    `meka mcp add` does where the server's challenge does not say. What is stored neither
+    answers the question nor suggests an answer, and the way chosen replaces the other only
+    once its credential is in hand. A question is put only to a terminal, a flag or a pipe
+    never changes how a server logs in, and every refusal the door would make comes ahead of
+    the question and of the read, so nobody types a secret that is then refused.
   - A field that may *contain* a secret is not itself one; it stays in `config.toml` with `${VAR}`
     expansion.
   - The OAuth client secret a subscription's official client ships is not one either: an

@@ -321,8 +321,8 @@ fn refuse_a_misplaced_secret(
     }
     match (kind, &server.auth) {
         (McpCredentialKind::Bearer, Some(_)) => Err(usage_err(format!(
-            "server '{name}' authenticates through its `[auth]` block, which a stored bearer \
-             would override; drop the block first"
+            "server '{name}' authenticates through its `[auth]` block, beside which a bearer is \
+             never sent; drop the block first"
         ))),
         (McpCredentialKind::ClientSecret, None) => Err(usage_err(format!(
             "server '{name}' has no `[auth]` block to present a client secret; add one with \
@@ -398,6 +398,8 @@ pub(crate) struct McpGrant {
     /// The entry had no `auth` block, so the login assumed `type = "oauth"`, which the commit
     /// records so later runs do not assume.
     assumed_auth: bool,
+    /// What the commit does about a bearer stored for the server.
+    over_a_bearer: OverABearer,
 }
 
 #[cfg(test)]
@@ -411,6 +413,7 @@ impl McpGrant {
             entry,
             bundle,
             assumed_auth: false,
+            over_a_bearer: OverABearer::Refuse,
         }
     }
 }
@@ -422,8 +425,9 @@ impl McpGrant {
 /// An explicit `[auth]` block is honored as written. An HTTP server without one is assumed to take
 /// `type = "oauth"`. A stdio server has nothing to log in to, and a disabled one is connected by
 /// nothing. The flow runs against a store in memory, holding the server's client secret alone, so
-/// a stale bundle cannot be picked up mid-authorization, and the bundle stored for the server is
-/// never touched under its running connection: a login that does not complete leaves it as it was.
+/// a stale bundle cannot be picked up mid-authorization, and what is stored for the server, a
+/// bearer the login is to replace included, is never touched under its running connection: a
+/// login that does not complete leaves it as it was.
 pub(crate) async fn obtain_login(
     servers: &[McpServerConfig],
     overlay: &meka_base::config::McpOverlay,
@@ -431,9 +435,10 @@ pub(crate) async fn obtain_login(
     name: &str,
     prompt: Arc<dyn meka_base::oauth::LoginPrompt>,
     directories: &Directories,
+    over_a_bearer: OverABearer,
 ) -> Result<McpGrant> {
     let entry = require_server(servers, name)?.clone();
-    refuse_a_login_over_a_bearer(token_store, name).await?;
+    refuse_a_login_over_a_bearer(token_store, name, over_a_bearer).await?;
     refuse_a_disabled_server(&entry)?;
     let (config, assumed_auth) = if entry.auth.is_some() {
         (entry.clone(), false)
@@ -490,6 +495,7 @@ pub(crate) async fn obtain_login(
         entry,
         bundle,
         assumed_auth,
+        over_a_bearer,
     })
 }
 
@@ -504,49 +510,130 @@ fn refuse_a_disabled_server(server: &McpServerConfig) -> Result<()> {
     Ok(())
 }
 
-/// How a server says it is logged in to, by its entry and what the store holds for it.
+/// The logins open to a server at a door with a person, by its entry and what the store holds.
 #[derive(Debug, PartialEq, Eq)]
-pub enum StatedLogin {
-    /// The flow of its `[auth]` block. A stdio server too, whose login that flow's door refuses.
+pub enum OpenLogins {
+    /// The flow its entry states and no other: an `[auth]` block that proves a client, with
+    /// nobody to ask, a stdio server, whose login that flow's door refuses, and an `oauth` entry
+    /// of a shape no door writes, which a bearer token could not edit.
     Flow,
-    /// A bearer is stored and the entry has no block: the bearer is what the server presents.
+    /// A bearer token and no other: a disabled server with no `[auth]` block, which no flow
+    /// connects and a bearer is stored for all the same.
     Bearer,
-    /// Neither: an OAuth login and a bearer are both open to it.
-    Unstated,
+    /// OAuth or a bearer token, the person's to choose, each replacing what the server has of
+    /// the other: a bearer token through [`replace_login_with_bearer`], an OAuth login as
+    /// `over_a_bearer` says. That is to replace the bearer where one is stored when the question
+    /// is asked, and to be refused over one stored since where none is.
+    Either { over_a_bearer: OverABearer },
 }
 
-/// How the server `name` says it is logged in to, for a door that asks a person what the answer
-/// leaves open. What the open ways would refuse is refused here, ahead of that question: a `url`
-/// no bearer can be bound to, and under [`StatedLogin::Unstated`] a disabled server, which no
-/// login connects.
-pub async fn stated_login(
+/// The logins open to the server `name`, for a door that asks a person which. The question is
+/// put only where either answer can be given, so what either would refuse is refused here,
+/// ahead of it: a `url` no credential can be bound to, and a disabled server with an `[auth]`
+/// block, whose flow nothing connects.
+pub async fn open_logins(
     servers: &[McpServerConfig],
     token_store: &TokenStore,
     name: &str,
-) -> Result<StatedLogin> {
+) -> Result<OpenLogins> {
     let server = require_server(servers, name)?;
-    // A refusal read as an answer: a server that can present no bearer logs in by its flow.
-    if refuse_a_misplaced_secret(server, McpCredentialKind::Bearer).is_err() {
-        return Ok(StatedLogin::Flow);
+    if server.transport != McpTransport::Http {
+        return Ok(OpenLogins::Flow);
+    }
+    match &server.auth {
+        Some(
+            McpAuthConfig::ClientCredentials { .. } | McpAuthConfig::ClientCredentialsJwt { .. },
+        ) => return Ok(OpenLogins::Flow),
+        // A refusal read as an answer: the edit a bearer token makes of the entry refuses it.
+        Some(McpAuthConfig::OAuth { .. }) if validate_server_shape(server).is_err() => {
+            return Ok(OpenLogins::Flow);
+        }
+        Some(McpAuthConfig::OAuth { .. }) | None => {}
     }
     endpoint_of(server)?;
-    if token_store
-        .load_mcp_credentials(name, McpCredentialKind::Bearer)
-        .await?
-        .is_some()
-    {
-        return Ok(StatedLogin::Bearer);
+    if server.auth.is_none() && server.disabled.unwrap_or(false) {
+        return Ok(OpenLogins::Bearer);
     }
     refuse_a_disabled_server(server)?;
-    Ok(StatedLogin::Unstated)
+    let bearer_stored = token_store
+        .load_mcp_credentials(name, McpCredentialKind::Bearer)
+        .await?
+        .is_some();
+    let over_a_bearer = if bearer_stored {
+        OverABearer::Replace
+    } else {
+        OverABearer::Refuse
+    };
+    Ok(OpenLogins::Either { over_a_bearer })
 }
 
-/// Refuse a login while a bearer is stored for the server. Asked ahead of the flow and again at
-/// the commit, because a stored bearer makes *any* login incoherent, not only the one that would
-/// invent an `[auth]` block: rmcp sends the transport's `auth_header` when it is set and consults
-/// the authorization flow only when it is not, so the flow would run, deposit a bundle, and the
-/// bearer would go out on every request regardless.
-async fn refuse_a_login_over_a_bearer(token_store: &TokenStore, name: &str) -> Result<()> {
+/// Log a server in with a bearer token a person gave at a door that asks for one: `meka mcp
+/// login` at a terminal, where they chose it or it was all that was open. The token is what the
+/// server logs in with from here, in place of whatever it had. Over an `oauth` block that is one
+/// edit, which drops the block, stores the bearer and clears the tokens the flow obtained with its
+/// client secret, and which a failure leaves undone. With no block, the token takes the place of a
+/// bearer already stored, and OAuth tokens a login left without its block are cleared. Answers the
+/// revocation of the tokens it cleared, for the caller to send.
+pub async fn replace_login_with_bearer(
+    servers: &[McpServerConfig],
+    token_store: &TokenStore,
+    name: &str,
+    token: &str,
+    directories: &Directories,
+) -> Result<meka_mcp::auth::Revocation> {
+    let server = require_server(servers, name)?;
+    if matches!(server.auth, Some(McpAuthConfig::OAuth { .. })) {
+        let changes = ServerChanges {
+            auth: Patch::Remove,
+            auth_token: Patch::Set(token.to_string()),
+            client_secret: Patch::Remove,
+            ..ServerChanges::default()
+        };
+        let (_, revocation) = edit_server(name, &changes, token_store, directories).await?;
+        return Ok(revocation);
+    }
+    store_server_secret(servers, token_store, name, McpCredentialKind::Bearer, token).await?;
+    // The login stands from here: nothing presents tokens that have no block, so failing to
+    // clear them fails nothing.
+    let cleared: Result<meka_mcp::auth::Revocation> = async {
+        let revocation = meka_mcp::auth::stored_revocation(token_store, name).await?;
+        token_store
+            .clear_mcp_credentials_of_kind(name, McpCredentialKind::OAuth)
+            .await?;
+        Ok(revocation)
+    }
+    .await;
+    Ok(cleared.unwrap_or_else(|error| {
+        tracing::warn!(
+            "failed to clear the OAuth tokens left stored for '{name}': {error}; its bearer \
+             stands, and `meka mcp login {name}` at a terminal clears them"
+        );
+        meka_mcp::auth::Revocation::none()
+    }))
+}
+
+/// What a login does about a bearer stored for the server, which cannot stand beside the block
+/// a login leaves.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OverABearer {
+    /// Refuse the login: nobody at this door chose the flow over the bearer.
+    Refuse,
+    /// Replace the bearer with what the flow mints, once it has: a person chose the flow.
+    Replace,
+}
+
+/// Refuse a login nobody chose over the bearer stored for the server. Asked ahead of the flow and
+/// again at the commit, because a stored bearer makes *any* such login incoherent, not only the
+/// one that would invent an `[auth]` block: a connect presents one or the other, and beside a
+/// block it is the bearer the person stored that is never sent again.
+async fn refuse_a_login_over_a_bearer(
+    token_store: &TokenStore,
+    name: &str,
+    over_a_bearer: OverABearer,
+) -> Result<()> {
+    if over_a_bearer == OverABearer::Replace {
+        return Ok(());
+    }
     if token_store
         .load_mcp_credentials(name, meka_store::McpCredentialKind::Bearer)
         .await?
@@ -554,7 +641,7 @@ async fn refuse_a_login_over_a_bearer(token_store: &TokenStore, name: &str) -> R
     {
         return Err(MekaError::McpCredentialInTheWay {
             server_name: name.to_string(),
-            obstacle: meka_base::error::McpCredentialObstacle::BearerOverridesLogin,
+            obstacle: meka_base::error::McpCredentialObstacle::StoredBearer,
         });
     }
     Ok(())
@@ -564,7 +651,7 @@ async fn refuse_a_login_over_a_bearer(token_store: &TokenStore, name: &str) -> R
 /// block it assumed. Refused when `config_file` no longer states the entry the login ran
 /// against, removed or changed while the person was in the browser, since the bundle is for an
 /// endpoint or an `auth` the entry no longer states, and when a bearer has been stored for the
-/// server meanwhile.
+/// server meanwhile, unless the login is to replace one, which is then cleared.
 pub(crate) async fn commit_login(
     config_file: &meka_base::config::ConfigFile,
     grant: McpGrant,
@@ -592,7 +679,10 @@ async fn commit_login_against(
             "server '{name}' changed while its login ran; log in again"
         )));
     }
-    refuse_a_login_over_a_bearer(token_store, name).await?;
+    refuse_a_login_over_a_bearer(token_store, name, grant.over_a_bearer).await?;
+    let tokens_before = token_store
+        .load_mcp_credentials(name, meka_store::McpCredentialKind::OAuth)
+        .await?;
     match &grant.bundle {
         Some(bundle) => {
             token_store
@@ -610,17 +700,68 @@ async fn commit_login_against(
                 .await?;
         }
     }
-    if grant.assumed_auth
-        && let Err(error) = persist_auth_block_for(name, directories)
-    {
-        // The login itself succeeded, so the write-back is a warning rather than a failure.
-        tracing::warn!(
-            "failed to write `[auth] type = \"oauth\"` for '{name}' to config.toml: {error}; the \
-             login itself succeeded"
-        );
+    let block_written = if grant.assumed_auth {
+        persist_auth_block_for(name, directories)
+    } else {
+        Ok(())
+    };
+    match grant.over_a_bearer {
+        OverABearer::Refuse => {
+            if let Err(error) = block_written {
+                // The login itself succeeded, so the write-back is a warning rather than a
+                // failure.
+                tracing::warn!(
+                    "failed to write `[auth] type = \"oauth\"` for '{name}' to config.toml: \
+                     {error}; the login itself succeeded"
+                );
+            }
+        }
+        OverABearer::Replace => {
+            // The bearer goes last, once the tokens are stored and the entry states the block
+            // that presents them: until both hold, it is what the server logs in with. A commit
+            // that cannot write the block leaves it, and takes back the tokens nothing presents.
+            if let Err(error) = block_written {
+                take_back_tokens(token_store, name, tokens_before).await;
+                return Err(error);
+            }
+            // The login stands from here: a connect presents the block's tokens whether or not
+            // the bearer's row is gone.
+            if let Err(error) = token_store
+                .clear_mcp_credentials_of_kind(name, meka_store::McpCredentialKind::Bearer)
+                .await
+            {
+                tracing::warn!(
+                    "failed to clear the bearer stored for '{name}': {error}; its login stands, \
+                     and `meka mcp login {name}` at a terminal clears it"
+                );
+            }
+        }
     }
     tracing::info!("authorized '{name}'");
     Ok(())
+}
+
+/// Put back what the store held of a server's OAuth tokens before a commit that failed past
+/// storing its own, and revoke those: the login the server had stands, and a grant nothing
+/// presents is not left live.
+async fn take_back_tokens(
+    token_store: &TokenStore,
+    name: &str,
+    before: Option<meka_store::McpCredential>,
+) {
+    let taken_back: Result<meka_mcp::auth::Revocation> = async {
+        let revocation = meka_mcp::auth::stored_revocation(token_store, name).await?;
+        put_back_secret(token_store, name, McpCredentialKind::OAuth, before.as_ref()).await?;
+        Ok(revocation)
+    }
+    .await;
+    match taken_back {
+        Ok(revocation) => revocation.send().await,
+        Err(undo) => tracing::warn!(
+            "failed to take the OAuth tokens for '{name}' back out after a failed login: {undo}; \
+             they stand as the login stored them"
+        ),
+    }
 }
 
 /// Log a server in at a terminal: [`obtain_login`], then [`commit_login`] against the entry as
@@ -634,8 +775,18 @@ pub async fn login_server(
     name: &str,
     prompt: Arc<dyn meka_base::oauth::LoginPrompt>,
     directories: &Directories,
+    over_a_bearer: OverABearer,
 ) -> Result<()> {
-    let grant = obtain_login(servers, overlay, token_store, name, prompt, directories).await?;
+    let grant = obtain_login(
+        servers,
+        overlay,
+        token_store,
+        name,
+        prompt,
+        directories,
+        over_a_bearer,
+    )
+    .await?;
     commit_login_against(
         entry_as_written(name, directories)?.as_ref(),
         grant,
@@ -1096,8 +1247,9 @@ pub async fn edit_server(
             }
         }
         validate_server_shape(&config)?;
-        // A bearer in the store overrides an `auth` block, so neither may be set while the other
-        // stands; asked of the shape about to be written and the store as it was read.
+        // A bearer in the store is never sent beside an `auth` block, so neither may be set
+        // while the other stands; asked of the shape about to be written and the store as it was
+        // read.
         let bearer_after = match &auth_token {
             Patch::Set(_) => true,
             Patch::Remove => false,
@@ -1105,8 +1257,8 @@ pub async fn edit_server(
         };
         if bearer_after && config.auth.is_some() {
             return Err(usage_err(format!(
-                "server '{name}' would hold both an `auth` block and a stored bearer, which \
-                 overrides it; set one or the other"
+                "server '{name}' would hold both an `auth` block and a stored bearer, which is \
+                 never sent beside it; set one or the other"
             )));
         }
         if touched.contains(&"auth") || matches!(client_secret, Patch::Remove) {
@@ -1279,7 +1431,9 @@ async fn store_changed_secrets(
                     token_store
                         .clear_mcp_credentials_of_kind(name, kind)
                         .await?;
-                    tracing::info!("cleared {kind} for '{name}'", kind = kind.label());
+                    if before.is_some() {
+                        tracing::info!("cleared {kind} for '{name}'", kind = kind.label());
+                    }
                 }
                 Patch::Keep => {}
             }
@@ -1298,14 +1452,7 @@ async fn store_changed_secrets(
     .await;
     if let Err(error) = stored {
         for (kind, before) in written.into_iter().rev() {
-            let undone = match &before {
-                Some(before) => {
-                    token_store
-                        .save_mcp_credentials(name, kind, &before.secret, &before.endpoint)
-                        .await
-                }
-                None => token_store.clear_mcp_credentials_of_kind(name, kind).await,
-            };
+            let undone = put_back_secret(token_store, name, kind, before.as_ref()).await;
             if let Err(undo) = undone {
                 tracing::warn!(
                     "failed to put the {kind} for '{name}' back after a failed edit: {undo}; it \
@@ -1317,6 +1464,24 @@ async fn store_changed_secrets(
         return Err(error);
     }
     Ok(revocation)
+}
+
+/// Put a server's secret of `kind` back as it was: stored again as `before` holds it, or cleared
+/// where there was none.
+async fn put_back_secret(
+    token_store: &TokenStore,
+    name: &str,
+    kind: McpCredentialKind,
+    before: Option<&meka_store::McpCredential>,
+) -> Result<()> {
+    match before {
+        Some(before) => {
+            token_store
+                .save_mcp_credentials(name, kind, &before.secret, &before.endpoint)
+                .await
+        }
+        None => token_store.clear_mcp_credentials_of_kind(name, kind).await,
+    }
 }
 
 /// Put the `[[mcp.servers]]` entry named `name` back as `table`, where it stands in the file.

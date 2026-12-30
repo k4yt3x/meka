@@ -411,6 +411,7 @@ impl Flow {
                     &name,
                     prompt,
                     &directories,
+                    mcp::OverABearer::Refuse,
                 )
                 .await
                 // The failure is the login's end, handed whole to who asked, who says it: a

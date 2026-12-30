@@ -385,13 +385,14 @@ fn an_add_leaves_the_login_to_a_person_only_where_no_flag_or_challenge_names_one
     }
 }
 
-/// `login` is refused for a server with a stored bearer **whichever branch it would take**.
+/// A login nobody chose over the bearer is refused for a server with a stored bearer **whichever
+/// branch it would take**.
 ///
 /// Both are covered because they fail differently. With no `[auth]` block, login invents one
 /// and persists `type = "oauth"` to config.toml, making the broken pairing permanent. With one
-/// hand-added to config, nothing is invented but the flow still runs and deposits a bundle the
-/// bearer overrides on every request. A guard sited inside the first branch leaves the second
-/// wide open.
+/// hand-added to config, nothing is invented but the flow still runs and deposits a bundle
+/// beside a bearer no connect presents again. A guard sited inside the first branch leaves the
+/// second wide open.
 #[tokio::test]
 async fn login_is_refused_for_a_server_that_has_a_stored_bearer() {
     for auth in [
@@ -424,6 +425,7 @@ async fn login_is_refused_for_a_server_that_has_a_stored_bearer() {
             "api",
             Arc::new(TerminalLogin),
             &meka_base::paths::Directories::new(None, None),
+            OverABearer::Refuse,
         )
         .await
         .expect_err("a stored bearer must stop the login");

@@ -28,7 +28,7 @@ Manage configured servers without editing `config.toml` by hand:
 | `meka mcp enable <name>` | Clear the `disabled` flag, so the server connects on the next start. |
 | `meka mcp reconnect <name>` | Smoke-test a connect; exits non-zero with the error when it fails. |
 | `meka mcp tools <name> [--format json]` | Connect and list every advertised tool with its resolved permission, the chain step that decided it, and whether the current config allows it. Useful for populating `--allow-tool`, `--disable-tool`, or `--tool-permission` overrides without leaving the CLI. Under `json`, the object `GET /v1/mcp/{name}/tools` answers with (`server`, `tools[]` of `raw_name`, `description`, `required_permission`, `permission_source`, `allowed`, `loading`) plus `read_only_hint_declined`. |
-| `meka mcp login <name>` | Log in the way the server states. An `[auth]` block's flow is run, interactive OAuth for `type = "oauth"`. An HTTP server with no block is asked about at a terminal: for the bearer token that replaces the one it has stored, or, with none stored, whether to log in with OAuth or a bearer token. OAuth assumes `type = "oauth"` and persists the block on success, and is what runs where stdin is not a terminal. With `--auth-token-stdin` or `--client-secret-stdin`, stores that secret and exits instead, which is also how you rotate one. A pasted callback the flow cannot read, or one carrying another login's state, is refused and asked for again. |
+| `meka mcp login <name>` | Log in to a server. At a terminal you are asked whether to log in with OAuth or a bearer token, and the one you choose [replaces](#credentials) what the server had of the other. A `client_credentials` or `client_credentials_jwt` block is not asked about, and its flow runs. A disabled server with no `[auth]` block is asked for a bearer token only. Where stdin is not a terminal nothing is asked, and the `[auth]` block's flow runs, OAuth for an HTTP server with no block. OAuth on a server with no block assumes `type = "oauth"` and persists the block on success. With `--auth-token-stdin` or `--client-secret-stdin`, stores that secret and exits instead, which is also how you rotate one. A pasted callback the flow cannot read, or one carrying another login's state, is refused and asked for again. |
 | `meka mcp logout <name>` | Clear every stored credential for the server, then call the provider's `revocation_endpoint` (RFC 7009) for the OAuth tokens it held, best-effort. |
 
 ### Credentials
@@ -49,7 +49,7 @@ $ meka mcp login notion --auth-token-stdin
 Enter your bearer token:
 ```
 
-At a terminal a bearer token needs no flag. `meka mcp login <name>` asks for the token of a server that has one stored, and asks how to log in to one whose entry states nothing; `meka mcp add` asks the same of a server that wants authorization without saying how (see [the probe](#example-notion)):
+At a terminal a bearer token needs no flag. `meka mcp login <name>` asks whether to log in with OAuth or a bearer token, and `meka mcp add` asks the same of a server that wants authorization without saying how (see [the probe](#example-notion)):
 
 ```console
 $ meka mcp login api
@@ -60,7 +60,14 @@ Log in with:
 Enter your bearer token:
 ```
 
-A stored bearer is what such a server presents, so to move it to OAuth, clear the bearer with `meka mcp logout <name>` first. A secret the server cannot present, such as a bearer for a server with an `[auth]` block, is refused before it is asked for or read.
+The question is the same however the server is logged in to now. Choosing the way it already logs in renews the credential: a bearer token is asked for and replaces the stored one, and OAuth runs the flow again. Choosing the other replaces what the server has, once the new credential is in hand:
+
+- **OAuth over a bearer token** runs the flow, then stores its tokens, writes `[auth] type = "oauth"` and clears the bearer. A login that fails on the way leaves the bearer as it was. A bearer stored beside an `[auth]` block, which no connect presents, is cleared by an OAuth login the same way.
+- **A bearer token over OAuth** asks for the token, then stores it and drops the entry's `[auth]` block with its `client_id`, `scopes` and `redirect_port`, the client secret, and the OAuth tokens, which are revoked.
+
+A `client_credentials` or `client_credentials_jwt` block is not asked about: `login` runs its flow. A disabled server is not asked either, since no flow connects it: at a terminal one with no `[auth]` block is asked for a bearer token, and any other login of it is refused until it is enabled. A flag still stores a secret for it.
+
+From the command line, only that question changes how a server logs in. A secret the server cannot present, such as `--auth-token-stdin` for a server with an `[auth]` block, is refused before it is asked for or read, and with no terminal `meka mcp login <name>` runs the server's flow, refused while a bearer is stored for it.
 
 A confidential OAuth client holds two at once: the long-lived client secret it authenticates with, and the refreshable bundle it obtained. Store the secret first, then run `meka mcp login <name>` to complete the flow. Refreshing the bundle leaves the client secret alone.
 

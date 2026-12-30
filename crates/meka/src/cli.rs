@@ -979,10 +979,10 @@ pub(crate) enum McpAction {
     },
     /// Log in to a server
     ///
-    /// With neither flag, runs the server's auth flow, OAuth where it has no auth block. A person
-    /// at a terminal is asked instead for the bearer token replacing a stored one, and which way
-    /// to log in where the server states neither. With a flag, stores the secret read from stdin
-    /// and exits, which is also how an existing one is rotated.
+    /// With neither flag, runs the server's auth flow, OAuth where it has no auth block. Where
+    /// the server can take OAuth or a bearer token, a person at a terminal is asked which instead,
+    /// and the one chosen replaces what the server had of the other. With a flag, stores the
+    /// secret read from stdin and exits, which is also how an existing one is rotated.
     Login {
         /// Server name
         name: String,
