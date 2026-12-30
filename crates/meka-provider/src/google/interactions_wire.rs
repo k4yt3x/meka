@@ -1041,7 +1041,7 @@ struct InteractionsStream {
 impl crate::sse::Protocol for InteractionsStream {
     async fn frame(
         &mut self,
-        event: eventsource_stream::Event,
+        event: crate::sse::Event,
         event_sender: &mpsc::Sender<StreamEvent>,
     ) -> Result<Step> {
         // The frame that ends the stream, `event: done`, carries this in place of JSON.

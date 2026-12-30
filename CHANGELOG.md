@@ -7,39 +7,42 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.100.0] - 2026-12-30
+
 ### Added
 
 - The screen shows why a reply was declined or filtered, in the provider's own words.
-- HTTP replies carry `stop.explanation`, and a finished turn `stop_explanation`.
+- A reply in the HTTP history carries `reply.stop.explanation`, a finished turn `stop_explanation`.
 - `--oneshot` says the provider's explanation on stderr, and as `stop_explanation` in its report.
-- An editor is told the provider's explanation as a warning notice, live and on a load.
-- A sub-agent's report, `conversation_read` and a Markdown export say the provider's explanation.
+- An editor is told the provider's explanation as a warning notice, live and when a session loads.
+- A Markdown export says the provider's explanation.
 - A compaction whose summary the provider declined fails with the provider's explanation.
 - A Claude account signs in with a long-lived token: `--token-stdin`, or `token` over HTTP.
-- `meka account add` and `login` ask a person how a Claude account signs in.
-- A rejected long-lived token fails with Anthropic's reason and the login to run.
-- `meka mcp login` at a terminal asks how to log in to a server: OAuth or a bearer token.
-- `meka mcp add` asks the same when the server wants authorization and does not say how.
-- `meka mcp login` replaces a server's bearer with an OAuth login, or the reverse, when chosen.
+- `meka mcp login` at a terminal switches a server between OAuth and a bearer token.
 
 ### Changed
 
-- **Breaking:** A Gemini reply's `finishMessage` is in its `stop.details` in the HTTP history.
+- **Breaking:** A `google-ai-subscription` reply's `finishMessage` moves to its `stop.details`.
 - Session archives are `format_version` 34; older archives are brought forward on import.
 - A `--…-stdin` flag at a terminal asks for the secret and takes one line, unechoed on Unix.
-- `meka mcp login` at a terminal asks first where it ran an OAuth flow or refused over a bearer.
-- `meka mcp login` at a terminal asks a disabled server with no `[auth]` block for a bearer token.
+- `meka account add` and `login` at a terminal ask how a Claude account signs in; they ran OAuth.
+- `meka mcp login` at a terminal asks how to log in; it ran OAuth, or refused over a stored bearer.
+- `meka mcp add` asks the same when the server wants authorization and does not say how.
 
 ### Removed
 
-- **Breaking:** Remove `refusal_text` from HTTP turns and the one-shot report: the text holds it.
+- **Breaking:** Remove `refusal_text` from HTTP turns and one-shot reports: read the reply's text.
 
 ### Fixed
 
-- The thinking row drops a control character that reasoning spells as an HTML entity.
-- **Breaking:** `meka mcp add` refuses an OAuth flag beside `--auth-token-stdin`; it dropped it.
-- `meka mcp add --disabled` runs no login, which a disabled server refused, undoing the add.
-- Refusals over a bearer beside an `[auth]` block no longer say the bearer overrides the block.
+- The `Thinking` row drops a control character that reasoning spells as an HTML entity.
+- **Breaking:** `meka mcp add` refuses an OAuth flag beside `--auth-token-stdin`; it ignored one.
+- `meka mcp add --disabled` runs no login; the login it ran was refused and undid the add.
+- A refusal no longer says a bearer beside an `[auth]` block overrides it: no such bearer is sent.
+
+### Security
+
+- RUSTSEC-2026-0733: panic on a stream's byte order mark (`eventsource-stream` removed).
 
 ## [0.99.0] - 2026-12-27
 
@@ -3633,7 +3636,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - GitHub Actions workflows for documentation deployment and release builds.
 - MIT license.
 
-[Unreleased]: https://github.com/k4yt3x/meka/compare/0.99.0...HEAD
+[Unreleased]: https://github.com/k4yt3x/meka/compare/0.100.0...HEAD
+[0.100.0]: https://github.com/k4yt3x/meka/compare/0.99.0...0.100.0
 [0.99.0]: https://github.com/k4yt3x/meka/compare/0.98.0...0.99.0
 [0.98.0]: https://github.com/k4yt3x/meka/compare/0.97.3...0.98.0
 [0.97.3]: https://github.com/k4yt3x/meka/compare/0.97.2...0.97.3

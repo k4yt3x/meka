@@ -101,11 +101,9 @@ fn a_whole_reply_is_recorded_as_returned_and_sends_back_only_what_its_wire_defin
 async fn a_frame_that_does_not_parse_fails_the_attempt() {
     let (sender, _receiver) = mpsc::channel::<StreamEvent>(8);
     let mut protocol = ChatCompletionsStream::default();
-    let frame = eventsource_stream::Event {
+    let frame = crate::sse::Event {
         event: "message".to_string(),
         data: "{\"choices\": [".to_string(),
-        id: String::new(),
-        retry: None,
     };
     let outcome = crate::sse::Protocol::frame(&mut protocol, frame, &sender).await;
     assert!(matches!(outcome, Err(MekaError::StreamError(_))));

@@ -11,7 +11,6 @@
 //! terminal frame says when its reply has ended ([`Protocol::reply_has_ended`]): a stall or a
 //! failed connection from there on ends the stream and is no failure.
 
-use eventsource_stream::Eventsource;
 use futures::StreamExt;
 use meka_base::error::{MAX_REPLY_BYTES, MekaError, Result};
 use tokio::sync::mpsc;
@@ -42,6 +41,28 @@ pub(crate) enum End {
     ReceiverGone,
 }
 
+/// One event of a stream, as the event stream format dispatches it.
+pub(crate) struct Event {
+    /// The event's type: what its `event` field names, and `message` when it names none.
+    pub(crate) event: String,
+    /// The event's `data` lines, joined by line feeds.
+    pub(crate) data: String,
+}
+
+impl Event {
+    /// The event a decoded block dispatches. A block with no `data` field dispatches none: the
+    /// format drops it, its type included.
+    fn from_block(block: sse_stream::Sse) -> Option<Self> {
+        Some(Self {
+            data: block.data?,
+            event: block
+                .event
+                .filter(|name| !name.is_empty())
+                .unwrap_or_else(|| "message".to_owned()),
+        })
+    }
+}
+
 /// One protocol's frame decoding, kept between frames.
 #[async_trait::async_trait]
 pub(crate) trait Protocol: Send {
@@ -49,7 +70,7 @@ pub(crate) trait Protocol: Send {
     /// returned, so an implementation returns it bare.
     async fn frame(
         &mut self,
-        event: eventsource_stream::Event,
+        event: Event,
         event_sender: &mpsc::Sender<StreamEvent>,
     ) -> Result<Step>;
 
@@ -143,7 +164,7 @@ async fn drive_within<P: Protocol>(
         let last_byte = std::sync::Arc::clone(&last_byte);
         move |_| *meka_base::sync::lock(&last_byte) = tokio::time::Instant::now()
     });
-    let mut event_stream = bounded_events(body, max_event_bytes).eventsource();
+    let mut event_stream = sse_stream::SseByteStream::new(bounded_events(body, max_event_bytes));
     loop {
         let quiet_until = *meka_base::sync::lock(&last_byte) + STREAM_IDLE_TIMEOUT;
         tokio::select! {
@@ -176,30 +197,36 @@ async fn drive_within<P: Protocol>(
                 };
                 let event = match event {
                     Ok(event) => event,
-                    // Permanent rather than a stream error: the next attempt reads the same event.
-                    Err(eventsource_stream::EventStreamError::Transport(
-                        BodyError::EventTooLarge,
-                    )) => {
-                        let message = format!(
-                            "refused a {what} SSE event larger than {}",
-                            meka_base::text::format_size(max_event_bytes)
-                        );
-                        if event_sender
-                            .send(StreamEvent::Error(message.clone()))
-                            .await
-                            .is_err()
-                        {
-                            tracing::trace!("stream event receiver dropped");
+                    Err(error) => match BodyError::behind(&error) {
+                        // Permanent, not a stream error: the next attempt reads the same event.
+                        Some(BodyError::EventTooLarge) => {
+                            let message = format!(
+                                "refused a {what} SSE event larger than {}",
+                                meka_base::text::format_size(max_event_bytes)
+                            );
+                            if event_sender
+                                .send(StreamEvent::Error(message.clone()))
+                                .await
+                                .is_err()
+                            {
+                                tracing::trace!("stream event receiver dropped");
+                            }
+                            return Err(MekaError::Provider(message));
                         }
-                        return Err(MekaError::Provider(message));
-                    }
-                    Err(eventsource_stream::EventStreamError::Transport(BodyError::Transport(
-                        error,
-                    ))) if protocol.reply_has_ended() => {
-                        tracing::debug!("the {what} stream failed after the reply ended: {error}");
-                        return Ok(End::Ended);
-                    }
-                    Err(error) => return Err(stream_error(event_sender, error.to_string()).await),
+                        Some(BodyError::Transport(error)) if protocol.reply_has_ended() => {
+                            tracing::debug!(
+                                "the {what} stream failed after the reply ended: {error}"
+                            );
+                            return Ok(End::Ended);
+                        }
+                        Some(BodyError::Transport(error)) => {
+                            return Err(stream_error(event_sender, error.to_string()).await);
+                        }
+                        None => return Err(stream_error(event_sender, error.to_string()).await),
+                    },
+                };
+                let Some(event) = Event::from_block(event) else {
+                    continue;
                 };
                 match protocol.frame(event, event_sender).await {
                     Ok(Step::Continue) => {}
@@ -223,27 +250,36 @@ async fn drive_within<P: Protocol>(
 
 /// Why a byte of a streamed body is withheld from the SSE decoder.
 #[derive(Debug, thiserror::Error)]
-enum BodyError<E: std::fmt::Display + std::fmt::Debug> {
-    /// The connection failed; shown as the transport shows it, so the decoder's error reads the
-    /// same with the bound in between as without.
-    #[error("{0}")]
-    Transport(E),
+enum BodyError {
+    /// The connection failed.
+    #[error(transparent)]
+    Transport(reqwest::Error),
     /// One event ran past the bound with no blank line to end it.
     #[error("event too large")]
     EventTooLarge,
 }
 
+impl BodyError {
+    /// The body's failure behind a decoder's error, which the decoder hands back boxed; `None`
+    /// when something else stopped the decoder, as bytes it refuses do.
+    fn behind(error: &sse_stream::Error) -> Option<&Self> {
+        match error {
+            sse_stream::Error::Body(error) => error.downcast_ref(),
+            _ => None,
+        }
+    }
+}
+
 /// The bytes of a streamed body, failing once an event runs past `max_bytes` without the blank
 /// line that ends it. The decoder buffers an event whole until that line, so a reply with no line
 /// end would otherwise be held until the connection closed, whatever its size.
-fn bounded_events<S, B, E>(
+fn bounded_events<S, B>(
     body: S,
     max_bytes: usize,
-) -> impl futures::Stream<Item = std::result::Result<B, BodyError<E>>>
+) -> impl futures::Stream<Item = std::result::Result<B, BodyError>>
 where
-    S: futures::Stream<Item = std::result::Result<B, E>>,
+    S: futures::Stream<Item = reqwest::Result<B>>,
     B: AsRef<[u8]>,
-    E: std::fmt::Display + std::fmt::Debug,
 {
     body.scan(EventBound::new(max_bytes), |bound, chunk| {
         futures::future::ready(Some(match chunk {

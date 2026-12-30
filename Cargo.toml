@@ -3,7 +3,7 @@ members = ["crates/*"]
 resolver = "3"
 
 [workspace.package]
-version = "0.99.0"
+version = "0.100.0"
 edition = "2024"
 rust-version = "1.95"
 license = "AGPL-3.0-or-later"
@@ -23,7 +23,6 @@ clap = { version = "4", features = ["derive", "wrap_help"] }
 croner = { version = "4", features = ["jiff"] }
 crossterm = { version = "0.29", features = ["bracketed-paste", "event-stream"] }
 dirs = "7"
-eventsource-stream = "0.2"
 fast_html2md = "0.0"
 flate2 = "1"
 futures = "0.3"
@@ -51,6 +50,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 sha2 = "0.11"
 similar = "3"
+sse-stream = "0.3"
 strsim = "0.11"
 subtle = "2"
 syntect = { version = "5", default-features = false, features = ["default-syntaxes", "parsing", "regex-fancy"] }

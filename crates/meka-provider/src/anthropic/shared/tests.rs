@@ -11,11 +11,9 @@ async fn message_start_records_the_message_id_on_the_attribution() {
         ..super::ClaudeStream::default()
     };
     let (sender, _receiver) = tokio::sync::mpsc::channel(8);
-    let event = eventsource_stream::Event {
+    let event = crate::sse::Event {
         event: "message_start".to_string(),
         data: r#"{"type":"message_start","message":{"id":"msg_011Cepw4KgcVvSiBJbcdRbqv","usage":{"input_tokens":1,"output_tokens":0}}}"#.to_string(),
-        id: String::new(),
-        retry: None,
     };
     crate::sse::Protocol::frame(&mut protocol, event, &sender)
         .await
@@ -1447,11 +1445,9 @@ async fn every_field_a_claude_reply_returns_has_a_home() {
     let (sender, mut receiver) = tokio::sync::mpsc::channel(64);
     for frame in frames {
         let name = frame["type"].as_str().expect("a type").to_string();
-        let event = eventsource_stream::Event {
+        let event = crate::sse::Event {
             event: name,
             data: frame.to_string(),
-            id: String::new(),
-            retry: None,
         };
         crate::sse::Protocol::frame(&mut protocol, event, &sender)
             .await
@@ -2221,11 +2217,9 @@ async fn a_block_kept_as_it_came_survives_a_cut_and_an_unnamed_call_is_one() {
             "delta": {"type": "input_json_delta", "partial_json": "{\"query\""}}),
     ];
     for frame in &frames {
-        let event = eventsource_stream::Event {
+        let event = crate::sse::Event {
             event: frame["type"].as_str().expect("a type").to_string(),
             data: frame.to_string(),
-            id: String::new(),
-            retry: None,
         };
         crate::sse::Protocol::frame(&mut protocol, event, &sender)
             .await

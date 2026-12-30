@@ -1821,7 +1821,7 @@ struct ResponsesStream {
 impl crate::sse::Protocol for ResponsesStream {
     async fn frame(
         &mut self,
-        event: eventsource_stream::Event,
+        event: crate::sse::Event,
         event_sender: &mpsc::Sender<StreamEvent>,
     ) -> Result<Step> {
         let data = crate::sse::frame_json("Responses", &event.data)?;

@@ -317,8 +317,8 @@ pub(super) fn model_supports_mid_conversation_tool_changes(model: &str) -> bool 
 /// The name of an SSE frame: the `type` the data names, else the `event:` line.
 ///
 /// Anthropic sends both and they agree. A gateway that forwards the data and drops the `event:`
-/// line leaves `eventsource-stream` reporting `message`, and dispatching on that alone would
-/// discard every frame of a good turn. The Responses driver keys the same way for the same reason.
+/// line leaves every event typed `message`, and dispatching on that alone would discard every
+/// frame of a good turn. The Responses driver keys the same way for the same reason.
 fn claude_frame_name<'a>(data: &'a serde_json::Value, event_name: &'a str) -> &'a str {
     data.get("type")
         .and_then(|value| value.as_str())
@@ -988,7 +988,7 @@ enum BlockKind {
 impl crate::sse::Protocol for ClaudeStream {
     async fn frame(
         &mut self,
-        event: eventsource_stream::Event,
+        event: crate::sse::Event,
         event_sender: &mpsc::Sender<StreamEvent>,
     ) -> Result<Step> {
         let data = crate::sse::frame_json("Claude", &event.data)?;

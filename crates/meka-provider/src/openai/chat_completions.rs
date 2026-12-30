@@ -1070,7 +1070,7 @@ fn place_of(
 impl crate::sse::Protocol for ChatCompletionsStream {
     async fn frame(
         &mut self,
-        event: eventsource_stream::Event,
+        event: crate::sse::Event,
         event_sender: &mpsc::Sender<StreamEvent>,
     ) -> Result<Step> {
         if event.data == "[DONE]" {
