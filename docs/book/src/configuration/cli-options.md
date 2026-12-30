@@ -16,6 +16,7 @@ are the read-only views described under [Account info](../usage/account.md).
 meka account add claude --backend claude-subscription
 meka account list [--format <FORMAT>]
 meka account login claude
+meka account login claude --token-stdin   # a long-lived token in place of the browser login
 meka account remove claude
 meka account rename claude personal
 meka account usage [NAME] [--format <FORMAT>]    # session / weekly windows

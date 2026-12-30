@@ -7865,6 +7865,79 @@ fn log_in_with_key(install: &Install, name: &str, key: &str) {
     );
 }
 
+/// A long-lived token piped under `--token-stdin` is the credential of a `claude-subscription`
+/// account, at its login and as it is added, with no browser login begun; on an account whose
+/// backend takes none it is refused and the credential stored there is left as it was.
+#[test]
+fn a_piped_long_lived_token_logs_a_claude_account_in() {
+    let install = Install::new();
+    install.write_config(
+        "[accounts.held]\nbackend = \"claude-subscription\"\n\n[accounts.keyed]\nbackend = \
+         \"anthropic-messages\"\n",
+    );
+    let piped = |args: &[&str]| {
+        let mut command = install
+            .meka(args)
+            .env("MEKA_MOCK_PROVIDER", "0")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .expect("spawn Meka");
+        {
+            use std::io::Write;
+            command
+                .stdin
+                .take()
+                .expect("stdin")
+                .write_all(b"long-lived\n")
+                .expect("write the token");
+        }
+        command.wait_with_output().expect("Meka")
+    };
+    let authenticated = |name: &str| {
+        let listed = run_isolated(&install, &["account", "list", "--format", "json"]);
+        let listed: serde_json::Value = serde_json::from_slice(&listed.stdout).expect("a listing");
+        listed["accounts"]
+            .as_array()
+            .expect("accounts")
+            .iter()
+            .find(|account| account["name"] == name)
+            .map(|account| account["authenticated"].clone())
+    };
+
+    for args in [&["account", "login", "held", "--token-stdin"][..], &[
+        "account",
+        "add",
+        "fresh",
+        "--backend",
+        "claude-subscription",
+        "--token-stdin",
+    ]] {
+        let output = piped(args);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{args:?}: {stderr}");
+        assert!(
+            !stderr.contains("open this URL"),
+            "no browser login is begun: {stderr}"
+        );
+    }
+    assert_eq!(authenticated("held"), Some(serde_json::json!("yes")));
+    assert_eq!(authenticated("fresh"), Some(serde_json::json!("yes")));
+
+    let refused = piped(&["account", "login", "keyed", "--token-stdin"]);
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(!refused.status.success(), "{stderr}");
+    assert!(
+        stderr.contains(
+            "'keyed' is on 'anthropic-messages', which takes no long-lived token; drop \
+             `--token-stdin`"
+        ),
+        "{stderr}"
+    );
+    assert_eq!(authenticated("keyed"), Some(serde_json::json!("no")));
+}
+
 /// `account list` over a `config.toml` that does not load is refused with the parse error and says
 /// nothing of the credentials stored for the accounts the file names, which read as no accounts
 /// would each be reported as a credential no account claims.

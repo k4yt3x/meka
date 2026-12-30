@@ -12,7 +12,7 @@ Named for the subscription rather than the protocol because that is what you are
 |---------|-------|
 | Account `backend` | `claude-subscription` |
 | Default base URL | `https://api.anthropic.com` |
-| Credential | OAuth bundle kept in the store (acquired via `meka account add` / `login`) |
+| Credential | OAuth bundle or [long-lived token](#long-lived-token) kept in the store (acquired via `meka account add` / `login`) |
 | Auth method | `Authorization: Bearer <oauth_token>` |
 | API version | `2023-06-01` |
 
@@ -110,6 +110,22 @@ The URL is the sign-in link Claude Code prints. On Claude Code's client id that 
 **Token refresh URL:** defaults to `https://platform.claude.com/v1/oauth/token`. Configurable via `oauth_token_url` on the account.
 
 **Refresh scope:** a refresh names its scope as Claude Code's does. On an account that keeps Claude Code's client id it asks for `user:profile`, `user:inference`, `user:sessions:claude_code`, `user:mcp_servers`, `user:file_upload` and `user:plugins`, then those of `user:projects:read`, `user:projects:write` and `user:privacy_consents:write` the token already carries. When the authorization server answers `invalid_scope`, Meka asks once more: for the scopes the token carries, or with no scope when none are recorded, which asks for the grant as it stands. On an account with a `client_id` of its own a refresh asks for the scopes the token carries, and names none until they are recorded. The scopes a token carries are what the server stated when it issued the token, at the login or the last refresh, and are kept with it in the store.
+
+### Long-lived token
+
+A browser login has an end date that refreshing does not move, about a month after it is made as Anthropic issues them now. Anthropic also mints a token that lasts a year, which Claude Code prints with `claude setup-token`, and an account takes one in place of a login:
+
+```console
+$ claude setup-token
+$ meka account login anthropic --token-stdin
+Enter your long-lived token:
+```
+
+At a terminal `meka account add` and `meka account login` ask which of the two to sign in with, so the flag is for a script that pipes the token in. Over HTTP it is the `token` of `POST /v1/accounts` and of `POST /v1/accounts/{name}/login`. Meka does not read `CLAUDE_CODE_OAUTH_TOKEN`: an account's credential is in the store, whichever way it was signed in.
+
+The token carries the `user:inference` scope alone. It runs turns exactly as a login does, and Anthropic rejects the account reads made with it: `meka account usage`, `meka account stats` and the screen's `/usage` fail with Anthropic's 403, and `meka account whoami` shows no identity.
+
+Nothing refreshes the token, and Meka is not told when it ends. When it lapses or you revoke it in your Claude account's settings, the turn fails with Anthropic's own reason and `meka account login <name>`, which takes the next token or a browser login. Each later request presents the token again, so one Anthropic rejected by mistake is not given up on.
 
 ## Supported models
 

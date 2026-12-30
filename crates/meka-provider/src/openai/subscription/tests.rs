@@ -973,7 +973,10 @@ async fn a_refresh_is_worded_as_codex_words_it() {
         )
         .expect("build test provider");
         if after_rejection {
-            provider.credential.note_rejected(None).await;
+            provider
+                .credential
+                .note_rejected(None, &crate::credential::testing::rejection())
+                .await;
         }
 
         provider
@@ -1188,7 +1191,10 @@ async fn a_rejection_forces_one_refresh_despite_a_valid_expiry() {
     assert_eq!(token, "stale");
     assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 0);
 
-    provider.credential.note_rejected(None).await;
+    provider
+        .credential
+        .note_rejected(None, &crate::credential::testing::rejection())
+        .await;
     let (token, account_id) = provider
         .ensure_valid_credential()
         .await
@@ -1312,8 +1318,14 @@ async fn two_rejections_of_one_token_cost_one_refresh_and_both_get_the_new_one()
     .expect("provider");
 
     // Two request sites, both rejected for "stale".
-    provider.credential.note_rejected(None).await;
-    provider.credential.note_rejected(None).await;
+    provider
+        .credential
+        .note_rejected(None, &crate::credential::testing::rejection())
+        .await;
+    provider
+        .credential
+        .note_rejected(None, &crate::credential::testing::rejection())
+        .await;
     let (first, second) = tokio::join!(
         provider.ensure_valid_credential(),
         provider.ensure_valid_credential()
@@ -1366,7 +1378,10 @@ async fn a_late_rejection_of_a_replaced_token_does_not_refresh_the_replacement()
     // Request A, rejected for "stale", refreshes.
     provider
         .credential
-        .note_rejected(Some("Bearer stale"))
+        .note_rejected(
+            Some("Bearer stale"),
+            &crate::credential::testing::rejection(),
+        )
         .await;
     let (token, _) = provider
         .ensure_valid_credential()
@@ -1378,7 +1393,10 @@ async fn a_late_rejection_of_a_replaced_token_does_not_refresh_the_replacement()
     // Request B, sent on "stale" before the refresh, has its rejection land after it.
     provider
         .credential
-        .note_rejected(Some("Bearer stale"))
+        .note_rejected(
+            Some("Bearer stale"),
+            &crate::credential::testing::rejection(),
+        )
         .await;
     let (token, _) = provider
         .ensure_valid_credential()
@@ -1430,7 +1448,10 @@ async fn a_late_rejection_of_an_old_token_keeps_a_live_rejection_of_the_current_
 
     provider
         .credential
-        .note_rejected(Some("Bearer stale"))
+        .note_rejected(
+            Some("Bearer stale"),
+            &crate::credential::testing::rejection(),
+        )
         .await;
     let (token, _) = provider
         .ensure_valid_credential()
@@ -1442,11 +1463,17 @@ async fn a_late_rejection_of_an_old_token_keeps_a_live_rejection_of_the_current_
     // The replacement is rejected by a request that carried it; then the old rejection lands.
     provider
         .credential
-        .note_rejected(Some("Bearer fresh-access"))
+        .note_rejected(
+            Some("Bearer fresh-access"),
+            &crate::credential::testing::rejection(),
+        )
         .await;
     provider
         .credential
-        .note_rejected(Some("Bearer stale"))
+        .note_rejected(
+            Some("Bearer stale"),
+            &crate::credential::testing::rejection(),
+        )
         .await;
     provider
         .ensure_valid_credential()

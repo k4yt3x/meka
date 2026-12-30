@@ -94,7 +94,11 @@ async fn the_refresher_is_told_the_bearer_the_refused_request_carried() {
     }
     #[async_trait::async_trait]
     impl RefreshesCredential for Recording {
-        async fn refresh_after_rejection(&self, sent_authorization: Option<&str>) -> bool {
+        async fn refresh_after_rejection(
+            &self,
+            sent_authorization: Option<&str>,
+            _rejection: &MekaError,
+        ) -> bool {
             meka_base::sync::lock(&self.seen).push(sent_authorization.map(str::to_string));
             true
         }
@@ -345,7 +349,7 @@ async fn a_credential_held_to_its_login_refuses_the_row_of_another() {
         } else {
             credential
         };
-        credential.note_rejected(None).await;
+        credential.note_rejected(None, &testing::rejection()).await;
         if written == AheadOf::TheExchange {
             save(&row).await;
         }
@@ -423,7 +427,7 @@ async fn a_refresh_that_could_not_read_the_row_never_writes_over_another_login()
         } else {
             credential
         };
-        credential.note_rejected(None).await;
+        credential.note_rejected(None, &testing::rejection()).await;
         token_store
             .damage_account_credential_for_test("work")
             .await

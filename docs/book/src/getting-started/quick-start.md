@@ -21,7 +21,8 @@ meka profile add work --account openai --model gpt-6.3-astra
 ```
 
 `account add` prompts for the backend you omit and acquires the secret (browser OAuth for the
-subscription backends, an API-key prompt otherwise), keeping it in the store. `profile add`
+subscription backends, or on Claude a long-lived token if you choose one, and an API-key prompt
+otherwise), keeping it in the store. `profile add`
 prompts for the account and model you omit. A sole profile is the default; add more later and
 switch with `meka profile use <name>` or the per-run `--profile <name>` flag.
 

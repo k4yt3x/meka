@@ -15,11 +15,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - An editor is told the provider's explanation as a warning notice, live and on a load.
 - A sub-agent's report, `conversation_read` and a Markdown export say the provider's explanation.
 - A compaction whose summary the provider declined fails with the provider's explanation.
+- A Claude account signs in with a long-lived token: `--token-stdin`, or `token` over HTTP.
+- `meka account add` and `login` ask a person how a Claude account signs in.
+- A rejected long-lived token fails with Anthropic's reason and the login to run.
 
 ### Changed
 
 - **Breaking:** A Gemini reply's `finishMessage` is in its `stop.details` in the HTTP history.
 - Session archives are `format_version` 34; older archives are brought forward on import.
+- A `--…-stdin` flag at a terminal asks for the secret and takes one line, unechoed on Unix.
 
 ### Removed
 

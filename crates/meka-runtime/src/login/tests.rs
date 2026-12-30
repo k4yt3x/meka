@@ -411,7 +411,7 @@ async fn a_login_is_refused_before_it_begins_while_leaving_or_for_what_the_file_
         .await
         .expect_err("refused");
     assert!(
-        matches!(&keyed, MekaError::AccountCredentialKind { account, key_given: false, .. } if account == "test"),
+        matches!(&keyed, MekaError::AccountCredentialKind { account, given: None, .. } if account == "test"),
         "{keyed:?}"
     );
     let file = file_of(&install);
@@ -952,13 +952,13 @@ async fn an_edit_that_drops_a_login_s_subject_ends_it_and_others_leave_it() {
 
     within(runtime.apply(InstallationEdit::StoreAccountCredential {
         name: "spare".to_string(),
-        credential: AuthCredential::OAuthToken {
+        credential: account::GivenCredential::Login(AuthCredential::OAuthToken {
             access_token: "at".to_string(),
             refresh_token: Some("rt".to_string()),
             expires_at: None,
             account_id: None,
             scopes: None,
-        },
+        }),
     }))
     .await
     .expect("stored");

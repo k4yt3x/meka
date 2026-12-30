@@ -21,7 +21,7 @@ use meka_base::{
     error::{MekaError, Result},
 };
 use meka_mcp::auth::Revocation;
-use meka_store::{AuthCredential, McpCredentialKind};
+use meka_store::McpCredentialKind;
 use tokio::{sync::mpsc, task::JoinHandle};
 use uuid::Uuid;
 
@@ -34,7 +34,7 @@ use super::{
 };
 use crate::installation::{
     self,
-    account::{self, EndpointSettings, NewAccount, OAuthSettings},
+    account::{self, EndpointSettings, GivenCredential, NewAccount, OAuthSettings},
     mcp::{self, ServerChanges, ServerSecrets},
     profile::{self, ProfileChanges, ProfileTuning},
 };
@@ -47,7 +47,7 @@ pub enum InstallationEdit {
     Reload,
     AddAccount {
         account: AccountToAdd,
-        credential: Option<AuthCredential>,
+        credential: Option<GivenCredential>,
     },
     RenameAccount {
         name: String,
@@ -56,10 +56,10 @@ pub enum InstallationEdit {
     RemoveAccount {
         name: String,
     },
-    /// Store a key for the account, or the credential a login produced.
+    /// Store what the account is handed in place of the credential it has.
     StoreAccountCredential {
         name: String,
-        credential: AuthCredential,
+        credential: GivenCredential,
     },
     AddProfile {
         name: String,

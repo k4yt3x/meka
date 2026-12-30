@@ -196,13 +196,13 @@ async fn an_account_is_not_added_on_a_base_url_the_backend_cannot_build_requests
 #[tokio::test]
 async fn a_login_commits_only_on_the_terms_it_began_on() {
     let token_store = meka_store::Store::for_test().await.token_store();
-    let credential = AuthCredential::OAuthToken {
+    let credential = GivenCredential::Login(AuthCredential::OAuthToken {
         access_token: "access-test".to_string(),
         refresh_token: Some("refresh-test".to_string()),
         expires_at: None,
         account_id: None,
         scopes: None,
-    };
+    });
     let stating = |settings: &str| -> config::ConfigFile {
         toml::from_str(&format!(
             "[accounts.g]\nbackend = \"google-ai-subscription\"\n{settings}"
@@ -247,6 +247,90 @@ async fn a_login_commits_only_on_the_terms_it_began_on() {
             .expect("the row")
             .is_some()
     );
+}
+
+/// A long-lived token is taken where the backend's issuer mints one and nowhere else, by each
+/// door that stores a credential: the add and the login. Taken, the row holds it as an access
+/// token with nothing to refresh it and no expiry stated; refused, the refusal says a token was
+/// given and nothing is written. A key a login is said to have minted is refused as a key is.
+#[tokio::test]
+async fn a_long_lived_token_is_stored_only_where_the_backend_takes_one() {
+    let token = GivenCredential::Token("long-lived".to_string());
+    for backend in config::Backend::ALL {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(dir.path().join("config.toml"), "").expect("write config");
+        let token_store = meka_store::Store::for_test().await.token_store();
+        let directories = meka_base::paths::Directories::new(Some(dir.path().to_path_buf()), None);
+        let stating: config::ConfigFile =
+            toml::from_str(&format!("[accounts.held]\nbackend = \"{backend}\"\n"))
+                .expect("a config");
+
+        let added = add_account(
+            &NewAccount {
+                name: "new",
+                backend,
+                base_url: None,
+                settings: &OAuthSettings::default(),
+                endpoint: EndpointSettings::default(),
+            },
+            Some(&token),
+            &token_store,
+            &directories,
+        )
+        .await;
+        let key_from_a_login = GivenCredential::Login(AuthCredential::ApiKey("key".to_string()));
+        assert_eq!(
+            store_credential(&stating, "held", &key_from_a_login, &token_store)
+                .await
+                .is_ok(),
+            !backend.is_subscription(),
+            "{backend}"
+        );
+        token_store
+            .delete_account_credential("held")
+            .await
+            .expect("clear the row");
+        let logged_in = store_credential(&stating, "held", &token, &token_store).await;
+
+        let written = std::fs::read_to_string(dir.path().join("config.toml")).expect("read back");
+        for (account, outcome) in [("new", added), ("held", logged_in)] {
+            let stored = token_store
+                .load_account_credential(account)
+                .await
+                .expect("the row");
+            if backend == config::Backend::ClaudeSubscription {
+                outcome.expect("a backend whose issuer mints one takes it");
+                assert!(
+                    matches!(
+                        &stored,
+                        Some(AuthCredential::OAuthToken {
+                            access_token,
+                            refresh_token: None,
+                            expires_at: None,
+                            account_id: None,
+                            scopes: None,
+                        }) if access_token == "long-lived"
+                    ),
+                    "{account}: {stored:?}"
+                );
+            } else {
+                let refusal = outcome.expect_err("refused");
+                assert!(
+                    matches!(
+                        &refusal,
+                        meka_base::error::MekaError::AccountCredentialKind {
+                            account: refused,
+                            given: Some(AccountSecretKind::Token),
+                            ..
+                        } if refused == account
+                    ),
+                    "{backend}, {account}: {refusal:?}"
+                );
+                assert!(stored.is_none(), "{backend}, {account}: {stored:?}");
+                assert_eq!(written, "", "{backend}");
+            }
+        }
+    }
 }
 
 /// The credential table is keyed by account name and nothing prunes it, so a hand-deleted

@@ -1488,6 +1488,13 @@ impl Backend {
         )
     }
 
+    /// Whether the product's issuer mints a long-lived token a person carries in place of a
+    /// login, as `claude setup-token` does: a bearer with no refresh token, presented where a
+    /// login's access token is.
+    pub const fn takes_token(self) -> bool {
+        matches!(self, Self::ClaudeSubscription)
+    }
+
     /// Whether this backend actually sends the profile key `key`.
     ///
     /// [`Self::takes_thinking`] answers for the request *field*, which is the right question for

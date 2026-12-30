@@ -13,6 +13,7 @@ use std::{
 use futures::FutureExt;
 use meka_base::config::{CliOverrides, ResolvedConfig};
 use meka_provider::mock::text_round;
+use meka_store::AuthCredential;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpListener,
@@ -90,7 +91,7 @@ fn an_api_key_account(name: &str, key: &str) -> InstallationEdit {
             settings: OAuthSettings::default(),
             endpoint: EndpointSettings::default(),
         },
-        credential: Some(AuthCredential::ApiKey(key.to_string())),
+        credential: Some(GivenCredential::ApiKey(key.to_string())),
     }
 }
 
@@ -361,7 +362,7 @@ async fn each_account_edit_runs_its_door() {
 
     applied(&runtime, InstallationEdit::StoreAccountCredential {
         name: "added".to_string(),
-        credential: AuthCredential::ApiKey("sk-second".to_string()),
+        credential: GivenCredential::ApiKey("sk-second".to_string()),
     })
     .await;
     assert_eq!(key("added").await.as_deref(), Some("sk-second"));
@@ -551,7 +552,7 @@ async fn each_edit_naming_what_the_file_lacks_is_refused_as_not_found_and_change
         (
             InstallationEdit::StoreAccountCredential {
                 name: missing(),
-                credential: AuthCredential::ApiKey("sk-missing".to_string()),
+                credential: GivenCredential::ApiKey("sk-missing".to_string()),
             },
             "account",
         ),

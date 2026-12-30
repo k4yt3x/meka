@@ -3748,3 +3748,84 @@ async fn a_token_rejected_twice_names_the_login_remedy() {
     );
     assert_eq!(api.token_hits.load(std::sync::atomic::Ordering::SeqCst), 1);
 }
+
+/// A long-lived token has nothing to refresh it with, so its rejection is the backend's own
+/// words, which is where a revoked, an expired and a mistyped token are told apart, under the
+/// login as the remedy; and the request that met it does not send the rejected bearer a second
+/// time. The rejection is told once: whether the token is still dead is the backend's to say,
+/// so the next request presents it again.
+#[tokio::test]
+async fn a_rejected_token_with_nothing_to_refresh_it_is_told_in_the_backend_s_words() {
+    let endpoint = crate::credential::testing::ScriptedEndpoint::answering(&[
+        (
+            "401 Unauthorized",
+            r#"{"type":"error","error":{"type":"authentication_error","message":"OAuth access token is invalid."}}"#,
+        ),
+        ("200 OK", "{}"),
+    ])
+    .await;
+    let provider = ClaudeSubscriptionProvider::from_settings(
+        crate::ProviderBuilder::new(
+            meka_base::config::Backend::ClaudeSubscription,
+            AuthCredential::OAuthToken {
+                access_token: "long-lived".to_string(),
+                refresh_token: None,
+                expires_at: None,
+                account_id: None,
+                scopes: None,
+            },
+            "claude-sonnet-4-20250514".to_string(),
+        )
+        .base_url(Some(endpoint.base_url.clone()))
+        .client_id(None)
+        .oauth_token_url(None)
+        .token_store(None)
+        .credential_key(Some("work".to_string()))
+        .thinking(ThinkingMode::Off, 10000)
+        .device_id("a".repeat(64))
+        .effort(None)
+        .thinking_display(meka_base::config::ThinkingDisplay::Summarized)
+        .max_output_tokens(None)
+        .max_request_bytes(None),
+    )
+    .expect("build test provider");
+
+    let error = provider
+        .complete(
+            CompletionRequest::new("", &[Message::user("hi")], &[]),
+            tokio_util::sync::CancellationToken::new(),
+        )
+        .await
+        .expect_err("a rejected token nothing refreshes is a failure");
+
+    let MekaError::AccountLoginSpent { account, message } = &error else {
+        panic!("expected the login to be named as spent, got {error:?}");
+    };
+    assert_eq!(account, "work");
+    assert!(
+        message.contains("OAuth access token is invalid."),
+        "{message}"
+    );
+    assert_eq!(
+        endpoint.requests().len(),
+        1,
+        "the rejected bearer is not sent again"
+    );
+
+    provider
+        .fetch_usage()
+        .await
+        .expect("the backend answers the token for itself");
+    let bearers: Vec<Option<String>> = endpoint
+        .requests()
+        .iter()
+        .map(|request| {
+            request
+                .headers
+                .iter()
+                .find(|(name, _)| name == "authorization")
+                .map(|(_, value)| value.clone())
+        })
+        .collect();
+    assert_eq!(bearers, vec![Some("Bearer long-lived".to_string()); 2]);
+}

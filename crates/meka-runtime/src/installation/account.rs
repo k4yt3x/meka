@@ -8,6 +8,7 @@
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use meka_base::{
     config,
+    error::AccountSecretKind,
     oauth::{Completion, LoginPrompt, Paste, generate_pkce_pair, generate_state},
     paths::Directories,
 };
@@ -16,10 +17,7 @@ use meka_provider::{
     DEFAULT_CLAUDE_SUBSCRIPTION_TOKEN_URL, DEFAULT_GOOGLE_AI_SUBSCRIPTION_CLIENT_ID,
     DEFAULT_GOOGLE_AI_SUBSCRIPTION_TOKEN_URL, GOOGLE_AI_SUBSCRIPTION_CLIENT_SECRET,
 };
-/// What an account authenticates with: an API key, or the tokens a browser login acquired, as
-/// a request's body or the terminal hands one to the account's doors.
-pub use meka_store::AuthCredential;
-use meka_store::TokenStore;
+use meka_store::{AuthCredential, TokenStore};
 
 /// Claude Code 2.1.357's `MANUAL_REDIRECT_URL`: the hosted page that shows the code the user
 /// pastes back.
@@ -646,28 +644,85 @@ pub fn refuse_inert_account_keys(account: &NewAccount<'_>) -> meka_base::error::
     Ok(())
 }
 
-/// Refuse a credential of the wrong kind for `backend`: a key for one that logs in through the
-/// browser, or none for one that takes a key. `None` is allowed for a browser backend, whose
-/// account may be added ahead of its login.
-fn refuse_a_credential_of_the_wrong_kind(
+/// What a door is handed for an account to authenticate with, by how it was come by: the one
+/// thing beside the account's backend that says whether it is the backend's to take.
+pub enum GivenCredential {
+    /// A key the person supplies.
+    ApiKey(String),
+    /// A long-lived token the backend's issuer minted for the person to carry.
+    Token(String),
+    /// What a browser login minted.
+    Login(AuthCredential),
+}
+
+impl GivenCredential {
+    /// The credential as the account's row holds it. A long-lived token is an access token and
+    /// nothing else: its issuer states no expiry to whoever is handed one, and nothing refreshes
+    /// it.
+    fn to_stored(&self) -> AuthCredential {
+        match self {
+            Self::ApiKey(key) => AuthCredential::ApiKey(key.clone()),
+            Self::Token(token) => AuthCredential::OAuthToken {
+                access_token: token.clone(),
+                refresh_token: None,
+                expires_at: None,
+                account_id: None,
+                scopes: None,
+            },
+            Self::Login(credential) => credential.clone(),
+        }
+    }
+}
+
+/// Refuse a secret of `kind` for an account on `backend`: a key where it logs in through the
+/// browser, a long-lived token where its issuer mints none. Asked by a door ahead of reading the
+/// secret, and by [`refuse_a_credential_of_the_wrong_kind`] of what it is handed.
+pub fn refuse_a_secret_of_the_wrong_kind(
     account: &str,
     backend: config::Backend,
-    credential: Option<&AuthCredential>,
+    kind: AccountSecretKind,
 ) -> meka_base::error::Result<()> {
-    let takes_key = !backend.is_subscription();
-    let key_given = matches!(credential, Some(AuthCredential::ApiKey(_)));
-    let fits = match credential {
-        Some(AuthCredential::ApiKey(_)) => takes_key,
-        Some(AuthCredential::OAuthToken { .. }) | None => !takes_key,
+    let taken = match kind {
+        AccountSecretKind::ApiKey => !backend.is_subscription(),
+        AccountSecretKind::Token => backend.takes_token(),
     };
-    if fits {
+    if taken {
         return Ok(());
     }
     Err(meka_base::error::MekaError::AccountCredentialKind {
         account: account.to_string(),
         backend: backend.name().to_string(),
-        key_given,
+        given: Some(kind),
     })
+}
+
+/// Refuse what a door was handed where `backend` does not take it: a secret of the wrong kind,
+/// or a login's tokens, or nothing, for one that takes a key. `None` is allowed for a browser
+/// backend, whose account may be added ahead of its login. A key is a key whichever variant
+/// holds it.
+fn refuse_a_credential_of_the_wrong_kind(
+    account: &str,
+    backend: config::Backend,
+    given: Option<&GivenCredential>,
+) -> meka_base::error::Result<()> {
+    match given {
+        Some(GivenCredential::ApiKey(_) | GivenCredential::Login(AuthCredential::ApiKey(_))) => {
+            refuse_a_secret_of_the_wrong_kind(account, backend, AccountSecretKind::ApiKey)
+        }
+        Some(GivenCredential::Token(_)) => {
+            refuse_a_secret_of_the_wrong_kind(account, backend, AccountSecretKind::Token)
+        }
+        Some(GivenCredential::Login(AuthCredential::OAuthToken { .. })) | None => {
+            if backend.is_subscription() {
+                return Ok(());
+            }
+            Err(meka_base::error::MekaError::AccountCredentialKind {
+                account: account.to_string(),
+                backend: backend.name().to_string(),
+                given: None,
+            })
+        }
+    }
 }
 
 /// Refuse a name a credential is stored under: on an add or a rename, the door has already found
@@ -717,7 +772,7 @@ fn refuse_an_unusable_base_url(
 /// back out when the secret fails to store, so a failed add leaves the file as it was.
 pub async fn add_account(
     account: &NewAccount<'_>,
-    credential: Option<&AuthCredential>,
+    credential: Option<&GivenCredential>,
     token_store: &TokenStore,
     directories: &Directories,
 ) -> meka_base::error::Result<()> {
@@ -753,7 +808,9 @@ pub async fn add_account(
         meka_base::fs::write_file_atomic(&path, &after)?;
     }
     if let Some(credential) = credential
-        && let Err(error) = token_store.save_account_credential(name, credential).await
+        && let Err(error) = token_store
+            .save_account_credential(name, &credential.to_stored())
+            .await
     {
         if let Err(undo) = take_back_account(name, directories) {
             tracing::warn!(
@@ -792,18 +849,21 @@ pub fn require_account<'a>(
 }
 
 /// Store `credential` for the account `name`, replacing the one it has: `POST
-/// /v1/accounts/{name}/login` with a key, and through [`commit_login`] every login. Refused for
-/// a name no account has and for a credential of the wrong kind for its backend.
+/// /v1/accounts/{name}/login` with a key or a long-lived token, and through [`commit_login`]
+/// every login. Refused for a name no account has and for a credential of the wrong kind for its
+/// backend.
 pub(crate) async fn store_credential(
     config_file: &config::ConfigFile,
     name: &str,
-    credential: &AuthCredential,
+    credential: &GivenCredential,
     token_store: &TokenStore,
 ) -> meka_base::error::Result<()> {
     let account = require_account(config_file, name)?;
     let backend = validate_backend(&account.backend)?;
     refuse_a_credential_of_the_wrong_kind(name, backend, Some(credential))?;
-    token_store.save_account_credential(name, credential).await
+    token_store
+        .save_account_credential(name, &credential.to_stored())
+        .await
 }
 
 /// What a login is begun against, each as the account states it or `None` for the backend's own:
@@ -855,7 +915,7 @@ pub async fn commit_login(
     config_file: &config::ConfigFile,
     name: &str,
     began: &LoginTerms,
-    credential: &AuthCredential,
+    credential: &GivenCredential,
     token_store: &TokenStore,
 ) -> meka_base::error::Result<()> {
     if config_file

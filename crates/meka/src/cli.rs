@@ -356,9 +356,9 @@ pub(crate) enum RecallAction {
 pub(crate) enum AccountAction {
     /// Add an account
     ///
-    /// Prompts for the backend and base URL when not flagged, then acquires the secret (an OAuth
-    /// login for the subscription backends, an API-key prompt for the rest) and saves it to the
-    /// store.
+    /// Prompts for the backend and base URL when not flagged, then acquires the secret (a browser
+    /// login for the subscription backends, or on Claude a long-lived token, and an API-key
+    /// prompt for the rest) and saves it to the store.
     Add {
         /// Account name
         name: String,
@@ -402,8 +402,11 @@ pub(crate) enum AccountAction {
         #[arg(long = "max-tool-name-bytes", value_name = "BYTES")]
         max_tool_name_bytes: Option<usize>,
         /// Read the API key from stdin
-        #[arg(long = "api-key-stdin")]
+        #[arg(long = "api-key-stdin", conflicts_with = "token_stdin")]
         api_key_stdin: bool,
+        /// Read the long-lived token from stdin
+        #[arg(long = "token-stdin")]
+        token_stdin: bool,
     },
     /// List configured accounts
     List {
@@ -415,8 +418,11 @@ pub(crate) enum AccountAction {
         /// Account name
         name: String,
         /// Read the API key from stdin
-        #[arg(long = "api-key-stdin")]
+        #[arg(long = "api-key-stdin", conflicts_with = "token_stdin")]
         api_key_stdin: bool,
+        /// Read the long-lived token from stdin
+        #[arg(long = "token-stdin")]
+        token_stdin: bool,
     },
     /// Remove an account
     ///
@@ -1371,17 +1377,23 @@ impl Cli {
 }
 /// Read a secret from stdin when its `--…-stdin` flag was passed, and return `None` when it was
 /// not.
-///
-/// stdin is read to end, so exactly one secret can be taken per command; the flags that reach here
-/// conflict with each other in clap for that reason. An empty stream is an error rather than
-/// `None`: a caller that asked for a token and got nothing should hear it here, not from the server
-/// later.
 pub(crate) fn read_secret_from_stdin(
     from_stdin: bool,
     label: &str,
 ) -> anyhow::Result<Option<String>> {
-    if !from_stdin {
-        return Ok(None);
+    from_stdin.then(|| read_secret(label)).transpose()
+}
+
+/// Read from stdin the secret a `--…-stdin` flag said is on it.
+///
+/// A terminal is a person, who is asked for the secret by `label` and types or pastes one line
+/// that is not echoed. Anything else is read to its end, so exactly one secret can be taken per
+/// command; the flags that reach here conflict with each other in clap for that reason. Nothing
+/// read is an error: a caller that asked for a token and got nothing should hear it here, not
+/// from the server later.
+pub(crate) fn read_secret(label: &str) -> anyhow::Result<String> {
+    if stdin_is_terminal() {
+        return account::prompt_secret(label);
     }
     use std::io::Read as _;
     let mut buffer = String::new();
@@ -1390,7 +1402,12 @@ pub(crate) fn read_secret_from_stdin(
     if secret.is_empty() {
         anyhow::bail!("no {label} was read from stdin");
     }
-    Ok(Some(secret))
+    Ok(secret)
+}
+
+/// Whether a person is at stdin, to be asked, where a pipe or a file is read.
+pub(crate) fn stdin_is_terminal() -> bool {
+    std::io::IsTerminal::is_terminal(&std::io::stdin())
 }
 
 /// A `show` command's answer under `--format json`: one pretty-printed object, and nothing else on
@@ -1446,7 +1463,7 @@ impl meka_base::oauth::LoginPrompt for TerminalLogin {
     }
 
     fn accepts_paste(&self) -> bool {
-        std::io::IsTerminal::is_terminal(&std::io::stdin())
+        stdin_is_terminal()
     }
 
     async fn read_pasted_line(&self) -> std::result::Result<Option<String>, String> {

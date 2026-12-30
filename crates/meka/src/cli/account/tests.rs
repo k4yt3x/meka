@@ -163,7 +163,7 @@ async fn add_refuses_a_setting_the_backend_never_reads_ahead_of_the_prompts() {
                 interleaved_thinking: Some(false),
                 ..EndpointSettings::default()
             },
-            api_key_stdin: true,
+            on_stdin: Some(AccountSecretKind::ApiKey),
         },
         &store,
         &directories,
@@ -179,7 +179,7 @@ async fn add_refuses_a_setting_the_backend_never_reads_ahead_of_the_prompts() {
                 client_id: Some("mine".to_string()),
             },
             endpoint: EndpointSettings::default(),
-            api_key_stdin: true,
+            on_stdin: Some(AccountSecretKind::ApiKey),
         },
         &store,
         &directories,
@@ -198,8 +198,8 @@ async fn add_refuses_a_setting_the_backend_never_reads_ahead_of_the_prompts() {
 
 /// The sibling of `login_refuses_a_piped_key_for_a_browser_backend`, and asserted together
 /// because the two commands taking the same flag must answer it the same way. `add` knows the
-/// backend too: `--api-key-stdin` requires `--backend`, so the refusal can come before the
-/// browser opens rather than after a script has hung on it.
+/// backend too: `--api-key-stdin` requires `--backend`, so the refusal comes before the key is
+/// read.
 #[tokio::test]
 async fn add_refuses_a_piped_key_for_a_browser_backend() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -214,7 +214,7 @@ async fn add_refuses_a_piped_key_for_a_browser_backend() {
             base_url: None,
             settings: OAuthSettings::default(),
             endpoint: EndpointSettings::default(),
-            api_key_stdin: true,
+            on_stdin: Some(AccountSecretKind::ApiKey),
         },
         &store,
         &directories,
@@ -248,7 +248,7 @@ async fn add_refuses_a_chatgpt_base_url_of_neither_shape() {
             base_url: Some("https://chatgpt.com/backend-api".to_string()),
             settings: OAuthSettings::default(),
             endpoint: EndpointSettings::default(),
-            api_key_stdin: false,
+            on_stdin: None,
         },
         &store,
         &directories,
@@ -264,10 +264,9 @@ async fn add_refuses_a_chatgpt_base_url_of_neither_shape() {
     assert!(contents.is_empty(), "{contents}");
 }
 
-/// `acquire_credential` ignores `--api-key-stdin` for a backend that logs in through the
-/// browser, so without this a script piping a key to a subscription account would sit on an
-/// OAuth flow it cannot see while its key went unread. `login` knows the backend from the
-/// account, so it can say so before anything opens.
+/// A key for an account that logs in through the browser is refused before it is read: `login`
+/// knows the backend from the account, so it says so ahead of anything it would ask a person or
+/// take off a pipe.
 #[tokio::test]
 async fn login_refuses_a_piped_key_for_a_browser_backend() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -279,7 +278,7 @@ async fn login_refuses_a_piped_key_for_a_browser_backend() {
     let store = meka_store::Store::for_test().await.token_store();
 
     let directories = meka_base::paths::Directories::new(Some(dir.path().to_path_buf()), None);
-    let result = run_login("sub", true, &store, &directories).await;
+    let result = run_login("sub", Some(AccountSecretKind::ApiKey), &store, &directories).await;
 
     let error = match result {
         Ok(()) => panic!("a piped key for an OAuth backend must be refused"),
@@ -287,6 +286,99 @@ async fn login_refuses_a_piped_key_for_a_browser_backend() {
     };
     assert!(error.contains("claude-subscription"), "{error}");
     assert!(error.contains("browser"), "{error}");
+}
+
+/// A long-lived token is refused ahead of the read as a key is, by `add` and by `login`, in the
+/// door's words: on a backend whose issuer mints none, it is not asked for or taken off a pipe
+/// only to be refused. `add` needs the backend named, since its prompt would read the pipe.
+/// Nothing is written.
+#[tokio::test]
+async fn add_and_login_refuse_a_piped_token_for_a_backend_that_takes_none() {
+    let token = Some(AccountSecretKind::Token);
+    for backend in ["chatgpt-subscription", "anthropic-messages"] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let config = format!("[accounts.held]\nbackend = \"{backend}\"\n");
+        std::fs::write(dir.path().join("config.toml"), &config).expect("write config");
+        let store = meka_store::Store::for_test().await.token_store();
+        let directories = meka_base::paths::Directories::new(Some(dir.path().to_path_buf()), None);
+
+        let added = run_add(
+            AddArgs {
+                name: "new",
+                backend: Some(backend),
+                base_url: None,
+                settings: OAuthSettings::default(),
+                endpoint: EndpointSettings::default(),
+                on_stdin: token,
+            },
+            &store,
+            &directories,
+        )
+        .await;
+        let logged_in = run_login("held", token, &store, &directories).await;
+
+        for (account, result) in [("new", added), ("held", logged_in)] {
+            assert_eq!(
+                result.expect_err("refused ahead of the read").to_string(),
+                format!(
+                    "'{account}' is on '{backend}', which takes no long-lived token; drop \
+                     `--token-stdin`"
+                )
+            );
+        }
+        let contents = std::fs::read_to_string(dir.path().join("config.toml")).expect("read back");
+        assert_eq!(contents, config);
+    }
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::write(dir.path().join("config.toml"), "").expect("write config");
+    let store = meka_store::Store::for_test().await.token_store();
+    let directories = meka_base::paths::Directories::new(Some(dir.path().to_path_buf()), None);
+    let unnamed = run_add(
+        AddArgs {
+            name: "new",
+            backend: None,
+            base_url: None,
+            settings: OAuthSettings::default(),
+            endpoint: EndpointSettings::default(),
+            on_stdin: token,
+        },
+        &store,
+        &directories,
+    )
+    .await;
+    assert_eq!(
+        unnamed
+            .expect_err("the prompt would read the pipe")
+            .to_string(),
+        "`--token-stdin` needs `--backend`"
+    );
+}
+
+/// One command reads one secret, so the two flags that each say theirs is on stdin are refused
+/// together, on `add` and on `login`.
+#[test]
+fn the_key_s_flag_and_the_token_s_are_refused_together() {
+    for command in [vec!["meka", "account", "login", "work"], vec![
+        "meka",
+        "account",
+        "add",
+        "work",
+        "--backend",
+        "claude-subscription",
+    ]] {
+        let both = command
+            .iter()
+            .copied()
+            .chain(["--api-key-stdin", "--token-stdin"]);
+        let refused = <crate::cli::Cli as clap::Parser>::try_parse_from(both)
+            .expect_err("both flags are refused");
+        assert_eq!(refused.kind(), clap::error::ErrorKind::ArgumentConflict);
+        for flag in ["--api-key-stdin", "--token-stdin"] {
+            let one = command.iter().copied().chain([flag]);
+            <crate::cli::Cli as clap::Parser>::try_parse_from(one).expect("either alone parses");
+        }
+    }
 }
 
 /// The read-only views fail on an unreadable `config.toml` the way every sibling does, rather

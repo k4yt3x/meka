@@ -90,11 +90,18 @@ pub(crate) trait RefreshesCredential: Sync {
 
     /// Whether a rejected credential has been replaced for one more attempt. `sent_authorization`
     /// is the `Authorization` header the rejected request carried, so the backend records the
-    /// token that was rejected rather than whatever is current when the rejection lands.
-    async fn refresh_after_rejection(&self, sent_authorization: Option<&str>) -> bool {
+    /// token that was rejected rather than whatever is current when the rejection lands, and
+    /// `rejection` is what the backend answered it with.
+    async fn refresh_after_rejection(
+        &self,
+        sent_authorization: Option<&str>,
+        rejection: &MekaError,
+    ) -> bool {
         match self.subscription_credential() {
             Some(credential) => {
-                credential.note_rejected(sent_authorization).await;
+                credential
+                    .note_rejected(sent_authorization, rejection)
+                    .await;
                 true
             }
             None => false,
@@ -120,13 +127,12 @@ pub(crate) trait RefreshesCredential: Sync {
 /// any status other than a rejection is the caller's to read.
 ///
 /// `cancellation` ends the wait for the response headers, and the read of a reply that rejected the
-/// credential for good; `meka_base::error::read_whole_reply` is the other half for every other
-/// body. Dropping the send is what aborts a
-/// request on the wire, so a stop reaches a whole reply the provider is still generating as fast as
-/// it reaches a stream, and this is the one place every request a turn makes goes out. `build` is
-/// deliberately outside the race: a backend may be refreshing its credential there, an exchange
-/// followed by a store write that must not be torn, so a stop that arrives during it lands once the
-/// refreshed credential is on disk.
+/// credential; `meka_base::error::read_whole_reply` is the other half for every other body.
+/// Dropping the send is what aborts a request on the wire, so a stop reaches a whole reply the
+/// provider is still generating as fast as it reaches a stream, and this is the one place every
+/// request a turn makes goes out. `build` is deliberately outside the race: a backend may be
+/// refreshing its credential there, an exchange followed by a store write that must not be torn, so
+/// a stop that arrives during it lands once the refreshed credential is on disk.
 pub(crate) async fn send_with_one_refresh<R, B, F>(
     refresher: &R,
     request: ProviderRequest,
@@ -161,26 +167,27 @@ where
         if !credential_was_rejected(status) {
             return Ok(response);
         }
+        // Read ahead of the refresh, which may find nothing to mint a replacement with: what the
+        // backend said of the token is then all there is to tell the person.
+        let retry_after = meka_base::error::parse_retry_after(response.headers());
+        let window_reset = meka_base::error::parse_window_reset(response.headers());
+        let text = meka_base::error::read_whole_reply(response, retry_after, cancellation).await?;
+        let rejection = meka_base::error::provider_http_error(
+            status,
+            &text,
+            retry_after,
+            request,
+            window_reset,
+        );
         if !retried_after_rejection
             && refresher
-                .refresh_after_rejection(sent_authorization.as_deref())
+                .refresh_after_rejection(sent_authorization.as_deref(), &rejection)
                 .await
         {
             retried_after_rejection = true;
             continue;
         }
-        let retry_after = meka_base::error::parse_retry_after(response.headers());
-        let window_reset = meka_base::error::parse_window_reset(response.headers());
-        let text = meka_base::error::read_whole_reply(response, retry_after, cancellation).await?;
-        return Err(
-            refresher.with_login_remedy(meka_base::error::provider_http_error(
-                status,
-                &text,
-                retry_after,
-                request,
-                window_reset,
-            )),
-        );
+        return Err(refresher.with_login_remedy(rejection));
     }
 }
 
@@ -514,6 +521,14 @@ pub(crate) struct OAuthAccess {
     pub(crate) account_id: Option<String>,
 }
 
+/// A bearer the backend rejected, and what it answered the request that carried it.
+#[derive(Clone)]
+struct RejectedToken {
+    access_token: String,
+    /// The backend's words: the message of the error its answer was read as.
+    said: String,
+}
+
 /// The credential half of a subscription backend: the live token, the gate that serializes
 /// refreshes, the slot naming a token the backend rejected, and the row the token is kept on. One
 /// machine for every subscription backend, which each supply the exchange that mints a replacement,
@@ -527,8 +542,9 @@ pub(crate) struct SubscriptionCredential {
     /// Serializes refreshes without blocking readers. Held across the database and network awaits
     /// a refresh performs; `credential` is not.
     refresh_gate: tokio::sync::Mutex<()>,
-    /// The access token a request got a 401 for, read by every [`Self::ensure_valid`] until a
-    /// refresh installs a replacement.
+    /// The access token a request got a 401 for and what the backend said of it, read by every
+    /// [`Self::ensure_valid`] until a refresh installs a replacement, or until the rejection has
+    /// been told of a token there is nothing to refresh with.
     ///
     /// A rejection is the backend saying the stored expiry is wrong: the token was revoked, or its
     /// issuer shortened lifetimes. The expiry alone would keep presenting the dead token until it
@@ -540,7 +556,7 @@ pub(crate) struct SubscriptionCredential {
     /// that lands after its token was replaced is about a token that is gone, and writing it here
     /// would rotate the replacement for a rejection nothing made of it, or erase a live rejection
     /// of the replacement that another request just recorded.
-    rejected_access_token: std::sync::Mutex<Option<String>>,
+    rejected: std::sync::Mutex<Option<RejectedToken>>,
     token_store: Option<Arc<TokenStore>>,
     /// The account the credential is stored under, so a refreshed token is written back to the
     /// right `account_credentials` row and a refusal names the login that fixes it.
@@ -561,7 +577,7 @@ impl SubscriptionCredential {
         Self {
             credential: tokio::sync::RwLock::new(credential),
             refresh_gate: tokio::sync::Mutex::new(()),
-            rejected_access_token: std::sync::Mutex::new(None),
+            rejected: std::sync::Mutex::new(None),
             token_store,
             account,
             backend,
@@ -597,27 +613,45 @@ impl SubscriptionCredential {
         &self.account
     }
 
-    /// Record that the backend rejected a bearer, so every read until a refresh replaces it
-    /// refreshes instead of trusting the stored expiry. `sent_authorization` is the
-    /// `Authorization` header the rejected request carried, which names the token rejected; a
-    /// bearer that is no longer current records nothing, for the reason
-    /// [`Self::rejected_access_token`] gives. Without it the current token is taken, which is
-    /// right only while no refresh has landed in between.
-    pub(crate) async fn note_rejected(&self, sent_authorization: Option<&str>) {
-        tracing::warn!(
-            "{backend} rejected the access token; refreshing it and retrying once",
-            backend = self.backend
-        );
-        let current = match &*self.credential.read().await {
-            AuthCredential::OAuthToken { access_token, .. } => Some(access_token.clone()),
-            AuthCredential::ApiKey(_) => None,
+    /// Record that the backend rejected a bearer, and `rejection`, what it answered, so every
+    /// read until a refresh replaces it refreshes instead of trusting the stored expiry.
+    /// `sent_authorization` is the `Authorization` header the rejected request carried, which
+    /// names the token rejected; a bearer that is no longer current records nothing, for the
+    /// reason [`Self::rejected`] gives. Without it the current token is taken, which is right
+    /// only while no refresh has landed in between.
+    pub(crate) async fn note_rejected(
+        &self,
+        sent_authorization: Option<&str>,
+        rejection: &MekaError,
+    ) {
+        let (current, refreshes) = match &*self.credential.read().await {
+            AuthCredential::OAuthToken {
+                access_token,
+                refresh_token,
+                ..
+            } => (Some(access_token.clone()), refresh_token.is_some()),
+            AuthCredential::ApiKey(_) => (None, false),
         };
+        // Said only of a token there is a refresh for: one with none is not retried on anything
+        // this process holds, and its rejection is the error the person reads next.
+        if refreshes {
+            tracing::warn!(
+                "{backend} rejected the access token; refreshing it and retrying once",
+                backend = self.backend
+            );
+        }
         let refused = match sent_authorization.and_then(|value| value.strip_prefix("Bearer ")) {
             Some(sent) if current.as_deref() != Some(sent) => return,
             Some(sent) => Some(sent.to_string()),
             None => current,
         };
-        *meka_base::sync::lock(&self.rejected_access_token) = refused;
+        *meka_base::sync::lock(&self.rejected) = refused.map(|access_token| RejectedToken {
+            access_token,
+            said: match rejection {
+                MekaError::Provider(message) => message.clone(),
+                other => other.to_string(),
+            },
+        });
     }
 
     /// The row's credential, installed and returned, when the row has moved past `observed_version`
@@ -668,7 +702,7 @@ impl SubscriptionCredential {
             account_id: account_id.clone(),
         };
         *self.credential.write().await = latest.credential;
-        meka_base::sync::lock(&self.rejected_access_token).take();
+        meka_base::sync::lock(&self.rejected).take();
         Ok(Some(access))
     }
 
@@ -736,7 +770,7 @@ impl SubscriptionCredential {
         // Compared, not consumed: the rejection stands until a refresh replaces the token it
         // names, so a second request carrying the same rejected bearer refreshes too instead of
         // finding a flag the first one spent.
-        let refused = meka_base::sync::lock(&self.rejected_access_token).clone();
+        let refused = meka_base::sync::lock(&self.rejected).clone();
         let (rejected, entry_access_token) = {
             let credential = self.credential.read().await;
             let AuthCredential::OAuthToken {
@@ -749,7 +783,9 @@ impl SubscriptionCredential {
             else {
                 return Err(self.not_oauth());
             };
-            let rejected = refused.as_deref() == Some(access_token.as_str());
+            let rejected = refused
+                .as_ref()
+                .is_some_and(|refused| refused.access_token == *access_token);
             if !rejected
                 && !oauth_needs_refresh(*expires_at, refresh_token.is_some(), now_epoch_millis())
             {
@@ -855,7 +891,8 @@ impl SubscriptionCredential {
             });
         }
         // With nothing to refresh with, a rejected or expired token has one remedy, which every
-        // exit from the refresh path names.
+        // exit from the refresh path names. A rejected one is told in the backend's own words:
+        // revoked, expired and mistyped are told apart there and nowhere here.
         let AuthCredential::OAuthToken {
             refresh_token: Some(refresh_token),
             account_id,
@@ -863,9 +900,26 @@ impl SubscriptionCredential {
             ..
         } = derived_from
         else {
+            let message = match refused {
+                Some(refused) if rejected => {
+                    // Told once: whether the token is still dead is the backend's to say, so
+                    // the next request presents it again rather than repeat an answer nothing
+                    // here can renew.
+                    let mut held = meka_base::sync::lock(&self.rejected);
+                    if held
+                        .as_ref()
+                        .is_some_and(|held| held.access_token == refused.access_token)
+                    {
+                        held.take();
+                    }
+                    drop(held);
+                    refused.said
+                }
+                _ => "OAuth access token expired and no refresh token available".to_string(),
+            };
             return Err(MekaError::AccountLoginSpent {
                 account: self.account.clone(),
-                message: "OAuth access token expired and no refresh token available".to_string(),
+                message,
             });
         };
         let grant = RefreshGrant {
@@ -949,7 +1003,7 @@ impl SubscriptionCredential {
         *self.credential.write().await = new_credential;
         // The rejected token is gone, whatever the issuer minted; a rejection of the replacement is
         // recorded afresh by the request that meets it.
-        meka_base::sync::lock(&self.rejected_access_token).take();
+        meka_base::sync::lock(&self.rejected).take();
         Ok(access)
     }
 }
@@ -964,6 +1018,12 @@ pub(crate) mod testing {
     };
 
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    /// What a backend answers a bearer it rejects, for a test that turns on the rejection and
+    /// not on its words.
+    pub(crate) fn rejection() -> meka_base::error::MekaError {
+        meka_base::error::MekaError::Provider("rejected".to_string())
+    }
 
     /// An endpoint that answers each request with the next of its scripted answers and keeps what
     /// every request said.

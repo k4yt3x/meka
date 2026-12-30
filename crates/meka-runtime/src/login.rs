@@ -471,7 +471,7 @@ impl Runtime {
                     return Err(MekaError::AccountCredentialKind {
                         account: name.clone(),
                         backend: began.backend().name().to_string(),
-                        key_given: false,
+                        given: None,
                     });
                 }
                 Flow::Account {
@@ -587,6 +587,7 @@ impl Runtime {
                 credential,
             } => {
                 let edit = Edited::AccountCredentialStored { name: name.clone() };
+                let credential = account::GivenCredential::Login(credential);
                 self.through_the_file(edit, owed, async |file| {
                     account::commit_login(file, &name, &began, &credential, &token_store).await
                 })

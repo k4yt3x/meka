@@ -13,7 +13,9 @@ Availability is per backend: `claude-subscription` and `chatgpt-subscription` (s
 and `google-ai-subscription` supports `usage` and `whoami`;
 for `usage` and `stats`, API-key backends, OpenAI-compatible endpoints and Ollama print a short
 "not available" note and exit non-zero. `whoami` works on any account: it fills the fields it can
-and fails only when the credential itself is invalid.
+and fails only when the credential itself is invalid. A `claude-subscription` account signed in
+with a [long-lived token](../providers/claude-subscription.md#long-lived-token) has none of the
+three: Anthropic rejects them from a token that carries the inference scope alone.
 
 ## `meka account usage`
 

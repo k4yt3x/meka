@@ -42,6 +42,13 @@ $ pass show notion-token | meka mcp add notion https://mcp.notion.com/mcp --auth
 $ pass show acme-secret | meka mcp login acme --client-secret-stdin
 ```
 
+Piped or redirected, the whole stream is the secret. Where stdin is a terminal, Meka asks for the secret instead and takes the line you type or paste, which a Unix terminal does not echo:
+
+```console
+$ meka mcp login notion --auth-token-stdin
+Enter your bearer token:
+```
+
 A confidential OAuth client holds two at once: the long-lived client secret it authenticates with, and the refreshable bundle it obtained. Store the secret first, then run `meka mcp login <name>` to complete the flow. Refreshing the bundle leaves the client secret alone.
 
 A credential is used only for the server it was given for: the OAuth tokens a login obtained are presented to the exact `url` they were issued for, which is their audience, a bearer anywhere on the scheme, host and port of the `url` it was stored with, and a client secret only while the server's `url` is on the scheme, host and port it was stored with. A client secret is never sent to the MCP endpoint itself. It goes to a token endpoint: the one of the authorization server the MCP server's own metadata names, which is usually another host, or `/token` on the `url`'s own scheme, host and port when the server publishes no metadata. When a login's tokens are revoked it also goes to the revocation endpoint of the issuer that login recorded. A `url` moved to another host takes nothing along, so a credential is never used for a server it was not meant for. The server then fails to connect, saying what it holds and for where, until a login, or the secret stored again, gives it one for the new `url`; a bearer beside an `[auth]` block, or a client secret beside a `client_credentials_jwt` block, is never sent and never stops a connect. A credential is bound to the `url` as this process's environment expands it, so a `${VAR}` in the `url` that the environment leaves unset refuses storing a secret for it. `meka mcp get <name>` lists which kinds a server has, without printing any of them, and names under `not presented` each kind it holds for another endpoint with the origin it was stored for. `meka mcp list` names servers that have a stored credential but no `[[mcp.servers]]` entry, which is what a hand-edited config strands.

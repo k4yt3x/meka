@@ -554,14 +554,14 @@ pub enum MekaError {
         obstacle: McpCredentialObstacle,
     },
 
-    /// The credential a door was handed is not the kind the account's backend takes: a key for
-    /// one that logs in through the browser (`key_given`), or none for one that takes a key. The
-    /// display is the shell's sentence; a door with a remedy of its own words it from the fields.
-    #[error("{}", account_credential_shell_sentence(.account, .backend, *.key_given))]
+    /// What a door was handed is not what the account's backend takes: `given`, a secret it
+    /// takes none of, or nothing where it takes a key. The display is the shell's sentence; a
+    /// door with a remedy of its own words it from the fields.
+    #[error("{}", account_credential_shell_sentence(.account, .backend, *.given))]
     AccountCredentialKind {
         account: String,
         backend: String,
-        key_given: bool,
+        given: Option<AccountSecretKind>,
     },
 
     /// A credential is stored under an account name no account claims, so a door adding or
@@ -723,14 +723,14 @@ fn profile_pinned_shell_sentence(profile: &str, under: &[uuid::Uuid]) -> String 
 }
 
 /// [`MekaError::AccountCredentialKind`] with the shell's remedy.
-fn account_credential_shell_sentence(account: &str, backend: &str, key_given: bool) -> String {
-    if key_given {
-        format!(
-            "'{account}' is on '{backend}', which logs in through the browser and takes no API \
-             key; drop `--api-key-stdin`"
-        )
-    } else {
-        format!("'{account}' is on '{backend}', which takes an API key")
+fn account_credential_shell_sentence(
+    account: &str,
+    backend: &str,
+    given: Option<AccountSecretKind>,
+) -> String {
+    match given {
+        Some(kind) => kind.refusal(account, backend, &format!("`{}`", kind.flag())),
+        None => format!("'{account}' is on '{backend}', which takes an API key"),
     }
 }
 
@@ -836,6 +836,49 @@ pub enum ProfileRequest {
     /// `default_profile` in `config.toml`, which is also what `meka profile use` writes.
     DefaultProfile,
 }
+/// One of the two secrets a person hands an account's door, which a refusal of it names with
+/// where it was given.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AccountSecretKind {
+    /// The key an API-key backend takes.
+    ApiKey,
+    /// The long-lived token a subscription's issuer mints for a person to carry in place of a
+    /// login.
+    Token,
+}
+
+impl AccountSecretKind {
+    /// What to call it when telling the user about it.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::ApiKey => "API key",
+            Self::Token => "long-lived token",
+        }
+    }
+
+    /// The `meka account` flag that says it is on stdin.
+    pub const fn flag(self) -> &'static str {
+        match self {
+            Self::ApiKey => "--api-key-stdin",
+            Self::Token => "--token-stdin",
+        }
+    }
+
+    /// That an account on `backend` takes none, with `given_as` as the surface names where it
+    /// was given.
+    pub fn refusal(self, account: &str, backend: &str, given_as: &str) -> String {
+        match self {
+            Self::ApiKey => format!(
+                "'{account}' is on '{backend}', which logs in through the browser and takes no \
+                 API key; drop {given_as}"
+            ),
+            Self::Token => format!(
+                "'{account}' is on '{backend}', which takes no long-lived token; drop {given_as}"
+            ),
+        }
+    }
+}
+
 /// One of the two secrets a person stores for an MCP server by hand, which a refusal about it
 /// names with the way to store it again.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

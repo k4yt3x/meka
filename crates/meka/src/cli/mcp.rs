@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use meka_base::{
     config::{McpAuthConfig, McpServerConfig, McpTransport, ResolvedConfig},
-    error::{MekaError, Result},
+    error::{McpSecretKind, MekaError, Result},
 };
 use meka_mcp::McpClientContext;
 use meka_runtime::{
@@ -1155,8 +1155,14 @@ pub(crate) async fn run_mcp_subcommand(
 
             // Clap refuses both flags at once, so at most one of these reads stdin.
             let stored = match (
-                crate::cli::read_secret_from_stdin(*auth_token_stdin, "auth token")?,
-                crate::cli::read_secret_from_stdin(*client_secret_stdin, "client secret")?,
+                crate::cli::read_secret_from_stdin(
+                    *auth_token_stdin,
+                    McpSecretKind::Bearer.label(),
+                )?,
+                crate::cli::read_secret_from_stdin(
+                    *client_secret_stdin,
+                    McpSecretKind::ClientSecret.label(),
+                )?,
             ) {
                 (Some(token), _) => Some((McpCredentialKind::Bearer, token)),
                 (None, Some(secret)) => Some((McpCredentialKind::ClientSecret, secret)),
@@ -1231,12 +1237,12 @@ pub(crate) async fn run_mcp_subcommand(
                     // once, so at most one of these two reads the stream.
                     auth_token: crate::cli::read_secret_from_stdin(
                         *auth_token_stdin,
-                        "auth token",
+                        McpSecretKind::Bearer.label(),
                     )?,
                     client_id: client_id.clone(),
                     client_secret: crate::cli::read_secret_from_stdin(
                         *client_secret_stdin,
-                        "client secret",
+                        McpSecretKind::ClientSecret.label(),
                     )?,
                     signing_key: signing_key.clone(),
                     signing_algorithm: signing_algorithm.clone(),

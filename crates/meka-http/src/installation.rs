@@ -484,7 +484,8 @@ pub(crate) async fn get_account(
 /// `POST /v1/accounts`: add an account, with its key when its backend takes one.
 ///
 /// A subscription backend's account is added without a credential and logged in through
-/// `POST /v1/accounts/{name}/login`, as `meka account add` would have run the flow.
+/// `POST /v1/accounts/{name}/login`, as `meka account add` would have run the flow, or, on
+/// `claude-subscription`, with the long-lived token it presents in place of a login.
 #[utoipa::path(
     post,
     path = "/v1/accounts",
@@ -495,7 +496,7 @@ pub(crate) async fn get_account(
         (status = 401, description = "Authorization missing or invalid", body = ProblemDetail),
         (status = 403, description = "Insufficient scope", body = ProblemDetail),
         (status = 413, description = "Request body exceeds `[serve] max_body_bytes`", body = ProblemDetail),
-        (status = 422, description = "Invalid body: a name in use, an unknown backend, a setting the backend never reads, or a key where none is taken or none where one is; or `config.toml` holds something startup would refuse, which refuses every write until it is repaired", body = ProblemDetail),
+        (status = 422, description = "Invalid body: a name in use, an unknown backend, a setting the backend never reads, a key or a token where none is taken, both at once, or no key where one is taken; or `config.toml` holds something startup would refuse, which refuses every write until it is repaired", body = ProblemDetail),
         (status = 500, description = "Internal server error", body = ProblemDetail),
     ),
     security(("bearerAuth" = ["config:w"]))
@@ -510,7 +511,7 @@ pub(crate) async fn create_account(
     let backend =
         account::validate_backend(&body.backend).map_err(|error| refused(error.sentence()))?;
     let name = body.name.clone();
-    let credential = body.credential();
+    let credential = body.credential()?;
     let account = AccountToAdd {
         name: name.clone(),
         backend,
@@ -619,8 +620,9 @@ pub(crate) async fn delete_account(
 /// `POST /v1/accounts/{name}/login`: store a credential for an account, replacing the one it has.
 ///
 /// An API-key backend takes the key in the body, as `meka account login` reads it from stdin, and
-/// is answered 200 with the account. A subscription backend takes no body: the login runs in the
-/// browser, and the answer is 202 with the URL to open and a `login_id` that
+/// is answered 200 with the account; a `claude-subscription` account takes a long-lived token
+/// the same way. A subscription backend otherwise takes no body: the login runs in the browser,
+/// and the answer is 202 with the URL to open and a `login_id` that
 /// `POST /v1/accounts/{name}/login/{login_id}` completes with what the browser gave. A
 /// `chatgpt-subscription` login also holds the loopback listener the browser is sent back to,
 /// when the port is free, so a browser on this machine completes it on its own. Beginning a login
@@ -632,13 +634,13 @@ pub(crate) async fn delete_account(
     params(("name" = String, Path, description = "Account name")),
     request_body = LoginRequest,
     responses(
-        (status = 200, description = "Logged in with the key; the account, now authenticated", body = AccountView),
+        (status = 200, description = "Logged in with the key or the token; the account, now authenticated", body = AccountView),
         (status = 202, description = "A browser login begun; open the URL, then complete the login", body = LoginStarted),
         (status = 401, description = "Authorization missing or invalid", body = ProblemDetail),
         (status = 403, description = "Insufficient scope", body = ProblemDetail),
         (status = 404, description = "No such account", body = ProblemDetail),
         (status = 413, description = "Request body exceeds `[serve] max_body_bytes`", body = ProblemDetail),
-        (status = 422, description = "No key for a backend that takes one, or one for a backend that logs in through the browser; or `config.toml` holds something startup would refuse, which refuses every write until it is repaired", body = ProblemDetail),
+        (status = 422, description = "No key for a backend that takes one, a key or a token for a backend that takes none, or both at once; or `config.toml` holds something startup would refuse, which refuses every write until it is repaired", body = ProblemDetail),
         (status = 502, description = "The login produced no authorization URL in time; the reason is in the Meka log", body = ProblemDetail),
         (status = 503, description = "The server is shutting down", body = ProblemDetail),
         (status = 500, description = "Internal server error", body = ProblemDetail),
@@ -651,7 +653,7 @@ pub(crate) async fn login_account(
     Path(name): Path<String>,
     raw_body: Bytes,
 ) -> Result<Response, ProblemDetail> {
-    if let Some(credential) = LoginRequest::parse(&raw_body)?.credential() {
+    if let Some(credential) = LoginRequest::parse(&raw_body)?.credential()? {
         apply(
             &state,
             InstallationEdit::StoreAccountCredential {
@@ -1441,6 +1443,29 @@ pub(crate) struct CreateAccountRequest {
         deserialize_with = "meka_base::text::deserialize_blank_as_none"
     )]
     pub(crate) api_key: Option<String>,
+    /// The long-lived token a `claude-subscription` account presents in place of a browser
+    /// login, stored as the key is. Refused on every other backend.
+    #[serde(
+        default,
+        deserialize_with = "meka_base::text::deserialize_blank_as_none"
+    )]
+    pub(crate) token: Option<String>,
+}
+
+/// The credential a body's `api_key` or `token` brings, none for neither: refused for both at
+/// once.
+fn given_credential(
+    api_key: Option<String>,
+    token: Option<String>,
+) -> Result<Option<account::GivenCredential>, ProblemDetail> {
+    match (api_key, token) {
+        (Some(_), Some(_)) => Err(refused(
+            "`api_key` and `token` are two credentials; send the one the backend takes",
+        )),
+        (Some(key), None) => Ok(Some(account::GivenCredential::ApiKey(key))),
+        (None, Some(token)) => Ok(Some(account::GivenCredential::Token(token))),
+        (None, None) => Ok(None),
+    }
 }
 
 impl CreateAccountRequest {
@@ -1454,11 +1479,9 @@ impl CreateAccountRequest {
         }
     }
 
-    /// The credential the body brings: the key an API-key backend presents, none otherwise.
-    pub(crate) fn credential(&self) -> Option<meka_runtime::installation::account::AuthCredential> {
-        self.api_key
-            .clone()
-            .map(meka_runtime::installation::account::AuthCredential::ApiKey)
+    /// The credential the body brings, none for an account to log in through the browser.
+    pub(crate) fn credential(&self) -> Result<Option<account::GivenCredential>, ProblemDetail> {
+        given_credential(self.api_key.clone(), self.token.clone())
     }
 }
 
@@ -1487,28 +1510,37 @@ pub(crate) fn account_in_use(name: &str, sessions: usize) -> ProblemDetail {
 #[serde(deny_unknown_fields)]
 pub(crate) struct LoginRequest {
     /// The key an API-key backend presents, replacing the one stored. Absent on a subscription
-    /// backend, whose login runs in the browser.
+    /// backend.
     #[serde(
         default,
         deserialize_with = "meka_base::text::deserialize_blank_as_none"
     )]
     pub(crate) api_key: Option<String>,
+    /// The long-lived token a `claude-subscription` account presents, replacing the credential
+    /// stored. Absent for a login that runs in the browser.
+    #[serde(
+        default,
+        deserialize_with = "meka_base::text::deserialize_blank_as_none"
+    )]
+    pub(crate) token: Option<String>,
 }
 
 impl LoginRequest {
     /// The body as posted: none is a login to begin in the browser.
     pub(crate) fn parse(raw_body: &[u8]) -> Result<Self, ProblemDetail> {
         if raw_body.is_empty() {
-            return Ok(Self { api_key: None });
+            return Ok(Self {
+                api_key: None,
+                token: None,
+            });
         }
         serde_json::from_slice(raw_body)
             .map_err(|error| ProblemDetail::invalid_body("login", error))
     }
 
-    /// The key to store, as the credential it is; none for a login in the browser.
-    pub(crate) fn credential(self) -> Option<meka_runtime::installation::account::AuthCredential> {
-        self.api_key
-            .map(meka_runtime::installation::account::AuthCredential::ApiKey)
+    /// The credential to store; none for a login in the browser.
+    pub(crate) fn credential(self) -> Result<Option<account::GivenCredential>, ProblemDetail> {
+        given_credential(self.api_key, self.token)
     }
 }
 

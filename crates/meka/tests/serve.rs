@@ -25816,6 +25816,88 @@ fn accounts_and_profiles_are_managed_over_http() {
     assert_eq!(ready["profile_configured"], false);
 }
 
+/// A long-lived token is an account's credential where its backend's issuer mints one: taken
+/// with the account as it is added and by its login, in place of a browser login, and refused by
+/// name on every other backend and beside a key.
+#[test]
+fn a_long_lived_token_is_an_account_s_credential_over_http() {
+    let harness = ServeTestHarness::spawn_bare("", "", mock_simple_turn(), "sk_test_token", &[
+        "config:r", "config:w",
+    ]);
+    let post = |path: &str, body: serde_json::Value| -> (u16, serde_json::Value) {
+        let response = harness
+            .request(reqwest::Method::POST, path)
+            .json(&body)
+            .send()
+            .expect("send");
+        (response.status().as_u16(), response.json().expect("parse"))
+    };
+
+    let (status, body) = post(
+        "/v1/accounts",
+        serde_json::json!({"name": "sub", "backend": "claude-subscription", "token": "long-lived"}),
+    );
+    assert_eq!(status, 201, "{body}");
+    assert_eq!(body["authenticated"], "yes");
+    assert!(
+        body.get("token").is_none(),
+        "the token never comes back: {body}"
+    );
+
+    for (payload, expected) in [
+        (
+            serde_json::json!({"name": "chat", "backend": "chatgpt-subscription", "token": "x"}),
+            "'chat' is on 'chatgpt-subscription', which takes no long-lived token; drop `token`",
+        ),
+        (
+            serde_json::json!({"name": "keyed", "backend": "anthropic-messages", "token": "x"}),
+            "'keyed' is on 'anthropic-messages', which takes no long-lived token; drop `token`",
+        ),
+        (
+            serde_json::json!({"name": "both", "backend": "claude-subscription", "token": "x", "api_key": "y"}),
+            "`api_key` and `token` are two credentials; send the one the backend takes",
+        ),
+    ] {
+        let (status, body) = post("/v1/accounts", payload);
+        assert_eq!(status, 422, "{body}");
+        assert_eq!(body["detail"], expected);
+    }
+
+    // An account added ahead of its credential takes the token at its login.
+    let (status, body) = post(
+        "/v1/accounts",
+        serde_json::json!({"name": "later", "backend": "claude-subscription"}),
+    );
+    assert_eq!(status, 201, "{body}");
+    assert_eq!(body["authenticated"], "no");
+    let (status, body) = post(
+        "/v1/accounts/later/login",
+        serde_json::json!({"token": "long-lived"}),
+    );
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["authenticated"], "yes");
+
+    let (status, body) = post(
+        "/v1/accounts",
+        serde_json::json!({"name": "keyed", "backend": "anthropic-messages", "api_key": "k"}),
+    );
+    assert_eq!(status, 201, "{body}");
+    for (payload, expected) in [
+        (
+            serde_json::json!({"token": "x"}),
+            "'keyed' is on 'anthropic-messages', which takes no long-lived token; drop `token`",
+        ),
+        (
+            serde_json::json!({"token": "x", "api_key": "y"}),
+            "`api_key` and `token` are two credentials; send the one the backend takes",
+        ),
+    ] {
+        let (status, body) = post("/v1/accounts/keyed/login", payload);
+        assert_eq!(status, 422, "{body}");
+        assert_eq!(body["detail"], expected);
+    }
+}
+
 /// Every write to the installation needs `config:w`, and the reads `config:r`; a token holding
 /// every other scope gets 403 from each, and the listing of profiles stays open to any read.
 #[test]

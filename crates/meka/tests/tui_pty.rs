@@ -1,4 +1,5 @@
-//! The interactive screen, driven through a real pseudo-terminal.
+//! The interactive screen, driven through a real pseudo-terminal, and the questions a command
+//! asks only of a person at one.
 //!
 //! Everything else in `tests/` runs Meka with pipes, which the screen refuses: it draws on the
 //! alternate screen and reads the keyboard. This owns the master side of a pty, feeds keys whenever
@@ -141,6 +142,22 @@ fn drive_run_sized(
     kitty: bool,
     columns: u16,
 ) -> Run {
+    forked(install, args, columns, |master| {
+        pump(master, inputs, kitty, columns)
+    })
+}
+
+/// A command that asks at the terminal and draws no screen, driven as [`drive`] drives one that
+/// does: with no bottom row to wait for, each input goes out once the terminal stands still.
+fn drive_command(install: &Install, args: &[&str], inputs: &[&str]) -> Run {
+    forked(install, args, COLUMNS, |master| {
+        pump_from(master, inputs, false, COLUMNS, true)
+    })
+}
+
+/// Meka run with `args` on a pty `columns` wide, `pump` reading its master for as long as it
+/// wants the child, which is then reaped.
+fn forked(install: &Install, args: &[&str], columns: u16, pump: impl FnOnce(RawFd) -> Run) -> Run {
     let mut master: RawFd = -1;
     let size = libc::winsize {
         ws_row: ROWS,
@@ -166,7 +183,7 @@ fn drive_run_sized(
         unsafe { prepared.exec() }
     }
     keep_master_here(master);
-    let mut run = pump(master, inputs, kitty, columns);
+    let mut run = pump(master);
     // SAFETY: `master` is the fd `forkpty` handed back and is still open here, and `pid` is the
     // child it forked, reaped here and nowhere else.
     run.exit = unsafe {
@@ -6383,5 +6400,101 @@ fn a_prompt_stopped_before_any_answer_is_kept() {
         (prompts, withdrawals),
         (1, 0),
         "the prompt is stored and not taken back: {screens:#?}"
+    );
+}
+
+/// Whether the store holds a credential for account `name`, as `meka account list` says it.
+fn is_authenticated(install: &Install, name: &str) -> bool {
+    let listed = install
+        .meka(&["account", "list", "--format", "json"])
+        .output()
+        .expect("list the accounts");
+    let listed: serde_json::Value = serde_json::from_slice(&listed.stdout).expect("a listing");
+    listed["accounts"]
+        .as_array()
+        .expect("accounts")
+        .iter()
+        .any(|account| account["name"] == name && account["authenticated"] == "yes")
+}
+
+/// A flag that says a secret is on stdin meets a person where stdin is a terminal: they are
+/// asked for it by name, the line they type is the secret with no end of input after it, and
+/// none of it is echoed.
+#[test]
+fn a_secret_read_from_a_terminal_is_one_line_asked_for_and_not_echoed() {
+    let install = Install::new();
+    install.write_config(
+        "[accounts.work]\nbackend = \"anthropic-messages\"\n\n[[mcp.servers]]\nname = \"api\"\n\
+         transport = \"http\"\nurl = \"http://127.0.0.1:9/mcp\"\n",
+    );
+    for (args, asked) in [
+        (
+            &["account", "login", "work", "--api-key-stdin"][..],
+            "Enter your API key:",
+        ),
+        (
+            &["mcp", "login", "api", "--auth-token-stdin"],
+            "Enter your bearer token:",
+        ),
+    ] {
+        let run = drive_command(&install, args, &[&format!(
+            "{AWAITED}{asked}{AWAITED}TYPED_SECRET"
+        )]);
+        assert_eq!(
+            run.exit,
+            Some(0),
+            "{args:?}: the line ends the read: {:#?}",
+            run.left
+        );
+        assert!(
+            !String::from_utf8_lossy(&run.output).contains("TYPED_SECRET"),
+            "{args:?}: {:#?}",
+            run.left
+        );
+    }
+    assert!(is_authenticated(&install, "work"));
+    let server = install
+        .meka(&["mcp", "get", "api", "--format", "json"])
+        .output()
+        .expect("show the server");
+    let server: serde_json::Value = serde_json::from_slice(&server.stdout).expect("a server");
+    assert_eq!(
+        server["credentials"],
+        serde_json::json!(["bearer token"]),
+        "{server}"
+    );
+}
+
+/// A `claude-subscription` account signs in two ways, so a person at the terminal is asked
+/// which: the long-lived token is then asked for and stored with no browser login begun, and the
+/// browser login is begun as it is when nobody is asked.
+#[test]
+fn a_person_is_asked_how_a_claude_account_signs_in() {
+    let install = Install::new();
+    install.write_config("[accounts.sub]\nbackend = \"claude-subscription\"\n");
+    const MENU: &str = "2. Long-lived token";
+
+    let run = drive_command(&install, &["account", "login", "sub"], &[
+        &format!("{AWAITED}{MENU}{AWAITED}2"),
+        &format!("{AWAITED}Enter your long-lived token:{AWAITED}TYPED_SECRET"),
+    ]);
+    assert_eq!(run.exit, Some(0), "{:#?}", run.left);
+    let said = run.left.concat();
+    assert!(said.contains("Sign in with:"), "{:#?}", run.left);
+    assert!(!said.contains("open this URL"), "{:#?}", run.left);
+    assert!(
+        !String::from_utf8_lossy(&run.output).contains("TYPED_SECRET"),
+        "{:#?}",
+        run.left
+    );
+    assert!(is_authenticated(&install, "sub"));
+
+    let run = drive_command(&install, &["account", "login", "sub"], &[&format!(
+        "{AWAITED}{MENU}{AWAITED}1"
+    )]);
+    assert!(
+        run.left.concat().contains("open this URL in your browser"),
+        "{:#?}",
+        run.left
     );
 }

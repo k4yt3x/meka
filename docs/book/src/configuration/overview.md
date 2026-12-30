@@ -96,10 +96,12 @@ name. It is acquired interactively:
 - `meka account add <name>` runs the OAuth login (`claude-subscription`, `chatgpt-subscription`,
   `google-ai-subscription`) or prompts for the API key (`anthropic-messages`,
   `openai-chat-completions`, `openai-responses`, `gemini-interactions`) when the account is
-  created.
+  created. On `claude-subscription` it first asks whether to sign in through the browser or
+  with a [long-lived token](../providers/claude-subscription.md#long-lived-token).
 - `meka account login <name>` re-acquires it for an existing account (rotate an API key, recover
   from a dead OAuth refresh token), keeping every setting on the account and every profile on it.
-  Add `--api-key-stdin` to pipe the key in for scripted rotation.
+  Add `--api-key-stdin` to pipe the key in for scripted rotation, or `--token-stdin` for a
+  long-lived token.
 - `meka account remove <name>` deletes the stored credential and the account, once no profile names
   it.
 

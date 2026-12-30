@@ -211,15 +211,18 @@ fn api_sentence(error: &MekaError) -> Option<String> {
         MekaError::AccountCredentialKind {
             account,
             backend,
-            key_given: true,
-        } => format!(
-            "'{account}' is on '{backend}', which logs in through the browser and takes no API \
-             key; drop `api_key`"
-        ),
+            given: Some(kind),
+        } => {
+            let key = match kind {
+                meka_base::error::AccountSecretKind::ApiKey => "`api_key`",
+                meka_base::error::AccountSecretKind::Token => "`token`",
+            };
+            kind.refusal(account, backend, key)
+        }
         MekaError::AccountCredentialKind {
             account,
             backend,
-            key_given: false,
+            given: None,
         } => format!("'{account}' is on '{backend}', which takes an API key; send it as `api_key`"),
         MekaError::AccountCredentialLeftOver { account } => format!(
             "'{account}' has a stored credential left over from a removed account; clear it first \

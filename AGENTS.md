@@ -534,6 +534,11 @@ uses inline captures (`{name}`), and a failure reads "failed to <verb>", never "
   `mcp_credentials` keyed by `(server_name, kind)`, so two accounts, or a client secret and its
   refreshable bundle, can coexist. Every secret is read from stdin, never taken as an argument,
   because arguments are visible in `ps` and shell history.
+  - A flag named `--…-stdin` says the secret is on stdin and takes no value. At a terminal the
+    command asks for the secret by name, with the terminal's echo off, and takes one line; from a
+    pipe or a file it reads the whole stream. A person at a terminal needs no such flag: an
+    account's command asks for what its backend takes, and asks which where the backend signs in
+    two ways, a question put only to a terminal.
   - A field that may *contain* a secret is not itself one; it stays in `config.toml` with `${VAR}`
     expansion.
   - The OAuth client secret a subscription's official client ships is not one either: an

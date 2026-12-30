@@ -4,17 +4,17 @@
 
 use std::io::{self, Write};
 
-use meka_base::config;
+use meka_base::{config, error::AccountSecretKind};
 use meka_runtime::{
     doors::{AccountIdentity, AccountUsage, AuthStatus, UsageStats},
     installation::account::{
-        CredentialKind, EndpointSettings, LoginTerms, NewAccount, OAuthSettings, add_account,
-        browser_login, commit_login, credential_kind, remove_account, rename_account,
-        validate_backend,
+        CredentialKind, EndpointSettings, GivenCredential, LoginTerms, NewAccount, OAuthSettings,
+        add_account, browser_login, commit_login, credential_kind,
+        refuse_a_secret_of_the_wrong_kind, remove_account, rename_account, validate_backend,
     },
     process::Runtime,
 };
-use meka_store::{AuthCredential, TokenStore};
+use meka_store::TokenStore;
 
 use crate::cli::AccountAction;
 
@@ -42,6 +42,7 @@ pub(crate) async fn run(
             stream_usage,
             max_tool_name_bytes,
             api_key_stdin,
+            token_stdin,
         } => {
             run_add(
                 AddArgs {
@@ -58,7 +59,7 @@ pub(crate) async fn run(
                         stream_usage: *stream_usage,
                         max_tool_name_bytes: *max_tool_name_bytes,
                     },
-                    api_key_stdin: *api_key_stdin,
+                    on_stdin: secret_on_stdin(*api_key_stdin, *token_stdin),
                 },
                 token_store,
                 directories,
@@ -72,7 +73,16 @@ pub(crate) async fn run(
         AccountAction::Login {
             name,
             api_key_stdin,
-        } => run_login(name, *api_key_stdin, token_store, directories).await,
+            token_stdin,
+        } => {
+            run_login(
+                name,
+                secret_on_stdin(*api_key_stdin, *token_stdin),
+                token_store,
+                directories,
+            )
+            .await
+        }
         AccountAction::List { .. }
         | AccountAction::Usage { .. }
         | AccountAction::Whoami { .. }
@@ -100,6 +110,17 @@ pub(crate) async fn read(
     }
 }
 
+/// The secret a `--…-stdin` flag says is on stdin, if one does. Clap refuses both at once.
+fn secret_on_stdin(api_key_stdin: bool, token_stdin: bool) -> Option<AccountSecretKind> {
+    if api_key_stdin {
+        Some(AccountSecretKind::ApiKey)
+    } else if token_stdin {
+        Some(AccountSecretKind::Token)
+    } else {
+        None
+    }
+}
+
 /// Argument bag for [`run_add`]: what `meka account add` was given on its command line.
 struct AddArgs<'a> {
     name: &'a str,
@@ -107,7 +128,8 @@ struct AddArgs<'a> {
     base_url: Option<String>,
     settings: OAuthSettings,
     endpoint: EndpointSettings,
-    api_key_stdin: bool,
+    /// The secret a flag says is on stdin.
+    on_stdin: Option<AccountSecretKind>,
 }
 
 async fn run_add(
@@ -121,28 +143,19 @@ async fn run_add(
         base_url: base_url_flag,
         settings: settings_flags,
         endpoint,
-        api_key_stdin,
+        on_stdin,
     } = args;
     meka_runtime::installation::refuse_an_unusable_name("account", name)?;
-    // Every prompt below reads the stdin the key is piped on, so under `--api-key-stdin` a prompt
-    // would eat the secret, or write a second piped line to `config.toml` as `base_url`. The
-    // backend is required up front and the base URL takes the backend default.
-    if api_key_stdin {
+    // Every prompt below reads the stdin the secret is piped on, so under a `--…-stdin` flag a
+    // prompt would eat the secret, or write a second piped line to `config.toml` as `base_url`.
+    // The backend is required up front and the base URL takes the backend default.
+    if let Some(kind) = on_stdin {
         let Some(backend) = backend_flag else {
-            anyhow::bail!("`--api-key-stdin` needs `--backend`");
+            anyhow::bail!("`{}` needs `--backend`", kind.flag());
         };
-        let backend = validate_backend(backend)?;
-        // The same refusal `meka account login` makes: `acquire_credential` ignores this flag for
-        // a backend that logs in through the browser, so a script piping a key would hang on a
-        // flow it cannot see while the key it piped went unread.
-        if backend.is_subscription() {
-            return Err(meka_base::error::MekaError::AccountCredentialKind {
-                account: name.to_string(),
-                backend: backend.name().to_string(),
-                key_given: true,
-            }
-            .into());
-        }
+        // The same refusal `meka account login` makes, ahead of the read: a secret the backend
+        // takes none of is not asked of a person, nor taken off a pipe, only to be refused.
+        refuse_a_secret_of_the_wrong_kind(name, validate_backend(backend)?, kind)?;
     }
     // Hard-fails on an unparseable config rather than warning: this guard is the only thing
     // standing between `account add <existing>` and `upsert_account_document` replacing the
@@ -172,8 +185,8 @@ async fn run_add(
 
     let base_url = match base_url_flag {
         Some(url) => Some(url),
-        // Not prompted into the pipe the key is on.
-        None if api_key_stdin => None,
+        // Not prompted into the pipe the secret is on.
+        None if on_stdin.is_some() => None,
         None => {
             // Shows the endpoint an empty answer accepts. An empty answer writes nothing: pinning
             // the default into the account would freeze it, and this is the one setting where
@@ -204,7 +217,7 @@ async fn run_add(
         settings: &settings,
         endpoint,
     };
-    let credential = acquire_credential(api_key_stdin, &LoginTerms::of_new(&account)).await?;
+    let credential = acquire_credential(on_stdin, &LoginTerms::of_new(&account)).await?;
 
     add_account(&account, Some(&credential), token_store, directories).await?;
 
@@ -214,7 +227,7 @@ async fn run_add(
 
 async fn run_login(
     name: &str,
-    api_key_stdin: bool,
+    on_stdin: Option<AccountSecretKind>,
     token_store: &TokenStore,
     directories: &meka_base::paths::Directories,
 ) -> anyhow::Result<()> {
@@ -225,19 +238,12 @@ async fn run_login(
     // command again without the flag, only to meet the real error then. `run_add` validates first
     // too.
     let began = LoginTerms::of(account)?;
-    let backend = began.backend();
-    // `acquire_credential` ignores the flag for a backend that logs in through the browser, and a
-    // script piping a key to one would hang on an OAuth flow it cannot see. The account names its
-    // backend, so this is answerable before anything opens.
-    if api_key_stdin && backend.is_subscription() {
-        return Err(meka_base::error::MekaError::AccountCredentialKind {
-            account: name.to_string(),
-            backend: backend.name().to_string(),
-            key_given: true,
-        }
-        .into());
+    // Ahead of the read, which the account naming its backend allows: a secret the backend takes
+    // none of is not asked of a person, nor taken off a pipe, only to be refused.
+    if let Some(kind) = on_stdin {
+        refuse_a_secret_of_the_wrong_kind(name, began.backend(), kind)?;
     }
-    let credential = acquire_credential(api_key_stdin, &began).await?;
+    let credential = acquire_credential(on_stdin, &began).await?;
     // Against the file as it stands once the person is done, which the browser step may have
     // given minutes to change.
     commit_login(
@@ -364,30 +370,38 @@ fn report_orphaned_accounts(orphans: &[String]) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Acquire a credential for the backend `terms` names: run the OAuth flow for OAuth backends, or
-/// read an API key (from stdin when `api_key_stdin`, else an interactive prompt) for key backends.
+/// Acquire a credential for the backend `terms` names. A secret a flag said is on stdin is read
+/// from it, the door having agreed the backend takes that kind. With no flag, a key backend's
+/// key is asked for, and a subscription backend's browser login is run; where the backend also
+/// takes a long-lived token and a person is at the terminal, they are asked which.
 async fn acquire_credential(
-    api_key_stdin: bool,
+    on_stdin: Option<AccountSecretKind>,
     // What a browser login is made on: a value of the account's that overrides a constant has to
     // override it everywhere the constant appears, the mint included.
     terms: &LoginTerms,
-) -> anyhow::Result<AuthCredential> {
-    match credential_kind(terms.backend()) {
+) -> anyhow::Result<GivenCredential> {
+    let secret = |kind: AccountSecretKind, secret: String| match kind {
+        AccountSecretKind::ApiKey => GivenCredential::ApiKey(secret),
+        AccountSecretKind::Token => GivenCredential::Token(secret),
+    };
+    if let Some(kind) = on_stdin {
+        return Ok(secret(kind, crate::cli::read_secret(kind.label())?));
+    }
+    let backend = terms.backend();
+    let asked = match credential_kind(backend) {
+        CredentialKind::ApiKey => Some(AccountSecretKind::ApiKey),
         CredentialKind::ClaudeLogin
         | CredentialKind::ChatGptLogin
-        | CredentialKind::GoogleAiLogin => {
-            browser_login(terms, BROWSER_LOGIN_WAIT, &crate::cli::TerminalLogin).await
-        }
-        CredentialKind::ApiKey => {
-            let key = match crate::cli::read_secret_from_stdin(api_key_stdin, "API key")? {
-                Some(key) => key,
-                None => prompt_secret("Enter your API key: ")?,
-            };
-            if key.is_empty() {
-                anyhow::bail!("API key cannot be empty");
-            }
-            Ok(AuthCredential::ApiKey(key))
-        }
+        | CredentialKind::GoogleAiLogin => (backend.takes_token()
+            && crate::cli::stdin_is_terminal()
+            && prompt_sign_in()? == SignIn::Token)
+            .then_some(AccountSecretKind::Token),
+    };
+    match asked {
+        Some(kind) => Ok(secret(kind, prompt_secret(kind.label())?)),
+        None => Ok(GivenCredential::Login(
+            browser_login(terms, BROWSER_LOGIN_WAIT, &crate::cli::TerminalLogin).await?,
+        )),
     }
 }
 
@@ -402,13 +416,23 @@ pub(super) fn prompt_yes_no(prompt: &str) -> io::Result<bool> {
     }
 }
 
-/// Read a line without echoing it, so a pasted API key is not left on screen, in a scrollback
-/// buffer, or in a screen recording.
+/// Ask for the secret `label` names and take the line that answers, refused when it is empty.
+pub(super) fn prompt_secret(label: &str) -> anyhow::Result<String> {
+    let secret = read_unechoed_line(label)?;
+    if secret.is_empty() {
+        anyhow::bail!("{label} cannot be empty");
+    }
+    Ok(secret)
+}
+
+/// Ask for the secret `label` names and read a line without echoing it, so a pasted secret is
+/// not left on screen, in a scrollback buffer, or in a screen recording.
 ///
-/// Falls back to a visible prompt where echo cannot be suppressed (not a tty, or a platform without
-/// termios), and says so, because silently echoing a secret the caller asked to hide is worse than
-/// the visible prompt they can decide about.
-fn prompt_secret(prompt: &str) -> io::Result<String> {
+/// The prompt is visible where echo cannot be suppressed: on a platform without termios, and on
+/// a stdin that is not a tty, which is said, because silently echoing a secret the caller asked
+/// to hide is worse than the visible prompt they can decide about.
+fn read_unechoed_line(label: &str) -> io::Result<String> {
+    let prompt = &format!("Enter your {label}: ");
     #[cfg(unix)]
     {
         use std::os::unix::io::AsRawFd;
@@ -438,7 +462,7 @@ fn prompt_secret(prompt: &str) -> io::Result<String> {
         }
         // `warn!`, not `debug!`: this is a secret about to appear on screen, and the doc above
         // promises Meka says so rather than quietly echoing it.
-        tracing::warn!("failed to disable terminal echo; the API key will be visible as typed");
+        tracing::warn!("failed to disable terminal echo; the {label} will be visible as typed");
     }
     prompt_line(prompt)
 }
@@ -576,17 +600,40 @@ fn backend_menu() -> [(config::Backend, &'static str); 7] {
 }
 
 fn prompt_backend() -> anyhow::Result<config::Backend> {
-    let options = backend_menu();
-    meka_base::streams::write_stderr_line("Select a backend:");
-    for (index, (id, label)) in options.iter().enumerate() {
-        meka_base::streams::write_stderr_line(format!("  {}. {} ({})", index + 1, id, label));
+    let options: Vec<(config::Backend, String)> = backend_menu()
+        .into_iter()
+        .map(|(id, label)| (id, format!("{id} ({label})")))
+        .collect();
+    prompt_choice("Select a backend:", &options)
+}
+
+/// The ways a person signs in to a backend that takes a long-lived token.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SignIn {
+    Browser,
+    Token,
+}
+
+/// Which way to sign in, asked where a backend has both.
+fn prompt_sign_in() -> anyhow::Result<SignIn> {
+    prompt_choice("Sign in with:", &[
+        (SignIn::Browser, "Browser login".to_string()),
+        (SignIn::Token, "Long-lived token".to_string()),
+    ])
+}
+
+/// A numbered menu under `title`, asked until a line names one of `options` by its number.
+fn prompt_choice<T: Copy>(title: &str, options: &[(T, String)]) -> anyhow::Result<T> {
+    meka_base::streams::write_stderr_line(title);
+    for (index, (_, label)) in options.iter().enumerate() {
+        meka_base::streams::write_stderr_line(format!("  {}. {label}", index + 1));
     }
     loop {
         let input = prompt_line("> ")?;
         if let Ok(choice) = input.parse::<usize>()
-            && let Some((backend, _)) = choice.checked_sub(1).and_then(|index| options.get(index))
+            && let Some((chosen, _)) = choice.checked_sub(1).and_then(|index| options.get(index))
         {
-            return Ok(*backend);
+            return Ok(*chosen);
         }
         meka_base::streams::write_stderr_line(format!(
             "Enter a number between 1 and {}.",
